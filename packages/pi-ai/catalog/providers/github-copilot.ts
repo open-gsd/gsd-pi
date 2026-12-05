@@ -135,6 +135,13 @@ export default defineProvider({
 		"openai-responses": { supportsStrictMode: true },
 	},
 	finalize: (model) => {
+		// Copilot's live /models record in #3198 limits Terra to 400K/128K
+		// and supports low through max effort, without "none".
+		if (model.id === "gpt-6.1-terra") {
+			model.contextWindow = 400000;
+			model.maxTokens = 128000;
+			mergeThinking(model, { off: null });
+		}
 		if (model.id.startsWith("gpt-5")) mergeThinking(model, { minimal: "low" });
 		const override = THINKING_LEVEL_OVERRIDES[model.id];
 		if (override) mergeThinking(model, override);
