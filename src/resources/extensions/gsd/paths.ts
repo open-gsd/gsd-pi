@@ -970,7 +970,11 @@ export function resolveSliceFile(
   // Also check plan-number-only format MM-SUFFIX.md (written by buildSliceFileName)
   const planOnlyName = `${planSegment}-${suffix}.md`;
   const planOnlyPath = join(phaseDir, planOnlyName);
-  if (isExistingFile(planOnlyPath)) return planOnlyPath;
+  // When the slice segment equals the phase number (M001/S01, M002/S02, ...),
+  // MM-SUFFIX.md is the milestone's own NN-SUFFIX.md. Never hand that out as a
+  // slice file: slice-scoped saves would overwrite the milestone artifact.
+  const milestoneFlatName = `${String(phaseNum).padStart(2, "0")}-${suffix}.md`;
+  if (planOnlyName !== milestoneFlatName && isExistingFile(planOnlyPath)) return planOnlyPath;
   // Try prefix match for the phase+plan number (handles suffix variations)
   const planPrefix = `${String(phaseNum).padStart(2, "0")}-${planSegment}-`;
   try {
