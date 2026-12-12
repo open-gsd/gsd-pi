@@ -1498,8 +1498,9 @@ test("isolation:none merge skip surfaces push failure without throwing (#2153)",
 
 for (const mode of ["worktree", "branch"] as const) {
   test(`${mode} merge reports a failed push as a nonfatal warning`, (t) => {
+    const previousCwd = process.cwd();
     const base = makeDbBase();
-    t.after(() => cleanupDbBase(base));
+    t.after(() => cleanupRepoBase(base, previousCwd));
     mkdirSync(join(base, ".gsd", "milestones", "M001"), { recursive: true });
     writeFileSync(join(base, ".gsd", "milestones", "M001", "M001-ROADMAP.md"), "# M001\n");
     const pushError = "main has diverged from origin/main. Sync manually before retrying the push. Local commits are unchanged.";
