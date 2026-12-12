@@ -14,8 +14,8 @@ for (const model of ["local/missing", "local/broken", "local/ready", "ready", un
       const models = ["ready", "broken"].map(id => ({provider: "local", id}));
       const lines = require("node:readline").createInterface({ input: process.stdin });
       lines.on("line", line => {
-        const { id, type, provider, modelId } = JSON.parse(line);
-        require("node:fs").appendFileSync("requests", type + (provider ? " " + provider + "/" + modelId : "") + "\\n");
+        const { id, type, provider, modelId, level } = JSON.parse(line);
+        require("node:fs").appendFileSync("requests", type + (provider ? " " + provider + "/" + modelId : level ? " " + level : "") + "\\n");
         const success = modelId !== "broken";
         console.log(JSON.stringify({ type: "response", command: type, id, success,
           data: { models }, error: success ? undefined : "activation refused" }));
@@ -24,6 +24,7 @@ for (const model of ["local/missing", "local/broken", "local/ready", "ready", un
     `);
     const args = ["headless", "--output-format", "json", "--max-restarts", "0"];
     if (model) args.push("--model", model);
+    if (model === "local/ready") args.push("--thinking", "high");
     const result = await runGsd([...args, "status"], 20000, { GSD_BIN_PATH: child }, cwd);
     assert.equal(result.timedOut, false, result.stderr);
     const requests = readFileSync(join(cwd, "requests"), "utf8");
@@ -35,7 +36,8 @@ for (const model of ["local/missing", "local/broken", "local/ready", "ready", un
     } else {
       assert.equal(result.code, 0, result.stderr);
       assert.match(requests, /prompt/);
-      if (model) assert.match(requests, /set_model local\/ready\n.*prompt/s);
+      if (model === "local/ready") assert.match(requests, /set_model local\/ready\nset_thinking_level high\nprompt/);
+      else if (model) assert.match(requests, /set_model local\/ready\nprompt/);
       else assert.doesNotMatch(requests, /set_model/);
     }
   });
