@@ -1473,7 +1473,15 @@ test("isolation:none merge skip surfaces push failure without throwing (#2153)",
   gitIn(base, "remote", "set-url", "origin", join(bare, "..", "does-not-exist.git"));
   commitMilestoneWork(base, "M001"); // ahead (no upstream) with an unwritable remote
 
-  const result = runNoneModeMerge(autoPushDeps(), base); // must not throw
+  const warnings: string[] = [];
+  const result = mergeMilestoneStandalone(autoPushDeps(), {
+    originalBasePath: base,
+    worktreeBasePath: base,
+    milestoneId: "M001",
+    isolationModeOverride: "none",
+    notify: (message, severity) => { if (severity === "warning") warnings.push(message); },
+  });
+  assert.match(warnings.join("\n"), /M001.*not pushed/);
 
   assert.equal(result.mode, "skipped");
   assert.equal(result.merged, false);

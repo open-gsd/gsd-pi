@@ -1550,6 +1550,9 @@ export function mergeMilestoneStandalone(
       ? undefined
       : (originalBasePath || worktreeBasePath);
     const publication = pushIfAheadAtCloseout(deps, pushAnchor, milestoneId);
+    if (publication.pushError) {
+      notify(`Milestone ${milestoneId} was not pushed. ${publication.pushError}`, "warning");
+    }
     return {
       merged: false,
       mode: "skipped",

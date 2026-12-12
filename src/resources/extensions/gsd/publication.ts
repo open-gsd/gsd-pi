@@ -10,13 +10,14 @@
 // Publication failure is non-fatal to a completed local merge: every failure is
 // logged and reported in the result, never thrown.
 
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 
 import {
   buildPullRequestEvidence,
   createDraftPullRequestFromEvidence,
 } from "./pull-request-process.js";
+import { GIT_NO_PROMPT_ENV } from "./git-constants.js";
 import { emitJournalEvent } from "./journal.js";
 import { hasPendingIntegrationPush, settleIntegrationPush } from "./milestone-closeout-effects.js";
 import { logWarning } from "./workflow-logger.js";
@@ -45,7 +46,7 @@ export interface PublicationRequest {
 
 export interface PublicationResult {
   pushed: boolean;
-  /** Set when a push was attempted and failed. Absent when no push ran. */
+  /** Set when publication failed during the remote check or push. */
   pushError?: string;
   prCreated: boolean;
   prUrl?: string;
@@ -55,6 +56,7 @@ export function gitRemoteExists(basePath: string, remote: string): boolean {
   try {
     execFileSync("git", ["remote", "get-url", remote], {
       cwd: basePath,
+      env: GIT_NO_PROMPT_ENV,
       stdio: ["ignore", "pipe", "pipe"],
       encoding: "utf-8",
     });
@@ -130,29 +132,18 @@ export interface PushIfAheadRequest {
 
 export interface PushIfAheadResult {
   pushed: boolean;
-  /** Set when a push was attempted and failed. Absent when no push ran. */
+  /** Set when publication failed during the remote check or push. */
   pushError?: string;
 }
 
-/**
- * True when HEAD has commits not on its upstream. A branch with no upstream
- * was never pushed, so it counts as ahead; other rev-list failures
- * conservatively report not-ahead so closeout never wedges on inspection
- * errors (#2153).
- */
-function isAheadOfUpstream(basePath: string): boolean {
-  try {
-    return execFileSync("git", ["rev-list", "--count", "@{upstream}..HEAD"], {
-      cwd: basePath,
-      stdio: ["ignore", "pipe", "pipe"],
-      encoding: "utf-8",
-    }).trim() !== "0";
-  } catch (err) {
-    const errWithStderr = err as { stderr?: string | Buffer };
-    const stderr = errWithStderr.stderr?.toString() ?? "";
-    const message = err instanceof Error ? err.message : String(err);
-    return /no upstream configured/i.test(`${stderr}\n${message}`);
-  }
+/** Compare the actual publication refs, even if HEAD tracks another remote. Doctor stays offline. */
+export function integrationBranchDistance(basePath: string, remote: string, branch: string) {
+  const comparison = spawnSync("git", [
+    "rev-list", "--left-right", "--count", `refs/remotes/${remote}/${branch}...refs/heads/${branch}`, "--",
+  ], { cwd: basePath, encoding: "utf-8", env: GIT_NO_PROMPT_ENV });
+  if (comparison.status !== 0) return undefined;
+  const [behind, ahead] = comparison.stdout.trim().split(/\s+/).map(Number);
+  return { behind, ahead };
 }
 
 /**
@@ -162,7 +153,7 @@ function isAheadOfUpstream(basePath: string): boolean {
  * with the same remote resolution (prefs.remote ?? "origin") and the same
  * non-fatal failure contract. No-ops when auto-push is off (suppressed by
  * auto-PR, as in publishMilestone), the branch is empty, the remote is
- * missing, or the branch is not ahead of its upstream.
+ * missing, or the destination is in sync and no push receipt is pending.
  */
 export function pushIntegrationBranchIfAhead(
   request: PushIfAheadRequest,
@@ -172,9 +163,7 @@ export function pushIntegrationBranchIfAhead(
   if (!branch || !prefs.autoPush || prefs.autoPr) return result;
   const remote = prefs.remote ?? "origin";
   if (!gitRemoteExists(basePath, remote)) return result;
-  if (!isAheadOfUpstream(basePath)) return result;
-
-  return pushIntegrationBranch(basePath, remote, branch, request.milestoneId);
+  return pushIntegrationBranch(basePath, remote, branch, request.milestoneId, true);
 }
 
 /**
@@ -188,22 +177,47 @@ function pushIntegrationBranch(
   remote: string,
   branch: string,
   milestoneId: string | undefined,
+  onlyIfAhead = false,
 ): PushIfAheadResult {
   const result: PushIfAheadResult = { pushed: false };
   try {
+    // Refresh only the destination tracking ref. Do not merge, rebase or touch FETCH_HEAD.
+    const tracking = `${remote}/${branch}`;
+    const fetch = spawnSync("git", [
+      "fetch", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--refmap=", "--", remote,
+      `refs/heads/${branch}:refs/remotes/${tracking}`,
+    ], { cwd: basePath, encoding: "utf-8", env: GIT_NO_PROMPT_ENV });
+    const distance = integrationBranchDistance(basePath, remote, branch);
+    if (fetch.status === 0) {
+      if (!distance) throw new Error(`Could not compare ${branch} with ${tracking}. Check the local refs before retrying.`);
+      if (distance.behind > 0) {
+        const state = distance.ahead > 0 ? "has diverged from" : "is behind";
+        throw new Error(`${branch} ${state} ${tracking}. Sync manually before retrying the push. Local commits are unchanged.`);
+      }
+      if (onlyIfAhead && !distance.ahead && !hasPendingIntegrationPush(branch)) return result;
+    } else if (!fetch.stderr?.includes("couldn't find remote ref")) {
+      // Preserve the existing offline no-op when there is nothing local to publish.
+      if (onlyIfAhead && distance?.ahead === 0) return result;
+      throw new Error(`Could not fetch ${tracking}. Check remote access and retry the push.`);
+    }
+    // A missing remote branch can still be published for the first time.
     // A full source:destination refspec, never forced: a single-part refspec
     // would inherit `remote.<name>.push` remapping and force flags, and an
     // unattended auto push must always go fast-forward to the branch it
     // resolved (#2874).
     execFileSync("git", ["push", remote, `refs/heads/${branch}:refs/heads/${branch}`], {
       cwd: basePath,
+      env: GIT_NO_PROMPT_ENV,
       stdio: ["ignore", "pipe", "pipe"],
       encoding: "utf-8",
     });
     result.pushed = true;
   } catch (err) {
     // Push failure is non-fatal — closeout must not wedge on it (#2153)
-    result.pushError = err instanceof Error ? err.message : String(err);
+    // Never put transport stderr (which can include credential-bearing URLs) in a notification.
+    result.pushError = err instanceof Error && !("stderr" in err)
+      ? err.message
+      : `Git rejected the push to ${remote}/${branch}. Check remote access and sync manually before retrying.`;
     logWarning("worktree", `git push failed: ${result.pushError}`);
   }
   emitJournalEvent(basePath, {
