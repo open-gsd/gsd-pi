@@ -230,20 +230,20 @@ export function hasDeterministicNoWorkTail(recentEvents: readonly HeadlessTracke
 }
 
 /**
- * Classify final status for summary/logging. Keeps legacy semantics except
- * for deterministic no-work tails, which are labeled distinctly.
+ * Exit code 1 covers both errors and timeouts. Only a deadline or an explicit
+ * timeout outcome proves the latter, even after many successful tool calls.
  */
 export function classifyHeadlessFinalStatus(args: {
   blocked: boolean
   exitCode: number
-  totalEvents: number
+  timedOut: boolean
   recentEvents: readonly HeadlessTrackedEventLike[]
 }): HeadlessFinalStatus {
   if (args.blocked) return 'blocked'
   if (args.exitCode === EXIT_CANCELLED) return 'cancelled'
   if (args.exitCode === EXIT_ERROR) {
     if (hasDeterministicNoWorkTail(args.recentEvents)) return 'no-work-deterministic'
-    return args.totalEvents === 0 ? 'error' : 'timeout'
+    return args.timedOut ? 'timeout' : 'error'
   }
   return 'complete'
 }
