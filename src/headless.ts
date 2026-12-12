@@ -20,6 +20,7 @@ import { ChildProcess } from 'node:child_process'
 import { RpcClient } from '@gsd/agent-modes/modes/rpc/rpc-client.js'
 import { SessionManager } from '@gsd/pi-coding-agent'
 import type { SessionInfo } from '@gsd/pi-coding-agent'
+import { findModelOverride } from './cli-model-override.js'
 import { getProjectSessionsDir } from './project-sessions.js'
 import { loadAndValidateAnswerFile, AnswerInjector } from './headless-answers.js'
 
@@ -515,10 +516,7 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): 
     cliPath,
     cwd: process.cwd(),
   }
-  if (options.model) {
-    clientOptions.model = options.model
-  }
-  if (options.thinking) {
+  if (options.thinking && !options.model) {
     clientOptions.args = [...((clientOptions.args as string[]) || []), '--thinking', options.thinking]
   }
   if (injector) {
@@ -1081,6 +1079,24 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): 
       process.exit(1)
     }
     process.stderr.write(`[headless] Resuming session ${matched.id}\n`)
+  }
+
+  // Select after extension registration and session restore. The interactive
+  // CLI's warning-and-fallback behavior is unsafe for unattended prompts.
+  if (options.model) {
+    try {
+      const match = findModelOverride(await client.getAvailableModels(), options.model)
+      if (!match) throw new Error(`Model not found: ${options.model}. Use --list-models to see available models.`)
+      await client.setModel(match.provider, match.id)
+      if (options.thinking) await client.setThinkingLevel(options.thinking)
+    } catch (err) {
+      process.stderr.write(`[headless] Error: ${err instanceof Error ? err.message : String(err)}\n`)
+      if (timeoutTimer) clearTimeout(timeoutTimer)
+      await client.stop()
+      exitCode = EXIT_ERROR
+      await emitStructuredResult()
+      process.exit(EXIT_ERROR)
+    }
   }
 
   // Build injector adapter — wraps client.sendUIResponse for AnswerInjector's writeToStdin interface
