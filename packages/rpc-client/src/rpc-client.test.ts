@@ -61,6 +61,22 @@ describe("serializeJsonLine", () => {
 });
 
 describe("attachJsonlLineReader", () => {
+	it("reassembles large records split across UTF-8 and CRLF boundaries", async () => {
+		const stream = new PassThrough();
+		const lines: string[] = [];
+		const ended = once(stream, "end");
+		attachJsonlLineReader(stream, (line) => lines.push(line));
+		const record = "x".repeat(2 ** 21 - 1) + "🌍";
+		const bytes = Buffer.from(record);
+		for (let i = 0; i < bytes.length; i += 8192) {
+			stream.write(bytes.subarray(i, i + 8192));
+		}
+		stream.write("\r");
+		stream.end("\n\nnext\nlast");
+		await ended;
+		assert.deepEqual(lines, [record, "", "next", "last"]);
+	});
+
 	it("splits on LF correctly", async () => {
 		const stream = new PassThrough();
 		const lines: string[] = [];
