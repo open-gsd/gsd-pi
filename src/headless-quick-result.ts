@@ -129,7 +129,15 @@ export function collectQuickTaskResult(
 
   if (!isIsolatedQuick) {
     const worktreeStatus = runGit(cwd, ['status', '--porcelain=v1', '--untracked-files=all'])
-    if (worktreeStatus !== before.worktreeStatus) {
+    // The quick prompt writes the summary after committing the deliverable.
+    // Ignore only that untracked file, never tracked edits or the whole task directory.
+    const { number, slug } = metadata.task
+    const summary = `.gsd/quick/${number}-${slug}/${number}-SUMMARY.md`
+    const ignoreSummary = commits.length > 0 && metadata.artifact === summary
+    const remaining = (status?: string) => ignoreSummary
+      ? status?.split('\n').filter(line => line !== `?? ${summary}`).join('\n')
+      : status
+    if (remaining(worktreeStatus) !== remaining(before.worktreeStatus)) {
       return {
         ok: false,
         details,
