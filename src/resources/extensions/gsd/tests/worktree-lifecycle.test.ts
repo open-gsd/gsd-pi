@@ -1496,6 +1496,40 @@ test("isolation:none merge skip surfaces push failure without throwing (#2153)",
   assert.equal(typeof pushEvent.data?.error, "string");
 });
 
+for (const mode of ["worktree", "branch"] as const) {
+  test(`${mode} merge reports a failed push as a nonfatal warning`, (t) => {
+    const base = makeDbBase();
+    t.after(() => cleanupDbBase(base));
+    mkdirSync(join(base, ".gsd", "milestones", "M001"), { recursive: true });
+    writeFileSync(join(base, ".gsd", "milestones", "M001", "M001-ROADMAP.md"), "# M001\n");
+    const pushError = "main has diverged from origin/main. Sync manually before retrying the push. Local commits are unchanged.";
+    const ctx = makeCtx();
+    const result = mergeMilestoneStandalone(
+      makeDeps({
+        getCurrentBranch: () => "milestone/M001",
+        mergeMilestone: () => ({ pushed: false, pushError, codeFilesChanged: true, commitMessage: "feat: M001" }),
+      }),
+      {
+        originalBasePath: base,
+        worktreeBasePath: base,
+        milestoneId: "M001",
+        isolationModeOverride: mode,
+        notify: ctx.notify,
+      },
+    );
+
+    assert.equal(result.mode, mode);
+    assert.equal(result.merged, true);
+    assert.equal(result.pushed, false);
+    assert.equal(result.pushError, pushError);
+    assert.ok(ctx.messages.some(m => m.level === "info" && /M001 merged/.test(m.msg)));
+    assert.deepEqual(
+      ctx.messages.filter(m => m.level === "warning").map(m => m.msg),
+      [`Milestone M001 was not pushed. ${pushError}`],
+    );
+  });
+}
+
 test("isolation:none merge skip leaves everything unpushed when auto_push is off (#2153)", (t) => {
   const previousCwd = process.cwd();
   const base = makeGitRepoBase();

@@ -73,6 +73,28 @@ test("behind-only closeout reports the remote move without changing HEAD or push
   assert.equal(existsSync(marker), false);
 });
 
+test("a rewritten remote branch is reported as divergence, not as an access failure", (t) => {
+  const { repo, bare, marker, push } = fixture(t);
+  git(repo, "fetch", "team", "main");
+  const rewriter = makeTempRepo("gsd-push-rewrite-");
+  t.after(() => rmSync(rewriter, { recursive: true, force: true }));
+  git(rewriter, "fetch", bare, "main");
+  git(rewriter, "checkout", "--detach", "FETCH_HEAD~1");
+  git(rewriter, "commit", "--allow-empty", "-m", "rewritten remote work");
+  git(rewriter, "push", "--force", bare, "HEAD:main");
+  const rewrittenHead = git(rewriter, "rev-parse", "HEAD");
+  git(repo, "commit", "--allow-empty", "-m", "local work");
+  const localHead = git(repo, "rev-parse", "HEAD");
+
+  const result = push();
+  assert.equal(result.pushed, false);
+  assert.match(result.pushError ?? "", /diverged.*team\/main/i);
+  assert.equal(git(repo, "rev-parse", "team/main"), rewrittenHead);
+  assert.equal(git(repo, "rev-parse", "HEAD"), localHead);
+  assert.equal(git(bare, "rev-parse", "main"), rewrittenHead);
+  assert.equal(existsSync(marker), false);
+});
+
 test("doctor reports two-sided divergence from local tracking refs only", async (t) => {
   const { repo } = fixture(t);
   git(repo, "fetch", "team", "main");

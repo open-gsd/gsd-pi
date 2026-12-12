@@ -181,11 +181,11 @@ function pushIntegrationBranch(
 ): PushIfAheadResult {
   const result: PushIfAheadResult = { pushed: false };
   try {
-    // Refresh only the destination tracking ref. Do not merge, rebase or touch FETCH_HEAD.
+    // Refresh only the destination tracking ref. Do not merge or rebase.
     const tracking = `${remote}/${branch}`;
     const fetch = spawnSync("git", [
-      "fetch", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--refmap=", "--", remote,
-      `refs/heads/${branch}:refs/remotes/${tracking}`,
+      "fetch", "--no-tags", "--no-recurse-submodules", "--refmap=", "--", remote,
+      `+refs/heads/${branch}:refs/remotes/${tracking}`,
     ], { cwd: basePath, encoding: "utf-8", env: GIT_NO_PROMPT_ENV });
     const distance = integrationBranchDistance(basePath, remote, branch);
     if (fetch.status === 0) {
