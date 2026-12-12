@@ -678,7 +678,7 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): 
     if (idleTimer) clearTimeout(idleTimer)
     if (
       effectiveIdleTimeout > 0 &&
-      shouldArmHeadlessIdleTimeout(toolCallCount, interactiveToolCallIds.size, isQuickCmd)
+      shouldArmHeadlessIdleTimeout(toolCallCount, interactiveToolCallIds.size, options.command, options.commandArgs)
     ) {
       idleTimer = setTimeout(() => {
         completed = true
