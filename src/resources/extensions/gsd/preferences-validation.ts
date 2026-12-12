@@ -1559,6 +1559,10 @@ export function validatePreferences(preferences: GSDPreferences): {
       if (typeof g.snapshots === "boolean") git.snapshots = g.snapshots;
       else errors.push("git.snapshots must be a boolean");
     }
+    if (g.absorb_snapshot_commits !== undefined) {
+      if (typeof g.absorb_snapshot_commits === "boolean") git.absorb_snapshot_commits = g.absorb_snapshot_commits;
+      else errors.push("git.absorb_snapshot_commits must be a boolean");
+    }
     if (g.pre_merge_check !== undefined) {
       if (typeof g.pre_merge_check === "boolean") {
         git.pre_merge_check = g.pre_merge_check;
