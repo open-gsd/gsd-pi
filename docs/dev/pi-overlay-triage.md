@@ -11,6 +11,8 @@ Overlay inventory for Pi v1.10.0. The v1.6.1 labels identify the migration that 
 | `packages/pi-ai/src/api/anthropic-messages.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
 | `packages/pi-ai/src/api/bedrock-converse-stream.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
 | `packages/pi-ai/src/api/claude-tool-schema.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
+| `packages/pi-ai/src/api/google-interactions.ts` | keep-overlay | Apply the raw SSE idle deadline to Google Interactions (#2644) | no |
+| `packages/pi-ai/src/api/pi-messages.ts` | keep-overlay | Apply the raw SSE idle deadline to Pi Messages (#2644) | no |
 | `packages/pi-ai/src/api/google-shared.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
 | `packages/pi-ai/src/api/mistral-conversations.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
 | `packages/pi-ai/src/api/openai-codex-responses.ts` | keep-overlay | Codex stream error formatting for GSD diagnostics | no |
@@ -79,6 +81,7 @@ Overlay inventory for Pi v1.10.0. The v1.6.1 labels identify the migration that 
 | `packages/pi-ai/src/types.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
 | `packages/pi-ai/src/utils/agent-shim.ts` | keep-overlay | Agent loop compatibility | no |
 | `packages/pi-ai/src/utils/estimate.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
+| `packages/pi-ai/src/utils/raw-sse-idle.ts` | keep-overlay | Bound pending body reads without timing consumer work (#2644) | no |
 | `packages/pi-ai/src/utils/mcp-tool-name.ts` | keep-overlay | MCP tool naming | no |
 | `packages/pi-ai/src/utils/moonshot-tool-schema.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
 | `packages/pi-ai/src/utils/normalize-tool-arguments.ts` | keep-overlay | Tool argument normalization | no |
@@ -92,6 +95,7 @@ Overlay inventory for Pi v1.10.0. The v1.6.1 labels identify the migration that 
 | `packages/pi-ai/src/utils/validation.ts` | keep-overlay | Call normalizeToolArguments before schema validation | no |
 | `packages/pi-ai/test/cache-retention.test.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
 | `packages/pi-ai/test/identity.test.ts` | keep-overlay | Locks the user-agent to the v1.6.1 engine pin | no |
+| `packages/pi-ai/test/raw-sse-idle.test.ts` | keep-overlay | Exercise idle and cancellation behavior on both raw SSE adapters (#2644) | no |
 | `packages/pi-ai/test/google-shared-convert-tools.test.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
 | `packages/pi-ai/test/openai-completions-empty-tools.test.ts` | keep-overlay | Skip Cloudflare gateway cases whose model is absent from the generated shard | no |
 | `packages/pi-coding-agent/src/config.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |

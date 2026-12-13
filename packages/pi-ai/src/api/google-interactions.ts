@@ -27,8 +27,8 @@ import { headersToRecord, providerHeadersToRecord } from "../utils/headers.js";
 import { getIdentityHeaders } from "../utils/identity.js";
 import { parseToolCallArguments } from "../utils/json-parse.js";
 import { retryProviderRequest } from "../utils/provider-retry.js";
+import { readSseWithIdleDeadline } from "../utils/raw-sse-idle.js";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.js";
-import { SseDecoder } from "../utils/sse.js";
 import { ToolCallArgumentsStream } from "../utils/streaming-json.js";
 import { getSystemMessageText } from "../utils/text.js";
 import {
@@ -167,7 +167,10 @@ export const stream: StreamFunction<"google-interactions", GoogleInteractionsOpt
 
 			eventStream.push({ type: "start", partial: output });
 			const converter = new StepConverter(model, output, (event) => eventStream.push(event));
-			for await (const event of readSseEvents(response.body)) {
+			for await (const { data } of readSseWithIdleDeadline(response.body, "Google Interactions", options)) {
+				// Google sends `[DONE]` after `interaction.completed`.
+				if (!data || data === "[DONE]") continue;
+				const event = JSON.parse(data) as SseEvent;
 				await options?.onProviderStreamEvent?.(event, model);
 				converter.handle(event);
 				if (converter.status !== undefined) break;
@@ -445,22 +448,5 @@ function mapStatus(status: string): Extract<StopReason, "stop" | "toolUse" | "le
 			return "length";
 		default:
 			return "error";
-	}
-}
-
-async function* readSseEvents(body: ReadableStream<Uint8Array>): AsyncGenerator<SseEvent> {
-	const reader = body.getReader();
-	const sse = new SseDecoder();
-	try {
-		while (true) {
-			const { done, value } = await reader.read();
-			for (const { data } of done ? sse.end() : sse.push(value)) {
-				// Google sends `[DONE]` after `interaction.completed`.
-				if (data && data !== "[DONE]") yield JSON.parse(data) as SseEvent;
-			}
-			if (done) break;
-		}
-	} finally {
-		reader.releaseLock();
 	}
 }
