@@ -745,12 +745,27 @@ export function createValidationSourceDriftDoctorIssue(
   };
 }
 
-export function reportMilestoneValidationSourceDrift(basePath: string, issues: DoctorIssue[]): void {
+export function reportMilestoneValidationSourceDrift(
+  basePath: string,
+  issues: DoctorIssue[],
+  capture = captureMilestoneVerificationSourceRevision,
+): void {
+  // Merged milestones often share the project root. Reuse its stable snapshot
+  // only within this scan, while checking each milestone's own receipt.
+  const snapshot = (root: string) => {
+    const preferences = loadEffectiveGSDPreferences(root)?.preferences;
+    return { preferences, source: capture(root, preferences) };
+  };
+  const snapshots = new Map<string, ReturnType<typeof snapshot>>();
   for (const milestone of readMilestones()) {
     if (!milestone.closed) continue;
     const sourceRoot = resolveCanonicalMilestoneRoot(basePath, milestone.id);
-    const preferences = loadEffectiveGSDPreferences(sourceRoot)?.preferences;
-    const source = captureMilestoneVerificationSourceRevision(sourceRoot, preferences);
+    let current = snapshots.get(sourceRoot);
+    if (!current) {
+      current = snapshot(sourceRoot);
+      snapshots.set(sourceRoot, current);
+    }
+    const { preferences, source } = current;
     if (!source.ok) continue;
     const authorization = readMilestoneCloseoutAuthorization({
       milestoneId: milestone.id,
