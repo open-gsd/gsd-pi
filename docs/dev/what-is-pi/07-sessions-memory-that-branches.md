@@ -6,7 +6,7 @@ Sessions are pi's memory system. They're more sophisticated than simple conversa
 
 Sessions are **JSONL files** (one JSON object per line). Each line is an "entry" with a `type`, `id`, and `parentId`:
 
-```
+```text
 ~/.gsd/agent/sessions/--path--to--project--/<timestamp>_<uuid>.jsonl
 ```
 
@@ -14,7 +14,7 @@ Sessions are **JSONL files** (one JSON object per line). Each line is an "entry"
 
 Entries form a **tree structure**, not a linear list. This is the key architectural insight:
 
-```
+```text
                     ┌─ [user] ─ [assistant] ─ [tool] ─ [assistant]  ← Branch A
 [header] ─ [user] ─┤
                     └─ [user] ─ [assistant]                          ← Branch B (via /tree)
