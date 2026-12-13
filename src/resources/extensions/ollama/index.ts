@@ -207,7 +207,11 @@ export default function ollama(pi: ExtensionAPI) {
 			}
 		};
 
-		if (!ctx.hasUI) {
+		// RPC-mode workers install a UI bridge that forwards notifications
+		// as NDJSON, so ctx.hasUI is true in sessions with no human in the
+		// loop. The GSD_HEADLESS marker — set on every headless RPC child by
+		// src/headless.ts — identifies them; absence of a UI does not (#3101).
+		if (!ctx.hasUI || process.env.GSD_HEADLESS === "1") {
 			try {
 				// Notices only when ollama is actually usable — a user with no
 				// daemon or an empty catalog must not receive price-drift
