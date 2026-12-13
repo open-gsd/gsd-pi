@@ -18,7 +18,7 @@ Parallel mode is off by default. Enable it in preferences to use `/gsd parallel`
 
 2. Start parallel execution:
 
-   ```
+   ```text
    /gsd parallel start
    ```
 
@@ -26,13 +26,13 @@ Parallel mode is off by default. Enable it in preferences to use `/gsd parallel`
 
 3. Monitor:
 
-   ```
+   ```text
    /gsd parallel status
    ```
 
 4. Stop:
 
-   ```
+   ```text
    /gsd parallel stop
    ```
 

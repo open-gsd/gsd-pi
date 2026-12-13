@@ -90,7 +90,7 @@ GSD tracks success and failure of tier assignments over time. If a model tier's 
 
 Submit manual feedback with:
 
-```
+```text
 /gsd rate over    # model was overpowered — use cheaper next time
 /gsd rate ok      # model was appropriate
 /gsd rate under   # model was too weak — use stronger next time
