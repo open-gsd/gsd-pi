@@ -9,12 +9,11 @@
  * present the placeholder as the model to be used.
  */
 
+import type { Api, Model } from "@gsd/pi-ai";
+import type { StartModel } from "./auto/session.js";
+
 /** Model-like shape carried by the banner sources (snapshot or live model). */
-export interface BannerModelLike {
-  provider: string;
-  id: string;
-  api?: string;
-}
+export type BannerModelLike = StartModel & Partial<Pick<Model<Api>, "api">>;
 
 /** Message shown when the session model is the startup placeholder. */
 const UNRESOLVED_SUFFIX =
@@ -44,7 +43,7 @@ export function isPlaceholderSessionModel(model: BannerModelLike | undefined | n
  */
 export function formatDynamicRoutingBanner(opts: {
   effectivelyEnabled: boolean;
-  startModel: { provider: string; id: string } | null;
+  startModel: StartModel | null;
   sessionModel: BannerModelLike | undefined | null;
   heavyTierModel?: string;
 }): string {

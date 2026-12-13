@@ -36,7 +36,7 @@ function abortOnlyWaitForEvent(): {
 function makeGate(overrides: Partial<Parameters<typeof waitForExtensionReadiness>[0]> = {}) {
 	const calls: { onTimeout: number } = { onTimeout: 0 };
 	const opts = {
-		waitForEvent: async () => true as boolean,
+		waitForEvent: async () => true,
 		termination: new Promise<never>(() => {}), // never settles by default
 		isTerminated: () => false,
 		waitMs: 10_000,

@@ -1155,32 +1155,10 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): 
     })
   }
 
-  // Wait (bounded) for the child's extensions_ready event before interacting
-  // with the child beyond the handshake: session_start handlers — including
-  // headless provider registration (the ollama probe awaits under
-  // GSD_HEADLESS) — must finish before ANY pre-prompt command, not just the
-  // prompt. Explicit-model activation (#3256's get_available_models →
-  // set_model) runs before the prompt; with delayed registration it would
-  // read an empty registry and fail "Model not found" for a model that
-  // exists. The gate races the wait against run termination so no command is
-  // dispatched into an expired run, and cancels the wait when termination
-  // wins (no dangling timer). The model-policy gate stays the loud backstop
-  // for a genuinely empty registry.
-  const EXTENSIONS_READY_WAIT_MS = 10_000
-  async function awaitExtensionReadiness(termination: Promise<void>): Promise<ExtensionReadiness> {
-    return waitForExtensionReadiness({
-      waitForEvent: (ms, signal) => client.waitForEvent('extensions_ready', ms, { signal }),
-      termination,
-      isTerminated: () => completed || timedOut,
-      waitMs: EXTENSIONS_READY_WAIT_MS,
-      onTimeout: () => {
-        process.stderr.write(`[headless] extensions not ready after ${EXTENSIONS_READY_WAIT_MS / 1000}s; sending command anyway\n`)
-      },
-    })
-  }
-  const extensionReadiness = await awaitExtensionReadiness(completionPromise)
-
-  // Build injector adapter — wraps client.sendUIResponse for AnswerInjector's writeToStdin interface
+  // Build injector adapter — wraps client.sendUIResponse for AnswerInjector's writeToStdin interface.
+  // Wired before the readiness wait below so a request arriving while the
+  // parent waits has somewhere to write its answer; the base ran the reader
+  // before any wait too.
   injectorStdinAdapter = (data: string) => {
     try {
       const parsed = JSON.parse(data.trim())
@@ -1205,6 +1183,31 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): 
     // Ensure stdin is in flowing mode for JSONL reading
     process.stdin.resume()
   }
+
+  // Wait (bounded) for the child's extensions_ready event before interacting
+  // with the child beyond the handshake: session_start handlers — including
+  // headless provider registration (the ollama probe awaits under
+  // GSD_HEADLESS) — must finish before ANY pre-prompt command, not just the
+  // prompt. Explicit-model activation (#3256's get_available_models →
+  // set_model) runs before the prompt; with delayed registration it would
+  // read an empty registry and fail "Model not found" for a model that
+  // exists. The gate races the wait against run termination so no command is
+  // dispatched into an expired run, and cancels the wait when termination
+  // wins (no dangling timer). The model-policy gate stays the loud backstop
+  // for a genuinely empty registry.
+  const EXTENSIONS_READY_WAIT_MS = 10_000
+  async function awaitExtensionReadiness(termination: Promise<void>): Promise<ExtensionReadiness> {
+    return waitForExtensionReadiness({
+      waitForEvent: (ms, signal) => client.waitForEvent('extensions_ready', ms, { signal }),
+      termination,
+      isTerminated: () => completed || timedOut,
+      waitMs: EXTENSIONS_READY_WAIT_MS,
+      onTimeout: () => {
+        process.stderr.write(`[headless] extensions not ready after ${EXTENSIONS_READY_WAIT_MS / 1000}s; sending command anyway\n`)
+      },
+    })
+  }
+  const extensionReadiness = await awaitExtensionReadiness(completionPromise)
 
   const preRunMilestoneSnapshot = isNewMilestone && options.auto
     ? captureMilestoneExecutionSnapshot(process.cwd())

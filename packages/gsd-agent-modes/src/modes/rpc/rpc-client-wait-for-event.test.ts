@@ -20,7 +20,7 @@ import { RpcClient } from "./rpc-client.js";
  * handleLine is private; the test reaches it the way the line reader does.
  */
 function feed(client: RpcClient, line: unknown): void {
-	(client as unknown as { handleLine(line: string): void }).handleLine(JSON.stringify(line));
+	(client as unknown as { handleLine: RpcClient["handleLine"] }).handleLine(JSON.stringify(line));
 }
 
 test("waitForEvent resolves immediately when the event was already observed", async () => {
