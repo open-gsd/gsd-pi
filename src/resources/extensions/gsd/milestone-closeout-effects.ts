@@ -173,11 +173,7 @@ export function hasPendingCloseoutEffect(milestoneId: string): boolean {
   return Boolean(plan && plan.lifecycleStatus !== "completed" && pendingRequiredCloseoutEffects(plan).length > 0);
 }
 
-/**
- * Record the merge receipt and complete the Milestone in the settle
- * transaction. No-op for a Milestone without a Closeout Plan.
- */
-export function settleMilestoneMerge(request: {
+interface MilestoneMergeRequest {
   projectRoot: string;
   milestoneId: string;
   milestoneBranch: string;
@@ -185,13 +181,10 @@ export function settleMilestoneMerge(request: {
   /** The merge found the work already on the integration branch. */
   recognized: boolean;
   codeFilesChanged: boolean;
-}): void {
-  // The merge stash can move an untracked database file away and back, which
-  // leaves the open handle on the old inode. Re-attach before reading.
-  if (!isDbAvailable()) return;
-  refreshWorkflowDatabaseFromDisk();
-  const plan = readMilestoneCloseoutPlan(request.milestoneId);
-  if (!plan?.effects.some((effect) => effect.effectKind === MILESTONE_MERGE_EFFECT)) return;
+}
+
+/** Record only the proof when the calling tool owns completion and projection. */
+export function recordMilestoneMergeReceipt(request: MilestoneMergeRequest): void {
   const commitSha = revParse(request.projectRoot, "HEAD");
   recordSettlementReceipt({
     milestoneId: request.milestoneId,
@@ -207,6 +200,20 @@ export function settleMilestoneMerge(request: {
       codeFilesChanged: request.codeFilesChanged,
     },
   });
+}
+
+/**
+ * Record the merge receipt and complete the Milestone in the settle
+ * transaction. No-op for a Milestone without a Closeout Plan.
+ */
+export function settleMilestoneMerge(request: MilestoneMergeRequest): void {
+  // The merge stash can move an untracked database file away and back, which
+  // leaves the open handle on the old inode. Re-attach before reading.
+  if (!isDbAvailable()) return;
+  refreshWorkflowDatabaseFromDisk();
+  const plan = readMilestoneCloseoutPlan(request.milestoneId);
+  if (!plan?.effects.some((effect) => effect.effectKind === MILESTONE_MERGE_EFFECT)) return;
+  recordMilestoneMergeReceipt(request);
   completeSettledCloseout(request.projectRoot, request.milestoneId);
 }
 

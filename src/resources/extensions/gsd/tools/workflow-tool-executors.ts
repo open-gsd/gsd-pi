@@ -2037,8 +2037,8 @@ export async function executeCompleteMilestone(
       return {
         content: [{
           type: "text",
-          text: `Milestone ${result.milestoneId} closeout is prepared. The milestone completes when the system has merged ` +
-            `the milestone branch (pending: ${result.pendingCloseoutEffects.join(", ")}). Do not merge it yourself.`,
+          text: `Milestone ${result.milestoneId} closeout is prepared, but the milestone is not complete and has no summary yet ` +
+            `(pending: ${result.pendingCloseoutEffects.join(", ")}). ${result.pendingNextStep}`,
         }],
         details: {
           operation: "complete_milestone",

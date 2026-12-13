@@ -5,17 +5,29 @@
 // still anchored on the current integration branch, then run normal cleanup.
 
 import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
 
 import { debugLog } from "./debug-logger.js";
 import { GSDError, GSD_GIT_ERROR } from "./errors.js";
 import {
+  nativeBranchExists,
+  nativeDetectMainBranch,
   nativeDiffNumstat,
+  nativeGetCurrentBranch,
   nativeIsAncestor,
+  nativeWorktreeList,
 } from "./native-git-bridge.js";
 import { cleanupMergedMilestoneWorktree } from "./auto-worktree-merge-cleanup.js";
-import { settleMilestoneMerge } from "./milestone-closeout-effects.js";
+import { autoWorktreeBranch } from "./auto-worktree-branch-lifecycle.js";
+import { hasUnreadableIntegrationBranchRecord, resolveMilestoneIntegrationBranch } from "./git-service.js";
+import {
+  milestoneBranchMergeState,
+  recordMilestoneMergeReceipt,
+  settleMilestoneMerge,
+} from "./milestone-closeout-effects.js";
 import { loadEffectiveGSDPreferences } from "./preferences.js";
 import { pushIntegrationBranchIfAhead } from "./publication.js";
+import { hasUncommittedVerificationSource, verificationSourceSnapshotOptions } from "./verification-source-integrity.js";
 import { logWarning } from "./workflow-logger.js";
 
 export interface AlreadyMergedMilestoneRequest {
@@ -51,6 +63,77 @@ export function isMilestoneBranchMerged(request: {
   }
   assertNoUnanchoredRegularMergeCodeChanges(request);
   return true;
+}
+
+/**
+ * The branch the Milestone must be merged into, or null when that is in doubt.
+ * The host merge may fall back to another branch when the recorded one is gone,
+ * because it puts the work there itself. A proof that the work already arrived
+ * may not: the work can be on the fallback branch only.
+ */
+function knownIntegrationBranch(projectRoot: string, milestoneId: string): string | null {
+  const prefs = loadEffectiveGSDPreferences(projectRoot)?.preferences?.git ?? {};
+  const resolution = resolveMilestoneIntegrationBranch(projectRoot, milestoneId, prefs);
+  if (resolution.recordedBranch) {
+    return resolution.status === "recorded" ? resolution.effectiveBranch : null;
+  }
+  if (hasUnreadableIntegrationBranchRecord(projectRoot, milestoneId)) return null;
+  const branch = prefs.main_branch || nativeDetectMainBranch(projectRoot);
+  return branch && nativeBranchExists(projectRoot, branch) ? branch : null;
+}
+
+/**
+ * Settle the merge effect of a Milestone that was merged outside GSD and has
+ * no worktree left, so gsd_complete_milestone can go on without the auto loop.
+ * Records the merge receipt and returns null when git proves the merge.
+ * Otherwise records nothing and returns what has to happen next.
+ */
+export function recognizeDirectMilestoneMerge(projectRoot: string, milestoneId: string): string | null {
+  const milestoneBranch = autoWorktreeBranch(milestoneId);
+  // GSD's own merge is on record and still holds. Git cannot show a squash merge.
+  if (milestoneBranchMergeState(projectRoot, milestoneId, milestoneBranch) === "settled") return null;
+
+  const callAgain = "then call gsd_complete_milestone again";
+  try {
+    // A removed worktree directory stays in the list until `git worktree prune`.
+    if (nativeWorktreeList(projectRoot).some((entry) => entry.branch === milestoneBranch && existsSync(entry.path))) {
+      return `The system merges ${milestoneBranch}. Do not merge it yourself. ` +
+        `If auto-mode is stopped, run /gsd auto to finish.`;
+    }
+    const integrationBranch = knownIntegrationBranch(projectRoot, milestoneId);
+    if (!integrationBranch) {
+      return `The integration branch of ${milestoneId} is missing or cannot be read, so the merge cannot be checked. ` +
+        `Restore that branch, ${callAgain}. Keep ${milestoneBranch}.`;
+    }
+    // The validated source is the tree of the project root. It says something
+    // about the integration branch only when that branch is checked out clean.
+    if (nativeGetCurrentBranch(projectRoot) !== integrationBranch) {
+      return `Check out ${integrationBranch} in the project root, ${callAgain}.`;
+    }
+    if (hasUncommittedVerificationSource(
+      projectRoot,
+      verificationSourceSnapshotOptions(loadEffectiveGSDPreferences(projectRoot)?.preferences),
+    )) {
+      return `The project root has uncommitted changes. Commit or remove them, ${callAgain}.`;
+    }
+    // Full ref names: a tag with the same name must not stand in for a branch.
+    if (!isMilestoneBranchMerged({
+      projectRoot,
+      milestoneBranch: `refs/heads/${milestoneBranch}`,
+      mainBranch: `refs/heads/${integrationBranch}`,
+      previousCwd: process.cwd(),
+    })) {
+      return `${milestoneBranch} has commits that are not on ${integrationBranch}. Run /gsd auto to merge them. ` +
+        `This is also the way to go after a squash merge by hand, which git cannot prove. Keep ${milestoneBranch}.`;
+    }
+    recordMilestoneMergeReceipt({
+      projectRoot, milestoneId, milestoneBranch, integrationBranch, recognized: true, codeFilesChanged: true,
+    });
+    return null;
+  } catch (err) {
+    return `The merge of ${milestoneBranch} could not be confirmed: ${err instanceof Error ? err.message : String(err)} ` +
+      `Repair this, ${callAgain}. Keep ${milestoneBranch}.`;
+  }
 }
 
 export function finalizeAlreadyMergedMilestoneIfReachable(

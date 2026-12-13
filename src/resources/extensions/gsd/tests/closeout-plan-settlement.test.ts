@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
@@ -59,6 +59,7 @@ import { publishMilestone } from "../publication.ts";
 import { deriveState, invalidateStateCache } from "../state.ts";
 import { handleCompleteMilestone } from "../tools/complete-milestone.ts";
 import { handleValidateMilestone } from "../tools/validate-milestone.ts";
+import { executeCompleteMilestone } from "../tools/workflow-tool-executors.ts";
 import { runInteractiveUnitCloseout } from "../unit-closeout.ts";
 import { captureVerificationSourceSnapshot } from "../verification-source-integrity.ts";
 import { closeUnit } from "../unit-closeout.ts";
@@ -397,6 +398,8 @@ function mergeEffectReceipt() {
  * push can be pointed at.
  */
 async function milestoneInWorktree(options: {
+  /** Stop before the first gsd_complete_milestone call. */
+  skipPrepare?: boolean;
   autoPush?: boolean;
   githubSync?: boolean;
   validation?: ValidationFixture;
@@ -477,6 +480,7 @@ async function milestoneInWorktree(options: {
   await recordValidation(worktree, options.validation ?? "passed");
 
   process.chdir(worktree);
+  if (options.skipPrepare) return { repo, worktree, remote };
   const prepared = await handleCompleteMilestone(completionParams, worktree, invocation("tool/complete"));
   assert.ok(!("error" in prepared), `closeout fixture failed: ${"error" in prepared ? prepared.error : ""}`);
   assert.deepEqual(prepared.pendingCloseoutEffects, ["milestone-merge"]);
@@ -971,6 +975,230 @@ test("a failed push leaves the push effect without a receipt and the next closeo
   assert.equal(pushEffect().receipt?.externalRef, "origin/main");
 });
 
+// ─── gsd_complete_milestone after a merge outside GSD, auto-mode stopped (#3163) ───
+
+/** M001 is validated in its worktree, `merge` lands it from the project root, then the worktree goes. */
+async function mergedOutsideGsd(
+  merge: (repo: string) => void = (repo) => git(["merge", "--ff-only", "milestone/M001"], repo),
+  options: { githubSync?: boolean } = {},
+): Promise<{ repo: string; worktree: string }> {
+  const { repo, worktree } = await milestoneInWorktree({ ...options, skipPrepare: true });
+  process.chdir(repo);
+  merge(repo);
+  git(["worktree", "remove", "--force", worktree], repo);
+  writeFileSync(
+    join(repo, ".gsd", "PREFERENCES.md"),
+    "---\nversion: 1\ngit:\n  isolation: worktree\n" +
+      (options.githubSync ? "github:\n  enabled: true\n  repo: owner/repo\n" : "") + "---\n",
+  );
+  return { repo, worktree };
+}
+
+async function assertCompletes(repo: string, key: string): Promise<string> {
+  const result = await handleCompleteMilestone(completionParams, repo, invocation(key));
+  assert.ok(!("error" in result), JSON.stringify(result));
+  assert.equal(result.pendingCloseoutEffects, undefined, result.pendingNextStep);
+  assert.equal(readMilestoneLifecycleStatus("M001"), "completed");
+  assert.ok(result.summaryPath && existsSync(result.summaryPath), "the named SUMMARY exists");
+  return result.summaryPath;
+}
+
+/** The answer of the tool stays pending, says what to do and names no SUMMARY. */
+async function assertPending(repo: string, key: string, nextStep: RegExp): Promise<void> {
+  const result = await executeCompleteMilestone(completionParams, repo, invocation(key));
+  assert.notEqual(result.isError, true, JSON.stringify(result));
+  assert.deepEqual(result.details, {
+    operation: "complete_milestone",
+    milestoneId: "M001",
+    pendingCloseoutEffects: ["milestone-merge"],
+  });
+  assert.match(String((result.content[0] as { text?: string }).text), nextStep);
+  const direct = await handleCompleteMilestone(completionParams, repo, invocation(key));
+  assert.equal("summaryPath" in direct, false);
+  assert.equal(readMilestoneLifecycleStatus("M001"), "ready");
+  assert.equal(getMilestone("M001")?.status, "active");
+}
+
+test("the tool completes a Milestone that was fast-forwarded outside GSD, and a second call changes nothing", async () => {
+  const { repo } = await mergedOutsideGsd();
+  const head = git(["rev-parse", "main"], repo);
+
+  const summaryPath = await assertCompletes(repo, "tool/direct");
+
+  const receipt = mergeEffectReceipt();
+  assert.equal(receipt?.outcome, "recognized");
+  assert.equal(receipt?.externalRef, head);
+  assert.deepEqual(receipt?.proof, {
+    commitSha: head, integrationBranch: "main", milestoneBranchSha: head, codeFilesChanged: true,
+  });
+
+  const summary = readFileSync(summaryPath, "utf-8");
+  const revision = readDomainOperationFence().revision;
+  const again = await handleCompleteMilestone(completionParams, repo, invocation("tool/direct"));
+  assert.ok(!("error" in again), JSON.stringify(again));
+  assert.equal(again.alreadyComplete, true);
+  await handleCompleteMilestone(completionParams, repo, invocation("tool/direct-new-key"));
+
+  assert.equal(readDomainOperationFence().revision, revision);
+  assert.equal(readFileSync(summaryPath, "utf-8"), summary);
+  assert.deepEqual(mergeEffectReceipt(), receipt);
+  assert.equal(readMilestoneLifecycleStatus("M001"), "completed");
+  assert.equal(git(["rev-parse", "main"], repo), head);
+  assert.equal(git(["rev-parse", "milestone/M001"], repo), head);
+});
+
+test("the tool recognizes a merge commit when the worktree directory was deleted without git", async () => {
+  const { repo, worktree } = await milestoneInWorktree({ skipPrepare: true });
+  process.chdir(repo);
+  git(["merge", "--no-ff", "-m", "manual merge", "milestone/M001"], repo);
+  rmSync(worktree, { recursive: true, force: true });
+  writeFileSync(join(repo, ".gsd", "PREFERENCES.md"), "---\nversion: 1\ngit:\n  isolation: worktree\n---\n");
+
+  await assertCompletes(repo, "tool/direct");
+
+  assert.equal(mergeEffectReceipt()?.outcome, "recognized");
+});
+
+test("one commit that is not on the integration branch keeps the Milestone open until it is merged", async () => {
+  const { repo } = await mergedOutsideGsd();
+  git(["switch", "milestone/M001"], repo);
+  git(["commit", "--allow-empty", "-m", "further work"], repo);
+  git(["switch", "main"], repo);
+
+  await assertPending(repo, "tool/direct-ahead", /milestone\/M001 has commits that are not on main\. Run \/gsd auto/);
+  assert.equal(mergeEffectReceipt(), null);
+
+  git(["merge", "--ff-only", "milestone/M001"], repo);
+  await assertCompletes(repo, "tool/direct-merged");
+});
+
+test("a recognized receipt does not cover a commit the milestone branch got after it", async () => {
+  const { repo } = await mergedOutsideGsd();
+  const merged = git(["rev-parse", "main"], repo);
+  git(["switch", "milestone/M001"], repo);
+  git(["commit", "--allow-empty", "-m", "further work"], repo);
+  git(["switch", "main"], repo);
+  await assertPending(repo, "tool/direct-ahead", /not on main/);
+  // A run that stopped between the receipt and the completion left this.
+  recordSettlementReceipt({
+    milestoneId: "M001",
+    effectKind: "milestone-merge",
+    outcome: "recognized",
+    externalRef: merged,
+    proof: { commitSha: merged, integrationBranch: "main", milestoneBranchSha: merged, codeFilesChanged: true },
+  });
+
+  await assertPending(repo, "tool/direct-after-receipt", /not on main/);
+});
+
+test("a recorded integration branch that is gone keeps the Milestone open, also when main has the work", async () => {
+  const { repo } = await mergedOutsideGsd();
+  writeIntegrationBranch(repo, "M001", "release");
+
+  await assertPending(repo, "tool/direct-gone", /integration branch of M001 is missing or cannot be read/);
+  assert.equal(mergeEffectReceipt(), null);
+
+  git(["branch", "release", "main"], repo);
+  await assertPending(repo, "tool/direct-other-branch", /Check out release in the project root/);
+  assert.equal(mergeEffectReceipt(), null);
+
+  git(["switch", "release"], repo);
+  await assertCompletes(repo, "tool/direct-release");
+  assert.equal(mergeEffectReceipt()?.proof["integrationBranch"], "release");
+});
+
+test("an integration branch record that cannot be read keeps the Milestone open", async () => {
+  const { repo } = await mergedOutsideGsd();
+  writeFileSync(milestoneMetaPath(repo, "M001"), "{ not json");
+
+  await assertPending(repo, "tool/direct-unreadable", /integration branch of M001 is missing or cannot be read/);
+  assert.equal(mergeEffectReceipt(), null);
+});
+
+test("a merged branch whose code is no longer on the integration branch keeps the Milestone open", async () => {
+  const { repo } = await mergedOutsideGsd((root) => {
+    git(["merge", "--no-ff", "-m", "manual merge", "milestone/M001"], root);
+    commitOnMain(root, "base\n");
+  });
+  await recordValidation(repo, "waived");
+
+  await assertPending(repo, "tool/direct-undone", /milestone-touched code file\(s\) not on current.*Keep milestone\/M001/);
+  assert.equal(mergeEffectReceipt(), null);
+});
+
+test("a tag with the name of the milestone branch does not prove the merge", async () => {
+  const { repo } = await mergedOutsideGsd();
+  git(["tag", "milestone/M001", "main"], repo);
+  git(["switch", "-c", "ahead", "refs/heads/milestone/M001"], repo);
+  git(["commit", "--allow-empty", "-m", "further work"], repo);
+  git(["update-ref", "refs/heads/milestone/M001", "HEAD"], repo);
+  git(["switch", "main"], repo);
+
+  await assertPending(repo, "tool/direct-tag", /milestone\/M001 has commits that are not on main/);
+  assert.equal(mergeEffectReceipt(), null);
+});
+
+test("a squash merge by hand stays pending and the merge of the host then recognizes it", async () => {
+  const { repo, worktree } = await mergedOutsideGsd((root) => {
+    git(["merge", "--squash", "milestone/M001"], root);
+    git(["commit", "-m", "squash by hand"], root);
+  });
+  const head = git(["rev-parse", "main"], repo);
+
+  await assertPending(repo, "tool/direct-squash", /Run \/gsd auto.*squash merge by hand, which git cannot prove/);
+  assert.equal(mergeEffectReceipt(), null);
+
+  // What /gsd auto does: enter the worktree again, then merge.
+  git(["worktree", "add", worktree, "milestone/M001"], repo);
+  process.chdir(worktree);
+  mergeMilestoneToMain(repo, "M001", ROADMAP);
+  assert.equal(mergeEffectReceipt()?.outcome, "recognized");
+  assert.equal(readMilestoneLifecycleStatus("M001"), "completed");
+  assert.equal(git(["rev-parse", "main"], repo), head);
+});
+
+test("a merge outside GSD completes only on current validation of committed source", async () => {
+  const { repo } = await mergedOutsideGsd();
+  writeFileSync(join(repo, "feature.txt"), "unvalidated change\n");
+  const stale = await handleCompleteMilestone(completionParams, repo, invocation("tool/direct-stale"));
+  assert.ok("error" in stale && /validation is not current/.test(stale.error), JSON.stringify(stale));
+  assert.equal(mergeEffectReceipt(), null);
+
+  // Validated, but main does not have it.
+  await recordValidation(repo, "waived");
+  await assertPending(repo, "tool/direct-uncommitted", /project root has uncommitted changes/);
+  assert.equal(mergeEffectReceipt(), null);
+
+  git(["commit", "-am", "keep the change"], repo);
+  await assertCompletes(repo, "tool/direct-committed");
+});
+
+test("a merged branch whose worktree still exists is left for the merge of the host", async () => {
+  const { repo, worktree } = await milestoneInWorktree();
+  process.chdir(repo);
+  git(["merge", "--ff-only", "milestone/M001"], repo);
+
+  await assertPending(repo, "tool/direct-live", /Do not merge it yourself\. If auto-mode is stopped, run \/gsd auto/);
+  assert.equal(mergeEffectReceipt(), null);
+  assert.equal(existsSync(worktree), true);
+});
+
+test("completion after a merge outside GSD closes the GitHub milestone once", async () => {
+  const { repo } = await mergedOutsideGsd(undefined, { githubSync: true });
+  const mapping = createEmptyMapping("owner/repo");
+  setMilestoneRecord(mapping, "M001", {
+    issueNumber: 10, ghMilestoneNumber: 3, lastSyncedAt: "2025-01-01T00:00:00Z", state: "open",
+  });
+  writeFileSync(join(repo, ".gsd", "github-sync.json"), JSON.stringify(mapping));
+  const closes = countGitHubCloses();
+
+  await assertCompletes(repo, "tool/direct");
+  await handleCompleteMilestone(completionParams, repo, invocation("tool/direct"));
+
+  assert.equal(closes.calls, 2, "one issue close and one milestone close");
+  assert.equal(githubCloseReceipt()?.outcome, "performed");
+});
+
 test("a branch that is already merged is recognized and the Milestone completes", async () => {
   const { repo } = await milestoneInWorktree();
   git(["merge", "--no-ff", "-m", "manual merge", "milestone/M001"], repo);
@@ -1086,6 +1314,7 @@ test("with isolation none, a call from the project root keeps the merge of the l
 
   assert.ok(!("error" in result), `closeout failed: ${"error" in result ? result.error : ""}`);
   assert.deepEqual(result.pendingCloseoutEffects, ["milestone-merge"]);
+  assert.equal("summaryPath" in result, false);
   assert.equal(readMilestoneLifecycleStatus("M001"), "ready");
   assert.equal(getMilestone("M001")?.status, "active");
   assert.equal(git(["show", "main:feature.txt"], repo), "base");

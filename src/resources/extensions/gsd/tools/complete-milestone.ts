@@ -17,6 +17,7 @@ import { clearPathCache, resolveMilestoneFile, targetMilestoneFile } from "../pa
 import { resolveCanonicalMilestoneRoot } from "../worktree-manager.js";
 import { saveFile, clearParseCache, loadFile } from "../files.js";
 import { removeProjectionFileSync } from "../atomic-write.js";
+import { comparableProjectionContent } from "../projection-content-hash.js";
 import { invalidateStateCache } from "../state.js";
 import { flushWorkflowProjections } from "../projection-flush.js";
 import { writeManifestAndFlush } from "../workflow-manifest.js";
@@ -25,14 +26,14 @@ import {
   readMilestoneCloseoutAuthorization,
   readMilestoneLifecycleStatus,
 } from "../db/milestone-closeout-readiness.js";
+import { prepareCloseout } from "../closeout-domain-operation.js";
 import {
-  pendingRequiredCloseoutEffects,
-  prepareCloseout,
-} from "../closeout-domain-operation.js";
-import {
+  completeSettledCloseout,
   hasPendingCloseoutEffect,
+  MILESTONE_MERGE_EFFECT,
   milestoneCloseoutEffects,
 } from "../milestone-closeout-effects.js";
+import { recognizeDirectMilestoneMerge } from "../auto-worktree-merge-already-merged.js";
 import { closeQualityGatesFromEvidence } from "../quality-gate-closure.js";
 import type { ExecutionInvocation } from "../execution-invocation.js";
 import {
@@ -84,12 +85,15 @@ export interface CompleteMilestoneParams {
 
 export interface CompleteMilestoneResult {
   milestoneId: string;
-  summaryPath: string;
+  /** Not set while closeout effects are pending: there is no SUMMARY yet. */
+  summaryPath?: string;
   /**
    * Set when the Closeout Plan is stored and the Milestone is still open: it
    * completes when the host settles these effects (the milestone merge).
    */
   pendingCloseoutEffects?: string[];
+  /** Set with `pendingCloseoutEffects`: what has to happen before the Milestone can complete. */
+  pendingNextStep?: string;
   stale?: boolean;
   alreadyComplete?: boolean;
   operationId?: string;
@@ -281,7 +285,7 @@ export async function handleCompleteMilestone(
     // the integration branch) is superseded by a plan with the current
     // effects, so it does not block completion forever.
     if (effects.length > 0 || hasPendingCloseoutEffect(params.milestoneId)) {
-      const plan = prepareCloseout({
+      prepareCloseout({
         invocation: { ...invocation, idempotencyKey: `${invocation.idempotencyKey}/closeout.prepare` },
         milestoneId: params.milestoneId,
         sourceRevision: currentSourceRevision,
@@ -289,13 +293,17 @@ export async function handleCompleteMilestone(
         audit,
         effects,
       });
-      const pending = pendingRequiredCloseoutEffects(plan);
-      if (pending.length > 0) {
+      // The merge is the only required effect. It is checked on each call, so
+      // an old receipt does not cover commits the branch got after it.
+      const nextStep = effects.length > 0
+        ? recognizeDirectMilestoneMerge(artifactBasePath, params.milestoneId)
+        : null;
+      if (nextStep) {
         invalidateStateCache();
         return {
           milestoneId: params.milestoneId,
-          summaryPath: milestoneSummaryPath(artifactBasePath, params.milestoneId),
-          pendingCloseoutEffects: pending.map((effect) => effect.effectKind),
+          pendingCloseoutEffects: [MILESTONE_MERGE_EFFECT],
+          pendingNextStep: nextStep,
         };
       }
     }
@@ -306,6 +314,8 @@ export async function handleCompleteMilestone(
       closeout: completionCloseout(params),
       audit,
     });
+    // The plan can hold the GitHub close, which waits for completion.
+    if (effects.length > 0) completeSettledCloseout(artifactBasePath, params.milestoneId);
     completedAt = canonicalReceipt.completedAt;
     alreadyComplete = canonicalReceipt.status === "replayed";
   } catch (error) {
@@ -343,12 +353,16 @@ export async function handleCompleteMilestone(
   await projectionInterleaveForTest?.();
 
   // The SUMMARY is a projection of the durable completion closeout: it is
-  // always (re)rendered from the committed row.
+  // rendered from the committed row. A file that already has this content is
+  // left alone, so a repeated call does not strip its state-version stamp.
   let projectionStale = false;
   let superseded = !isCurrent();
   if (!superseded) {
     try {
-      await saveFile(summaryPath, summaryMd);
+      const onDisk = await loadFile(summaryPath);
+      if (onDisk === null || comparableProjectionContent(onDisk) !== comparableProjectionContent(summaryMd)) {
+        await saveFile(summaryPath, summaryMd);
+      }
       if (!isCurrent()) {
         superseded = true;
         projectionStale = true;

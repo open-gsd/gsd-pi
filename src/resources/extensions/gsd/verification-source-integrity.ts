@@ -211,6 +211,21 @@ function sourcePaths(cwd: string, options: VerificationSourceSnapshotOptions): s
   return [...new Set(paths)].sort();
 }
 
+/** True when the working tree holds source that HEAD does not: HEAD is then not the validated source. */
+export function hasUncommittedVerificationSource(
+  cwd: string,
+  options: VerificationSourceSnapshotOptions,
+): boolean {
+  return gitOutput(cwd, [
+    "status",
+    "--porcelain=v1",
+    ...SOURCE_PATHSPEC,
+    ":(exclude).gsd",
+    ...gsdBookkeepingExclusions(cwd),
+    ...(options.excludePaths ?? []).map((path) => `:(exclude)${path}`),
+  ]).length > 0;
+}
+
 function driftPathsForTarget(cwd: string): { paths: string[]; autoCommitDetected: boolean } {
   const pathspec = [...SOURCE_PATHSPEC, ...gsdBookkeepingExclusions(cwd)];
   const workingPaths = gitOutput(cwd, [
