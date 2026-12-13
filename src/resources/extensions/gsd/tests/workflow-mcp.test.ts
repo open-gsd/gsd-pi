@@ -17,6 +17,7 @@ import {
   getRequiredWorkflowToolsForAutoUnit,
   getRequiredWorkflowToolsForGuidedUnit,
   resolveWorkflowMcpProjectRoot,
+  stableNodeExecPath,
   isWorkflowMcpSurfaceTool,
   supportsStructuredQuestions,
   usesWorkflowMcpTransport,
@@ -264,7 +265,7 @@ test("detectWorkflowMcpLaunchConfig resolves the bundled server from GSD_PROJECT
 
   assert.deepEqual(launch, {
     name: "gsd-workflow",
-    command: process.execPath,
+    command: stableNodeExecPath(),
     args: [cliPath],
     cwd: repoRoot,
     env: launch?.env,
@@ -292,7 +293,7 @@ test("detectWorkflowMcpLaunchConfig resolves the bundled server from GSD_BIN_PAT
 
   assert.deepEqual(launch, {
     name: "gsd-workflow",
-    command: process.execPath,
+    command: stableNodeExecPath(),
     args: [realpathSync(cliPath)],
     cwd: worktreeRoot,
     env: launch?.env,
@@ -359,7 +360,7 @@ test("detectWorkflowMcpLaunchConfig resolves the bundled server from a symlinked
     assert.ok(launch, "expected a launch config when GSD_BIN_PATH is a symlink");
     assert.deepEqual(launch, {
       name: "gsd-workflow",
-      command: process.execPath,
+      command: stableNodeExecPath(),
       args: [realpathSync(cliPath)],
       cwd: worktreeRoot,
       env: launch?.env,
@@ -380,7 +381,7 @@ test("detectWorkflowMcpLaunchConfig resolves the bundled server relative to the 
     GSD_BIN_PATH: "/tmp/gsd-loader.js",
   });
 
-  assert.equal(launch?.command, process.execPath);
+  assert.equal(launch?.command, stableNodeExecPath());
   assert.equal(launch?.cwd, "/tmp/project");
   assert.equal(launch?.env?.GSD_CLI_PATH, "/tmp/gsd-loader.js");
   assert.equal(launch?.env?.GSD_BIN_PATH, "/tmp/gsd-loader.js");
@@ -398,7 +399,7 @@ test("detectWorkflowMcpLaunchConfig resolves the bundled server relative to the 
 test("detectWorkflowMcpLaunchConfig resolves the bundled server relative to the package without env hints", () => {
   const launch = detectWorkflowMcpLaunchConfig("/tmp/project", {});
 
-  assert.equal(launch?.command, process.execPath);
+  assert.equal(launch?.command, stableNodeExecPath());
   assert.equal(launch?.cwd, "/tmp/project");
   assert.equal(launch?.env?.GSD_CLI_PATH, undefined);
   assert.equal(launch?.env?.GSD_BIN_PATH, undefined);
@@ -1166,4 +1167,59 @@ test("transport compatibility accepts MCP-namespaced runtime tools", () => {
   );
 
   assert.equal(error, null);
+});
+
+test("stableNodeExecPath keeps non-Homebrew node paths unchanged", () => {
+  const deps = { existsSync: () => true, realpathSync: (p: string) => p };
+  for (const execPath of [
+    "/usr/bin/node",
+    "/home/u/.nvm/versions/node/v24.1.0/bin/node",
+    "/home/u/.asdf/installs/nodejs/24.1.0/bin/node",
+    "C:\\Program Files\\nodejs\\node.exe",
+  ]) {
+    assert.equal(stableNodeExecPath(execPath, deps), execPath);
+  }
+});
+
+test("stableNodeExecPath prefers the Homebrew opt link when it resolves to the running keg", () => {
+  const keg = "/home/linuxbrew/.linuxbrew/Cellar/node/26.14.0_2/bin/node";
+  const opt = "/home/linuxbrew/.linuxbrew/opt/node/bin/node";
+  const deps = { existsSync: () => true, realpathSync: (p: string) => (p === opt ? keg : p) };
+  assert.equal(stableNodeExecPath(keg, deps), opt);
+
+  const versionedKeg = "/opt/homebrew/Cellar/node@24/24.22.0/bin/node";
+  const versionedOpt = "/opt/homebrew/opt/node@24/bin/node";
+  const versionedDeps = {
+    existsSync: () => true,
+    realpathSync: (p: string) => (p === versionedOpt ? versionedKeg : p),
+  };
+  assert.equal(stableNodeExecPath(versionedKeg, versionedDeps), versionedOpt);
+});
+
+test("stableNodeExecPath keeps the keg path when the opt link points at another installed version", () => {
+  const keg = "/usr/local/Cellar/node/26.13.1/bin/node";
+  const deps = {
+    existsSync: () => true,
+    realpathSync: (p: string) => (p === "/usr/local/opt/node/bin/node" ? "/usr/local/Cellar/node/26.14.0/bin/node" : p),
+  };
+  assert.equal(stableNodeExecPath(keg, deps), keg);
+});
+
+test("stableNodeExecPath falls back to the opt link once the running keg was removed by an upgrade", () => {
+  const keg = "/home/linuxbrew/.linuxbrew/Cellar/node/26.13.1_4/bin/node";
+  const opt = "/home/linuxbrew/.linuxbrew/opt/node/bin/node";
+  const deps = {
+    existsSync: (p: string) => p === opt,
+    realpathSync: (p: string) => {
+      if (p === opt) return "/home/linuxbrew/.linuxbrew/Cellar/node/26.14.0_2/bin/node";
+      throw new Error("ENOENT");
+    },
+  };
+  assert.equal(stableNodeExecPath(keg, deps), opt);
+});
+
+test("stableNodeExecPath keeps the keg path when there is no opt link", () => {
+  const keg = "/home/linuxbrew/.linuxbrew/Cellar/node/26.13.1_4/bin/node";
+  const deps = { existsSync: (p: string) => p === keg, realpathSync: (p: string) => p };
+  assert.equal(stableNodeExecPath(keg, deps), keg);
 });
