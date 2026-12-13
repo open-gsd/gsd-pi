@@ -717,6 +717,16 @@ export class SettingsManager {
 		this.save();
 	}
 
+	getRadiusIntroShown(): boolean {
+		return this.settings.radiusIntroShown === true;
+	}
+
+	setRadiusIntroShown(): void {
+		this.globalSettings.radiusIntroShown = true;
+		this.markModified("radiusIntroShown");
+		this.save();
+	}
+
 	getExtensionChangelogVersion(key: string): string | undefined {
 		return this.settings.extensionChangelogVersions?.[key];
 	}
@@ -1200,16 +1210,6 @@ export class SettingsManager {
 	setCollapseChangelog(collapse: boolean): void {
 		this.globalSettings.collapseChangelog = collapse;
 		this.markModified("collapseChangelog");
-		this.save();
-	}
-
-	getEnableInstallTelemetry(): boolean {
-		return this.settings.enableInstallTelemetry ?? SETTINGS_DEFAULTS.enableInstallTelemetry;
-	}
-
-	setEnableInstallTelemetry(enabled: boolean): void {
-		this.globalSettings.enableInstallTelemetry = enabled;
-		this.markModified("enableInstallTelemetry");
 		this.save();
 	}
 

@@ -2,10 +2,10 @@
 'use strict'
 
 const { readFileSync, readdirSync, existsSync } = require('fs')
-const { join } = require('path')
+const { basename, join } = require('path')
 
 const ROOT = join(__dirname, '..')
-const PI_PACKAGES = ['pi-agent-core', 'pi-ai', 'pi-tui', 'pi-coding-agent']
+const PI_PACKAGES = Object.values(require('./pi-upstream.json').packageMap).map((path) => basename(path))
 
 const FORBIDDEN_IMPORT = /@gsd\/agent-(core|modes)|@opengsd\//
 const FORBIDDEN_PATHS = [

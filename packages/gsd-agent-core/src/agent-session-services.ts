@@ -5,11 +5,9 @@ import { getAgentDir } from "@gsd/pi-coding-agent/config.js";
 import { resolvePath } from "@gsd/pi-coding-agent/utils/paths.js";
 import { AuthStorage } from "@gsd/pi-coding-agent/core/auth-storage.js";
 import type { SessionStartEvent, ToolDefinition } from "@gsd/pi-coding-agent/core/extensions/index.js";
-import { ModelRegistry } from "@gsd/pi-coding-agent/core/model-registry.js";
+import { ModelRegistry, type SessionManager, SettingsManager } from "@gsd/pi-coding-agent";
 import { DefaultResourceLoader, type DefaultResourceLoaderOptions, type ResourceLoader } from "@gsd/pi-coding-agent/core/resource-loader.js";
 import { type CreateAgentSessionOptions, type CreateAgentSessionResult, createAgentSession } from "./sdk.js";
-import type { SessionManager } from "@gsd/pi-coding-agent/core/session-manager.js";
-import { SettingsManager } from "@gsd/pi-coding-agent/core/settings-manager.js";
 
 /**
  * Non-fatal issues collected while creating services or sessions.

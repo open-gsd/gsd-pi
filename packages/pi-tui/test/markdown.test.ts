@@ -4,6 +4,7 @@ import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import type { Terminal as XtermTerminalType } from "@xterm/headless";
 import { Chalk } from "chalk";
+import { Lexer, type Token } from "marked";
 import { Markdown, type MarkdownTheme } from "../src/components/markdown.js";
 import { resetCapabilitiesCache, setCapabilities } from "../src/terminal-image.js";
 import type { Component, TUI } from "../src/tui.js";
@@ -121,6 +122,61 @@ describe("Markdown component", () => {
 			markdown.render(80);
 			markdown.setText("[a][x]\n\n[x]: https://two.example");
 			assert.ok(stripAnsi(markdown.render(80).join("\n")).includes("https://two.example"));
+		});
+	});
+
+	// #6665: a streaming message re-lexed its whole text on every frame.
+	describe("Streaming lex", () => {
+		afterEach(() => resetCapabilitiesCache());
+
+		function streamed(text: string, step: number): readonly string[] {
+			const markdown = new Markdown("", 1, 0, defaultMarkdownTheme);
+			for (let end = step; end < text.length; end += step) {
+				markdown.setText(text.slice(0, end));
+				const lines = markdown.render(60);
+				const fresh = new Markdown(text.slice(0, end), 1, 0, defaultMarkdownTheme).render(60);
+				assert.deepStrictEqual(lines, fresh, `prefix ${JSON.stringify(text.slice(0, end))}`);
+			}
+			markdown.setText(text);
+			return markdown.render(60);
+		}
+
+		it("runs the inline pass only for blocks that changed", () => {
+			const lexed: string[] = [];
+			const inlineTokens = Lexer.prototype.inlineTokens;
+			Lexer.prototype.inlineTokens = function (this: Lexer, src: string, tokens?: Token[]) {
+				lexed.push(src);
+				return inlineTokens.call(this, src, tokens);
+			};
+			try {
+				const markdown = new Markdown("First **one**.\n\nSecond", 0, 0, defaultMarkdownTheme);
+				markdown.render(80);
+				lexed.length = 0;
+				markdown.setText("First **one**.\n\nSecond grows.\n\nThird");
+				markdown.render(80);
+				assert.deepStrictEqual(lexed, ["Second grows.", "Third"]);
+			} finally {
+				Lexer.prototype.inlineTokens = inlineTokens;
+			}
+		});
+
+		it("renders every streamed prefix as a fresh render does", () => {
+			setCapabilities({ images: null, trueColor: false, hyperlinks: false });
+			const texts = [
+				"# Title\n\nSee issue\n#6665 for details.\n\n- one\n- two\n  - nested *em*\n\n1. Both\n+++ answers\n",
+				"Intro.\n\n```ts\nconst a = 1;\n```\n\n| a | b |\n|---|---|\n| *x* | `y` |\n\n> quote **bold**\n> more\n\nEnd.\n",
+				"One.\n\n<!-- c1 -->\n\n- item\n  <!-- c2 -->\n\nTwo $x^2$.\n\n$$\n\\frac{1}{2}\n$$\n\nThree.\n",
+				// An unclosed inline tag changes how later blocks lex: no autolinks inside <a>, no emphasis inside <pre>.
+				"A <a href=x>open\n\nwww.example.com\n\n</a> www.example.org\n\nB <pre>raw\n\n*not em*\n\n</pre> *em*\n",
+				// Reference definitions resolve links in earlier blocks.
+				"See [foo].\n\nMore [foo].\n\n[foo]: https://a.example\n\nTail [foo].\n",
+				"CRLF **one**\r\n\r\n- a\r\n- b\r\n\r\nTwo\r\n",
+			];
+			for (const text of texts) {
+				for (const step of [1, 5]) {
+					assert.deepStrictEqual(streamed(text, step), new Markdown(text, 1, 0, defaultMarkdownTheme).render(60));
+				}
+			}
 		});
 	});
 
@@ -385,6 +441,36 @@ describe("Markdown component", () => {
 			const lines = markdown.render(24).map((line) => stripAnsi(line).trimEnd());
 
 			assert.deepStrictEqual(lines, ["- │ alpha beta gamma", "  │ delta epsilon zeta"]);
+		});
+
+		it("should keep the quote color after list bullets inside blockquotes", async () => {
+			const quoteColor = 0x123456;
+			const theme: MarkdownTheme = {
+				...defaultMarkdownTheme,
+				// Use basic wrappers that do not automatically reopen the outer color after nested resets.
+				quote: (text) => `\x1b[38;2;18;52;86m${text}\x1b[39m`,
+				listBullet: (text) => `\x1b[38;2;129;162;190m${text}\x1b[39m`,
+			};
+
+			setCapabilities({ images: null, trueColor: true, hyperlinks: false });
+			const terminal = new VirtualTerminal(30, 10);
+			const tui: TUI = new TuiMainScreen(terminal);
+			tui.addChild(new Markdown("> - alpha beta gamma delta epsilon\n> 1. one two", 0, 0, theme));
+			tui.start();
+
+			try {
+				await terminal.waitForRender();
+				const viewport = terminal.getViewport();
+				for (const word of ["alpha", "delta", "one"]) {
+					const row = viewport.findIndex((line) => line.includes(word));
+					assert.notStrictEqual(row, -1, `Missing ${word}: ${JSON.stringify(viewport)}`);
+					const col = viewport[row].indexOf(word);
+					assert.strictEqual(getCell(terminal, row, col).getFgColor(), quoteColor, `Wrong color for ${word}`);
+				}
+			} finally {
+				tui.stop();
+				resetCapabilitiesCache();
+			}
 		});
 
 		it("should render and wrap code blocks inside list items", () => {
@@ -1525,6 +1611,26 @@ bar`,
 			// Blockquotes should NOT have the default message color (magenta)
 			assert.ok(!fooLine?.includes("\x1b[35m"), `Foo line should NOT have magenta color: ${fooLine}`);
 			assert.ok(!barLine?.includes("\x1b[35m"), `bar line should NOT have magenta color: ${barLine}`);
+		});
+
+		// Regression test for https://github.com/earendil-works/pi/issues/12663
+		it("should not apply the default message color to HTML and LaTeX blocks inside blockquotes", () => {
+			const markdown = new Markdown(
+				"> <div>html</div>\n\n> $$\n> latex\n> $$",
+				0,
+				0,
+				defaultMarkdownTheme,
+				{ color: (text) => chalk.magenta(text) },
+				{ renderLatex: false },
+			);
+
+			const lines = markdown.render(80);
+			for (const word of ["html", "latex"]) {
+				const line = lines.find((candidate) => candidate.includes(word));
+				assert.ok(line, `Missing ${word} line: ${JSON.stringify(lines)}`);
+				assert.ok(line.includes("\x1b[3m"), `${word} line should have the quote italic: ${line}`);
+				assert.ok(!line.includes("\x1b[35m"), `${word} line should NOT have magenta color: ${line}`);
+			}
 		});
 
 		it("should apply consistent styling to explicit multiline blockquote", () => {

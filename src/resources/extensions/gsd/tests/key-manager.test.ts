@@ -153,6 +153,25 @@ test("PROVIDER_REGISTRY includes all major LLM providers", () => {
   assert.ok(ids.includes("minimax-cn"));
 });
 
+test("testProviderKey validates an Anthropic key with a served Messages API model (#3204)", async (t) => {
+  const provider = findProvider("anthropic");
+  assert.ok(provider);
+  const auth = makeAuth({ anthropic: { type: "api_key", key: "test-key" } });
+
+  const fetch = t.mock.method(globalThis, "fetch", async (input: unknown, init?: RequestInit) => {
+    assert.equal(input, "https://api.anthropic.com/v1/messages");
+    assert.equal(init?.method, "POST");
+    const body = JSON.parse(String(init?.body));
+    assert.equal(body.max_tokens, 1);
+    return new Response(null, { status: body.model === "claude-haiku-5-5" ? 200 : 404 });
+  });
+
+  const result = await testProviderKey(provider, auth);
+
+  assert.equal(fetch.mock.callCount(), 1);
+  assert.equal(result.status, "valid", result.message);
+});
+
 // #2906 — the doctor key probes must use a model the MiniMax
 // Anthropic-compatible endpoint actually serves (only M3.1-Flash and M3).
 // Probing with the retired MiniMax-M2.7 would report valid keys as invalid.

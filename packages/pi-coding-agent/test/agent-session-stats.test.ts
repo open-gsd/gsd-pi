@@ -15,7 +15,7 @@ import { getUsageCostBreakdown } from "../src/core/usage-totals.js";
 import { createInMemoryModelRegistry, getModelRuntime } from "./model-runtime-test-utils.js";
 import { createTestResourceLoader } from "./utilities.js";
 
-const model = getModel("anthropic", "claude-sonnet-4-5")!;
+const model = getModel("anthropic", "claude-sonnet-4-6")!;
 
 function createUsage(totalTokens: number): Usage {
 	return {

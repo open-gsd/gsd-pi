@@ -69,6 +69,10 @@ else
   VERIFY_PI_PATCHES_BRANCH=1 pnpm run verify:pi-patches
 fi
 
+echo "── reproduce pinned Pi engine ──"
+node scripts/check-pi-overlay-triage.cjs
+pnpm run verify:pi-engine
+
 echo "── actionlint (workflow static analysis) ──"
 # Enforced as a blocking job in CI (ci.yml workflow-lint). Locally it runs
 # only when the binary is installed so the gate stays dependency-free.

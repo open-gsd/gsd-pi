@@ -14,6 +14,8 @@ export function registerLazyOAuthFlows(): void {
 		openaiCodex: async () => (await import("./auth/oauth/openai-codex.js")).openaiCodexOAuth,
 		openaiChatGPT: async () => (await import("./auth/oauth/openai-chatgpt.js")).openaiChatGPTOAuth,
 		githubCopilot: async () => (await import("./auth/oauth/github-copilot.js")).githubCopilotOAuth,
+		googleAiUltra: async (client) =>
+			(await import("./auth/oauth/google-ai-ultra.js")).createGoogleAiUltraOAuth(client),
 		openrouter: async () => (await import("./auth/oauth/openrouter.js")).openRouterOAuth,
 		kimiCoding: async () => (await import("./auth/oauth/kimi-coding.js")).kimiCodingOAuth,
 		meta: async () => (await import("./auth/oauth/meta.js")).metaOAuth,

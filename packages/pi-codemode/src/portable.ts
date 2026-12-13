@@ -4,7 +4,7 @@
  * entry works in Cloudflare Workers, Durable Objects, and browsers. `CodemodeSandbox`, which uses
  * worker threads, stays in the main entry.
  */
-export { toCodemodeIdentifier } from "./identifier.js";
+export { comparableName, findToolNamed, pendingNamespaceOf, toCodemodeIdentifier } from "./names.js";
 export { CodemodeSandboxBase } from "./runtime/execution.js";
 export {
 	DEFAULT_INTERRUPT_BUDGET,

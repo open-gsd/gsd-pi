@@ -8,7 +8,7 @@
  */
 'use strict'
 
-const { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } = require('fs')
+const { cpSync, existsSync, rmSync } = require('fs')
 const { execFileSync } = require('child_process')
 const { isAbsolute, join, relative, resolve } = require('path')
 
@@ -36,32 +36,24 @@ function main() {
     process.exit(1)
   }
   const destRoot = resolve(opts.dest)
+  // Check the whole staging tree before replacing any engine files.
+  for (const dir of PACKAGES) {
+    for (const part of ['src', 'package.json']) {
+      const path = join(destRoot, 'packages', dir, part)
+      if (!existsSync(path)) throw new Error(`Missing ${path}`)
+    }
+  }
   for (const dir of PACKAGES) {
     const from = join(destRoot, 'packages', dir)
     const to = join(ROOT, 'packages', dir)
-    if (!existsSync(from)) {
-      process.stderr.write(`Missing ${from}\n`)
-      process.exit(1)
-    }
-    const tsconfig = existsSync(join(to, 'tsconfig.json'))
-      ? readFileSync(join(to, 'tsconfig.json'), 'utf8')
-      : null
-    const savedPkg = existsSync(join(to, 'package.json'))
-      ? JSON.parse(readFileSync(join(to, 'package.json'), 'utf8'))
-      : null
-    rmSync(to, { recursive: true, force: true })
-    mkdirSync(to, { recursive: true })
-    cpSync(from, to, { recursive: true })
-    if (tsconfig) writeFileSync(join(to, 'tsconfig.json'), tsconfig)
-    if (savedPkg?.gsd) {
-      const pkgPath = join(to, 'package.json')
-      const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'))
-      pkg.gsd = savedPkg.gsd
-      if (savedPkg.piConfig) pkg.piConfig = savedPkg.piConfig
-      writeFileSync(pkgPath, `${JSON.stringify(pkg, null, 2)}\n`)
+    // GSD owns bin/, scripts/, test runners, workspace links and compiler settings.
+    for (const part of ['src', 'test', 'catalog', 'schemas', 'install-lock', 'CHANGELOG.md']) {
+      if (!existsSync(join(from, part))) continue
+      rmSync(join(to, part), { recursive: true, force: true })
+      cpSync(join(from, part), join(to, part), { recursive: true })
     }
   }
-  execFileSync(process.execPath, [join(__dirname, 'apply-gsd-pi-package-json.cjs')], {
+  execFileSync(process.execPath, [join(__dirname, 'apply-gsd-pi-package-json.cjs'), '--dest', destRoot], {
     cwd: ROOT,
     stdio: 'inherit',
   })

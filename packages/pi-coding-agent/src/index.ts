@@ -90,6 +90,7 @@ export type {
 	ModelSelectEvent,
 	ModelSelectSource,
 	NormalizedBuildSystemPromptOptions,
+	PendingNamespace,
 	PowerShellToolCallEvent,
 	ProjectTrustContext,
 	ProjectTrustEvent,
@@ -123,6 +124,7 @@ export type {
 	SlashCommandInfo,
 	SlashCommandSource,
 	SourceInfo,
+	SystemPromptModel,
 	TerminalInputHandler,
 	ThinkingLevelSelectEvent,
 	ToolAnnotations,
@@ -149,6 +151,7 @@ export type {
 	UIPromptEndEvent,
 	UIPromptKind,
 	UIPromptStartEvent,
+	UsageRecord,
 	UserBashEvent,
 	UserBashEventResult,
 	WidgetPlacement,
@@ -363,5 +366,5 @@ export { convertToPng } from "./utils/image-convert.js";
 export { formatDimensionNote, type ResizedImage, resizeImage } from "./utils/image-resize.js";
 export { detectSupportedImageMimeTypeFromFile } from "./utils/mime.js";
 // Shell utilities
-export { getPowerShellConfig, getShellConfig } from "./utils/shell.js";
+export { getPowerShellConfig, getShellConfig, SHELL_COMMAND_ENV_VAR, type ShellConfig } from "./utils/shell.js";
 export * from "./host-compat.js";

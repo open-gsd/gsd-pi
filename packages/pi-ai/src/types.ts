@@ -3,6 +3,7 @@ import type { AnthropicOptions } from "./api/anthropic-messages.js";
 import type { AzureOpenAIResponsesOptions } from "./api/azure-openai-responses.js";
 import type { BedrockOptions } from "./api/bedrock-converse-stream.js";
 import type { GoogleOptions } from "./api/google-generative-ai.js";
+import type { GoogleInteractionsOptions } from "./api/google-interactions.js";
 import type { GoogleVertexOptions } from "./api/google-vertex.js";
 import type { MistralOptions } from "./api/mistral-conversations.js";
 import type { OpenAICodexResponsesOptions } from "./api/openai-codex-responses.js";
@@ -74,11 +75,12 @@ export type KnownApi =
 	| "bedrock-converse-stream"
 	| "google-generative-ai"
 	| "google-vertex"
+	| "google-interactions"
 	| "pi-messages";
 
 export type Api = KnownApi | (string & {});
 
-export type KnownImageApi = "openrouter-images";
+export type KnownImageApi = "openrouter-chat-images" | "openrouter-images" | "pi-image";
 
 export type ImageApi = KnownImageApi | (string & {});
 
@@ -96,6 +98,7 @@ export type KnownProvider =
 	| "ant-ling"
 	| "anthropic"
 	| "google"
+	| "google-ai-ultra"
 	| "google-vertex"
 	| "openai"
 	| "azure"
@@ -310,6 +313,7 @@ export interface ApiOptionsMap {
 	"azure-openai-responses": AzureOpenAIResponsesOptions;
 	"google-generative-ai": GoogleOptions;
 	"google-vertex": GoogleVertexOptions;
+	"google-interactions": GoogleInteractionsOptions;
 	"mistral-conversations": MistralOptions;
 	"bedrock-converse-stream": BedrockOptions;
 	"pi-messages": PiMessagesOptions;
@@ -376,9 +380,17 @@ export interface ClassifierOptions extends ProviderRequestOptions<ClassifierMode
 	 * APIs that cannot apply it ignore it.
 	 */
 	temperature?: number;
+	/** Optional session identifier. */
+	sessionId?: string;
 }
 
 export interface ImagesOptions extends ProviderRequestOptions<ImageModel<ImageApi>> {
+	/** Desired aspect ratio, e.g. `"1:1"`, `"16:9"`, `"4:3"`, `"9:16"`. Sent to the provider unchanged; supported values depend on the model. */
+	aspectRatio?: string;
+	/** Desired resolution, e.g. `"1K"`, `"2K"`, `"4K"`. Sent to the provider unchanged; supported values depend on the model. */
+	size?: string;
+	/** Optional session identifier. */
+	sessionId?: string;
 	/**
 	 * Optional metadata to include in API requests.
 	 * Providers extract the fields they understand and ignore the rest.
@@ -496,6 +508,12 @@ export interface Usage {
 	 * when it is present and > 0.
 	 */
 	liveContextTokens?: number;
+	/**
+	 * Image output tokens, when the provider reports them. This is a subset of `output`,
+	 * like `reasoning`; the rest of `output` is text and reasoning. Left undefined by
+	 * providers that don't report the split.
+	 */
+	imageOutput?: number;
 	totalTokens: number;
 	cost: {
 		/** Catalog-derived input cost. */
@@ -907,6 +925,14 @@ export interface BaseModel<TApi extends string> {
 	headers?: Record<string, string>;
 	/** GSD compat: provider-specific options attached by host registration. */
 	providerOptions?: Record<string, unknown>;
+	/**
+	 * Place among similar matches in model lists and fuzzy model lookups. Lower sorts first; unset is 0.
+	 * One scale across all providers: lookups compare it between models of different providers.
+	 * Providers set it to demote secondary entries, such as llama.cpp's cached copy of a preset's model file.
+	 */
+	rank?: number;
+	/** Short note that model lists show next to the model and search, such as "preset" or "hf cache". */
+	label?: string;
 }
 
 /** Chat model: usable with `stream()` and friends. */

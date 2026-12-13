@@ -19,16 +19,17 @@ import type { ModelRuntime } from "./model-runtime.js";
 /** Default chat model IDs for providers with built-in chat models. */
 export const defaultModelPerProvider: Partial<Record<KnownProvider, string>> = {
 	"amazon-bedrock": "us.anthropic.claude-opus-5-5",
-	"ant-ling": "Ring-2.6-1T",
+	"ant-ling": "Ling-3.1-flash",
 	anthropic: "claude-opus-5-5",
 	openai: "gpt-6.2-sol",
 	azure: "gpt-6.2-sol",
 	"openai-codex": "gpt-6.2-sol",
-	radius: "balanced",
+	radius: "deepseek-v4.1-flash",
 	nvidia: "nvidia/nemotron-3.5-super-vl-120b-a12b",
 	deepseek: "deepseek-v4-pro",
 	google: "gemini-4-argon",
 	"google-vertex": "gemini-4-argon",
+	"google-ai-ultra": "gemini-4-hydrogen",
 	"github-copilot": "gpt-6.1-sol",
 	openrouter: "moonshotai/kimi-k2.7-code",
 	"vercel-ai-gateway": "zai/glm-5.3",
@@ -46,12 +47,12 @@ export const defaultModelPerProvider: Partial<Record<KnownProvider, string>> = {
 	fireworks: "accounts/fireworks/models/kimi-k3",
 	together: "moonshotai/Kimi-K3",
 	baseten: "zai-org/GLM-5.3",
-	opencode: "kimi-k2.7-code",
+	opencode: "kimi-k3.1-pro",
 	"opencode-go": "kimi-k3.1-pro",
 	"kimi-coding": "kimi-for-coding",
 	meta: "muse-spark-1.3",
-	"cloudflare-workers-ai": "@cf/moonshotai/kimi-k2.7-code",
-	"cloudflare-ai-gateway": "workers-ai/@cf/moonshotai/kimi-k2.7-code",
+	"cloudflare-workers-ai": "@cf/zai-org/glm-5.3",
+	"cloudflare-ai-gateway": "workers-ai/@cf/zai-org/glm-5.3",
 	"qwen-token-plan": "qwen3.8-max",
 	"qwen-token-plan-cn": "qwen3.8-max",
 	"qwen-token-plan-individual": "qwen3.8-max",
@@ -291,8 +292,11 @@ function selectFuzzy(matches: Model<Api>[], usable: (provider: string) => boolea
 
 /** Prefer aliases (`claude-sonnet-4-5`) over dated versions (`claude-sonnet-4-5-20250929`), then the latest. */
 function bestFuzzyMatch(matches: readonly Model<Api>[]): Model<Api> | undefined {
-	const aliases = matches.filter((model) => isAlias(model.id));
-	return [...(aliases.length > 0 ? aliases : matches)].sort((a, b) => b.id.localeCompare(a.id))[0];
+	// A provider's rank goes first: "qwen3.8" must not pick llama.cpp's draft model over the preset using it.
+	const lowestRank = Math.min(...matches.map((model) => model.rank ?? 0));
+	const ranked = matches.filter((model) => (model.rank ?? 0) === lowestRank);
+	const aliases = ranked.filter((model) => isAlias(model.id));
+	return [...(aliases.length > 0 ? aliases : ranked)].sort((a, b) => b.id.localeCompare(a.id))[0];
 }
 
 function isAlias(id: string): boolean {

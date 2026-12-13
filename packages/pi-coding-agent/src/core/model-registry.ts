@@ -158,6 +158,8 @@ export class ModelRegistry {
 	}
 
 	getProviderAuthMode(provider: string): ProviderAuthMode {
+		const mode = this.registeredProviders.get(provider)?.authMode;
+		if (mode) return mode;
 		if (provider === "gsd-fake") return "none";
 		if (this.runtime.isUsingOAuth(provider)) return "oauth";
 		if (this.runtime.hasConfiguredAuth(provider)) return "apiKey";
@@ -203,6 +205,9 @@ export class ModelRegistry {
 	}
 
 	hasConfiguredAuth(model: Model<Api>): boolean {
+		if (this.getProviderAuthMode(model.provider) === "externalCli") {
+			return this.isProviderRequestReady(model.provider);
+		}
 		return this.runtime.hasConfiguredAuth(model.provider);
 	}
 

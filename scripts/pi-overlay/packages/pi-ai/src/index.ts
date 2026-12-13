@@ -3,10 +3,16 @@
 // live under "@gsd/pi-ai/providers/*", API implementations under
 // "@gsd/pi-ai/api/*", the old global API under
 // "@gsd/pi-ai/compat".
-export type { AnthropicEffort, AnthropicOptions, AnthropicThinkingDisplay } from "./api/anthropic-messages.js";
+export type {
+	AnthropicEffort,
+	AnthropicMessagesSettings,
+	AnthropicOptions,
+	AnthropicThinkingDisplay,
+} from "./api/anthropic-messages.js";
 export type { AzureOpenAIResponsesOptions } from "./api/azure-openai-responses.js";
 export type { BedrockOptions, BedrockThinkingDisplay } from "./api/bedrock-converse-stream.js";
 export type { GoogleOptions } from "./api/google-generative-ai.js";
+export type { GoogleInteractionsOptions } from "./api/google-interactions.js";
 export type { GoogleApiThinkingLevel, ResolvedGoogleThinkingLevel } from "./api/google-shared.js";
 export type { GoogleVertexOptions } from "./api/google-vertex.js";
 export * from "./api/lazy.js";
@@ -15,6 +21,7 @@ export type { OpenAICodexResponsesOptions, OpenAICodexWebSocketDebugStats } from
 export type { OpenAICompletionsOptions } from "./api/openai-completions.js";
 export type { OpenAIResponsesOptions } from "./api/openai-responses.js";
 export type { PiDecisionOptions, PiDecisionRequest, PiDecisionResponse } from "./api/pi-decision.js";
+export type { PiImageOptions, PiImageRequest, PiImageResponse } from "./api/pi-image.js";
 export type { PiMessagesEvent, PiMessagesOptions, PiMessagesRewriteImpact } from "./api/pi-messages.js";
 export * from "./auth/context.js";
 export * from "./auth/credential-store.js";

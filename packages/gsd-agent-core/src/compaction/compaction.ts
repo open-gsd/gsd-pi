@@ -14,7 +14,7 @@ import {
 	createCompactionSummaryMessage,
 	createCustomMessage,
 } from "@gsd/pi-coding-agent/core/messages.js";
-import { buildSessionContext, type CompactionEntry, type SessionEntry } from "@gsd/pi-coding-agent/core/session-manager.js";
+import { buildSessionContext, type CompactionEntry, type SessionEntry } from "@gsd/pi-coding-agent";
 import {
 	computeFileLists,
 	createFileOps,

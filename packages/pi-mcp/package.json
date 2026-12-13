@@ -22,6 +22,10 @@
     "./testing": {
       "types": "./dist/testing/index.d.ts",
       "import": "./dist/testing/index.js"
+    },
+    "./config-schema": {
+      "types": "./dist/config-schema.d.ts",
+      "import": "./dist/config-schema.js"
     }
   },
   "scripts": {
@@ -29,7 +33,8 @@
     "build": "node ../../scripts/clean-package-dist.cjs && tsc -p tsconfig.json --incremental false"
   },
   "dependencies": {
-    "cross-spawn": "7.0.6",
+    "cross-spawn": "7.1.2",
+    "@gsd/pi-schema": "workspace:*",
     "@sinclair/typebox": "^0.34.41"
   },
   "devDependencies": {

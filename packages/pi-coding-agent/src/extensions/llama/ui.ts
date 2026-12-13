@@ -21,6 +21,13 @@ import { keyHint } from "@gsd/agent-modes/modes/interactive/components/keybindin
 import type { Theme } from "../../theme/theme.js";
 import type { LlamaModelInfo, LlamaProgress } from "./client.js";
 import type { HuggingFaceModel } from "./huggingface.js";
+import {
+	classifyLlamaModels,
+	compareLlamaEntries,
+	type LlamaCatalogEntry,
+	llamaModelIsLoaded,
+	llamaModelLabel,
+} from "./model-kind.js";
 
 const DOWNLOAD_VALUE = "\0download";
 const SEARCH_MAX_VISIBLE = 10;
@@ -46,9 +53,11 @@ function contextLabel(model: LlamaModelInfo): string | undefined {
 	return undefined;
 }
 
-function modelDescription(model: LlamaModelInfo): string {
+function modelDescription({ model, kind }: LlamaCatalogEntry): string {
 	const details: string[] = [];
-	const loaded = model.status.value === "loaded" || model.status.value === "sleeping";
+	const label = llamaModelLabel(kind);
+	if (label) details.push(label);
+	const loaded = llamaModelIsLoaded(model);
 	if (loaded) details.push("loaded");
 	else if (model.status.value !== "unloaded") details.push(model.status.value);
 	const context = loaded ? contextLabel(model) : undefined;
@@ -287,7 +296,9 @@ class HuggingFaceSearch extends Container implements Focusable {
 			return;
 		}
 		if (this.keybindings.matches(data, "tui.select.confirm")) {
-			const exact = /^[^/\s]+\/[^:\s]+(?::[^\s:]+)?$/u.test(this.query) ? this.query : undefined;
+			// A typed owner/repository wins only until the user moves the selection to a result.
+			const exact =
+				!this.selectionTouched && /^[^/\s]+\/[^:\s]+(?::[^\s:]+)?$/u.test(this.query) ? this.query : undefined;
 			const selected = exact ?? this.filteredResults[this.selectedIndex]?.id;
 			if (selected) this.close(selected);
 			return;
@@ -351,16 +362,13 @@ class LlamaView implements LlamaUi, Focusable {
 	}
 
 	showModels(serverUrl: string, models: LlamaModelInfo[]): Promise<LlamaManagerAction> {
-		const sorted = [...models].sort((left, right) => {
-			const loaded = Number(right.status.value === "loaded") - Number(left.status.value === "loaded");
-			return loaded || left.id.localeCompare(right.id);
-		});
-		const byId = new Map(sorted.map((model) => [model.id, model]));
+		const sorted = classifyLlamaModels(models).sort(compareLlamaEntries);
+		const byId = new Map(sorted.map((entry) => [entry.model.id, entry.model]));
 		const items: SelectItem[] = [
-			...sorted.map((model) => ({
-				value: model.id,
-				label: model.id,
-				description: modelDescription(model),
+			...sorted.map((entry) => ({
+				value: entry.model.id,
+				label: entry.model.id,
+				description: modelDescription(entry),
 			})),
 			{ value: DOWNLOAD_VALUE, label: "Download model…", description: "Hugging Face owner/repository[:quant]" },
 		];

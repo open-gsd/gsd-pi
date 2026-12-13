@@ -1,5 +1,6 @@
 export {
 	DEFAULT_INPUT_SCHEMA_MAX_CHARS,
+	describeToolOutput,
 	type RenderDeclarationsOptions,
 	renderDeclarations,
 	renderToolOutputType,
@@ -8,7 +9,7 @@ export {
 	resolveSchemaRef,
 	schemaToType,
 } from "./declarations.js";
-export { toCodemodeIdentifier } from "./identifier.js";
+export { comparableName, findToolNamed, pendingNamespaceOf, toCodemodeIdentifier } from "./names.js";
 export { CodemodeSandboxBase } from "./runtime/execution.js";
 export { CodemodeSandbox } from "./runtime/host.js";
 export {

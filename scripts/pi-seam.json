@@ -11,12 +11,10 @@
     "src/export-html"
   ],
   "protectedPiCoreFiles": [
-    "keybindings.ts",
     "fallback-resolver.ts",
     "lifecycle-hooks.ts",
     "blob-store.ts",
     "artifact-manager.ts",
-    "system-prompt.ts",
     "model-discovery.ts",
     "models-json-writer.ts",
     "package-commands.ts",
@@ -24,7 +22,6 @@
     "capability-patches.ts",
     "gsd-seam-types.ts",
     "gsd-extension-types.ts",
-    "session-cwd.ts",
     "extension-session-types.ts",
     "extensions/types.ts",
     "extensions/extension-upstream-types.ts"

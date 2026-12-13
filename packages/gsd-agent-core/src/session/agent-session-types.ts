@@ -18,7 +18,7 @@ import type {
 } from "@gsd/pi-coding-agent/core/extensions/index.js";
 import type { ModelRegistry } from "@gsd/pi-coding-agent/core/model-registry.js";
 import type { ResourceLoader } from "@gsd/pi-coding-agent/core/resource-loader.js";
-import type { SessionManager } from "@gsd/pi-coding-agent/core/session-manager.js";
+import type { SessionManager, UsageEntry } from "@gsd/pi-coding-agent/core/session-manager.js";
 import type { SettingsManager } from "@gsd/pi-coding-agent/core/settings-manager.js";
 import type { SourceInfo } from "@gsd/pi-coding-agent/core/source-info.js";
 import type { SessionStartEvent } from "@gsd/pi-coding-agent/core/extensions/index.js";
@@ -76,6 +76,7 @@ export type AgentSessionEvent =
 			followUp: readonly string[];
 	  }
 	| { type: "compaction_start"; reason: "manual" | "threshold" | "overflow" }
+	| { type: "entry_appended"; entry: UsageEntry }
 	| { type: "session_info_changed"; name: string | undefined }
 	| { type: "thinking_level_changed"; level: ThinkingLevel }
 	| {

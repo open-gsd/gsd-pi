@@ -14,6 +14,7 @@ export * from "./api/anthropic-messages.lazy.js";
 export * from "./api/azure-openai-responses.lazy.js";
 export * from "./api/bedrock-converse-stream.lazy.js";
 export * from "./api/google-generative-ai.lazy.js";
+export * from "./api/google-interactions.lazy.js";
 export * from "./api/google-vertex.lazy.js";
 export * from "./api/mistral-conversations.lazy.js";
 export * from "./api/openai-codex-responses.lazy.js";
@@ -32,6 +33,7 @@ import { anthropicMessagesApi } from "./api/anthropic-messages.lazy.js";
 import { azureOpenAIResponsesApi } from "./api/azure-openai-responses.lazy.js";
 import { bedrockConverseStreamApi } from "./api/bedrock-converse-stream.lazy.js";
 import { googleGenerativeAIApi } from "./api/google-generative-ai.lazy.js";
+import { googleInteractionsApi } from "./api/google-interactions.lazy.js";
 import { googleVertexApi } from "./api/google-vertex.lazy.js";
 import { mistralConversationsApi } from "./api/mistral-conversations.lazy.js";
 import { openAICodexResponsesApi } from "./api/openai-codex-responses.lazy.js";
@@ -185,6 +187,7 @@ const BUILTIN_APIS: [Api, ProviderStreams][] = [
 	["azure-openai-responses", azureOpenAIResponsesApi()],
 	["google-generative-ai", googleGenerativeAIApi()],
 	["google-vertex", googleVertexApi()],
+	["google-interactions", googleInteractionsApi()],
 	["mistral-conversations", mistralConversationsApi()],
 	["bedrock-converse-stream", bedrockConverseStreamApi()],
 	["pi-messages", piMessagesApi()],

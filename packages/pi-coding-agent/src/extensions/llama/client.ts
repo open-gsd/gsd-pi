@@ -17,6 +17,9 @@ export interface LlamaModelInfo {
 		output_modalities?: string[];
 	};
 	source?: string;
+	/** Trained context length from the GGUF metadata. The router reports it without loading the model. */
+	context_length?: number;
+	/** Runtime metadata, reported only while the model runs. */
 	meta?: {
 		n_ctx?: number;
 		n_ctx_train?: number;
@@ -33,6 +36,13 @@ export interface LlamaModelsResponse {
 export interface LlamaServerProps {
 	models_autoload?: boolean;
 	chat_template?: string;
+	chat_template_caps?: {
+		/**
+		 * Reasoning effort levels the chat template renders distinctly, lowest first. Reported since
+		 * ggml-org/llama.cpp#31271; older servers omit it.
+		 */
+		reasoning_effort_levels?: string[];
+	};
 }
 
 export interface LlamaModelEvent {
@@ -219,10 +229,23 @@ export class LlamaClient {
 		const query = options.model ? `?${new URLSearchParams({ model: options.model, autoload: "false" })}` : "";
 		const payload = await this.request(`/props${query}`, { signal: options.signal });
 		if (typeof payload !== "object" || payload === null) return {};
-		const { models_autoload: modelsAutoload, chat_template: chatTemplate } = payload as Record<string, unknown>;
+		const {
+			models_autoload: modelsAutoload,
+			chat_template: chatTemplate,
+			chat_template_caps: caps,
+		} = payload as Record<string, unknown>;
+		const levels =
+			typeof caps === "object" && caps !== null
+				? (caps as { reasoning_effort_levels?: unknown }).reasoning_effort_levels
+				: undefined;
 		return {
 			...(typeof modelsAutoload === "boolean" ? { models_autoload: modelsAutoload } : {}),
 			...(typeof chatTemplate === "string" ? { chat_template: chatTemplate } : {}),
+			...(Array.isArray(levels) && {
+				chat_template_caps: {
+					reasoning_effort_levels: levels.filter((level): level is string => typeof level === "string"),
+				},
+			}),
 		};
 	}
 

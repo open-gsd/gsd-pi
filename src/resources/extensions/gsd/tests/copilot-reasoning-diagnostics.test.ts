@@ -77,15 +77,19 @@ test("offline reasoning diagnostics preserve working paths and correct the chara
   await t.test("gpt-6.1-sol remains Responses-routed and forwards effort", async () => {
     const model = getModel("github-copilot", "gpt-6.1-sol");
     assertModelApi(model, "openai-responses");
-    assert.deepEqual((await capture(streamSimpleOpenAIResponses, model, "xhigh")).reasoning, { effort: "xhigh", summary: "auto" });
+    const payload = await capture(streamSimpleOpenAIResponses, model, "xhigh");
+    assert.deepEqual(payload.reasoning, { effort: "medium", summary: "auto" });
+    assert.deepEqual((payload.input as unknown[]).at(-1), { type: "configuration_update", reasoning: { effort: "xhigh" } });
   });
   await t.test("gpt-6-astra remains Responses-routed and forwards effort", async () => {
     const model = getModel("github-copilot", "gpt-6-astra");
     assertModelApi(model, "openai-responses");
-    assert.deepEqual((await capture(streamSimpleOpenAIResponses, model, "xhigh")).reasoning, { effort: "xhigh", summary: "auto" });
+    const payload = await capture(streamSimpleOpenAIResponses, model, "xhigh");
+    assert.deepEqual(payload.reasoning, { effort: "medium", summary: "auto" });
+    assert.deepEqual((payload.input as unknown[]).at(-1), { type: "configuration_update", reasoning: { effort: "xhigh" } });
   });
   await t.test("Completions models without effort compat omit reasoning_effort on the wire", async () => {
-    const model = synthesizeCopilotOverlayEntry(record("gemini-3.8-flash", {
+    const model = synthesizeCopilotOverlayEntry(record("gemini-4-carbon", {
       supported_endpoints: ["/embeddings"],
       supported_reasoning_efforts: ["high"],
     }));
@@ -97,7 +101,7 @@ test("offline reasoning diagnostics preserve working paths and correct the chara
   });
   await t.test("Completions effort metadata does not reach the wire without compatible endpoints", async () => {
     for (const effort of ["low", "high"] as const) {
-      const model = synthesizeCopilotOverlayEntry(record("kimi-k3", {
+      const model = synthesizeCopilotOverlayEntry(record("gemini-4-hydrogen", {
         supported_endpoints: ["/embeddings"],
         supported_reasoning_efforts: [effort],
       }));
@@ -106,7 +110,7 @@ test("offline reasoning diagnostics preserve working paths and correct the chara
     }
   });
   await t.test("explicit custom compatibility still transmits xhigh", async () => {
-    const staticModel = getModel("github-copilot", "kimi-k3") as Model<"openai-completions">;
+    const staticModel = getModel("github-copilot", "gemini-4-hydrogen") as Model<"openai-completions">;
     assert.equal((await capture(streamSimpleOpenAICompletions, {
       ...staticModel,
       thinkingLevelMap: { xhigh: "xhigh" },
@@ -114,11 +118,14 @@ test("offline reasoning diagnostics preserve working paths and correct the chara
     }, "xhigh")).reasoning_effort, "xhigh");
   });
   await t.test("Claude Fable uses adaptive Anthropic effort, not Completions reasoning_effort", async () => {
-    const model = getModel("github-copilot", "claude-fable-5");
+    const model = getModel("github-copilot", "claude-fable-5.2");
     assertModelApi(model, "anthropic-messages");
     assert.ok(getSupportedThinkingLevels(model).includes("xhigh"));
     const payload = await capture(streamSimpleAnthropic, model, "xhigh");
-    assert.equal((payload.output_config as Record<string, unknown>)?.effort, "xhigh");
+    assert.equal((payload.output_config as Record<string, unknown>)?.effort, "low");
+    assert.deepEqual((payload.messages as unknown[]).at(-1), {
+      role: "system", content: [], output_config: { effort: "xhigh" },
+    });
     assert.equal(payload.reasoning_effort, undefined);
   });
   await t.test("camelCase effort metadata is recognized", () => {

@@ -70,9 +70,6 @@ const PROVIDER_EQ_RE = new RegExp(
 // path plus a one-line justification. Update ADR-012's "When `provider`
 // comparison is still correct" section when adding to this list.
 const ALLOWED_FILES: Record<string, string> = {
-  // Claude-Code-specific SDK hooks (OAuth prep, streaming buffer sizing).
-  "packages/gsd-agent-core/src/sdk.ts":
-    "claude-code-specific SDK behavior",
   "packages/gsd-agent-modes/src/modes/interactive/controllers/chat-handoff-filter.ts":
     "claude-code-specific streaming UI (provisional pre-tool prose pruning)",
   "packages/gsd-agent-modes/src/modes/interactive/components/assistant-message.ts":

@@ -106,6 +106,7 @@ export {
 // Keyboard input handling
 export {
 	decodeKittyPrintable,
+	decodePrintableKey,
 	isKeyRelease,
 	isKeyRepeat,
 	isKittyProtocolActive,
@@ -121,6 +122,14 @@ export { type RenderLatexOptions, renderLatex } from "./latex.js";
 // Native platform integration
 export { getNativeClipboard, type NativeClipboard } from "./native-platform.js";
 export { oklabToOkhslLightness } from "./oklab.js";
+// Program resume reporting (OSC 7577)
+export {
+	formatProgramResume,
+	formatProgramResumeClear,
+	type ProgramResumeCommand,
+	type ProgramResumeSender,
+	takeProgramResumeToken,
+} from "./program-resume.js";
 // Program status reporting (OSC 7501)
 export { formatProgramStatus, type ProgramStatus } from "./program-status.js";
 // Input buffering for batch splitting

@@ -69,7 +69,8 @@ describe("client identity", () => {
 	it("reports the vendored engine pin, not the GSD package version", () => {
 		const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string };
 		expect(pkg.version).toBe("1.0.2");
-		expect(PI_AI_VERSION).toBe("1.6.1");
+		const pin = JSON.parse(readFileSync(new URL("../../../scripts/pi-upstream.json", import.meta.url), "utf8"));
+		expect(`v${PI_AI_VERSION}`).toBe(pin.pinnedRef);
 	});
 
 	it("formats user agents", () => {

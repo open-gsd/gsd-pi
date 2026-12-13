@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, symlinkSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { createRequire } from 'node:module'
 
 const require = createRequire(import.meta.url)
-const { syncDestination, applyPostVendorDeletes, applySeamImportRewrites } = require('../sync-pi-engine.cjs')
+const { syncDestination, upstreamChanged, applyPostVendorDeletes, applySeamImportRewrites } = require('../sync-pi-engine.cjs')
 const repo = join(import.meta.dirname, '..', '..')
+const { pinnedRef } = require('../pi-upstream.json')
 const pkgPath = join(repo, 'packages/pi-coding-agent/package.json')
 
 function runCli(args) {
@@ -29,7 +30,7 @@ test('dry-run exits 0 and leaves the coding-agent manifest alone', () => {
   const before = readFileSync(pkgPath)
   const result = runCli(['--dry-run'])
   assert.equal(result.status, 0, result.stderr)
-  assert.match(result.stdout, /v1\.6\.1/)
+  assert.equal(result.stdout.split('\n')[0], 'pin ' + pinnedRef)
   assert.match(result.stdout, /scripts\/pi-seam\.json/)
   assert.equal(readFileSync(pkgPath).equals(before), true)
   assert.match(readFileSync(pkgPath, 'utf8'), /"configDir": "\.gsd"/)
@@ -115,15 +116,34 @@ test('an external dest uses the override checkout and does not touch the repo ma
     writeFileSync(join(upstream, 'packages/coding-agent/src/keep.ts'), 'keep\n')
     git(['add', '.'])
     git(['commit', '-m', 'pin'])
-    git(['tag', 'v1.6.1'])
+    git(['tag', pinnedRef])
+    // Exercise the CLI against the fixture's own pin, leaving the real manifest intact.
+    const fixture = join(upstream, 'fixture')
+    mkdirSync(join(fixture, 'scripts'), { recursive: true })
+    for (const file of ['sync-pi-engine.cjs', 'vendor-pi.cjs', 'check-pi-overlay-snapshot.cjs', 'pi-seam.json']) {
+      copyFileSync(join(repo, 'scripts', file), join(fixture, 'scripts', file))
+    }
+    for (const dir of ['packages', 'scripts/pi-overlay']) {
+      symlinkSync(join(repo, dir), join(fixture, dir), 'junction')
+    }
+    const pinnedCommit = git(['rev-parse', 'HEAD']).toString().trim()
+    writeFileSync(join(fixture, 'scripts/pi-upstream.json'), JSON.stringify({ ...require('../pi-upstream.json'), pinnedCommit }))
     const result = spawnSync(process.execPath, ['scripts/sync-pi-engine.cjs', '--dest', dest], {
-      cwd: repo,
+      cwd: fixture,
       encoding: 'utf8',
       env: { ...process.env, GSD_PI_UPSTREAM_ROOT: upstream },
     })
     assert.equal(result.status, 0, result.stderr)
     const aiPath = join(dest, 'packages', 'pi-ai', 'package.json')
     const codingPath = join(dest, 'packages', 'pi-coding-agent', 'package.json')
+    for (const file of [
+      'packages/pi-ai/src/utils/agent-shim.ts',
+      'packages/pi-coding-agent/src/core/extensions/types.ts',
+      'packages/pi-coding-agent/src/core/extensions/before-agent-start-context.ts',
+      'packages/pi-coding-agent/src/theme/theme.ts',
+    ]) {
+      assert.deepEqual(readFileSync(join(dest, file)), readFileSync(join(repo, file)), file)
+    }
     const ai = JSON.parse(readFileSync(aiPath, 'utf8'))
     const coding = JSON.parse(readFileSync(codingPath, 'utf8'))
     assert.equal(ai.name, '@gsd/pi-ai')
@@ -155,7 +175,7 @@ test('--ref that is not the fixture tag exits non-zero and leaves the manifest a
     }
     git(['add', '.'])
     git(['commit', '-m', 'pin'])
-    git(['tag', 'v1.6.1'])
+    git(['tag', pinnedRef])
     const result = spawnSync(process.execPath, ['scripts/sync-pi-engine.cjs', '--dest', dest, '--ref', 'v9.9.9'], {
       cwd: repo,
       encoding: 'utf8',
@@ -226,4 +246,90 @@ test('savedPackage supplies .gsd when the destination has no manifest', () => {
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
+})
+
+test('new upstream releases flag changes to overlaid files, including relocated themes', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'pi-review-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const pinned = join(root, 'pinned')
+  const next = join(root, 'next')
+  const theme = 'src/modes/interactive/theme/theme.ts'
+  for (const dir of [pinned, next]) {
+    mkdirSync(join(dir, 'src/modes/interactive/theme'), { recursive: true })
+    writeFileSync(join(dir, theme), 'same')
+  }
+  assert.equal(upstreamChanged(pinned, next, 'src/theme/theme.ts'), false)
+  assert.equal(upstreamChanged(pinned, next, 'src/host-only.ts'), false)
+  writeFileSync(join(next, theme), 'new')
+  assert.equal(upstreamChanged(pinned, next, 'src/theme/theme.ts'), true)
+  rmSync(join(next, theme))
+  assert.equal(upstreamChanged(pinned, next, 'src/theme/theme.ts'), true)
+  assert.equal(upstreamChanged(next, pinned, 'src/theme/theme.ts'), true)
+})
+
+test('a moved upstream tag cannot replace the pinned commit', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'pi-tag-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const git = (...args) => execFileSync('git', args, { cwd: root })
+  git('init', '-q')
+  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.org', 'commit', '--allow-empty', '-qm', 'other release')
+  git('tag', pinnedRef)
+  const dest = join(root, 'staged')
+  const result = spawnSync(process.execPath, ['scripts/sync-pi-engine.cjs', '--dest', dest], {
+    cwd: repo, encoding: 'utf8', env: { ...process.env, GSD_PI_UPSTREAM_ROOT: root },
+  })
+  assert.notEqual(result.status, 0)
+  assert.match(result.stderr, /does not match pinned commit/)
+  assert.equal(existsSync(dest), false)
+})
+
+function cloneFixture(t, repository, tag) {
+  const root = mkdtempSync(join(tmpdir(), 'pi-clone-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const fixture = join(root, 'fixture')
+  const temp = join(root, 'tmp')
+  mkdirSync(join(fixture, 'scripts'), { recursive: true })
+  mkdirSync(temp)
+  for (const file of ['sync-pi-engine.cjs', 'vendor-pi.cjs', 'check-pi-overlay-snapshot.cjs', 'pi-seam.json']) {
+    copyFileSync(join(repo, 'scripts', file), join(fixture, 'scripts', file))
+  }
+  for (const dir of ['packages', 'scripts/pi-overlay']) {
+    symlinkSync(join(repo, dir), join(fixture, dir), 'junction')
+  }
+  let pinnedCommit = '0'.repeat(40)
+  if (existsSync(repository)) {
+    const git = (...args) => execFileSync('git', args, { cwd: repository })
+    git('init', '-q')
+    for (const dir of Object.keys(require('../pi-upstream.json').packageMap)) {
+      mkdirSync(join(repository, dir), { recursive: true })
+      writeFileSync(join(repository, dir, 'package.json'), '{}\n')
+    }
+    git('add', '.')
+    git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.org', 'commit', '-qm', 'pin')
+    git('tag', pinnedRef)
+    git('tag', tag)
+    pinnedCommit = git('rev-parse', 'HEAD').toString().trim()
+  }
+  writeFileSync(join(fixture, 'scripts/pi-upstream.json'), JSON.stringify({ ...require('../pi-upstream.json'), repository, pinnedCommit }))
+  const result = spawnSync(process.execPath, ['scripts/sync-pi-engine.cjs', '--dest', join(root, 'dest'), '--ref', tag], {
+    cwd: fixture,
+    encoding: 'utf8',
+    env: { ...process.env, GSD_PI_UPSTREAM_ROOT: '', TMPDIR: temp, TEMP: temp, TMP: temp },
+  })
+  return { result, leftovers: readdirSync(temp) }
+}
+
+test('sync removes both temporary clones after a successful run and keeps the source repository', (t) => {
+  const repository = mkdtempSync(join(tmpdir(), 'pi-clone-source-'))
+  t.after(() => rmSync(repository, { recursive: true, force: true }))
+  const { result, leftovers } = cloneFixture(t, repository, 'v9.9.9')
+  assert.equal(result.status, 0, result.stderr)
+  assert.deepEqual(leftovers, [])
+  assert.equal(existsSync(join(repository, '.git')), true)
+})
+
+test('sync removes its temporary checkout when the clone fails', (t) => {
+  const { result, leftovers } = cloneFixture(t, join(tmpdir(), 'pi-clone-missing-source'), 'v9.9.9')
+  assert.notEqual(result.status, 0)
+  assert.deepEqual(leftovers, [])
 })

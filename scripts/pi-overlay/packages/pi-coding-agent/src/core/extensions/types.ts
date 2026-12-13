@@ -18,7 +18,6 @@ import type {
 	ToolExecutionMode,
 } from "@gsd/pi-agent-core";
 import type {
-	AnyModel,
 	Api,
 	AssistantMessageEvent,
 	AssistantMessageEventStream,
@@ -99,6 +98,7 @@ import type { McpServerConfig, McpServerRegistry, RegisteredMcpServer } from "..
 import type { CustomMessage } from "../messages.js";
 import type { ModelRegistry } from "../model-registry.js";
 import type { ScopedModel } from "../model-resolver.js";
+import type { ProviderModelConfig } from "../provider-composer.js";
 import type {
 	BranchSummaryEntry,
 	CompactionEntry,
@@ -108,6 +108,7 @@ import type {
 	ReadonlySessionManager,
 	SessionEntry,
 	SessionManager,
+	UsageEntry,
 } from "../session-manager.js";
 import type { Settings } from "../settings-manager.js";
 import type { SlashCommandInfo } from "../slash-commands.js";
@@ -134,7 +135,11 @@ import type {
 import type { ModelRoute, ModelRouteRequest, VirtualModelDefinition } from "../virtual-models.js";
 
 export type { ExecOptions, ExecResult } from "../exec.js";
-export type { BuildSystemPromptOptions, NormalizedBuildSystemPromptOptions } from "../system-prompt.js";
+export type {
+	BuildSystemPromptOptions,
+	NormalizedBuildSystemPromptOptions,
+	SystemPromptModel,
+} from "../system-prompt.js";
 export type { AgentToolResult, AgentToolUpdateCallback, ToolExecutionMode };
 export type { AppKeybinding, KeybindingsManager } from "../keybindings.js";
 
@@ -611,16 +616,29 @@ export interface ToolNamespace {
 	name: string;
 	/**
 	 * Other names that refer to the namespace where tools look it up by name (codemode's
-	 * `describeNamespace()` and the `namespace` option of `searchTools()`), for example `docs`.
+	 * `api()`, `describeNamespace()` and the `namespace` option of `searchTools()`), for example `docs`.
 	 */
 	aliases?: readonly string[];
 	/** Short summary shown once with the group in model-facing tool listings. */
 	description?: string;
 	/**
 	 * Longer usage guidance, such as MCP server instructions. Not part of tool listings; tools that
-	 * describe the namespace on request (codemode's `describeNamespace()`) return it.
+	 * describe the namespace on request (codemode's `api()` when short, `describeNamespace()`) return it.
 	 */
 	instructions?: string;
+}
+
+/**
+ * A namespace whose tools are still coming, such as the tools of an MCP server that is still connecting
+ * (see {@link ExtensionAPI.registerPendingNamespace}).
+ */
+export interface PendingNamespace {
+	namespace: ToolNamespace;
+	/**
+	 * Settles when the namespace stops being pending: resolves once its tools are registered, rejects with why they
+	 * will not come (a server that failed to connect).
+	 */
+	ready: Promise<void>;
 }
 
 /** The tools of a session as {@link ToolDefinition.prepareLoadout} sees them. */
@@ -695,6 +713,8 @@ export interface ToolDefinition<TParams extends TSchema = TSchema, TDetails = un
 	 * may name them, where a word refers to a tool or namespace whose name it contains, so words may
 	 * over-match. Extensions that register tools late, such as MCP servers that are still connecting,
 	 * use it from their `tool_call` handler to finish registering those tools before the call runs.
+	 * A tool that waits for pending namespaces ({@link ExtensionAPI.getPendingNamespaces}) itself, as
+	 * `codemode` does, returns `[]`.
 	 */
 	reachesTools?: (input: Record<string, unknown>) => "all" | readonly string[];
 
@@ -1862,6 +1882,12 @@ export interface ExtensionAPI {
 	/** Append a custom entry to the session for state persistence (not sent to LLM). */
 	appendEntry<T = unknown>(customType: string, data?: T): void;
 
+	/**
+	 * Record model usage that the session's own messages do not carry, such as a subagent's run in its
+	 * own session. Session totals and the footer count it; it is not sent to the LLM.
+	 */
+	appendUsage(record: UsageRecord): void;
+
 	// =========================================================================
 	// Session Metadata
 	// =========================================================================
@@ -1883,6 +1909,18 @@ export interface ExtensionAPI {
 
 	/** Get all configured tools with parameter schema, prompt guidelines, exposure, and source metadata. */
 	getAllTools(): ToolInfo[];
+
+	/**
+	 * Declare a namespace whose tools are still coming, until `ready` settles, for example the tools of an MCP server
+	 * on its first connect: `ready` resolves once the tools are registered, or rejects with why they will not come. The
+	 * tools must be named `<namespace.name>__<tool>`. The `codemode` section lists the namespace as connecting while
+	 * none of its tools are there, and a codemode script may call its tools before they are registered: the call waits
+	 * for them, a minute at most. Declaring a name again replaces the earlier declaration.
+	 */
+	registerPendingNamespace(namespace: ToolNamespace, ready: Promise<unknown>): void;
+
+	/** The namespaces declared with {@link registerPendingNamespace} that are still pending. */
+	getPendingNamespaces(): PendingNamespace[];
 
 	/** Get a copy of the effective settings (global and project settings merged, with overrides). */
 	getSettings(): Settings;
@@ -2153,62 +2191,12 @@ export interface ProviderConfig {
 	};
 }
 
-interface ProviderModelConfigBase {
-	/** Model ID. */
-	id: string;
-	/** GSD compat: provider-specific options attached to registered models. */
-	providerOptions?: Record<string, unknown>;
-	/** Display name. */
-	name: string;
-	/** API type override for this model. */
-	api?: string;
-	/** API endpoint URL override for this model. */
-	baseUrl?: string;
-	/** Supported input types. */
-	input: ("text" | "image")[];
-	/** Provider input limits and cache-safe image preprocessing metadata. */
-	inputLimits?: AnyModel["inputLimits"];
-	/** Per-million-token cost rates and optional request-wide input pricing tiers. */
-	cost: AnyModel["cost"];
-	/** Custom headers for this model. */
-	headers?: Record<string, string>;
-}
-
-/** Chat model configuration. Omitted `type` is normalized to `"chat"`. */
-export interface ProviderChatModelConfig extends ProviderModelConfigBase {
-	type?: "chat";
-	api?: Api;
-	/** Whether the model supports extended thinking. */
-	reasoning: boolean;
-	/** Maps pi thinking levels to provider/model-specific values; null marks a level unsupported. */
-	thinkingLevelMap?: Model<Api>["thinkingLevelMap"];
-	/** Best-effort prompt cache lifetime in seconds per retention tier. Unset disables cache warming. */
-	promptCache?: Model<Api>["promptCache"];
-	/** Maximum context window size in tokens. */
-	contextWindow: number;
-	/** Maximum output tokens. */
-	maxTokens: number;
-	samplingParams?: Record<string, unknown>;
-	/** OpenAI compatibility settings. */
-	compat?: Model<Api>["compat"];
-}
-
-/** Image-generation model configuration. */
-export interface ProviderImageModelConfig extends ProviderModelConfigBase {
-	type: "image";
-	api?: ImageApi;
-	output: ("text" | "image")[];
-}
-
-/** Structured classifier model configuration. */
-export interface ProviderClassifierModelConfig extends ProviderModelConfigBase {
-	type: "classifier";
-	api?: ClassifierApi;
-	contextWindow: number;
-}
-
-/** Configuration for a model within a provider. */
-export type ProviderModelConfig = ProviderChatModelConfig | ProviderImageModelConfig | ProviderClassifierModelConfig;
+export type {
+	ProviderChatModelConfig,
+	ProviderClassifierModelConfig,
+	ProviderImageModelConfig,
+	ProviderModelConfig,
+} from "../provider-composer.js";
 
 /** Extension factory function type. Supports both sync and async initialization. */
 export type ExtensionFactory = (pi: ExtensionAPI) => void | Promise<void>;
@@ -2281,6 +2269,11 @@ export type SendUserMessageHandler = (
 
 export type AppendEntryHandler = <T = unknown>(customType: string, data?: T) => void;
 
+/** Usage recorded with `pi.appendUsage()`: `kind` names its source (e.g. "subagent"), `note` qualifies it. */
+export type UsageRecord = Pick<UsageEntry, "kind" | "provider" | "model" | "usage" | "note">;
+
+export type AppendUsageHandler = (record: UsageRecord) => void;
+
 export type SetSessionNameHandler = (name: string) => void;
 
 export type GetSessionNameHandler = () => string | undefined;
@@ -2290,7 +2283,7 @@ export type GetActiveToolsHandler = () => string[];
 /** Tool info with name, description, parameter schema, prompt guidelines, and source metadata. */
 export type ToolInfo = Pick<
 	ToolDefinition,
-	"name" | "description" | "parameters" | "promptGuidelines" | "reachesTools"
+	"name" | "description" | "parameters" | "outputSchema" | "promptGuidelines" | "reachesTools"
 > & {
 	exposure: ToolExposure;
 	namespace?: ToolNamespace;
@@ -2352,6 +2345,8 @@ export interface ExtensionRuntimeState {
 	unregisterProvider: (name: string, extensionPath?: string) => void;
 	/** Servers registered with `pi.registerMcpServer()`. */
 	mcpServers: McpServerRegistry;
+	/** Namespaces declared with `pi.registerPendingNamespace()` that are still pending, by name. */
+	pendingNamespaces: Map<string, PendingNamespace>;
 	registerVirtualModel: (definition: VirtualModelDefinition, extensionPath?: string) => void;
 	unregisterVirtualModel: (provider: string, id: string) => void;
 }
@@ -2364,6 +2359,7 @@ export interface ExtensionActions {
 	sendMessage: SendMessageHandler;
 	sendUserMessage: SendUserMessageHandler;
 	appendEntry: AppendEntryHandler;
+	appendUsage: AppendUsageHandler;
 	setSessionName: SetSessionNameHandler;
 	getSessionName: GetSessionNameHandler;
 	setLabel: SetLabelHandler;

@@ -280,6 +280,10 @@ export class AgentSessionExtensionsModule {
 				appendEntry: (customType, data) => {
 					this.host.sessionManager.appendCustomEntry(customType, data);
 				},
+				appendUsage: ({ kind, provider, model, usage, note }) => {
+					const entry = this.host.sessionManager.appendUsage(kind, provider, model, usage, note);
+					this.host.emit({ type: "entry_appended", entry });
+				},
 				setSessionName: (name) => {
 					this.host.setSessionName(name);
 				},

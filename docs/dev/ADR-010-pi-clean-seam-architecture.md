@@ -1,13 +1,19 @@
 # ADR-010: Pi Clean Seam Architecture
 
-**Status:** Accepted (Phase 1 implemented)
+**Status:** Accepted. GSD runs as the host for a pinned Pi engine.
 **Date:** 2026-04-14
 **Deciders:** Tom Boucher
 **PRD:** [PRD-pi-clean-seam-refactor.md](./PRD-pi-clean-seam-refactor.md)
 
 ---
 
-## Context
+## Current decision (2026-12-12)
+
+GSD owns session policy, model selection, CLI sign-in integration, user interfaces and workflows. Use the package exports of Pi for the engine, model registry, session storage and settings. Keep host decisions in `@gsd/agent-core` and `@gsd/agent-modes`. Use an internal Pi path only where no public export covers the needed behavior.
+
+Use the eight packages in [the pin manifest](../../scripts/pi-upstream.json). Keep each necessary local change in the reviewed overlay and remove it when the pinned engine produces the same result. The [upgrade runbook](./pi-upstream.md) describes the build, weekly check and review process. The original context below records why the project adopted vendored sources.
+
+## Original context
 
 GSD vendors four packages from [earendil-works/pi](https://github.com/earendil-works/pi) (formerly `badlogic/pi-mono`, an open-source coding agent framework) by copying their source directly into `/packages/`:
 
@@ -288,4 +294,4 @@ GSD business logic still belongs in `@gsd/agent-core` and `@gsd/agent-modes`. Th
 
 **Execution plan:** [pi-overlay-execution-plan.md](./pi-overlay-execution-plan.md)
 
-Publishing `@gsd/pi-*` as an npm alias of `@earendil-works/pi-*` does not work. The published packages do not export `./*`, and the seam deletes modules the published package still contains. The engine stays a workspace package generated from pinned tag `v1.6.1` plus `scripts/pi-overlay/`. See [the engine host plan](../plans/2026-11-25-1707-refactor-pi-engine-host-plan.md) and [pi-v161-remaining.md](./pi-v161-remaining.md).
+Publishing `@gsd/pi-*` as an npm alias of `@earendil-works/pi-*` does not work. The published packages do not export `./*`, and the seam deletes modules the published package still contains. The engine stays a workspace package generated from the tag in `scripts/pi-upstream.json` plus `scripts/pi-overlay/`. See [the engine host plan](../plans/2026-11-25-1707-refactor-pi-engine-host-plan.md) and [the current upgrade runbook](./pi-upstream.md).

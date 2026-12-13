@@ -23,7 +23,6 @@ const { tmpdir } = require('os')
 const { isAbsolute, join, relative, resolve } = require('path')
 const { captureGsdFields, mergeUpstreamPackage, assertCacheAtRef } = require('./vendor-pi.cjs')
 const { loadOverlayFiles } = require('./check-pi-overlay-snapshot.cjs')
-const { BLOCK_OVERLAY_ON_UNPINNED, applyPi161Ports } = require('./pi-161-ports.cjs')
 
 const ROOT = join(__dirname, '..')
 
@@ -73,6 +72,7 @@ function applySeamImportRewrites(srcRoot, seam) {
       content = content.replaceAll(from, to)
     }
     content = content
+      .replace(/from "(@gsd\/agent-modes\/[^"]+)\.ts"/g, 'from "$1.js"')
       .replaceAll('../@gsd/agent-modes/', '@gsd/agent-modes/')
       .replaceAll('../../@gsd/agent-modes/', '@gsd/agent-modes/')
       .replaceAll('../../modes/interactive/theme/theme.js', '../../theme/theme.js')
@@ -92,10 +92,15 @@ function applySeamImportRewrites(srcRoot, seam) {
   })
 }
 
-function applyUnpinnedPorts(destRoot) {
-  const config = JSON.parse(readFileSync(join(__dirname, 'pi-upstream.json'), 'utf8'))
-  applyPi161Ports(destRoot, join(ROOT, config.overlayDir || 'scripts/pi-overlay'), require('fs'), require('path'))
+// Keep changed upstream files visible for review instead of hiding them under an older overlay.
+function upstreamChanged(pinned, candidate, file) {
+  const source = file.replace(/^src\/theme\//, 'src/modes/interactive/theme/')
+  const before = join(pinned, source)
+  const after = join(candidate, source)
+  if (!existsSync(before) || !existsSync(after)) return existsSync(before) !== existsSync(after)
+  return !readFileSync(before).equals(readFileSync(after))
 }
+
 function applyPostVendorDeletes(srcRoot, rels) {
   for (const rel of rels) {
     const target = join(srcRoot, rel)
@@ -103,8 +108,7 @@ function applyPostVendorDeletes(srcRoot, rels) {
   }
 }
 
-function selectUpstreamRoot(ref, repository) {
-  const override = process.env.GSD_PI_UPSTREAM_ROOT
+function selectUpstreamRoot(ref, repository, override = process.env.GSD_PI_UPSTREAM_ROOT, owned = []) {
   if (override) {
     assertCacheAtRef(override, ref)
     return override
@@ -115,13 +119,14 @@ function selectUpstreamRoot(ref, repository) {
     return cache
   } catch {
     const checkout = mkdtempSync(join(tmpdir(), 'pi-upstream-'))
+    owned.push(checkout)
     execFileSync('git', ['clone', '--depth', '1', '--branch', ref, '--', repository, checkout], { stdio: 'inherit' })
     assertCacheAtRef(checkout, ref)
     return checkout
   }
 }
 
-function syncDestination({ upstreamRoot, destRoot, overlayRoot, files, gsdName, savedPackage }) {
+function syncDestination({ upstreamRoot, destRoot, overlayRoot, files, gsdName, savedPackage, seam }) {
   const saved = savedPackage !== undefined
     ? savedPackage
     : (existsSync(join(destRoot, 'package.json'))
@@ -134,6 +139,19 @@ function syncDestination({ upstreamRoot, destRoot, overlayRoot, files, gsdName, 
     const upstreamPkg = JSON.parse(readFileSync(join(destRoot, 'package.json'), 'utf8'))
     const merged = mergeUpstreamPackage(upstreamPkg, captureGsdFields(saved), gsdName || saved?.name)
     writeFileSync(join(destRoot, 'package.json'), `${JSON.stringify(merged, null, 2)}\n`)
+  }
+  if (seam) {
+    const srcRoot = join(destRoot, 'src')
+    const themeUpstream = join(srcRoot, 'modes/interactive/theme')
+    const themeDest = join(srcRoot, 'theme')
+    // Seam deletes modes/; keep the interactive theme under src/theme for deep imports.
+    if (existsSync(themeUpstream)) {
+      rmSync(themeDest, { recursive: true, force: true })
+      mkdirSync(join(themeDest, '..'), { recursive: true })
+      cpSync(themeUpstream, themeDest, { recursive: true })
+    }
+    applyPostVendorDeletes(srcRoot, seam.postVendorDeletes || [])
+    applySeamImportRewrites(srcRoot, seam)
   }
   for (const file of files) {
     const from = join(overlayRoot, file)
@@ -153,13 +171,10 @@ function main() {
   const config = JSON.parse(readFileSync(join(__dirname, 'pi-upstream.json'), 'utf8'))
   const { files } = loadOverlayFiles(ROOT)
   const ref = opts.ref || config.pinnedRef
-  const overlayFiles = ref === config.pinnedRef
-    ? files
-    : files.filter((file) => !BLOCK_OVERLAY_ON_UNPINNED.includes(file))
 
   if (opts.dryRun) {
     process.stdout.write(`pin ${ref}\n`)
-    process.stdout.write(`overlay files ${overlayFiles.length}\n`)
+    process.stdout.write(`overlay files ${files.length}\n`)
     process.stdout.write('seam scripts/pi-seam.json\n')
     return
   }
@@ -169,14 +184,34 @@ function main() {
     process.exit(1)
   }
 
-  const upstreamRoot = selectUpstreamRoot(ref, config.repository)
+  const owned = []
+  try {
+    syncAll(opts, config, files, ref, owned)
+  } finally {
+    for (const dir of owned) rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+function syncAll(opts, config, files, ref, owned) {
+  const upstreamRoot = selectUpstreamRoot(ref, config.repository, undefined, owned)
+  const pinned = ref === config.pinnedRef ? null : selectUpstreamRoot(config.pinnedRef, config.repository, null, owned)
+  const commit = assertCacheAtRef(pinned || upstreamRoot, config.pinnedRef)
+  if (commit !== config.pinnedCommit) {
+    throw new Error(`${config.pinnedRef} resolves to ${commit} and does not match pinned commit ${config.pinnedCommit}`)
+  }
+  const conflicts = []
   const destRoot = resolve(opts.dest)
   const overlayRoot = join(ROOT, config.overlayDir || 'scripts/pi-overlay')
   for (const [upstreamPath, targetPath] of Object.entries(config.packageMap)) {
-    const pkgFiles = overlayFiles
+    const pkgFiles = files
       .filter((file) => file === targetPath || file.startsWith(`${targetPath}/`))
       .map((file) => (file === targetPath ? '' : file.slice(targetPath.length + 1)))
       .filter(Boolean)
+      .filter((file) => {
+        if (!pinned || !upstreamChanged(join(pinned, upstreamPath), join(upstreamRoot, upstreamPath), file)) return true
+        conflicts.push(join(targetPath, file))
+        return false
+      })
     const repoPkgPath = join(ROOT, targetPath, 'package.json')
     const savedPackage = existsSync(repoPkgPath)
       ? JSON.parse(readFileSync(repoPkgPath, 'utf8'))
@@ -188,28 +223,20 @@ function main() {
       files: pkgFiles,
       gsdName: config.gsdPackageNames?.[upstreamPath],
       savedPackage,
+      seam: targetPath === 'packages/pi-coding-agent' ? require('./pi-seam.json') : undefined,
     })
-    if (targetPath === 'packages/pi-coding-agent') {
-      const seam = JSON.parse(readFileSync(join(__dirname, 'pi-seam.json'), 'utf8'))
-      const srcRoot = join(destRoot, targetPath, 'src')
-      const themeUpstream = join(srcRoot, 'modes/interactive/theme')
-      const themeDest = join(srcRoot, 'theme')
-      // Seam deletes modes/; keep the interactive theme under src/theme for deep imports.
-      if (existsSync(themeUpstream)) {
-        rmSync(themeDest, { recursive: true, force: true })
-        mkdirSync(join(themeDest, '..'), { recursive: true })
-        cpSync(themeUpstream, themeDest, { recursive: true })
-      }
-      applyPostVendorDeletes(srcRoot, seam.postVendorDeletes || [])
-      applySeamImportRewrites(srcRoot, seam)
-    }
   }
-  if (ref !== config.pinnedRef) applyUnpinnedPorts(destRoot)
+  if (conflicts.length) {
+    process.stderr.write(`Upstream changed these overlay paths. Review the staged versions before updating the pin:\n${conflicts.join('\n')}\n`)
+    process.exitCode = 1
+    return
+  }
   process.stderr.write(`Synced ${ref} into ${destRoot}. Repo packages were not modified.\n`)
 }
 
 module.exports = {
   syncDestination,
+  upstreamChanged,
   isOutsideRepo,
   parseArgs,
   selectUpstreamRoot,

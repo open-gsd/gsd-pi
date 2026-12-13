@@ -34,6 +34,14 @@
     "./worker": {
       "types": "./dist/runtime/worker.d.ts",
       "import": "./dist/runtime/worker.js"
+    },
+    "./names": {
+      "types": "./dist/names.d.ts",
+      "import": "./dist/names.js"
+    },
+    "./discovery": {
+      "types": "./dist/discovery.d.ts",
+      "import": "./dist/discovery.js"
     }
   },
   "scripts": {

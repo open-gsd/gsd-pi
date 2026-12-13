@@ -1,4 +1,6 @@
-# Pi v1.6.1 pin — status
+# Pi v1.6.1 pin — status (historical)
+
+> Historical record. The pin is now v1.10.0, and `scripts/pi-161-ports.cjs` was removed. See `docs/dev/pi-upstream.md` for the current process.
 
 `scripts/pi-upstream.json` `pinnedRef` is **`v1.6.1`**. Vendored packages under `packages/pi-*` (including new `pi-schema`, `pi-telemetry`, `pi-mcp`, `pi-codemode`) build. `@gsd/agent-core` and `@gsd/agent-modes` typecheck against the pin. Patch and boundary gates pass.
 

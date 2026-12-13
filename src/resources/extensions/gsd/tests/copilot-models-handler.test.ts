@@ -381,14 +381,14 @@ test("handleCopilotModels: placeholder syntax is never completed or accepted as 
 
 test("getGsdArgumentCompletions: copilot-models pricing and why complete real model IDs after the subcommand", () => {
   const pricing = getGsdArgumentCompletions("copilot-models pricing gpt-5");
-  const why = getGsdArgumentCompletions("copilot-models why kimi");
+  const why = getGsdArgumentCompletions("copilot-models why gemini-4");
 
   assert.ok(
     pricing.some((entry) => entry.value === "copilot-models pricing gpt-5.3-codex"),
     "pricing subcommand should complete concrete GitHub Copilot model IDs",
   );
   assert.ok(
-    why.some((entry) => entry.value === "copilot-models why kimi-k3"),
+    why.some((entry) => entry.value === "copilot-models why gemini-4-carbon"),
     "why subcommand should complete concrete GitHub Copilot model IDs",
   );
   assert.ok(pricing.every((entry) => !/[\[<]model[\]>]/i.test(entry.value)));

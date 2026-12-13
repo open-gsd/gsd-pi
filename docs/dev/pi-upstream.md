@@ -4,12 +4,12 @@ GSD vendors the [earendil-works/pi](https://github.com/earendil-works/pi) monore
 
 **Overlay policy (2026-05-26):** Vendored pi is **upstream + allowlisted deltas**, not pristine upstream. See [ADR-010 amendment](./ADR-010-pi-clean-seam-architecture.md) and the executable checklist in [pi-overlay-execution-plan.md](./pi-overlay-execution-plan.md).
 
-## Current status (Phase 2 complete)
+## Current design
 
 | Item | Value |
 |---|---|
 | Upstream repo | `earendil-works/pi` |
-| Pinned ref | **v1.6.1** |
+| Pinned ref | **v1.10.0** |
 | npm scope (upstream) | `@earendil-works/pi-*` |
 | GSD packages | `@gsd/pi-*`, `@gsd/agent-core`, `@gsd/agent-modes` |
 | Build | `npm run build:pi` |
@@ -17,7 +17,9 @@ GSD vendors the [earendil-works/pi](https://github.com/earendil-works/pi) monore
 | Patch inventory CI | `npm run verify:pi-patches` |
 | Claude tool schemas | `npm run test:pi-claude-schemas` |
 
-The checked-in engine is the **v1.6.1** pin plus `scripts/pi-overlay/`. Phase 2 used **GSD shim restoration** (incremental compat on the earlier v0.75.5 APIs) rather than a full upstream modes sync. `@gsd/agent-modes` was migrated from the old GSD fork and reconciled via shims in pi-tui, pi-coding-agent, pi-ai, and agent-core. What is still open after the pin is [pi-v161-remaining.md](./pi-v161-remaining.md).
+The engine uses [Pi v1.10.0](https://github.com/earendil-works/pi/releases/tag/v1.10.0), commit `23b38e60d3506a7fefc2b31db65e680f4d7a8350`. GSD owns the session, interactive UI, workflow and CLI. Pi supplies the model catalog, provider implementations, agent loop, TUI primitives, schema, telemetry, MCP and codemode packages. The published Pi coding agent does not expose the internal paths that this host imports. Keep GSD policy in the host and use the overlay only for compatibility.
+
+The picker, default model and request path must agree. A provider registered as `externalCli` owns its sign-in and stream. The host waits for its readiness probe and calls that extension directly. A CLI login does not require a stored API key. The SDK test in `packages/gsd-agent-core/src/sdk.test.ts` checks startup, selection, dispatch and loss of readiness without a live model call.
 
 ## Pin metadata
 
@@ -29,6 +31,10 @@ See [`scripts/pi-upstream.json`](../../scripts/pi-upstream.json):
 | `packages/ai` | `@gsd/pi-ai` |
 | `packages/tui` | `@gsd/pi-tui` |
 | `packages/coding-agent` | `@gsd/pi-coding-agent` |
+| `packages/schema` | `@gsd/pi-schema` |
+| `packages/telemetry` | `@gsd/pi-telemetry` |
+| `packages/mcp` | `@gsd/pi-mcp` |
+| `packages/codemode` | `@gsd/pi-codemode` |
 
 Protected from vendor overwrite: `packages/gsd-agent-core`, `packages/gsd-agent-modes`.
 
@@ -40,6 +46,7 @@ Protected from vendor overwrite: `packages/gsd-agent-core`, `packages/gsd-agent-
 npm run build:pi
 npm run verify:pi-boundary
 npm run verify:pi-patches
+npm run verify:pi-engine
 npm run test:pi-claude-schemas
 npm run test:smoke
 ```
@@ -56,7 +63,7 @@ Smoke tests exercise CLI `--help` and `--version` only; they do not require API 
 
 ## Upgrade workflow
 
-`pinnedRef` is **v1.6.1**. Do not move it in order to inspect a newer tag.
+`pinnedRef` is **v1.10.0**. Do not move it in order to inspect a newer tag.
 
 Safe inspection does not write `packages/pi-*`:
 
@@ -64,7 +71,32 @@ Safe inspection does not write `packages/pi-*`:
 node scripts/sync-pi-engine.cjs --dry-run
 ```
 
-A real copy is opt-in and must use an absolute `--dest` outside this repo. `--ref <tag>` selects that tag; omit it and the command uses `pinnedRef`. The command uses `.cache/pi-upstream` when that checkout is the selected ref. Otherwise it clones that tag into a temporary directory. It then copies every package in `packageMap` and reapplies `scripts/pi-overlay/`. For any tag other than the pin, the conflict paths and `session-cwd.ts` stay on the upstream versions. `scripts/pi-161-ports.cjs` reapplies the behaviors listed in `docs/dev/pi-v161-remaining.md`. It deletes the seam paths listed in `scripts/pi-seam.json` from the external coding-agent tree and rewrites that tree's seam imports. It does not run `scripts/apply-seam.cjs` against this repo, and it does not write `packages/pi-*`.
+Stage the candidate in an empty directory outside the repository. Use a clean branch. The sync reads the tag from the local cache or a temporary checkout. It moves the theme, removes Pi modules owned by GSD and rewrites imports before applying GSD files.
+
+```bash
+stage=$(mktemp -d)
+node scripts/sync-pi-engine.cjs --ref "$candidate" --dest "$stage"
+```
+
+If upstream changed an overlaid file, sync leaves the candidate version in the staging directory, lists the affected paths and returns a nonzero status. Compare the previous tag, the candidate and the GSD file. Carry forward only the required differences and update the matching files in `scripts/pi-overlay/`. Check the release for new package exports. Use the generated model data and hidden manifest from the corresponding published `@earendil-works/pi-ai` package. The upstream Git checkout omits them. Keep the Pi-only Google AI Ultra client out of GSD. It needs separate OAuth registration. Preserve GSD's terminal renderer when reviewing upstream screen changes.
+
+Once reviewed, update the tag and commit in `scripts/pi-upstream.json`, the engine version in `packages/pi-ai/src/utils/version.ts` and its overlay. Regenerate from the new pin into a fresh directory. Install only a successful pinned sync. The installer replaces engine source, tests, catalog, schemas, install lock and changelog. GSD retains its own scripts, binary entry points, workspace configuration and test runners. Review upstream script changes separately.
+
+```bash
+stage=$(mktemp -d)
+node scripts/sync-pi-engine.cjs --dest "$stage" &&
+  node scripts/install-pi-engine-from-dest.cjs --dest "$stage"
+pnpm install --frozen-lockfile
+node scripts/check-pi-overlay-snapshot.cjs
+node --test scripts/__tests__/sync-pi-engine.test.mjs
+pnpm run build:core
+pnpm run typecheck:extensions
+node --import tsx --test packages/gsd-agent-core/src/{agent-session,sdk}.test.ts src/tests/{model-registry-settle-readiness,provider-cli-readiness-all-models}.test.ts
+```
+
+Run `pnpm run verify:pi-engine` after updating the pin. It runs the sync and installer in a temporary directory, then compares source, tests, catalogs, schemas, install locks and package manifests for all eight packages. The fast CI checks run this command too. A tag that resolves to a different commit fails before staging.
+
+The read-only [Check Pi upstream workflow](../../.github/workflows/pi-upstream.yml) runs on Mondays at 09:23 UTC and on manual dispatch. If npm latest differs from the pin, the job reports the candidate and stages it to list conflicts. A failed job calls for review. It never updates the pin, pushes code or opens a pull request. Use the steps above to review the candidate and remove overrides that now match upstream.
 
 `scripts/vendor-pi.cjs`, `scripts/vendor-pi-deps.cjs`, and `scripts/vendor-pi-coding-agent-core.cjs` are not the upgrade path. Do not run them when the cache was fetched at a tag other than the pinned ref. A mismatched cache exits non-zero before copying.
 
@@ -91,7 +123,7 @@ Every row must have a matching entry in `scripts/pi-upstream.json` → `patchAll
 | Interactive stream dedup | `packages/gsd-agent-modes/src/modes/interactive/controllers/chat-controller.ts`, `packages/gsd-agent-modes/src/modes/interactive/components/chat-turn-connect.ts` | Reconcile mismatched tool IDs across event streams |
 | pi-tui shims | `style.ts`, `editor-keybindings.ts`, `Container.detachChildren`, `Markdown.maxLines`, `Input.secure`, `Image.getDimensions` | GSD interactive mode compat |
 | pi-ai shims | `ServerToolUse` / `WebSearchResult` types, `server_tool_use` event, `supportsXhigh()` | GSD content blocks + thinking level |
-| Host-compat barrels | `packages/pi-ai/src/host-compat.ts`, `packages/pi-coding-agent/src/host-compat.ts` | Re-export GSD surfaces trimmed from v1.6.1 package roots |
+| Host-compat barrels | `packages/pi-ai/src/host-compat.ts`, `packages/pi-coding-agent/src/host-compat.ts` | Re-export GSD surfaces trimmed from Pi package roots |
 | Models catalog helpers | `packages/pi-ai/src/gsd-models-catalog.ts` | Catalog overlay type guards for host registration |
 | Moonshot tool schema | `packages/pi-ai/src/utils/moonshot-tool-schema.ts` | Sanitize tool schemas for Moonshot providers |
 | GitHub Copilot OAuth URL | `packages/pi-ai/src/auth/oauth/github-copilot.ts` | Host helper for Copilot base URL |
@@ -115,8 +147,7 @@ Every row must have a matching entry in `scripts/pi-upstream.json` → `patchAll
 | Tool argument normalization tests | `packages/pi-ai/src/utils/tests/normalize-tool-arguments.test.ts` | Regression coverage for shared validation/transcript argument normalization |
 | **Claude tool schemas** | `packages/pi-ai/src/providers/google-shared.ts` | Cloud Code Assist / Claude `input_schema` sanitization (`toClaudeInputSchemaRoot`, `normalizeClaudeToolSchemaForGoogle`) |
 | **Claude schema tests** | `packages/pi-ai/test/google-shared-convert-tools.test.ts`, `src/resources/extensions/gsd/tests/claude-tool-schema-golden.test.ts` | Golden B regression |
-| Engine pin in the user agent | `packages/pi-ai/src/utils/version.ts`, `packages/pi-ai/test/identity.test.ts` | `PI_AI_VERSION` stays the vendored v1.6.1 pin. `@gsd/pi-*` `package.json` versions stay the GSD release |
-| Generated catalog gaps | `packages/pi-ai/test/openai-completions-empty-tools.test.ts`, `packages/pi-ai/test/qwen-token-plan-models.test.ts`, `packages/pi-ai/test/together-models.test.ts` | Cases that name `workers-ai/@cf/moonshotai/kimi-k2.6`, `qwen4-max-preview`, or Together `openai/gpt-oss-120b` skip or drop that id. The generated shard does not list them, and offline hydration does not add them |
+| Engine pin in the user agent | `packages/pi-ai/src/utils/version.ts`, `packages/pi-ai/test/identity.test.ts` | `PI_AI_VERSION` stays the vendored v1.10.0 pin. `@gsd/pi-*` `package.json` versions stay the GSD release |
 | OAuth cache breakpoint | `packages/pi-ai/src/providers/anthropic.ts` (`buildParams`) | Drop `cache_control` from the constant Claude Code identity block when a real system prompt follows — the trailing breakpoint already covers it; saves one of Anthropic's 4 cache breakpoints |
 | OAuth cache breakpoint test | `packages/pi-ai/test/cache-retention.test.ts` | Regression coverage for single-breakpoint OAuth system array |
 | `cacheRetention` passthrough | `packages/pi-agent-core/src/agent.ts` (`AgentOptions.cacheRetention`, `Agent.cacheRetention`, `createLoopConfig`) | Threads a settable prompt-cache TTL preference into `AgentLoopConfig`/`StreamOptions` — previously the field existed on `StreamOptions` but nothing populated it for the `Agent` class (only the separate, unused `AgentHarness` had it) |

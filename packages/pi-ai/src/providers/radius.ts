@@ -1,11 +1,12 @@
 import { piDecisionApi } from "../api/pi-decision.lazy.js";
+import { piImageApi } from "../api/pi-image.lazy.js";
 import { piMessagesApi } from "../api/pi-messages.lazy.js";
 import { envApiKeyAuth, lazyOAuth } from "../auth/helpers.js";
 import { loadRadiusOAuth } from "../auth/oauth/load.js";
 import type { Provider } from "../models.js";
-import type { ClassifierModel, Model } from "../types.js";
+import type { ClassifierModel, ImageModel, Model } from "../types.js";
 import { isModelType } from "../utils/model-operations.js";
-import { RADIUS_MODELS } from "./radius.models.js";
+import { RADIUS_CLASSIFIER_MODELS, RADIUS_IMAGE_MODELS, RADIUS_MODELS } from "./radius.models.js";
 import {
 	DEFAULT_RADIUS_GATEWAY,
 	getRadiusAllModelsFromConfig,
@@ -20,7 +21,7 @@ export interface RadiusProviderOptions {
 	gateway?: string;
 }
 
-type RadiusModel = Model<"pi-messages"> | ClassifierModel<"pi-decision">;
+type RadiusModel = Model<"pi-messages"> | ClassifierModel<"pi-decision"> | ImageModel<"pi-image">;
 
 /** Radius gateway provider with a persisted, dynamically refreshed catalog. */
 export function radiusProvider(options: RadiusProviderOptions = {}): Provider<"pi-messages"> {
@@ -29,13 +30,18 @@ export function radiusProvider(options: RadiusProviderOptions = {}): Provider<"p
 	const gateway = normalizeRadiusGatewayUrl(options.gateway ?? DEFAULT_RADIUS_GATEWAY);
 	const baselineModels: RadiusModel[] =
 		gateway === normalizeRadiusGatewayUrl(DEFAULT_RADIUS_GATEWAY)
-			? Object.values(RADIUS_MODELS).map((model) => ({ ...model, provider: id }))
+			? [
+					...(Object.values(RADIUS_MODELS) as Model<"pi-messages">[]),
+					...(Object.values(RADIUS_CLASSIFIER_MODELS) as ClassifierModel<"pi-decision">[]),
+					...(Object.values(RADIUS_IMAGE_MODELS) as ImageModel<"pi-image">[]),
+				].map((model) => ({ ...model, provider: id }))
 			: [];
 	// Gateway catalog for this account. Radius org owners can disable models, so once known it replaces
 	// the shipped baseline instead of overlaying it. The baseline only covers the time before any catalog exists.
 	let dynamicModels: RadiusModel[] | undefined;
 	const streams = piMessagesApi();
 	const classifiers = piDecisionApi();
+	const images = piImageApi();
 
 	return {
 		id,
@@ -52,7 +58,8 @@ export function radiusProvider(options: RadiusProviderOptions = {}): Provider<"p
 			if (stored) {
 				const restored = stored.models.filter(
 					(model): model is RadiusModel =>
-						model.provider === id && (isModelType(model, "chat") || isModelType(model, "classifier")),
+						model.provider === id &&
+						(isModelType(model, "chat") || isModelType(model, "classifier") || isModelType(model, "image")),
 				);
 				if (
 					!(await context.publish({
@@ -97,5 +104,6 @@ export function radiusProvider(options: RadiusProviderOptions = {}): Provider<"p
 		stream: (model, context, streamOptions) => streams.stream(model, context, streamOptions),
 		streamSimple: (model, context, streamOptions) => streams.streamSimple(model, context, streamOptions),
 		classify: (model, context, classifyOptions) => classifiers.classify(model, context, classifyOptions),
+		generateImages: (model, context, imageOptions) => images.generateImages(model, context, imageOptions),
 	};
 }

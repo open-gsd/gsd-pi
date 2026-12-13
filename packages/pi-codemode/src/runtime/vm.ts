@@ -305,6 +305,7 @@ export async function startVm(options: StartVmOptions): Promise<VmSession> {
 					vm.newString(JSON.stringify(data.tools)),
 					vm.newString(JSON.stringify(data.globals)),
 					vm.newString(JSON.stringify(data.store)),
+					vm.newString(JSON.stringify(data.pendingNamespaces)),
 				),
 			),
 		);
@@ -324,7 +325,7 @@ export async function startVm(options: StartVmOptions): Promise<VmSession> {
 		// match the script as written.
 		let fn: JSValueHandle;
 		try {
-			fn = vm.evalCode(`(async (tools, console) => {${data.code}\n})`, "codemode.js");
+			fn = vm.evalCode(`(async () => {${data.code}\n})`, "codemode.js");
 		} catch (error) {
 			if (!(error instanceof JSException)) throw error;
 			post({ type: "done", ok: false, error: describeException(error) });

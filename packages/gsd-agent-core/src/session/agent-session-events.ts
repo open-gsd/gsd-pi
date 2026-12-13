@@ -13,7 +13,7 @@ import type {
 	TurnStartEvent,
 } from "@gsd/pi-coding-agent/core/extensions/index.js";
 import { convertToLlm } from "@gsd/pi-coding-agent/core/messages.js";
-import { buildSessionProjection } from "@gsd/pi-coding-agent/core/session-manager.js";
+import { buildSessionProjection } from "@gsd/pi-coding-agent";
 import type { AgentSessionEvent, AgentSessionEventListener } from "./agent-session-types.js";
 import type { AgentSessionHost } from "./agent-session-host.js";
 

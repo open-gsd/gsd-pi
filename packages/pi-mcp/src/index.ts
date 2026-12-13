@@ -1,5 +1,12 @@
 export type { AuthProvider, McpFetch, UnauthorizedContext } from "./auth-provider.js";
-export { McpClient, type McpClientOptions, type McpRequestOptions } from "./client.js";
+export {
+	McpClient,
+	type McpClientOptions,
+	type McpExtensionResultHandler,
+	McpInitializeRejectedError,
+	type McpRequestOptions,
+	type McpSubscription,
+} from "./client.js";
 export {
 	isMcpServerOverride,
 	type McpHttpServerConfig,
@@ -10,7 +17,7 @@ export {
 	type McpStdioServerConfig,
 	validateMcpServerConfig,
 } from "./config.js";
-export { normalizeMcpInputSchema } from "./input-schema.js";
+export { isMcpInputSchemaDeclarable, normalizeMcpInputSchema } from "./input-schema.js";
 export { type McpModelContentOptions, toMcpModelContent } from "./model-content.js";
 export { createMcpToolName, mcpNamespace, mcpServerSummary } from "./naming.js";
 export {
@@ -62,13 +69,17 @@ export {
 	type ListResourcesResult,
 	type ListResourceTemplatesResult,
 	type ListToolsResult,
+	type LoggingLevel,
+	type McpProtocolMode,
 	type ProgressNotification,
 	type ReadResourceResult,
 	type Resource,
 	type ResourceTemplate,
 	type Root,
 	type ServerCapabilities,
+	STATELESS_PROTOCOL_VERSION,
 	SUPPORTED_PROTOCOL_VERSIONS,
+	type SubscriptionFilter,
 	type SupportedProtocolVersion,
 	type Tool,
 	type ToolAnnotations,

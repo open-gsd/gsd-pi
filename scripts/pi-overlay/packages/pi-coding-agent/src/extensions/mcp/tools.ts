@@ -40,8 +40,9 @@ import { writeOutputFile } from "../../utils/output-files.js";
 import type { McpExposure } from "./config.js";
 
 /**
- * Tool exposure of an MCP exposure. `codemode` and `deferred` both leave tools out of the codemode
- * description; they differ only in which tool the MCP extension activates to reach them.
+ * Tool exposure of an MCP exposure. `codemode` and `deferred` both leave tools undeclared, with only
+ * their namespace in the `codemode` section; they differ only in which tool the MCP extension
+ * activates to reach them.
  */
 export function toToolExposure(exposure: McpExposure): ToolExposure {
 	return exposure === "codemode" ? "deferred" : exposure;
@@ -123,7 +124,7 @@ export function createMcpToolDefinition(options: {
 	server: string;
 	tool: McpTool;
 	name: string;
-	exposure: McpExposure;
+	exposure: ToolExposure;
 	namespace: ToolNamespace;
 	timeoutMs: number;
 	getClient: () => Promise<McpToolCaller>;
@@ -142,7 +143,7 @@ export function createMcpToolDefinition(options: {
 		parameters: normalizeMcpInputSchema(tool.inputSchema) as unknown as TSchema,
 		// A JSON schema object, which is what TypeBox schemas are at runtime.
 		outputSchema: createMcpResultSchema(tool.outputSchema) as unknown as TSchema,
-		exposure: toToolExposure(options.exposure),
+		exposure: options.exposure,
 		namespace: options.namespace,
 		...(annotations ? { annotations } : {}),
 		...createMcpToolRenderers(label),

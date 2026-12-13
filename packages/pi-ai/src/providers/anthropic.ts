@@ -1,4 +1,5 @@
 import { anthropicMessagesApi } from "../api/anthropic-messages.lazy.js";
+import type { AnthropicMessagesSettings } from "../api/anthropic-messages.js";
 import { lazyOAuth } from "../auth/helpers.js";
 import { loadAnthropicOAuth } from "../auth/oauth/load.js";
 import type { ApiKeyAuth } from "../auth/types.js";
@@ -71,7 +72,8 @@ function anthropicApiKeyAuth(): ApiKeyAuth {
 	};
 }
 
-export function anthropicProvider(): Provider<"anthropic-messages"> {
+/** The Anthropic provider; `settings` apply to every request, e.g. `{ claudeCodeToolNames: false }`. */
+export function anthropicProvider(settings?: AnthropicMessagesSettings): Provider<"anthropic-messages"> {
 	return createProvider({
 		id: "anthropic",
 		name: "Anthropic",
@@ -85,6 +87,6 @@ export function anthropicProvider(): Provider<"anthropic-messages"> {
 			}),
 		},
 		models: Object.values(ANTHROPIC_MODELS),
-		api: anthropicMessagesApi(),
+		api: anthropicMessagesApi(settings),
 	});
 }

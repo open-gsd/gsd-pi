@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * apply-gsd-pi-package-json.cjs — merge GSD workspace metadata with upstream v0.75.5 deps.
+ * apply-gsd-pi-package-json.cjs — merge GSD workspace metadata with staged upstream dependencies.
  */
 'use strict'
 
@@ -87,6 +87,7 @@ const GSD_BASE = {
       '.': { types: './dist/index.d.ts', import: './dist/index.js' },
       './oauth': { types: './dist/oauth/index.d.ts', import: './dist/oauth/index.js' },
       './testing': { types: './dist/testing/index.d.ts', import: './dist/testing/index.js' },
+      './config-schema': { types: './dist/config-schema.d.ts', import: './dist/config-schema.js' },
     },
     build: 'node ../../scripts/clean-package-dist.cjs && tsc -p tsconfig.json --incremental false',
   },
@@ -100,6 +101,8 @@ const GSD_BASE = {
       './portable': { types: './dist/portable.d.ts', import: './dist/portable.js' },
       './cloudflare': { types: './dist/cloudflare.d.ts', import: './dist/cloudflare.js' },
       './worker': { types: './dist/runtime/worker.d.ts', import: './dist/runtime/worker.js' },
+      './names': { types: './dist/names.d.ts', import: './dist/names.js' },
+      './discovery': { types: './dist/discovery.d.ts', import: './dist/discovery.js' },
     },
     build: 'node ../../scripts/clean-package-dist.cjs && tsc -p tsconfig.json --incremental false',
   },
@@ -119,25 +122,18 @@ const UPSTREAM_MAP = {
 for (const dir of Object.keys(GSD_BASE)) {
   const pkgPath = join(ROOT, 'packages', dir, 'package.json')
   if (!existsSync(pkgPath)) continue
-  const upstreamPath = join(ROOT, '.cache/pi-upstream', UPSTREAM_MAP[dir], 'package.json')
-  const upstream = existsSync(upstreamPath)
-    ? JSON.parse(readFileSync(upstreamPath, 'utf8'))
-    : JSON.parse(readFileSync(pkgPath, 'utf8'))
+  const staged = process.argv[2] === '--dest' && process.argv[3]
+  const upstreamPath = staged
+    ? join(staged, 'packages', dir, 'package.json')
+    : join(ROOT, '.cache/pi-upstream', UPSTREAM_MAP[dir], 'package.json')
+  const current = JSON.parse(readFileSync(pkgPath, 'utf8'))
+  const upstream = existsSync(upstreamPath) ? JSON.parse(readFileSync(upstreamPath, 'utf8')) : current
   const base = GSD_BASE[dir]
-  let headPkg = {}
-  try {
-    const { execSync } = require('child_process')
-    headPkg = JSON.parse(
-      execSync(`git show HEAD:packages/${dir}/package.json`, { cwd: ROOT, encoding: 'utf8' }),
-    )
-  } catch {
-    /* no HEAD baseline */
-  }
-  const headDeps = headPkg.dependencies || {}
+  const headDeps = current.dependencies || {}
 
   const merged = {
     name: base.name,
-    version: '1.0.2',
+    version: current.version,
     description: base.description,
     type: 'module',
     gsd: { linkable: true, scope: '@gsd', name: dir },
@@ -145,7 +141,10 @@ for (const dir of Object.keys(GSD_BASE)) {
     main: './dist/index.js',
     types: './dist/index.d.ts',
     exports: base.exports,
+    bin: current.bin,
+    files: current.files,
     scripts: {
+      ...current.scripts,
       build: base.build,
       ...(base.extraScripts || {}),
     },

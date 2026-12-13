@@ -1,5 +1,5 @@
 import { getKeybindings } from "../keybindings.js";
-import { decodeKittyPrintable } from "../keys.js";
+import { decodePrintableKey } from "../keys.js";
 import { KillRing } from "../kill-ring.js";
 import {
 	type Component,
@@ -68,9 +68,15 @@ export class Input implements Component, Focusable {
 		return this.value;
 	}
 
+	/**
+	 * Replace the value and put the cursor after it, as `Editor.setText` does, so typing continues a prefilled value.
+	 * The change is one undo step, and typing, kills and yank-pop after it do not continue edits from before it.
+	 */
 	setValue(value: string): void {
+		this.lastAction = null;
+		if (value !== this.value) this.pushUndo();
 		this.value = value;
-		this.cursor = Math.min(this.cursor, value.length);
+		this.cursor = value.length;
 	}
 
 	handleInput(data: string): void {
@@ -217,13 +223,11 @@ export class Input implements Component, Focusable {
 			return;
 		}
 
-		// Kitty CSI-u printable character (e.g. \x1b[97u for 'a').
-		// Terminals with Kitty protocol flag 1 (disambiguate) send CSI-u for all keys,
-		// including plain printable characters. Decode before the control-char check
-		// since CSI-u sequences contain \x1b which would be rejected.
-		const kittyPrintable = decodeKittyPrintable(data);
-		if (kittyPrintable !== undefined) {
-			this.insertCharacter(kittyPrintable);
+		// Kitty CSI-u and xterm modifyOtherKeys printable character (e.g. \x1b[97u or \x1b[27;2;69~).
+		// Decode before the control-char check since escape sequences contain \x1b which would be rejected.
+		const printable = decodePrintableKey(data);
+		if (printable !== undefined) {
+			this.insertCharacter(printable);
 			return;
 		}
 

@@ -162,6 +162,29 @@ describe("AgentSessionExtensionsModule", () => {
     assert.doesNotMatch(prompt, /<available_skills>/);
   });
 
+  test("extension usage reaches session history and listeners exactly once", () => {
+    const sessionManager = SessionManager.inMemory();
+    const events: unknown[] = [];
+    const host = {
+      sessionManager,
+      emit: (event: unknown) => events.push(event),
+      promptTemplates: [],
+      resourceLoader: { getSkills: () => ({ skills: [] }) },
+    };
+    const record = {
+      kind: "subagent", provider: "test", model: "local", note: "review",
+      usage: { input: 3, output: 2, cacheRead: 0, cacheWrite: 0, totalTokens: 5,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+    };
+    new AgentSessionExtensionsModule(host as any).bindExtensionCore({
+      bindCore: (actions: { appendUsage: (value: typeof record) => void }) => actions.appendUsage(record),
+    } as any);
+    const entries = sessionManager.getEntries();
+    assert.equal(entries.length, 1);
+    assert.deepEqual(entries[0], { ...entries[0], type: "usage", ...record });
+    assert.deepEqual(events, [{ type: "entry_appended", entry: entries[0] }]);
+  });
+
   test("forwards setModel persistence options to the session", async () => {
     const model = { provider: "test-provider", id: "test-model" };
     let receivedOptions: { persist?: boolean } | undefined;
@@ -321,6 +344,7 @@ describe("AgentSessionModelModule — repairPlaceholderModel (#2782)", () => {
           configuredModel && configuredModel.provider === provider && configuredModel.id === id
             ? configuredModel
             : undefined,
+        getProviderAuthMode: () => "none",
         getAvailable: () => (configuredModel ? [configuredModel] : []),
         hasConfiguredAuth: () => true,
         getModelRuntime: () => ({

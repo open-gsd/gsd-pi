@@ -11,8 +11,7 @@ import type {
 	SessionBeforeTreeResult,
 	TreePreparation,
 } from "@gsd/pi-coding-agent/core/extensions/index.js";
-import type { BranchSummaryEntry, SessionManager } from "@gsd/pi-coding-agent/core/session-manager.js";
-import { CURRENT_SESSION_VERSION, getLatestCompactionEntry, type SessionHeader } from "@gsd/pi-coding-agent/core/session-manager.js";
+import { type BranchSummaryEntry, type SessionManager, CURRENT_SESSION_VERSION, getLatestCompactionEntry, type SessionHeader } from "@gsd/pi-coding-agent";
 import { theme } from "@gsd/pi-coding-agent/theme/theme.js";
 import {
 	calculateContextTokens,

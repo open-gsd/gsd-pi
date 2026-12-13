@@ -2,8 +2,7 @@ import type { AssistantMessage } from "@gsd/pi-ai";
 import { isContextOverflow, streamSimple } from "@gsd/pi-ai";
 import { toRecordHeaders } from "../provider-headers.js";
 import { formatNoModelSelectedMessage } from "@gsd/pi-coding-agent/core/auth-guidance.js";
-import type { CompactionEntry } from "@gsd/pi-coding-agent/core/session-manager.js";
-import { getLatestCompactionEntry } from "@gsd/pi-coding-agent/core/session-manager.js";
+import { type CompactionEntry, getLatestCompactionEntry } from "@gsd/pi-coding-agent";
 import type { SessionBeforeCompactResult } from "@gsd/pi-coding-agent/core/extensions/index.js";
 import type { AgentMessage } from "@gsd/pi-agent-core";
 import {
