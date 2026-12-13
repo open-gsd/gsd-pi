@@ -115,9 +115,8 @@ export const stream: StreamFunction<"google-interactions", GoogleInteractionsOpt
 
 			const response = await retryProviderRequest(
 				async () => {
-					// `timeoutMs` covers only the wait for the response headers, as in the other APIs: turns can stream for
-					// many minutes, and stalls in the body are left to the HTTP client's idle timeout. The caller's signal
-					// stays attached so an abort still stops the stream.
+					// timeoutMs covers response headers only. readSseWithIdleDeadline handles body stalls.
+					// The caller's signal stays attached throughout the stream.
 					const timeoutMs = options?.timeoutMs;
 					const headerTimeout = new AbortController();
 					const timer =
