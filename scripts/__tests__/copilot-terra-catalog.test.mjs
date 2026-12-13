@@ -3,12 +3,10 @@ import { test } from "node:test";
 import { buildCatalog } from "../../packages/pi-ai/catalog/build.ts";
 import copilot from "../../packages/pi-ai/catalog/providers/github-copilot.ts";
 import openai from "../../packages/pi-ai/catalog/providers/openai.ts";
-import type { CatalogSources } from "../../packages/pi-ai/catalog/sources/index.ts";
-import type { ModelsDevV2Model } from "../../packages/pi-ai/catalog/sources/models-dev.ts";
 import { applyCopilotGpt6ResponsesRouting } from "../../packages/pi-ai/scripts/copilot-gpt6-routing.ts";
 import bundledCopilot from "../../packages/pi-ai/src/providers/data/github-copilot.json" with { type: "json" };
 
-function sourceModel(id: string): ModelsDevV2Model {
+function sourceModel(id) {
 	return {
 		id,
 		name: id,
@@ -27,7 +25,7 @@ function catalog() {
 	const terra = sourceModel("gpt-6.1-terra");
 	const sol = sourceModel("gpt-6.1-sol");
 	const preview = sourceModel("gpt-6-luna-preview");
-	const sources: CatalogSources = {
+	const sources = {
 		modelsDev: {
 			"github-copilot": { models: { [terra.id]: terra, [sol.id]: sol, [preview.id]: preview } },
 			openai: { models: { [terra.id]: terra } },
@@ -78,6 +76,7 @@ test("the bundled Terra catalog matches the provider correction", () => {
 	assert.equal(model.maxTokens, 128000);
 	assert.equal(model.thinkingLevelMap.off, null);
 	assert.equal(model.thinkingLevelMap.max, "max");
+	assert.equal(model.compat.supportsMidConvoEffort, true);
 });
 
 test("the legacy generator routes only Copilot Terra, preserving its preview exception", () => {
