@@ -93,6 +93,7 @@ Overlay inventory for Pi v1.10.0. The v1.6.1 labels identify the migration that 
 | `packages/pi-ai/test/cache-retention.test.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
 | `packages/pi-ai/test/identity.test.ts` | keep-overlay | Locks the user-agent to the v1.6.1 engine pin | no |
 | `packages/pi-ai/test/google-shared-convert-tools.test.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
+| `packages/pi-ai/test/openai-codex-sse-idle.test.ts` | keep-overlay | Verify Codex SSE idle deadlines and caller cancellation in openai-codex-responses.ts (#2644) | no |
 | `packages/pi-ai/test/openai-completions-empty-tools.test.ts` | keep-overlay | Skip Cloudflare gateway cases whose model is absent from the generated shard | no |
 | `packages/pi-coding-agent/src/config.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
 | `packages/pi-coding-agent/src/core/artifact-manager.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |

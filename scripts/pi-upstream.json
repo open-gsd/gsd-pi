@@ -73,6 +73,7 @@
     "packages/pi-ai/test/cache-retention.test.ts",
     "packages/pi-ai/test/identity.test.ts",
     "packages/pi-ai/test/google-shared-convert-tools.test.ts",
+    "packages/pi-ai/test/openai-codex-sse-idle.test.ts",
     "packages/pi-ai/test/openai-completions-empty-tools.test.ts",
     "packages/pi-coding-agent/src/config.ts",
     "packages/pi-coding-agent/src/core/auth-storage.ts",

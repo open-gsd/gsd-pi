@@ -30,6 +30,7 @@ import { AssistantMessageEventStream } from "../utils/event-stream.js";
 import { headersToRecord } from "../utils/headers.js";
 import { getIdentityHeaders } from "../utils/identity.js";
 import { resolveHttpProxyUrlForTarget } from "../utils/node-http-proxy.js";
+import { getProviderEnvValue } from "../utils/provider-env.js";
 import { SseDecoder } from "../utils/sse.js";
 import { getDeclaredTools, normalizeContext, resolveTranscript } from "../utils/transcript.js";
 import { uuidv7 } from "../utils/uuid.js";
@@ -711,7 +712,7 @@ async function processStream(
 	options?: OpenAICodexResponsesOptions,
 ): Promise<void> {
 	await processResponsesStream(
-		mapCodexEvents(parseSSE(response, options?.signal), output, model, options?.onProviderStreamEvent),
+		mapCodexEvents(parseSSE(response, options), output, model, options?.onProviderStreamEvent),
 		output,
 		stream,
 		model,
@@ -850,22 +851,42 @@ function normalizeCodexStatus(status: unknown): CodexResponseStatus | undefined 
 // SSE Parsing
 // ============================================================================
 
-async function* parseSSE(response: Response, signal?: AbortSignal): AsyncGenerator<Record<string, unknown>> {
+async function* parseSSE(
+	response: Response,
+	options?: OpenAICodexResponsesOptions,
+): AsyncGenerator<Record<string, unknown>> {
 	if (!response.body) return;
 
+	const signal = options?.signal;
+	const rawIdle = getProviderEnvValue("GSD_STREAM_IDLE_TIMEOUT_MS", options?.env)?.trim();
+	const parsedIdle = rawIdle ? Number(rawIdle) : NaN;
+	const idleMs =
+		Number.isInteger(parsedIdle) && parsedIdle >= 0 && parsedIdle <= 2_147_483_647 ? parsedIdle : 600_000;
 	const reader = response.body.getReader();
 	const sse = new SseDecoder();
-	const onAbort = () => {
+	const cancelRead = () => {
 		void reader.cancel().catch(() => {});
 	};
-	signal?.addEventListener("abort", onAbort, { once: true });
+	signal?.addEventListener("abort", cancelRead, { once: true });
 
 	try {
 		while (true) {
 			if (signal?.aborted) {
 				throw new Error("Request was aborted");
 			}
-			const { done, value } = await reader.read();
+			// Cancelling closes the pending read even if the transport never finishes cleanup.
+			let expired = false;
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			if (idleMs > 0) {
+				timer = setTimeout(() => {
+					expired = true;
+					cancelRead();
+				}, idleMs);
+			}
+			const { done, value } = await reader.read().finally(() => clearTimeout(timer));
+			if (expired) {
+				throw new Error(`Codex SSE: no stream data for ${idleMs}ms (GSD_STREAM_IDLE_TIMEOUT_MS)`);
+			}
 			if (signal?.aborted) {
 				throw new Error("Request was aborted");
 			}
@@ -888,7 +909,7 @@ async function* parseSSE(response: Response, signal?: AbortSignal): AsyncGenerat
 			if (done) break;
 		}
 	} finally {
-		signal?.removeEventListener("abort", onAbort);
+		signal?.removeEventListener("abort", cancelRead);
 		try {
 			await reader.cancel();
 		} catch {}
