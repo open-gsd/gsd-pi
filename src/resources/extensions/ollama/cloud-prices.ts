@@ -15,7 +15,7 @@
  * rather than an invented rate.
  *
  * Source of truth: https://ollama.com/pricing (snapshot below, verified
- * 2026-11-04; on-peak input/output columns). models.dev is a cross-check
+ * 2026-12-13; on-peak input/output columns). models.dev is a cross-check
  * only — it lags ollama.com (mistral-large-4) and carries off-peak rates
  * for the deepseek models. On-peak rates are registered by decision: the
  * reported cost reads high, never low. Cached-input rates are documented
@@ -32,10 +32,15 @@ export interface CloudModelCost {
 
 /** Official ollama.com/pricing snapshot (on-peak $/M tokens). */
 export const CLOUD_MODEL_PRICES: Record<string, CloudModelCost> = {
-	// Off-peak $0.66/$1.98 (outside 12:00–18:00 UTC weekdays, weekends)
+	// Cached input $0.015
+	beam: { input: 0.125, output: 0.4 },
+	// Off-peak $0.66/$1.98 (outside 12:00–18:00 UTC weekdays, weekends);
+	// cached input $0.044
 	"deepseek-v4-pro": { input: 1.32, output: 3.96 },
 	// Off-peak $0.15/$0.60; cached input $0.006
 	"deepseek-v4.1-flash": { input: 0.3, output: 1.2 },
+	// Cached input $0.033
+	ergo: { input: 1.1, output: 3.3 },
 	// Cached input $0.05
 	gemma4: { input: 0.14, output: 0.4 },
 	// Cached input $0.26
@@ -44,13 +49,23 @@ export const CLOUD_MODEL_PRICES: Record<string, CloudModelCost> = {
 	"glm-5.3": { input: 1.4, output: 4.4 },
 	// Cached input $0.03
 	"glm-5.3-flash": { input: 0.15, output: 0.5 },
+	// Cached input $0.26
+	"glm-5.4": { input: 1.4, output: 4.4 },
 	// Cached input $0.014
 	"gpt-oss:120b": { input: 0.15, output: 0.6 },
 	// Cached input $0.035
 	"gpt-oss:20b": { input: 0.07, output: 0.3 },
+	// Cached input $0.042
+	hy4: { input: 0.834, output: 2.501 },
+	// Cached input $0.03
+	"inkling-2-small": { input: 0.3, output: 1 },
+	// Cached input $0.16
 	"kimi-k2.6": { input: 0.95, output: 4 },
+	// Cached input $0.19
 	"kimi-k2.7-code": { input: 0.95, output: 4 },
+	// Cached input $0.30
 	"kimi-k3": { input: 3, output: 15 },
+	// Cached input $0.20
 	"kimi-k3.1-pro": { input: 2, output: 10 },
 	// Cached input $0.0028
 	"mimo-v2.6-flash": { input: 0.14, output: 0.28 },
@@ -89,7 +104,7 @@ export const CLOUD_MODEL_ALIASES: Record<string, string> = {
  * through a staleness warning so a rotting table announces itself instead
  * of silently mispricing.
  */
-export const CLOUD_PRICES_SNAPSHOT_DATE = "2026-11-04";
+export const CLOUD_PRICES_SNAPSHOT_DATE = "2026-12-13";
 
 /** Age at which the snapshot warns that its rates may have drifted. */
 export const STALE_PRICE_SNAPSHOT_DAYS = 90;

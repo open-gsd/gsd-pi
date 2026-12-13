@@ -99,9 +99,11 @@ test("aliases never shadow a direct table entry", () => {
 });
 
 test("unknown cloud model resolves to undefined — never a family guess", () => {
-	// glm-5.3 is in the table, but glm-5.4 must not inherit its rates
-	// through any prefix path.
-	assert.equal(resolveCloudModelCost("glm-5.4:cloud"), undefined);
+	// glm-5.3 is in the table, but a sibling ID must not inherit its rates
+	// through any prefix path. clef is listed on ollama.com/pricing without
+	// a complete rate set, so it must stay unpriced rather than guessed.
+	assert.equal(resolveCloudModelCost("glm-5.5:cloud"), undefined);
+	assert.equal(resolveCloudModelCost("clef:cloud"), undefined);
 	assert.equal(resolveCloudModelCost("some-new-model:cloud"), undefined);
 });
 
@@ -123,12 +125,15 @@ test("snapshot date is a valid ISO date at or before today", () => {
 });
 
 test("priceSnapshotAgeDays counts days since the snapshot, not since the epoch", () => {
-	assert.equal(priceSnapshotAgeDays(new Date("2026-11-04T00:00:00Z")), 0);
-	assert.equal(priceSnapshotAgeDays(new Date("2026-12-04T00:00:00Z")), 30);
+	const snapshot = new Date(`${CLOUD_PRICES_SNAPSHOT_DATE}T00:00:00Z`);
+	const thirtyDaysLater = new Date(snapshot);
+	thirtyDaysLater.setUTCDate(thirtyDaysLater.getUTCDate() + 30);
+	assert.equal(priceSnapshotAgeDays(snapshot), 0);
+	assert.equal(priceSnapshotAgeDays(thirtyDaysLater), 30);
 });
 
 test("stalePriceSnapshotMessage stays quiet for a fresh snapshot", () => {
-	assert.equal(stalePriceSnapshotMessage(new Date("2026-11-04T12:00:00Z")), undefined);
+	assert.equal(stalePriceSnapshotMessage(new Date(`${CLOUD_PRICES_SNAPSHOT_DATE}T12:00:00Z`)), undefined);
 	// Just inside the staleness threshold.
 	const justStale = new Date(`${CLOUD_PRICES_SNAPSHOT_DATE}T00:00:00Z`);
 	justStale.setUTCDate(justStale.getUTCDate() + STALE_PRICE_SNAPSHOT_DAYS - 1);
