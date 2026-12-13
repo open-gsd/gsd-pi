@@ -33,6 +33,7 @@
     "packages/pi-agent-core/src/agent.ts",
     "packages/pi-agent-core/src/types.ts",
     "packages/pi-agent-core/test/agent.test.ts",
+    "packages/pi-ai/catalog/providers/github-copilot.ts",
     "packages/pi-ai/src/api/anthropic-messages.ts",
     "packages/pi-ai/src/api/bedrock-converse-stream.ts",
     "packages/pi-ai/src/api/claude-tool-schema.ts",
