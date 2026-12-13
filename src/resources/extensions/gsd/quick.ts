@@ -9,8 +9,12 @@
  */
 
 import type { ExtensionAPI, ExtensionCommandContext } from "@gsd/pi-coding-agent";
+import { createHash } from "node:crypto";
+import { hostname } from "node:os";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
+import { isProcessAlive } from "../subagent/run-store.js";
+import { withFileLockSync } from "./file-lock.js";
 import { atomicWriteSync } from "./atomic-write.js";
 import { QUICK_BRANCH_RE } from "./branch-patterns.js";
 import { loadPrompt } from "./prompt-loader.js";
@@ -398,6 +402,49 @@ function isGitOpsEnabled(): boolean {
   return resolveUokFlags(prefs).gitops;
 }
 
+// Only an interrupted headless process leaves a claim behind. Keep it out of
+// the worktree and hash the request rather than storing another prompt copy.
+let quickClaim: { basePath: string; marker: string } | undefined;
+
+function claimHeadlessQuick(
+  basePath: string,
+  taskNum: number,
+  taskDir: string,
+  branch: string,
+  request: QuickOptions,
+  resume: boolean,
+): void {
+  const gitDir = runGit(basePath, ["rev-parse", "--absolute-git-dir"]);
+  const marker = join(gitDir, `gsd-quick-${taskNum}.json`);
+  const dir = lstatSync(taskDir);
+  if (!dir.isDirectory() || branch === "(detached)") throw new Error("An attached branch and original task directory are required.");
+  const returnPath = quickReturnStatePath(basePath);
+  const pending = existsSync(returnPath) ? readFileSync(returnPath, "utf8") : null;
+  if (QUICK_BRANCH_RE.test(branch) !== !!pending) throw new Error("Inconsistent quick branch return state.");
+  const head = runGit(basePath, ["rev-parse", "HEAD"]);
+  const fingerprint = createHash("sha256").update(JSON.stringify([
+    basePath, realpathSync(taskDir), dir.dev, dir.ino, taskNum, branch, head, request, pending,
+  ])).digest("hex");
+  const claim = JSON.stringify({ pid: process.pid, host: hostname(), fingerprint });
+  if (!resume) {
+    writeFileSync(marker, claim, { flag: "wx", mode: 0o600 });
+  } else {
+    withFileLockSync(marker, () => {
+      if (!lstatSync(marker).isFile()) throw new Error("Missing quick task owner.");
+      const owner = JSON.parse(readFileSync(marker, "utf8"));
+      if (owner.host !== hostname() || isProcessAlive(owner.pid) || owner.fingerprint !== fingerprint) {
+        throw new Error("The previous owner is active or the host, task, flags, branch or commit changed.");
+      }
+      if (readdirSync(taskDir).includes(`${taskNum}-SUMMARY.md`)) throw new Error("A summary already exists.");
+      if (runGit(basePath, ["status", "--porcelain", "--untracked-files=all"])) {
+        throw new Error("Review uncommitted changes before retrying.");
+      }
+      atomicWriteSync(marker, claim);
+    }, { retries: 0 });
+  }
+  quickClaim = { basePath, marker };
+}
+
 /**
  * Squash-merge the pending quick task. Only the session that owns it does so by
  * itself; `adopt` is the user's word that the owner is gone. Throws, and keeps
@@ -407,6 +454,10 @@ export function cleanupQuickBranch(
   basePath = process.cwd(),
   { sessionId, adopt }: { sessionId?: string; adopt?: boolean } = {},
 ): boolean {
+  if (quickClaim?.basePath === basePath) {
+    rmSync(quickClaim.marker, { force: true });
+    quickClaim = undefined;
+  }
   let state = readPendingReturn(basePath);
   if (!state) return false;
   const here = isInCheckout(state, basePath);
@@ -496,8 +547,18 @@ export async function handleQuick(
   }
 
   // Parse description and optional right-sizing flags from args
-  const quickOptions = parseQuickArgs(args);
+  const headless = process.env.GSD_HEADLESS === "1";
+  const resume = /^--resume-task\s+([1-9]\d*)\s+(.+)$/s.exec(args);
+  if (/(?:^|\s)--resume-task(?:\s|=|$)/.test(args) && (!headless || !resume || !Number.isSafeInteger(Number(resume[1])))) {
+    ctx.ui.notify("Quick task did not start: use gsd headless quick --resume-task N [original flags] <original task>.", "error");
+    return;
+  }
+  const quickOptions = parseQuickArgs(resume ? resume[2] : args);
   const { description } = quickOptions;
+  if (resume && !description) {
+    ctx.ui.notify("Quick task did not start: repeat the original task description.", "error");
+    return;
+  }
   if (!description) {
     ctx.ui.notify(
       "Usage: /gsd quick [--discuss] [--research] [--validate] [--full] <task description>\n\nExample: /gsd quick --validate fix login button not responding on mobile",
@@ -508,7 +569,7 @@ export async function handleQuick(
 
   // Setup
   const quickDir = join(root, "quick");
-  const taskNum = getNextTaskNum(quickDir);
+  const taskNum = resume ? Number(resume[1]) : getNextTaskNum(quickDir);
   const slug = slugify(description);
   const taskDirRel = `.gsd/quick/${taskNum}-${slug}`;
   const date = new Date().toISOString().split("T")[0];
@@ -544,7 +605,7 @@ export async function handleQuick(
     sessionFile: ctx.sessionManager?.getSessionFile?.(),
     starting: true,
   };
-  if (usesBranch) {
+  if (usesBranch && !resume) {
     try {
       reserveReturnState(pending);
     } catch (err) {
@@ -553,10 +614,10 @@ export async function handleQuick(
       return;
     }
   }
-  ensureQuickDir(basePath, taskNum, slug);
+  const taskDir = resume ? join(quickDir, `${taskNum}-${slug}`) : ensureQuickDir(basePath, taskNum, slug);
 
   let branchCreated = false;
-  if (usesBranch) {
+  if (usesBranch && !resume) {
     try {
       if (originalBranch !== branchName) {
         // Auto-commit any dirty state before switching
@@ -592,6 +653,20 @@ export async function handleQuick(
   // getCurrentBranch itself throws outside a repository.
   const actualBranch = branchCreated ? branchName : (originalBranch || "(detached)");
 
+  if (headless && (isRepo || resume)) {
+    try {
+      if (resume && usesBranch !== (actualBranch === branchName)) throw new Error("Branch isolation changed.");
+      claimHeadlessQuick(basePath, taskNum, taskDir, actualBranch, quickOptions, !!resume);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      if (resume) {
+        ctx.ui.notify(`Quick task ${taskNum} did not start: ${reason}`, "error");
+        return;
+      }
+      ctx.ui.notify(`Quick task ${taskNum} cannot be resumed if interrupted: ${reason}`, "warning");
+    }
+  }
+
   // Notify user
   ctx.ui.notify(
     `Quick task ${taskNum}: ${description}\nDirectory: ${taskDirRel}\nBranch: ${actualBranch}`,
@@ -602,7 +677,10 @@ export async function handleQuick(
   const summaryPath = `${taskDirRel}/${taskNum}-SUMMARY.md`;
   const prompt = loadPrompt("quick-task", {
     description,
-    qualityInstructions: buildQuickQualityInstructions(quickOptions, taskDirRel, taskNum),
+    qualityInstructions: [
+      resume ? "Resume the interrupted task. Inspect existing task artifacts before continuing. Preserve prior work and repeat all required checks." : "",
+      buildQuickQualityInstructions(quickOptions, taskDirRel, taskNum),
+    ].filter(Boolean).join("\n\n"),
     taskDir: taskDirRel,
     branch: actualBranch,
     summaryPath,

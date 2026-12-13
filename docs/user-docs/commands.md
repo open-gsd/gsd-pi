@@ -814,6 +814,12 @@ There is no separate `autonomous` alias: `/gsd auto` is the autonomous entry poi
 | `gsd headless --json` | Structured JSONL event stream to stdout for scripting, CI, and troubleshooting (alias: `--output-format stream-json`) |
 | `gsd headless new-milestone` | Create a new milestone from a context file (headless — no TUI required) |
 
+### Retry an interrupted quick task
+
+To continue a killed headless run, pass its number and repeat the original quick flags and description. For example, use `gsd headless quick --resume-task 3 --validate "fix login"`. Without `--resume-task`, repeating the same description starts a new task.
+
+GSD checks a local ownership record created by the original run. Use the same host, Git worktree, branch and commit. The old process must have exited, the task directory must still exist, and there must be no summary or uncommitted changes. Review and preserve partial edits yourself before retrying. An older task with no record cannot be resumed. This reuses the task directory and quality checks. The separate `--resume` option restores a conversation.
+
 ## Headless Mode
 
 `gsd headless` runs `/gsd` commands without a TUI — designed for CI, cron jobs, and scripted automation. It spawns a child process in RPC mode, auto-responds to interactive prompts, detects completion, and exits with meaningful exit codes.
