@@ -181,7 +181,7 @@ GSD 会随着时间推移记录每个 tier 分配的成功 / 失败情况，并�
 
 你可以通过 `/gsd rate` 为最近完成的工作单元提交反馈：
 
-```
+```text
 /gsd rate over    # model 太强了，下次更倾向便宜一点
 /gsd rate ok      # model 选得合适，不调整
 /gsd rate under   # model 太弱了，下次更倾向强一点
@@ -193,7 +193,7 @@ GSD 会随着时间推移记录每个 tier 分配的成功 / 失败情况，并�
 
 Routing history 按项目存储在项目数据库（`.gsd/gsd.db`）中。旧版本留下的 `.gsd/routing-history.json` 文件不再被读取。
 
-```
+```text
 /gsd rate reset   # 清空历史以重置自适应学习
 ```
 
@@ -257,7 +257,7 @@ models:
 
 ## 这些机制如何协同
 
-```
+```text
 PREFERENCES.md
   └─ token_profile: balanced
        ├─ resolveProfileDefaults() → model 默认值 + phase 跳过默认值
