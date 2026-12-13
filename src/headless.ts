@@ -1132,6 +1132,54 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): 
     process.stderr.write(`[headless] Resuming session ${matched.id}\n`)
   }
 
+  // Detect child process crash (read-only exit event subscription — not stdin access).
+  // Attached before the readiness wait below so a child that dies while the
+  // parent is waiting is classified as a crash (termination), never mistaken
+  // for a readiness timeout.
+  const internalProcess = Reflect.get(client as object, 'process') as ChildProcess | undefined
+  if (internalProcess) {
+    internalProcess.on('exit', (code: number | null) => {
+      if (!completed) {
+        if (code === 0 && timedOut) {
+          // The overall --timeout fired and cleanup SIGTERMed the child; its
+          // clean shutdown must not mask the incomplete run as success (#1967).
+          process.stderr.write('[headless] Child exited cleanly (code 0) after timeout — run did not complete\n')
+        } else if (code === 0) {
+          process.stderr.write('[headless] Child exited cleanly (code 0) without terminal notification\n')
+        } else {
+          process.stderr.write(`[headless] Child process exited unexpectedly with code ${code ?? 'null'}\n`)
+        }
+        exitCode = classifyChildExitWithoutTerminal(code, timedOut)
+        resolveCompletion()
+      }
+    })
+  }
+
+  // Wait (bounded) for the child's extensions_ready event before interacting
+  // with the child beyond the handshake: session_start handlers — including
+  // headless provider registration (the ollama probe awaits under
+  // GSD_HEADLESS) — must finish before ANY pre-prompt command, not just the
+  // prompt. Explicit-model activation (#3256's get_available_models →
+  // set_model) runs before the prompt; with delayed registration it would
+  // read an empty registry and fail "Model not found" for a model that
+  // exists. The gate races the wait against run termination so no command is
+  // dispatched into an expired run, and cancels the wait when termination
+  // wins (no dangling timer). The model-policy gate stays the loud backstop
+  // for a genuinely empty registry.
+  const EXTENSIONS_READY_WAIT_MS = 10_000
+  async function awaitExtensionReadiness(termination: Promise<void>): Promise<ExtensionReadiness> {
+    return waitForExtensionReadiness({
+      waitForEvent: (ms, signal) => client.waitForEvent('extensions_ready', ms, { signal }),
+      termination,
+      isTerminated: () => completed || timedOut,
+      waitMs: EXTENSIONS_READY_WAIT_MS,
+      onTimeout: () => {
+        process.stderr.write(`[headless] extensions not ready after ${EXTENSIONS_READY_WAIT_MS / 1000}s; sending command anyway\n`)
+      },
+    })
+  }
+  const extensionReadiness = await awaitExtensionReadiness(completionPromise)
+
   // Build injector adapter — wraps client.sendUIResponse for AnswerInjector's writeToStdin interface
   injectorStdinAdapter = (data: string) => {
     try {
@@ -1158,51 +1206,9 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): 
     process.stdin.resume()
   }
 
-  // Detect child process crash (read-only exit event subscription — not stdin access)
-  const internalProcess = Reflect.get(client as object, 'process') as ChildProcess | undefined
-  if (internalProcess) {
-    internalProcess.on('exit', (code: number | null) => {
-      if (!completed) {
-        if (code === 0 && timedOut) {
-          // The overall --timeout fired and cleanup SIGTERMed the child; its
-          // clean shutdown must not mask the incomplete run as success (#1967).
-          process.stderr.write('[headless] Child exited cleanly (code 0) after timeout — run did not complete\n')
-        } else if (code === 0) {
-          process.stderr.write('[headless] Child exited cleanly (code 0) without terminal notification\n')
-        } else {
-          process.stderr.write(`[headless] Child process exited unexpectedly with code ${code ?? 'null'}\n`)
-        }
-        exitCode = classifyChildExitWithoutTerminal(code, timedOut)
-        resolveCompletion()
-      }
-    })
-  }
-
   const preRunMilestoneSnapshot = isNewMilestone && options.auto
     ? captureMilestoneExecutionSnapshot(process.cwd())
     : null
-
-  // Wait (bounded) for the child's extensions_ready event before sending a
-  // command: session_start handlers — including headless provider
-  // registration (the ollama probe awaits under GSD_HEADLESS) — must finish
-  // before /gsd auto can snapshot the model registry, or workers boot
-  // against an empty registry (unknown/unknown banner, model-policy deny).
-  // The gate races the wait against run termination so a prompt is never
-  // dispatched into an expired run, and cancels the wait when termination
-  // wins (no dangling timer). The model-policy gate stays the loud backstop
-  // for a genuinely empty registry.
-  const EXTENSIONS_READY_WAIT_MS = 10_000
-  async function awaitExtensionReadiness(termination: Promise<void>): Promise<ExtensionReadiness> {
-    return waitForExtensionReadiness({
-      waitForEvent: (ms, signal) => client.waitForEvent('extensions_ready', ms, { signal }),
-      termination,
-      isTerminated: () => completed || timedOut,
-      waitMs: EXTENSIONS_READY_WAIT_MS,
-      onTimeout: () => {
-        process.stderr.write(`[headless] extensions not ready after ${EXTENSIONS_READY_WAIT_MS / 1000}s; sending command anyway\n`)
-      },
-    })
-  }
 
   // Send the command
   const command = buildHeadlessSlashCommand(options)
@@ -1210,7 +1216,9 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): 
     process.stderr.write(`[headless] Running ${command}...\n`)
   }
   try {
-    if ((await awaitExtensionReadiness(completionPromise)) !== 'terminated') {
+    // The readiness wait already ran before any pre-prompt command; the run
+    // may still have terminated since, so re-check before dispatching.
+    if (extensionReadiness !== 'terminated' && !(completed || timedOut)) {
       await client.prompt(command)
     }
   } catch (err) {
