@@ -6,7 +6,7 @@
 
 ## 1. Database Infrastructure Stack
 
-```
+```text
 gsd_* tool call (from LLM)
        │
        ▼
@@ -135,7 +135,7 @@ history below explains each migration without duplicating that live value.
 
 #### `schema_version`
 
-```
+```text
 version    INTEGER NOT NULL
 applied_at TEXT NOT NULL
 ```
@@ -146,7 +146,7 @@ Tracks which migrations have run.
 
 #### `decisions`
 
-```
+```text
 seq            INTEGER PRIMARY KEY AUTOINCREMENT
 id             TEXT NOT NULL UNIQUE
 when_context   TEXT NOT NULL DEFAULT ''
@@ -166,7 +166,7 @@ superseded_by  TEXT DEFAULT NULL
 
 #### `requirements`
 
-```
+```text
 id                TEXT PRIMARY KEY
 class             TEXT NOT NULL DEFAULT ''
 status            TEXT NOT NULL DEFAULT ''
@@ -187,7 +187,7 @@ superseded_by     TEXT DEFAULT NULL
 
 #### `artifacts` (V2)
 
-```
+```text
 path          TEXT PRIMARY KEY
 artifact_type TEXT NOT NULL DEFAULT ''
 milestone_id  TEXT DEFAULT NULL
@@ -205,7 +205,7 @@ V27: `content_hash` is computed and stored on every `insertArtifact` for integri
 
 #### `milestones` (V5)
 
-```
+```text
 id                      TEXT PRIMARY KEY
 title                   TEXT NOT NULL DEFAULT ''
 status                  TEXT NOT NULL DEFAULT 'active'
@@ -234,7 +234,7 @@ sequence                INTEGER DEFAULT 0                  ← V23
 
 #### `slices` (V5)
 
-```
+```text
 milestone_id         TEXT NOT NULL
 id                   TEXT NOT NULL
 title                TEXT NOT NULL DEFAULT ''
@@ -268,7 +268,7 @@ FOREIGN KEY milestone_id → milestones(id)
 
 #### `tasks` (V5)
 
-```
+```text
 milestone_id                TEXT NOT NULL
 slice_id                    TEXT NOT NULL
 id                          TEXT NOT NULL
@@ -313,7 +313,7 @@ FOREIGN KEY (milestone_id, slice_id) → slices(milestone_id, id)
 
 #### `verification_evidence` (V5)
 
-```
+```text
 id           INTEGER PRIMARY KEY AUTOINCREMENT
 task_id      TEXT NOT NULL DEFAULT ''
 slice_id     TEXT NOT NULL DEFAULT ''
@@ -338,7 +338,7 @@ FOREIGN KEY (milestone_id, slice_id, task_id) → tasks
 
 #### `replan_history` (V8)
 
-```
+```text
 id                       INTEGER PRIMARY KEY AUTOINCREMENT
 milestone_id             TEXT NOT NULL
 slice_id                 TEXT DEFAULT NULL
@@ -354,7 +354,7 @@ FOREIGN KEY milestone_id → milestones(id)
 
 #### `rework_briefs` (V30)
 
-```
+```text
 id            TEXT PRIMARY KEY
 milestone_id  TEXT NOT NULL DEFAULT ''
 slice_id      TEXT NOT NULL DEFAULT ''
@@ -370,7 +370,7 @@ updated_at    TEXT NOT NULL DEFAULT ''
 
 #### `rework_brief_findings` (V30)
 
-```
+```text
 brief_id              TEXT NOT NULL
 finding_id            TEXT NOT NULL
 severity              TEXT NOT NULL DEFAULT 'blocking'
@@ -392,7 +392,7 @@ FOREIGN KEY brief_id → rework_briefs(id)
 
 #### `assessments` (V8)
 
-```
+```text
 path         TEXT PRIMARY KEY
 milestone_id TEXT NOT NULL DEFAULT ''
 slice_id     TEXT DEFAULT NULL
@@ -408,7 +408,7 @@ FOREIGN KEY milestone_id → milestones(id)
 
 #### `quality_gates` (V12, repaired V22)
 
-```
+```text
 milestone_id TEXT NOT NULL
 slice_id     TEXT NOT NULL
 gate_id      TEXT NOT NULL
@@ -429,7 +429,7 @@ FOREIGN KEY (milestone_id, slice_id) → slices
 
 #### `slice_dependencies` (V14)
 
-```
+```text
 milestone_id        TEXT NOT NULL
 slice_id            TEXT NOT NULL
 depends_on_slice_id TEXT NOT NULL
@@ -448,7 +448,7 @@ FOREIGN KEY (milestone_id, depends_on_slice_id) → slices
 
 #### `gate_runs` (V15)
 
-```
+```text
 id            INTEGER PRIMARY KEY AUTOINCREMENT
 trace_id      TEXT NOT NULL
 turn_id       TEXT NOT NULL
@@ -475,7 +475,7 @@ evaluated_at  TEXT NOT NULL DEFAULT ''
 
 #### `turn_git_transactions` (V15)
 
-```
+```text
 trace_id      TEXT NOT NULL
 turn_id       TEXT NOT NULL
 unit_type     TEXT DEFAULT NULL
@@ -496,7 +496,7 @@ PRIMARY KEY (trace_id, turn_id, stage)
 
 #### `audit_events` (V15)
 
-```
+```text
 event_id     TEXT PRIMARY KEY
 trace_id     TEXT NOT NULL
 turn_id      TEXT DEFAULT NULL
@@ -513,7 +513,7 @@ payload_json TEXT NOT NULL DEFAULT '{}'
 
 #### `audit_turn_index` (V15)
 
-```
+```text
 trace_id    TEXT NOT NULL
 turn_id     TEXT NOT NULL
 first_ts    TEXT NOT NULL
@@ -526,7 +526,7 @@ PRIMARY KEY (trace_id, turn_id)
 
 #### `milestone_commit_attributions` (V26)
 
-```
+```text
 commit_sha   TEXT NOT NULL
 milestone_id TEXT NOT NULL
 slice_id     TEXT DEFAULT NULL
@@ -546,7 +546,7 @@ PRIMARY KEY (commit_sha, milestone_id)
 
 #### `memories` (V3)
 
-```
+```text
 seq               INTEGER PRIMARY KEY AUTOINCREMENT
 id                TEXT NOT NULL UNIQUE
 category          TEXT NOT NULL
@@ -573,7 +573,7 @@ last_hit_at       TEXT DEFAULT NULL                  ← V28, set by incrementMe
 
 #### `memory_processed_units` (V3)
 
-```
+```text
 unit_key     TEXT PRIMARY KEY
 activity_file TEXT
 processed_at TEXT NOT NULL
@@ -583,7 +583,7 @@ processed_at TEXT NOT NULL
 
 #### `memory_sources` (V18)
 
-```
+```text
 id           TEXT PRIMARY KEY
 kind         TEXT NOT NULL
 uri          TEXT
@@ -601,7 +601,7 @@ tags         TEXT NOT NULL DEFAULT '[]'
 
 #### `memory_embeddings` (V19)
 
-```
+```text
 memory_id  TEXT PRIMARY KEY
 model      TEXT NOT NULL
 dim        INTEGER NOT NULL
@@ -613,7 +613,7 @@ updated_at TEXT NOT NULL
 
 #### `memory_relations` (V20)
 
-```
+```text
 from_id    TEXT NOT NULL
 to_id      TEXT NOT NULL
 rel        TEXT NOT NULL
@@ -628,7 +628,7 @@ PRIMARY KEY (from_id, to_id, rel)
 
 #### `memories_fts` (V19, Virtual)
 
-```
+```text
 FTS5 virtual table
 Content: memories.content
 Tokenizer: porter unicode61
@@ -642,7 +642,7 @@ Fallback: LIKE scan if FTS5 unavailable
 
 #### `workers`
 
-```
+```text
 worker_id              TEXT PRIMARY KEY
 host                   TEXT NOT NULL
 pid                    INTEGER NOT NULL
@@ -657,7 +657,7 @@ project_root_realpath  TEXT NOT NULL
 
 #### `milestone_leases`
 
-```
+```text
 milestone_id   TEXT PRIMARY KEY
 worker_id      TEXT NOT NULL
 fencing_token  INTEGER NOT NULL
@@ -672,7 +672,7 @@ FOREIGN KEY milestone_id → milestones(id)
 
 #### `unit_dispatches`
 
-```
+```text
 id                      INTEGER PRIMARY KEY AUTOINCREMENT
 trace_id                TEXT NOT NULL
 turn_id                 TEXT
@@ -706,7 +706,7 @@ FOREIGN KEY verification_evidence_id → verification_evidence(id)
 
 #### `cancellation_requests`
 
-```
+```text
 id              INTEGER PRIMARY KEY AUTOINCREMENT
 requested_at    TEXT NOT NULL
 requested_by    TEXT NOT NULL
@@ -725,7 +725,7 @@ FOREIGN KEY acked_worker_id → workers(worker_id)
 
 #### `command_queue`
 
-```
+```text
 id           INTEGER PRIMARY KEY AUTOINCREMENT
 target_worker TEXT     ← NULL = broadcast to all workers
 command      TEXT NOT NULL
@@ -773,7 +773,7 @@ detected repair of the liveness feature.
 
 #### `unit_dispatch_budgets` (non-versioned)
 
-```
+```text
 dispatch_id  INTEGER NOT NULL
 kind         TEXT NOT NULL      ← 'zero-tool' | 'tool-unavailable' | 'pre-exec' | 'verification' | 'git-commit' | 'timeout-recovery' | 'exhausted'
 used         INTEGER NOT NULL CHECK (used >= 0)
@@ -790,7 +790,7 @@ FOREIGN KEY dispatch_id → unit_dispatches(id)
 
 #### `unit_dispatch_sidecars` (non-versioned)
 
-```
+```text
 id                   INTEGER PRIMARY KEY AUTOINCREMENT
 trigger_dispatch_id  INTEGER            ← the dispatch whose close-out queued the row; NULL when there is none
 scope                TEXT NOT NULL      ← the worker: '<milestone lock of a parallel worker>/<slice lock>'
@@ -813,7 +813,7 @@ FOREIGN KEY trigger_dispatch_id → unit_dispatches(id)
 
 #### `unit_dispatch_retries` (non-versioned)
 
-```
+```text
 dispatch_id      INTEGER PRIMARY KEY   ← the dispatch whose close-out decided the retry
 failure_context  TEXT NOT NULL         ← the text the next run of the unit gets in its prompt
 attempt          INTEGER NOT NULL CHECK (attempt >= 1)
@@ -829,7 +829,7 @@ FOREIGN KEY dispatch_id → unit_dispatches(id)
 
 #### `unit_metrics` (non-versioned)
 
-```
+```text
 unit_type     TEXT NOT NULL
 unit_id       TEXT NOT NULL
 started_at    INTEGER NOT NULL      ← ms; with unit_type and unit_id it identifies one unit run
@@ -851,7 +851,7 @@ PRIMARY KEY (unit_type, unit_id, started_at)
 
 #### `unit_dispatch_stages` (non-versioned)
 
-```
+```text
 dispatch_id  INTEGER PRIMARY KEY   ← the dispatch whose unit left the execute stage
 stage        TEXT NOT NULL         ← 'verify' | 'route' | 'closeout'; no row means 'execute'
 updated_at   TEXT NOT NULL
@@ -865,7 +865,7 @@ FOREIGN KEY dispatch_id → unit_dispatches(id)
 
 #### `auto_pauses` (non-versioned)
 
-```
+```text
 id                  INTEGER PRIMARY KEY AUTOINCREMENT
 scope               TEXT NOT NULL      ← the worker: '<milestone lock of a parallel worker>/<slice lock>'
 blocker_kind        TEXT NOT NULL      ← the seven human blocker kinds | 'user_request' | 'machine_fixable'
@@ -895,7 +895,7 @@ FOREIGN KEY dispatch_id → unit_dispatches(id)
 
 #### `remote_question_prompts` (non-versioned)
 
-```
+```text
 id                TEXT PRIMARY KEY
 channel           TEXT NOT NULL      ← 'slack' | 'discord' | 'telegram'
 status            TEXT NOT NULL      ← 'pending' | 'answered' | 'timed_out' | 'failed' | 'cancelled'
@@ -931,7 +931,7 @@ One row per work root and unit (`work_root`, `unit_type`, `unit_id`), replaced o
 each new run. A reader sees only the rows of its own work root, so a session at
 the project root does not read or clear the rows of a session in a worktree.
 
-```
+```text
 work_root                 TEXT NOT NULL     ← real path of the worktree or project root that runs the unit
 unit_type                 TEXT NOT NULL
 unit_id                   TEXT NOT NULL
@@ -965,7 +965,7 @@ PRIMARY KEY (work_root, unit_type, unit_id)
 Post-unit hook engine state: active hook, hook queue, cycle counts, pending
 retry and pending gate block.
 
-```
+```text
 scope      TEXT PRIMARY KEY   ← real path of the .gsd directory the state belongs to
 state_json TEXT NOT NULL
 updated_at TEXT NOT NULL
@@ -979,7 +979,7 @@ updated_at TEXT NOT NULL
 
 run-uat dispatch attempts per slice. The dispatch rule stops at 3.
 
-```
+```text
 milestone_id TEXT NOT NULL
 slice_id     TEXT NOT NULL
 attempts     INTEGER NOT NULL
@@ -998,7 +998,7 @@ DDL. `db/writers/write-gate.ts` is the only reader and writer, and
 workflow MCP child read the same rows; every change is one write transaction.
 These are enforcement rows, written outside Domain Operations.
 
-```
+```text
 gate_kind  TEXT NOT NULL   ← depth_verified | approval_verified | pending | queue_phase
 gate_id    TEXT NOT NULL   ← milestone id (depth_verified), gate question id (approval_verified, pending), 'active' (queue_phase)
 writer     TEXT NOT NULL   ← host | child (diagnostic)
@@ -1030,7 +1030,7 @@ discussion waits to start auto-mode. It replaces the session-only pending
 auto-start map as the durable record, and the agent-written
 `.gsd/DISCUSSION-MANIFEST.json` gate file, which is no longer read or written.
 
-```
+```text
 base_path    TEXT PRIMARY KEY   ← project root that the discussion was dispatched from
 milestone_id TEXT NOT NULL      ← primary milestone of the discussion
 step         INTEGER            ← 1 | 0; NULL when the caller did not set the flag
@@ -1059,7 +1059,7 @@ checks read this row. `.gsd/exec/<id>.*` holds the output text and a
 `.meta.json` copy of the run metadata for `gsd_exec_search` and the compaction
 snapshot; the `.meta.json` file is not evidence.
 
-```
+```text
 id           TEXT PRIMARY KEY   ← the run id the tool returns
 kind         TEXT NOT NULL      ← 'exec' | 'uat_exec'
 runtime      TEXT NOT NULL
@@ -1104,7 +1104,7 @@ source_revision TEXT            ← uat_exec only: project source revision when 
 
 The branch a milestone merges back to. One row per milestone.
 
-```
+```text
 milestone_id       TEXT PRIMARY KEY
 integration_branch TEXT NOT NULL      ← not blank
 updated_at         TEXT NOT NULL
@@ -1124,7 +1124,7 @@ updated_at         TEXT NOT NULL
 A `yaml-step` custom workflow run, its steps and the verification evidence of
 each step.
 
-```
+```text
 custom_workflow_runs
   run_id           TEXT PRIMARY KEY     ← '<name>/<timestamp>', the run directory under .gsd/workflow-runs
   name             TEXT NOT NULL
@@ -1181,7 +1181,7 @@ custom_workflow_step_verifications
 
 The Milestone Sequence of the PROJECT artifact. One row per milestone line.
 
-```
+```text
 milestone_id TEXT PRIMARY KEY      ← the id as the sequence line writes it
 position     INTEGER NOT NULL      ← 0-based order of the line in the sequence
 ```
@@ -1200,7 +1200,7 @@ position     INTEGER NOT NULL      ← 0-based order of the line in the sequence
 
 #### `runtime_kv`
 
-```
+```text
 scope      TEXT NOT NULL    ← 'global' | 'worker' | 'milestone'
 scope_id   TEXT NOT NULL DEFAULT ''
 key        TEXT NOT NULL
@@ -1224,7 +1224,7 @@ separate later cutovers.
 
 #### `project_authority`
 
-```
+```text
 singleton            INTEGER PRIMARY KEY CHECK (singleton = 1)
 project_id           TEXT NOT NULL UNIQUE
 project_root_realpath TEXT NOT NULL DEFAULT ''
@@ -1243,7 +1243,7 @@ updated_at           TEXT NOT NULL DEFAULT ''
 
 #### `workflow_operations`
 
-```
+```text
 operation_id             TEXT PRIMARY KEY
 project_id               TEXT NOT NULL
 operation_type           TEXT NOT NULL
@@ -1274,7 +1274,7 @@ FOREIGN KEY project_id → project_authority(project_id)
 
 #### `workflow_domain_events`
 
-```
+```text
 event_id          TEXT PRIMARY KEY
 operation_id      TEXT NOT NULL
 event_index       INTEGER NOT NULL DEFAULT 0 CHECK (event_index >= 0)
@@ -1299,7 +1299,7 @@ created_at        TEXT NOT NULL
 
 #### `workflow_outbox`
 
-```
+```text
 outbox_id        INTEGER PRIMARY KEY AUTOINCREMENT
 event_id         TEXT NOT NULL
 destination      TEXT NOT NULL
@@ -1389,7 +1389,7 @@ inference ships with it.
 
 #### `workflow_item_lifecycles`
 
-```
+```text
 lifecycle_id          TEXT PRIMARY KEY
 project_id            TEXT NOT NULL
 item_kind             TEXT NOT NULL    ← 'milestone' | 'slice' | 'task'
@@ -1438,7 +1438,7 @@ last_authority_epoch  INTEGER NOT NULL
 
 #### `workflow_execution_attempts`
 
-```
+```text
 attempt_id                TEXT PRIMARY KEY
 project_id                TEXT NOT NULL
 lifecycle_id              TEXT NOT NULL
@@ -1474,7 +1474,7 @@ settle_authority_epoch    INTEGER DEFAULT NULL
 
 #### `workflow_attempt_results`
 
-```
+```text
 result_id         TEXT PRIMARY KEY
 project_id        TEXT NOT NULL
 lifecycle_id      TEXT NOT NULL
@@ -1497,7 +1497,7 @@ authority_epoch   INTEGER NOT NULL
 
 #### `workflow_blockers`
 
-```
+```text
 blocker_id               TEXT PRIMARY KEY
 project_id               TEXT NOT NULL
 lifecycle_id             TEXT NOT NULL
@@ -1528,7 +1528,7 @@ resolved_authority_epoch INTEGER DEFAULT NULL
 
 #### `workflow_waivers`
 
-```
+```text
 waiver_id              TEXT PRIMARY KEY
 project_id             TEXT NOT NULL
 lifecycle_id           TEXT NOT NULL
@@ -1561,7 +1561,7 @@ ended_authority_epoch  INTEGER DEFAULT NULL
 
 #### `workflow_requirement_dispositions`
 
-```
+```text
 disposition_id             TEXT PRIMARY KEY
 project_id                 TEXT NOT NULL
 requirement_id             TEXT NOT NULL
@@ -1611,7 +1611,7 @@ decision rows retain their current behavior until the later cutover slice.
 
 #### `workflow_milestone_contexts`
 
-```
+```text
 context_id             TEXT PRIMARY KEY
 project_id             TEXT NOT NULL
 lifecycle_id           TEXT NOT NULL
@@ -1633,7 +1633,7 @@ authority_epoch        INTEGER NOT NULL
 
 #### `workflow_open_questions`
 
-```
+```text
 question_id                 TEXT PRIMARY KEY
 project_id                  TEXT NOT NULL
 lifecycle_id                TEXT NOT NULL
@@ -1657,7 +1657,7 @@ last_authority_epoch        INTEGER NOT NULL
 
 #### `workflow_question_dependencies`
 
-```
+```text
 question_id       TEXT NOT NULL
 lifecycle_id      TEXT NOT NULL
 project_id        TEXT NOT NULL
@@ -1674,7 +1674,7 @@ PRIMARY KEY (question_id, lifecycle_id)
 
 #### `workflow_interactions`
 
-```
+```text
 interaction_id              TEXT PRIMARY KEY
 project_id                  TEXT NOT NULL
 question_id                 TEXT NOT NULL
@@ -1704,7 +1704,7 @@ authority_epoch             INTEGER NOT NULL
 
 #### `workflow_interaction_options`
 
-```
+```text
 interaction_id    TEXT NOT NULL
 option_id         TEXT NOT NULL
 project_id        TEXT NOT NULL
@@ -1722,7 +1722,7 @@ PRIMARY KEY (interaction_id, option_id)
 
 #### `workflow_answers`
 
-```
+```text
 answer_id                  TEXT PRIMARY KEY
 project_id                 TEXT NOT NULL
 question_id                TEXT NOT NULL
@@ -1749,7 +1749,7 @@ authority_epoch            INTEGER NOT NULL
 
 #### `workflow_conversation_decisions`
 
-```
+```text
 decision_id             TEXT PRIMARY KEY
 project_id              TEXT NOT NULL
 question_id             TEXT NOT NULL
@@ -1768,7 +1768,7 @@ authority_epoch         INTEGER NOT NULL
 
 #### `workflow_decision_impacts`
 
-```
+```text
 decision_id       TEXT NOT NULL
 lifecycle_id      TEXT NOT NULL
 project_id        TEXT NOT NULL
@@ -1786,7 +1786,7 @@ PRIMARY KEY (decision_id, lifecycle_id)
 
 #### `workflow_decision_statement_impacts` (non-versioned)
 
-```
+```text
 decision_id              TEXT NOT NULL    ← D### of the statement decision (gsd_decision_save)
 impact_ordinal           INTEGER NOT NULL ← 1-based order within the saving call
 impact_kind              TEXT NOT NULL    ← 'revalidates' | 'supersedes' | 'blocks'
@@ -1818,7 +1818,7 @@ PRIMARY KEY (decision_id, impact_ordinal)
 
 #### `workflow_work_checkpoints`
 
-```
+```text
 checkpoint_id          TEXT PRIMARY KEY
 project_id             TEXT NOT NULL
 scope_key              TEXT NOT NULL
@@ -1889,7 +1889,7 @@ runtime cutover.
 
 #### `workflow_failure_observations`
 
-```
+```text
 failure_observation_id  TEXT PRIMARY KEY
 project_id              TEXT NOT NULL
 lifecycle_id            TEXT NOT NULL
@@ -1928,7 +1928,7 @@ authority_epoch         INTEGER NOT NULL
 
 #### `workflow_recovery_budgets`
 
-```
+```text
 recovery_budget_id  TEXT PRIMARY KEY
 project_id          TEXT NOT NULL
 lifecycle_id        TEXT NOT NULL
@@ -1961,7 +1961,7 @@ authority_epoch     INTEGER NOT NULL
 
 #### `workflow_recovery_actions`
 
-```
+```text
 recovery_action_id     TEXT PRIMARY KEY
 project_id             TEXT NOT NULL
 lifecycle_id           TEXT NOT NULL
@@ -1997,7 +1997,7 @@ authority_epoch        INTEGER NOT NULL
 
 #### `workflow_acceptance_criteria`
 
-```
+```text
 criterion_id             TEXT PRIMARY KEY
 criterion_key            TEXT NOT NULL
 project_id               TEXT NOT NULL
@@ -2025,7 +2025,7 @@ authority_epoch          INTEGER NOT NULL
 
 #### `workflow_technical_verdicts`
 
-```
+```text
 verdict_id             TEXT PRIMARY KEY
 project_id             TEXT NOT NULL
 criterion_id           TEXT NOT NULL
@@ -2056,7 +2056,7 @@ authority_epoch        INTEGER NOT NULL
 
 #### `workflow_verification_evidence`
 
-```
+```text
 evidence_id              TEXT PRIMARY KEY
 project_id               TEXT NOT NULL
 verdict_id               TEXT NOT NULL
@@ -2110,7 +2110,7 @@ authority_epoch          INTEGER NOT NULL
 
 #### `workflow_human_acceptances`
 
-```
+```text
 human_acceptance_id            TEXT PRIMARY KEY
 project_id                     TEXT NOT NULL
 criterion_id                   TEXT NOT NULL
@@ -2139,7 +2139,7 @@ authority_epoch                INTEGER NOT NULL
 
 #### `workflow_remediation_links`
 
-```
+```text
 remediation_link_id     TEXT PRIMARY KEY
 project_id              TEXT NOT NULL
 source_lifecycle_id     TEXT NOT NULL
@@ -2191,7 +2191,7 @@ readers, writers, adapters, or lifecycle completion over to these tables.
 
 #### `workflow_projection_work`
 
-```
+```text
 projection_work_id          TEXT PRIMARY KEY
 project_id                  TEXT NOT NULL
 projection_key              TEXT NOT NULL
@@ -2232,7 +2232,7 @@ updated_at                  TEXT NOT NULL
 
 #### `workflow_import_applications`
 
-```
+```text
 operation_id                  TEXT PRIMARY KEY
 project_id                    TEXT NOT NULL
 import_kind                   TEXT NOT NULL
@@ -2288,7 +2288,7 @@ resulting_authority_epoch     INTEGER NOT NULL
 
 #### `workflow_authority_cutovers`
 
-```
+```text
 operation_id                TEXT PRIMARY KEY
 project_id                  TEXT NOT NULL
 authority_contract_version INTEGER NOT NULL
@@ -2305,7 +2305,7 @@ resulting_authority_epoch   INTEGER NOT NULL
 
 #### `workflow_import_restores`
 
-```
+```text
 operation_id                            TEXT PRIMARY KEY
 project_id                              TEXT NOT NULL
 application_operation_id               TEXT NOT NULL
@@ -2341,7 +2341,7 @@ resulting_authority_epoch               INTEGER NOT NULL
 
 #### `workflow_import_forward_repairs`
 
-```
+```text
 operation_id                 TEXT PRIMARY KEY
 project_id                   TEXT NOT NULL
 application_operation_id    TEXT NOT NULL
@@ -2373,7 +2373,7 @@ resulting_authority_epoch    INTEGER NOT NULL
 
 #### `workflow_kernel_checkpoints`
 
-```
+```text
 kernel_checkpoint_id          TEXT PRIMARY KEY
 project_id                    TEXT NOT NULL
 lifecycle_id                  TEXT NOT NULL
@@ -2400,7 +2400,7 @@ authority_epoch               INTEGER NOT NULL
 
 #### `workflow_closeout_plans`
 
-```
+```text
 closeout_plan_id            TEXT PRIMARY KEY
 project_id                  TEXT NOT NULL
 lifecycle_id                TEXT NOT NULL
@@ -2443,7 +2443,7 @@ authority_epoch             INTEGER NOT NULL
 
 #### `workflow_closeout_effects`
 
-```
+```text
 closeout_effect_id TEXT PRIMARY KEY
 closeout_plan_id   TEXT NOT NULL
 project_id         TEXT NOT NULL
@@ -2478,7 +2478,7 @@ authority_epoch    INTEGER NOT NULL
 
 #### `workflow_settlement_receipts`
 
-```
+```text
 settlement_receipt_id TEXT PRIMARY KEY
 closeout_effect_id    TEXT NOT NULL UNIQUE
 project_id            TEXT NOT NULL
@@ -2516,7 +2516,7 @@ readiness prerequisites, runtime cutover, and final lifecycle completion.
 
 ## 4. Entity Relationship Diagram
 
-```
+```text
 milestones ──┐
   │ id        │ (depends_on → milestones.id, via JSON)
   │           │
