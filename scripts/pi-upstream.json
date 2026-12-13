@@ -70,6 +70,7 @@
     "packages/pi-ai/src/utils/version.ts",
     "packages/pi-ai/src/utils/tests/normalize-tool-arguments.test.ts",
     "packages/pi-ai/src/utils/validation.ts",
+    "packages/pi-ai/test/anthropic-sse-idle.test.ts",
     "packages/pi-ai/test/cache-retention.test.ts",
     "packages/pi-ai/test/identity.test.ts",
     "packages/pi-ai/test/google-shared-convert-tools.test.ts",

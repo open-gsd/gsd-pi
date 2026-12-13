@@ -635,10 +635,19 @@ const ANTHROPIC_MESSAGE_EVENTS: ReadonlySet<string> = new Set([
 
 async function* iterateSseMessages(
 	body: ReadableStream<Uint8Array>,
-	signal?: AbortSignal,
+	options?: AnthropicOptions,
 ): AsyncGenerator<ServerSentEvent> {
+	const signal = options?.signal;
+	const rawIdle = getProviderEnvValue("GSD_STREAM_IDLE_TIMEOUT_MS", options?.env)?.trim();
+	const parsedIdle = rawIdle ? Number(rawIdle) : NaN;
+	const idleMs =
+		Number.isInteger(parsedIdle) && parsedIdle >= 0 && parsedIdle <= 2_147_483_647 ? parsedIdle : 600_000;
 	const reader = body.getReader();
 	const sse = new SseDecoder();
+	const cancelRead = () => {
+		void reader.cancel().catch(() => {});
+	};
+	signal?.addEventListener("abort", cancelRead, { once: true });
 
 	try {
 		while (true) {
@@ -646,7 +655,22 @@ async function* iterateSseMessages(
 				throw new Error("Request was aborted");
 			}
 
-			const { value, done } = await reader.read();
+			// Time only pending reads. Even a ping resets the deadline before event filtering.
+			let expired = false;
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			if (idleMs > 0) {
+				timer = setTimeout(() => {
+					expired = true;
+					cancelRead();
+				}, idleMs);
+			}
+			const { value, done } = await reader.read().finally(() => clearTimeout(timer));
+			if (expired) {
+				throw new Error(`Anthropic SSE: no stream data for ${idleMs}ms (GSD_STREAM_IDLE_TIMEOUT_MS)`);
+			}
+			if (signal?.aborted) {
+				throw new Error("Request was aborted");
+			}
 			if (done) {
 				break;
 			}
@@ -656,13 +680,14 @@ async function* iterateSseMessages(
 
 		yield* sse.end();
 	} finally {
+		signal?.removeEventListener("abort", cancelRead);
 		reader.releaseLock();
 	}
 }
 
 async function* iterateAnthropicEvents(
 	response: Response,
-	signal?: AbortSignal,
+	options?: AnthropicOptions,
 ): AsyncGenerator<RawMessageStreamEvent> {
 	if (!response.body) {
 		throw new Error("Attempted to iterate over an Anthropic response with no body");
@@ -671,7 +696,7 @@ async function* iterateAnthropicEvents(
 	let sawMessageStart = false;
 	let sawMessageEnd = false;
 
-	for await (const sse of iterateSseMessages(response.body, signal)) {
+	for await (const sse of iterateSseMessages(response.body, options)) {
 		if (sse.event === "error") {
 			throw new Error(sse.data);
 		}
@@ -846,7 +871,7 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 				return open === undefined ? undefined : { ...open, block: output.content[open.contentIndex]! };
 			};
 
-			for await (const event of iterateAnthropicEvents(response, options?.signal)) {
+			for await (const event of iterateAnthropicEvents(response, options)) {
 				await options?.onProviderStreamEvent?.(event, model);
 				if (event.type === "message_start") {
 					output.responseId = event.message.id;
