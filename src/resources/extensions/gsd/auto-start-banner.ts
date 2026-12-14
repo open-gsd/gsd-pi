@@ -1,12 +1,9 @@
 /**
- * Dynamic routing start banner — pure message composition.
- *
- * startAutoMode shows the banner before the first dispatch so users know
- * upfront whether models will be downgraded (#3962). Extracted from
- * auto-start.ts to keep the composition unit-testable: parallel workers can
- * reach startAutoMode while the session model is still the unknown/unknown
- * placeholder (provider registration in flight), and the banner must never
- * present the placeholder as the model to be used.
+ * Dynamic routing start banner. Parallel workers can reach startAutoMode
+ * while the session model is still the unknown/unknown placeholder
+ * (provider registration in flight); the banner must never present the
+ * placeholder as the model to be used. Race background:
+ * #3100.
  */
 
 import type { Api, Model } from "@gsd/pi-ai";
@@ -15,7 +12,6 @@ import type { StartModel } from "./auto/session.js";
 /** Model-like shape carried by the banner sources (snapshot or live model). */
 export type BannerModelLike = StartModel & Partial<Pick<Model<Api>, "api">>;
 
-/** Message shown when the session model is the startup placeholder. */
 const UNRESOLVED_SUFFIX =
   "session model unresolved (providers may still be registering; " +
   "the first dispatch may pause if registration does not complete)";
@@ -33,13 +29,9 @@ export function isPlaceholderSessionModel(model: BannerModelLike | undefined | n
 }
 
 /**
- * Compose the dynamic routing start banner.
- *
- * - `startModel` is the auto-mode start-model snapshot (`s.autoModeStartModel`),
- *   `sessionModel` the live session model (`ctx.model`); the snapshot wins.
- * - `heavyTierModel` is `dynamic_routing.tier_models.heavy` — the ceiling when
- *   routing is effectively enabled.
- * - An unresolved model is reported as such, never as `unknown/unknown`.
+ * The start-model snapshot wins over the live session model, which can
+ * still be the placeholder while providers register. An unresolved model
+ * is reported as such, never as `unknown/unknown`.
  */
 export function formatDynamicRoutingBanner(opts: {
   effectivelyEnabled: boolean;
@@ -58,7 +50,7 @@ export function formatDynamicRoutingBanner(opts: {
     : "default";
 
   if (effectivelyEnabled) {
-    const ceiling = heavyTierModel ?? label;
+    const ceiling = heavyTierModel || label;
     return `Dynamic routing: enabled — simple tasks may use cheaper models (ceiling: ${ceiling})`;
   }
   if (label === "unresolved") {

@@ -1,11 +1,8 @@
 /**
- * Dynamic routing start banner — honesty about an unresolved session model.
- *
- * Regression background: parallel workers can reach startAutoMode while the
- * session model is still the unknown/unknown placeholder (provider
- * registration in flight). The banner must never present the placeholder as
- * the model to be used; it reports that the session model is unresolved so
- * the message cannot mislead during future registry races.
+ * Guards the banner contract: a session model still on the unknown/unknown
+ * placeholder (provider registration in flight) is reported as
+ * unresolved, never as the model every task will use. Race background:
+ * #3100.
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -58,7 +55,7 @@ test("enabled routing keeps the current ceiling message", () => {
 	assert.equal(message, "Dynamic routing: enabled — simple tasks may use cheaper models (ceiling: ollama/glm-5.3:cloud)");
 });
 
-test("enabled routing uses the heavy tier pin as the ceiling when configured", () => {
+test("enabled routing with a heavy pin keeps the tier in the ceiling when configured", () => {
 	const message = formatDynamicRoutingBanner({
 		effectivelyEnabled: true,
 		heavyTierModel: "glm-5.3:cloud",
@@ -66,6 +63,16 @@ test("enabled routing uses the heavy tier pin as the ceiling when configured", (
 		sessionModel: { provider: "ollama", id: "glm-5.3-flash:cloud", api: "ollama-chat" },
 	});
 	assert.ok(message.includes("ceiling: glm-5.3:cloud"), "tier pin must win: " + message);
+});
+
+test("an empty heavy pin falls back to the start-model label", () => {
+	const message = formatDynamicRoutingBanner({
+		effectivelyEnabled: true,
+		heavyTierModel: "",
+		startModel: { provider: "ollama", id: "glm-5.3:cloud" },
+		sessionModel: { provider: "ollama", id: "glm-5.3-flash:cloud", api: "ollama-chat" },
+	});
+	assert.ok(message.includes("ceiling: ollama/glm-5.3:cloud"), "an empty pin must not print as the ceiling (the router ignores falsy pins): " + message);
 });
 
 test("enabled routing with a placeholder model reports the ceiling as unresolved", () => {
