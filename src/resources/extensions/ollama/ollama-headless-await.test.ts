@@ -1,17 +1,9 @@
 /**
- * Regression test: headless RPC workers (parallel orchestration, `gsd
- * headless`) install a UI bridge, so `ctx.hasUI === true` in a session that
- * has no human in the loop. The awaited-probe branch must therefore key on
- * the GSD_HEADLESS marker, not on the absence of a UI — otherwise workers
- * race their own provider registration and auto-mode snapshots an empty
- * registry ("unknown/unknown" banner, worst case a model-policy deny).
- *
- * Behaviour tests:
- *   1. session_start with hasUI=true and GSD_HEADLESS=1 registers the
- *      provider before the handler's promise resolves (awaited probe).
- *   2. session_start with hasUI=true and no GSD_HEADLESS keeps the
- *      fire-and-forget probe (interactive TUI fast startup).
- *   3. session_start with hasUI=false (print mode) still awaits the probe.
+ * Regression tests for the awaited-probe branch: RPC-mode workers have
+ * `ctx.hasUI === true` (UI bridge), so the branch must key on the
+ * GSD_HEADLESS marker rather than absence of a UI. Rationale: index.ts,
+ * session_start comment; race background:
+ * #3100.
  */
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
@@ -45,7 +37,6 @@ function makeMockPi() {
 			calls.registerTool.push(tool);
 		},
 		registerCommand() {
-			/* no-op */
 		},
 		on(event: string, handler: (...args: unknown[]) => unknown) {
 			if (!calls.onHandlers.has(event)) calls.onHandlers.set(event, []);
@@ -59,6 +50,7 @@ let server: Server;
 let serverMode: "empty" | "loaded" = "empty";
 let savedHost: string | undefined;
 let savedHeadless: string | undefined;
+let savedProbeTimeout: string | undefined;
 
 before(async () => {
 	server = createServer((req, res) => {
@@ -123,7 +115,9 @@ before(async () => {
 	const { port } = server.address() as AddressInfo;
 	savedHost = process.env.OLLAMA_HOST;
 	savedHeadless = process.env.GSD_HEADLESS;
+	savedProbeTimeout = process.env.OLLAMA_PROBE_TIMEOUT_MS;
 	process.env.OLLAMA_HOST = `http://127.0.0.1:${port}`;
+	process.env.OLLAMA_PROBE_TIMEOUT_MS = "10000";
 });
 
 after(async () => {
@@ -132,6 +126,8 @@ after(async () => {
 	else process.env.OLLAMA_HOST = savedHost;
 	if (savedHeadless === undefined) delete process.env.GSD_HEADLESS;
 	else process.env.GSD_HEADLESS = savedHeadless;
+	if (savedProbeTimeout === undefined) delete process.env.OLLAMA_PROBE_TIMEOUT_MS;
+	else process.env.OLLAMA_PROBE_TIMEOUT_MS = savedProbeTimeout;
 });
 
 /** Reset the module-level registration flag between cases. */

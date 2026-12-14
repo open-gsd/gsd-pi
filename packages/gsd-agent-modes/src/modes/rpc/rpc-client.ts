@@ -515,11 +515,9 @@ export class RpcClient {
 	}
 
 	/**
-	 * Wait (bounded) for an event of the given type. Resolves immediately if
-	 * the type was already observed — events can arrive before the caller
-	 * attaches (e.g. `extensions_ready` during client startup). Resolves
-	 * false on timeout, on child-process exit, or when the optional abort
-	 * signal fires; never rejects, so callers decide how to degrade.
+	 * Resolves immediately for a type observed before the caller attached
+	 * (`extensions_ready` can arrive during client startup). Resolves false
+	 * rather than rejecting, so callers decide how to degrade.
 	 */
 	waitForEvent(type: string, timeout = 10_000, options?: { signal?: AbortSignal }): Promise<boolean> {
 		if (this.seenEventTypes.has(type)) {

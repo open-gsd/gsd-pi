@@ -1,13 +1,8 @@
 /**
- * RpcClient.waitForEvent — bounded wait for an observed event type.
- *
- * Regression background: `gsd headless` must wait for the RPC child's
- * `extensions_ready` event before sending the first command, so that
- * session_start handlers (headless provider registration, e.g. the ollama
- * probe) have finished and auto-mode snapshots a populated model registry.
- * The event can arrive before the waiter attaches, so the client buffers
- * observed event types; the wait must also be bounded so a wedged
- * session_start handler cannot wedge the first command invisibly.
+ * Tests the bounded wait behind the headless extensions_ready gate: an
+ * early event must not be missed, and a wedged session_start handler
+ * must not stall the first command invisibly. Race background:
+ * #3100.
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -57,12 +52,20 @@ test("waitForEvent resolves false on timeout and stays resolved", async () => {
 	assert.equal(await client.waitForEvent("extensions_ready", 50), true, "later waiters see the buffered event");
 });
 
-test("waitForEvent does not mistake a response for an event", async () => {
+test("waitForEvent does not mistake a correlated response for an event", async () => {
 	const client = new RpcClient();
+	// Install a pending request through the same seam the fake process test
+	// uses, so the correlated response exercises the response branch: it
+	// resolves the request and must not be recorded as an event type.
+	const resolved: { response?: unknown } = {};
+	(client as unknown as { pendingRequests: unknown }).pendingRequests = new Map([
+		["req_1", { resolve: (response: unknown) => { resolved.response = response; } }],
+	]);
 	feed(client, { type: "response", id: "req_1", success: true, data: {} });
 
+	assert.equal(typeof resolved.response, "object", "the pending request must have resolved");
 	const seen = await client.waitForEvent("extensions_ready", 50);
-	assert.equal(seen, false, "a response line must not be recorded as an event type");
+	assert.equal(seen, false, "a correlated response must not be recorded as an event type");
 });
 
 test("concurrent waiters both resolve when the event arrives", async () => {
