@@ -116,9 +116,11 @@ export default function ollama(pi: ExtensionAPI) {
 			await registerOllamaTools(pi);
 		}
 
-		// In headless/auto mode, await the probe so the fallback resolver can
-		// see Ollama before the first LLM call (#3531 race condition).
-		// In interactive mode, keep it async for fast startup.
+		// Await the probe in every no-human-in-the-loop session: RPC-mode
+		// workers have a UI bridge (ctx.hasUI === true), so headless is
+		// keyed on GSD_HEADLESS (set by src/headless.ts), not absence of a
+		// UI. Interactive sessions keep it async for fast startup. Race
+		// background: #3100.
 		// Surface probe failures under GSD_DEBUG so users can diagnose silent
 		// "Ollama is missing from /model" reports without patching dist/. The
 		// probe still soft-fails (registration is best-effort) — we just stop
@@ -130,7 +132,8 @@ export default function ollama(pi: ExtensionAPI) {
 			}
 		};
 
-		if (!ctx.hasUI) {
+		const isHeadless = !ctx.hasUI || process.env.GSD_HEADLESS === "1";
+		if (isHeadless) {
 			try {
 				await probeAndRegister(pi);
 			} catch (error) {

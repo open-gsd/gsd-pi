@@ -111,6 +111,50 @@ function isHeadlessThinkingLevel(value: string): value is HeadlessThinkingLevel 
   return VALID_THINKING_LEVELS.has(value as HeadlessThinkingLevel)
 }
 
+/**
+ * 'timeout': the run is still live, so the command is sent anyway, with a
+ * breadcrumb; a wedged session_start handler must not stall it invisibly
+ * (the model-policy gate stays the loud backstop for a genuinely empty
+ * registry). 'terminated': --timeout fired, a terminal notification, or
+ * child exit; never dispatch into an expired run.
+ */
+export type ExtensionReadiness = "ready" | "timeout" | "terminated";
+
+/**
+ * Races the readiness wait against run termination: never dispatch into
+ * an expired run, and abort a wait that loses the race so no timer
+ * dangles. Injectable so the race is unit-testable without spawning a
+ * child.
+ */
+export async function waitForExtensionReadiness(opts: {
+  waitForEvent: (timeoutMs: number, signal: AbortSignal) => Promise<boolean>;
+  termination: Promise<unknown>;
+  isTerminated: () => boolean;
+  waitMs: number;
+  onTimeout: () => void;
+}): Promise<ExtensionReadiness> {
+  const controller = new AbortController();
+  let terminated = false;
+  const terminator = opts.termination.then(
+    () => {
+      terminated = true;
+    },
+    () => {
+      terminated = true;
+    },
+  );
+  const seen = await Promise.race([opts.waitForEvent(opts.waitMs, controller.signal), terminator]);
+  if (terminated || (seen === false && opts.isTerminated())) {
+    controller.abort();
+    return "terminated";
+  }
+  if (seen === true) {
+    return "ready";
+  }
+  opts.onTimeout();
+  return "timeout";
+}
+
 export function buildHeadlessSlashCommand(options: Pick<HeadlessOptions, 'command' | 'commandArgs' | 'auto'>): string {
   const commandArgs = [...options.commandArgs]
   if (options.command === 'new-milestone' && options.auto && !commandArgs.includes(HEADLESS_CHAIN_AUTO_FLAG)) {
@@ -1083,7 +1127,32 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): 
     process.stderr.write(`[headless] Resuming session ${matched.id}\n`)
   }
 
-  // Build injector adapter — wraps client.sendUIResponse for AnswerInjector's writeToStdin interface
+  // Detect child process crash (read-only exit event subscription — not stdin access).
+  // Attached before the readiness wait below so a child that dies while the
+  // parent is waiting is classified as a crash (termination), never mistaken
+  // for a readiness timeout.
+  const internalProcess = Reflect.get(client as object, 'process') as ChildProcess | undefined
+  if (internalProcess) {
+    internalProcess.on('exit', (code: number | null) => {
+      if (!completed) {
+        if (code === 0 && timedOut) {
+          // The overall --timeout fired and cleanup SIGTERMed the child; its
+          // clean shutdown must not mask the incomplete run as success (#1967).
+          process.stderr.write('[headless] Child exited cleanly (code 0) after timeout — run did not complete\n')
+        } else if (code === 0) {
+          process.stderr.write('[headless] Child exited cleanly (code 0) without terminal notification\n')
+        } else {
+          process.stderr.write(`[headless] Child process exited unexpectedly with code ${code ?? 'null'}\n`)
+        }
+        exitCode = classifyChildExitWithoutTerminal(code, timedOut)
+        resolveCompletion()
+      }
+    })
+  }
+
+  // Build injector adapter — wraps client.sendUIResponse for AnswerInjector's writeToStdin interface.
+  // Wired before the readiness wait below so a request arriving while the
+  // parent waits has somewhere to write its answer.
   injectorStdinAdapter = (data: string) => {
     try {
       const parsed = JSON.parse(data.trim())
@@ -1109,25 +1178,24 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): 
     process.stdin.resume()
   }
 
-  // Detect child process crash (read-only exit event subscription — not stdin access)
-  const internalProcess = Reflect.get(client as object, 'process') as ChildProcess | undefined
-  if (internalProcess) {
-    internalProcess.on('exit', (code: number | null) => {
-      if (!completed) {
-        if (code === 0 && timedOut) {
-          // The overall --timeout fired and cleanup SIGTERMed the child; its
-          // clean shutdown must not mask the incomplete run as success (#1967).
-          process.stderr.write('[headless] Child exited cleanly (code 0) after timeout — run did not complete\n')
-        } else if (code === 0) {
-          process.stderr.write('[headless] Child exited cleanly (code 0) without terminal notification\n')
-        } else {
-          process.stderr.write(`[headless] Child process exited unexpectedly with code ${code ?? 'null'}\n`)
-        }
-        exitCode = classifyChildExitWithoutTerminal(code, timedOut)
-        resolveCompletion()
-      }
+  // Wait (bounded) for the child's extensions_ready event before the
+  // first prompt: session_start handlers, including headless provider
+  // registration (the ollama probe awaits under GSD_HEADLESS), must
+  // finish first, or the command runs against a registry that is still
+  // filling. Race background: #3100.
+  const EXTENSIONS_READY_WAIT_MS = 10_000
+  async function awaitExtensionReadiness(termination: Promise<void>): Promise<ExtensionReadiness> {
+    return waitForExtensionReadiness({
+      waitForEvent: (ms, signal) => client.waitForEvent('extensions_ready', ms, { signal }),
+      termination,
+      isTerminated: () => completed || timedOut,
+      waitMs: EXTENSIONS_READY_WAIT_MS,
+      onTimeout: () => {
+        process.stderr.write(`[headless] extensions not ready after ${EXTENSIONS_READY_WAIT_MS / 1000}s; sending command anyway\n`)
+      },
     })
   }
+  const extensionReadiness = await awaitExtensionReadiness(completionPromise)
 
   const preRunMilestoneSnapshot = isNewMilestone && options.auto
     ? captureMilestoneExecutionSnapshot(process.cwd())
@@ -1139,7 +1207,10 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): 
     process.stderr.write(`[headless] Running ${command}...\n`)
   }
   try {
-    await client.prompt(command)
+    // The run may have terminated since the wait resolved; re-check before dispatching.
+    if (extensionReadiness !== 'terminated' && !(completed || timedOut)) {
+      await client.prompt(command)
+    }
   } catch (err) {
     process.stderr.write(`[headless] Error: Failed to send prompt: ${err instanceof Error ? err.message : String(err)}\n`)
     exitCode = EXIT_ERROR
@@ -1183,7 +1254,9 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): 
     })
 
     try {
-      await client.prompt('/gsd auto')
+      if ((await awaitExtensionReadiness(autoCompletionPromise)) !== 'terminated') {
+        await client.prompt('/gsd auto')
+      }
     } catch (err) {
       process.stderr.write(`[headless] Error: Failed to start auto-mode: ${err instanceof Error ? err.message : String(err)}\n`)
       exitCode = EXIT_ERROR
