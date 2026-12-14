@@ -28,6 +28,7 @@ import {
   isExhaustedTransientProjectionSharingError,
   isStructuralProjectionRootError,
   scanProjectionRootStructure,
+  scanProjectionJournalWedges,
   CONTROL_INTENT_QUARANTINE_MIN_AGE_MS,
 } from "./managed-projection-history.js";
 import {
@@ -234,6 +235,54 @@ export async function checkRuntimeHealth(
         unitId: "project",
         message: `Stale prepared control-publication intent .gsd/migration/projection-mutations/${name} is pending native replay. A pending intent that still completes is drained on the next projection write; if every render fails with "control publication content evidence changed" or "control publication evidence retention is incomplete", quarantine it: with all GSD sessions stopped, move the intent file into .gsd/migration/quarantined-control-publications/ (keep the file; do not delete the journal entry alone). The next GSD operation quarantines it automatically and retries.`,
         file: `.gsd/migration/projection-mutations/${name}`,
+        fixable: false,
+      });
+    }
+    // ── Pending projection-journal wedges (R004) ──────────────────────
+    // Lock-free counterpart of the intent scan above: an entry whose
+    // exchange is still pending while its replay already failed (persisted
+    // replayFailureCount) — or that simply aged past the wedge window —
+    // names the journal entry, its target, and the targeted repair. Never
+    // opens the projection lock; own try/catch so a scan failure cannot
+    // pollute the control-publication findings above.
+    try {
+      const wedgeScan = scanProjectionJournalWedges(basePath);
+      for (const wedge of wedgeScan.wedges) {
+        const failureNote = wedge.replayFailureCount !== null
+          ? `${wedge.replayFailureCount} persisted replay failure(s)`
+          : "no persisted replay failures yet";
+        const targetDirectory = wedge.logicalPath.includes("/")
+          ? wedge.logicalPath.slice(0, wedge.logicalPath.lastIndexOf("/"))
+          : ".";
+        issues.push({
+          severity: "error",
+          code: "projection_journal_wedge",
+          scope: "project",
+          unitId: "project",
+          message: `Projection journal entry .gsd/migration/projection-mutations/${wedge.journalName} has not converged: logicalPath ${wedge.logicalPath} (operation ${wedge.operation}) holds a pending exchange ${wedge.exchangeState.leftPath} -> ${wedge.exchangeState.rightPath} with ${failureNote} and is ${Math.round(wedge.ageMs / 1000)}s old. Repair: (1) stop all GSD sessions; (2) the next managed open converges the entry by retiring it to retained evidence — if the wedge persists, archive the entry together with its retained evidence out of .gsd/migration/projection-mutations/ (keep both for review); (3) remove any empty .gsd-projection-exchange-* or .gsd-projection-remove-* remnants in .gsd/${targetDirectory}; (4) rerun /gsd doctor.`,
+          file: `.gsd/migration/projection-mutations/${wedge.journalName}`,
+          fixable: false,
+        });
+      }
+      for (const entry of wedgeScan.malformed) {
+        issues.push({
+          severity: "warning",
+          code: "projection_journal_wedge",
+          scope: "project",
+          unitId: "project",
+          message: `Projection journal entry .gsd/migration/projection-mutations/${entry.journalName} could not be assessed (${entry.reason}); the journal-wedge scan cannot read it. Review the file; if it is leftover journal debris, archive it out of .gsd/migration/projection-mutations/ with all GSD sessions stopped, then rerun /gsd doctor.`,
+          file: `.gsd/migration/projection-mutations/${entry.journalName}`,
+          fixable: false,
+        });
+      }
+    } catch (error) {
+      issues.push({
+        severity: "warning",
+        code: "projection_journal_wedge",
+        scope: "project",
+        unitId: "project",
+        message: `Projection journal wedge scan could not read .gsd/migration/projection-mutations: ${error instanceof Error ? error.message : String(error)}`,
+        file: ".gsd/migration/projection-mutations",
         fixable: false,
       });
     }

@@ -551,6 +551,120 @@ function quarantineStaleControlPublicationIntents(targetRoot: string): boolean {
   });
 }
 
+// Wedge-detection floor for pending projection-journal exchanges (R004).
+// Same derivation as CONTROL_INTENT_QUARANTINE_MIN_AGE_MS (2x the 61s
+// transient replay backoff schedule) doubled again: an exchange that is
+// still pending WITHOUT a persisted replay failure is expected to be
+// in-flight or mid-retry, so only an entry past this window is reported as
+// wedged. A persisted replayFailureCount >= 1 flags regardless of age.
+export const PROJECTION_JOURNAL_WEDGE_MIN_AGE_MS = 244_000;
+
+export interface ProjectionJournalWedgeFinding {
+  readonly journalName: string;
+  readonly logicalPath: string;
+  readonly operation: string;
+  readonly exchangeState: { readonly leftPath: string; readonly rightPath: string };
+  readonly replayFailureCount: number | null;
+  readonly ageMs: number;
+}
+
+export interface ProjectionJournalMalformedEntry {
+  readonly journalName: string;
+  readonly reason: string;
+}
+
+export interface ProjectionJournalWedgeScan {
+  readonly wedges: ProjectionJournalWedgeFinding[];
+  readonly malformed: ProjectionJournalMalformedEntry[];
+}
+
+// Lock-free journal-wedge scan (R004): plain readdir + read + parse, never
+// opens the projection-root identity lock and never replays, so it reports
+// on exactly the wedged stores where every managed open throws. Control-
+// publication intents have their own supervised scan and are skipped. An
+// entry with a pending exchangeState is a wedge when its replay already
+// failed (persisted replayFailureCount >= 1, surviving restarts per #2108)
+// or when it simply aged past PROJECTION_JOURNAL_WEDGE_MIN_AGE_MS; a fresh
+// pending exchange is in-flight and stays unreported. Per-entry parse
+// failures list as malformed findings instead of throwing; only a journal
+// directory read failure other than ENOENT bubbles (the doctor caller
+// converts it to a warning).
+export function scanProjectionJournalWedges(basePath: string): ProjectionJournalWedgeScan {
+  const journalDirectory = journalRoot(basePath);
+  const wedges: ProjectionJournalWedgeFinding[] = [];
+  const malformed: ProjectionJournalMalformedEntry[] = [];
+  let names: string[];
+  try {
+    names = readdirSync(journalDirectory);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { wedges, malformed };
+    throw error;
+  }
+  const now = Date.now();
+  for (const name of names.sort()) {
+    if (isControlPublicationIntentName(name)) continue;
+    const entryPath = join(journalDirectory, name);
+    let stat;
+    try {
+      stat = lstatSync(entryPath);
+    } catch {
+      // Raced away by a converging managed open between readdir and stat:
+      // nothing to report for this name.
+      continue;
+    }
+    if (stat.isSymbolicLink() || !stat.isFile()) continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(readFileSync(entryPath, "utf8"));
+    } catch {
+      malformed.push({ journalName: name, reason: "entry is not readable JSON" });
+      continue;
+    }
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+      malformed.push({ journalName: name, reason: "entry is not a JSON object" });
+      continue;
+    }
+    const record = parsed as Record<string, unknown>;
+    const logicalPath = record["logicalPath"];
+    const operation = record["operation"];
+    if (typeof logicalPath !== "string" || logicalPath.length === 0
+      || (operation !== "write" && operation !== "remove" && operation !== "remove-tree")) {
+      malformed.push({ journalName: name, reason: "entry lacks logicalPath or a known operation" });
+      continue;
+    }
+    const exchange = record["exchangeState"];
+    if (exchange === null || exchange === undefined) continue;
+    if (typeof exchange !== "object" || Array.isArray(exchange)
+      || typeof (exchange as Record<string, unknown>)["leftPath"] !== "string"
+      || typeof (exchange as Record<string, unknown>)["rightPath"] !== "string") {
+      malformed.push({ journalName: name, reason: "entry holds a pending exchange in an unreadable shape" });
+      continue;
+    }
+    // Same lenient read as validateMutation: a corrupted count reads as
+    // "no failures yet" (worst case: age-based detection catches it later).
+    const rawFailureCount = record["replayFailureCount"];
+    const replayFailureCount = typeof rawFailureCount === "number"
+      && Number.isInteger(rawFailureCount) && rawFailureCount >= 0
+      ? rawFailureCount
+      : null;
+    const ageMs = now - stat.mtimeMs;
+    if ((replayFailureCount ?? 0) >= 1 || ageMs >= PROJECTION_JOURNAL_WEDGE_MIN_AGE_MS) {
+      wedges.push({
+        journalName: name,
+        logicalPath,
+        operation,
+        exchangeState: {
+          leftPath: (exchange as Record<string, unknown>)["leftPath"] as string,
+          rightPath: (exchange as Record<string, unknown>)["rightPath"] as string,
+        },
+        replayFailureCount,
+        ageMs,
+      });
+    }
+  }
+  return { wedges, malformed };
+}
+
 export function _withManagedProjectionRootForTest<T>(
   open: () => ProjectionRootIdentityLock,
   operation: (handle: ProjectionRootIdentityLock) => T,
@@ -1764,10 +1878,15 @@ function retainFailedExchangeEvidence(
   error: unknown,
   _directory: boolean,
 ): void {
-  // Only deterministic identity contradictions convert to retained evidence.
-  // Transient classes (EBUSY / sharing violation / EXDEV) keep the entry and
-  // rethrow so the existing outer retry schedules keep ownership.
-  if (!isDeterministicExchangeIdentityError(error)) return;
+  // Deterministic identity contradictions and structural native rejections
+  // (#2648 family, M001/S01) convert to retained evidence: a structural
+  // rejection — the bare path-less wording of pre-#2648 addon builds or the
+  // path-bearing build — never resolves by retrying, so keeping the entry
+  // wedges every later projection open forever. Transient classes (EBUSY /
+  // sharing violation / EXDEV) keep the entry and rethrow so the existing
+  // outer retry schedules keep ownership.
+  if (!isDeterministicExchangeIdentityError(error)
+    && !isStructuralProjectionRootError(error)) return;
   retireExchangeWithRetainedEvidence(handle, mutation);
 }
 
@@ -2196,12 +2315,14 @@ function recoverManagedProjectionMutations(
       // retired target still fails loud through the unresolved-evidence
       // conflict gate in beginManagedProjectionMutation.
       if (isRetiredProjectionExchangeError(error)) continue;
-      // A transient class (EBUSY / sharing violation / os error 32) keeps the
-      // entry for the existing outer retry schedules, but a count persisted
-      // across restarts bounds the retries: an entry whose exchange replay
-      // fails deterministically every time must escalate to retained evidence
-      // instead of wedging every projection open forever (#2108).
-      if (!isTransientProjectionRootLockError(error)) throw error;
+      // The count persisted across restarts bounds EVERY failing replay:
+      // a transient class (EBUSY / sharing violation / os error 32) keeps
+      // the entry for the existing outer retry schedules, and deterministic
+      // failures that exchange-path retention did not retire on the spot
+      // (#2193 identity contradictions, #2648 structural rejections) feed
+      // the same bound instead of rethrowing unbounded. An entry whose
+      // replay fails every time must escalate to retained evidence rather
+      // than wedge every projection open forever (#2108).
       mutation.replayFailureCount = (mutation.replayFailureCount ?? 0) + 1;
       if (mutation.replayFailureCount >= MANAGED_PROJECTION_REPLAY_FAILURE_LIMIT) {
         try {
