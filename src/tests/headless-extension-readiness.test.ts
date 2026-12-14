@@ -1,18 +1,13 @@
 /**
- * Extension readiness gate for `gsd headless` — the termination race.
- *
- * Regression background (PR review): the readiness wait must not dispatch a
- * prompt into a run that has already terminated (the overall --timeout fired
- * or the run completed), and it must cancel the pending wait instead of
- * leaving it dangling. Extracted as an injectable, pure decision function
- * so the race is unit-testable without spawning a child.
+ * Regression tests for the readiness gate's termination race: a prompt
+ * must not be dispatched into a run that has already terminated, and a
+ * wait that loses the race must be cancelled, not left dangling.
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import { waitForExtensionReadiness } from "../headless.ts";
 
-/** Fake waitForEvent that only settles when its abort signal fires. */
 function abortOnlyWaitForEvent(): {
 	waitForEvent: (timeoutMs: number, signal: AbortSignal) => Promise<boolean>;
 	aborted: () => boolean;

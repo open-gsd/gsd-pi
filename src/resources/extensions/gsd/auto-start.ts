@@ -1912,9 +1912,6 @@ export async function bootstrapAutoSession(
           buildFlatRateContext(effectiveProvider, ctx, bannerPrefs),
         )));
 
-    // A session model still on the unknown/unknown placeholder (provider
-    // registration in flight) is reported as unresolved, never as the model
-    // every task will use.
     ctx.ui.notify(
       formatDynamicRoutingBanner({
         effectivelyEnabled,

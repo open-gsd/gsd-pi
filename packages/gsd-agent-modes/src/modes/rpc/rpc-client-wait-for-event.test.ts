@@ -55,8 +55,7 @@ test("waitForEvent resolves false on timeout and stays resolved", async () => {
 test("waitForEvent does not mistake a correlated response for an event", async () => {
 	const client = new RpcClient();
 	// Install a pending request through the same seam the fake process test
-	// uses, so the correlated response exercises the response branch: it
-	// resolves the request and must not be recorded as an event type.
+	// uses, so the response actually enters the response branch.
 	const resolved: { response?: unknown } = {};
 	(client as unknown as { pendingRequests: unknown }).pendingRequests = new Map([
 		["req_1", { resolve: (response: unknown) => { resolved.response = response; } }],

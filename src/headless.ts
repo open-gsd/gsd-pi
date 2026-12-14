@@ -112,24 +112,19 @@ function isHeadlessThinkingLevel(value: string): value is HeadlessThinkingLevel 
 }
 
 /**
- * Outcome of the extension readiness gate for the headless command send.
- * - 'ready': extensions_ready observed — send the command.
- * - 'timeout': the bounded wait expired with the run still live — send the
- *   command, with a breadcrumb, so a wedged session_start handler cannot
- *   wedge the first command invisibly; the model-policy gate stays the loud
- *   backstop for a genuinely empty registry.
- * - 'terminated': the run terminated (overall --timeout fired, terminal
- *   notification, or child exit) — do not dispatch into an expired run.
+ * 'timeout': the run is still live, so the command is sent anyway, with a
+ * breadcrumb; a wedged session_start handler must not stall it invisibly
+ * (the model-policy gate stays the loud backstop for a genuinely empty
+ * registry). 'terminated': --timeout fired, a terminal notification, or
+ * child exit; never dispatch into an expired run.
  */
 export type ExtensionReadiness = "ready" | "timeout" | "terminated";
 
 /**
- * Decide whether the headless command can be sent after waiting for the
- * child's extensions_ready event. Races the bounded readiness wait against
- * run termination and re-checks termination when the wait settles, so the
- * prompt is never dispatched after the run has expired. Cancels the pending
- * wait (abort signal) when termination wins so no dangling timer survives.
- * Injectable/pure so the race is unit-testable without spawning a child.
+ * Races the readiness wait against run termination: never dispatch into
+ * an expired run, and abort a wait that loses the race so no timer
+ * dangles. Injectable so the race is unit-testable without spawning a
+ * child.
  */
 export async function waitForExtensionReadiness(opts: {
   waitForEvent: (timeoutMs: number, signal: AbortSignal) => Promise<boolean>;
@@ -1157,8 +1152,7 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): 
 
   // Build injector adapter — wraps client.sendUIResponse for AnswerInjector's writeToStdin interface.
   // Wired before the readiness wait below so a request arriving while the
-  // parent waits has somewhere to write its answer; the base ran the reader
-  // before any wait too.
+  // parent waits has somewhere to write its answer.
   injectorStdinAdapter = (data: string) => {
     try {
       const parsed = JSON.parse(data.trim())
@@ -1184,17 +1178,11 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): 
     process.stdin.resume()
   }
 
-  // Wait (bounded) for the child's extensions_ready event before interacting
-  // with the child beyond the handshake: session_start handlers — including
-  // headless provider registration (the ollama probe awaits under
-  // GSD_HEADLESS) — must finish before ANY pre-prompt command, not just the
-  // prompt. Explicit-model activation (#3256's get_available_models →
-  // set_model) runs before the prompt; with delayed registration it would
-  // read an empty registry and fail "Model not found" for a model that
-  // exists. The gate races the wait against run termination so no command is
-  // dispatched into an expired run, and cancels the wait when termination
-  // wins (no dangling timer). The model-policy gate stays the loud backstop
-  // for a genuinely empty registry.
+  // Wait (bounded) for the child's extensions_ready event before the
+  // first prompt: session_start handlers, including headless provider
+  // registration (the ollama probe awaits under GSD_HEADLESS), must
+  // finish first, or the command runs against a registry that is still
+  // filling. Race background: #3100.
   const EXTENSIONS_READY_WAIT_MS = 10_000
   async function awaitExtensionReadiness(termination: Promise<void>): Promise<ExtensionReadiness> {
     return waitForExtensionReadiness({
@@ -1219,8 +1207,7 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): 
     process.stderr.write(`[headless] Running ${command}...\n`)
   }
   try {
-    // The readiness wait already ran before any pre-prompt command; the run
-    // may still have terminated since, so re-check before dispatching.
+    // The run may have terminated since the wait resolved; re-check before dispatching.
     if (extensionReadiness !== 'terminated' && !(completed || timedOut)) {
       await client.prompt(command)
     }
