@@ -54,10 +54,15 @@ export function isSqliteFileIdentityLockAvailable(): boolean {
 // a success of a different operation (e.g. a prepare between two failing
 // publishes) does not demonstrate the failing family recovered. While
 // latched, the cool-off lets the gate re-probe after a quiet period; a
-// success of the failing operation also clears the latch immediately. Only
-// the transient sharing-violation family feeds the latch — deterministic
-// protocol contradictions and permission failures keep their existing
-// fail-closed semantics.
+// success of the failing operation also clears the latch immediately. The
+// latch feeds on the transient sharing-violation family AND the
+// deterministic protocol-contradiction family (M001/S04): a structural
+// rejection or an identity contradiction never resolves by retrying, so
+// after the same consecutive-failure bound the gate degrades every gated
+// consumer to its plain-fs fallback instead of letting each later operation
+// route through the failing native layer forever. Permission failures
+// (os error 5 and friends) stay fail-closed: they are not protocol
+// contradictions and the plain-fs layer may be equally unable to act.
 const PROJECTION_LOCK_LATCH_THRESHOLD = 3;
 const PROJECTION_LOCK_LATCH_COOLOFF_MS = 60_000;
 const PROJECTION_LOCK_OPEN_OP = "open";
@@ -92,6 +97,38 @@ function isTransientProjectionRootLockFailure(error: unknown): boolean {
   return false;
 }
 
+// Deterministic protocol-contradiction family (M001/S04): the engine refuses
+// a node whose kind contradicts the protocol's claim ("projection root
+// contains an unsupported node|reparse point" — including the path-bearing
+// "while {operation}" builds the wedge produced), or reports an identity
+// contradiction it has already settled by retaining occupants. These wordings
+// are engine-fixed phrases matched anywhere in the message: unlike the
+// transient family, a path may legitimately follow the phrase, and managed
+// projection paths cannot contain these phrases. Repeated consecutive
+// occurrences feed the same latch, which is what sends gated consumers
+// (writes, evidence resolution) to the plain-fs fallbacks the S04
+// directory-aware resolution protocol made competent.
+function isDeterministicProtocolContradictionFailure(error: unknown): boolean {
+  const seen = new Set<unknown>();
+  let current = error;
+  while (current !== null && typeof current === "object" && !seen.has(current)) {
+    seen.add(current);
+    const candidate = current as { message?: unknown; cause?: unknown };
+    if (typeof candidate.message === "string"
+      && /projection root contains an unsupported (?:node|reparse point)|unexpected occupant retained in guard|retained unexpected occupants|projection identity changed during journaled exchange/u
+        .test(candidate.message)) {
+      return true;
+    }
+    current = candidate.cause;
+  }
+  return false;
+}
+
+function isLatchableProjectionRootLockFailure(error: unknown): boolean {
+  return isTransientProjectionRootLockFailure(error)
+    || isDeterministicProtocolContradictionFailure(error);
+}
+
 function recordProjectionRootLockSuccess(operation: string): void {
   if (lastTransientLockFailureOp !== operation) return;
   // The previously failing operation just succeeded: the native layer
@@ -102,7 +139,7 @@ function recordProjectionRootLockSuccess(operation: string): void {
 }
 
 function recordProjectionRootLockFailure(operation: string, error: unknown): void {
-  if (!isTransientProjectionRootLockFailure(error)) return;
+  if (!isLatchableProjectionRootLockFailure(error)) return;
   consecutiveTransientLockFailures += 1;
   lastTransientLockFailureOp = operation;
   if (consecutiveTransientLockFailures >= PROJECTION_LOCK_LATCH_THRESHOLD) {

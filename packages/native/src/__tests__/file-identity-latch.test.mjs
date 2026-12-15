@@ -346,3 +346,69 @@ test("latch state is resettable for tests", () => {
   assert.equal(output.latched, false);
   assert.equal(output.reset, true);
 });
+
+// M001/S04: deterministic protocol contradictions (the #2648 structural
+// family and the engine's identity-contradiction wordings) never resolve by
+// retrying, so after the same consecutive-failure bound they feed the latch
+// and gated consumers degrade to their plain-fs fallbacks.
+test("deterministic structural contradictions latch after repeated failures, degrading gated paths to plain-fs", () => {
+  const output = runLatchScenario(`${patchHelper}
+    native.ProjectionRootIdentityLock = class {
+      constructor() {
+        throw new Error("projection root contains an unsupported node while deleting projection child at .gsd/notes/x: expected a regular file, found a directory");
+      }
+    };
+    const attempts = [];
+    for (let i = 1; i <= 3; i++) {
+      attempts.push({ attempt: i, error: attemptAcquire(), available: isProjectionRootIdentityLockAvailable() });
+    }
+    const afterLatch = { error: attemptAcquire(), available: isProjectionRootIdentityLockAvailable() };
+    process.stdout.write(JSON.stringify({ attempts, afterLatch }));
+  `);
+
+  assert.equal(output.attempts[0].available, true, "first structural contradiction must not latch");
+  assert.equal(output.attempts[1].available, true, "second structural contradiction must not latch");
+  assert.equal(output.attempts[2].available, false, "third consecutive structural contradiction latches");
+  assert.equal(output.afterLatch.available, false, "gate must report unavailable while latched (plain-fs fallback engage)");
+  assert.equal(output.afterLatch.error, "native projection root identity locking is unavailable");
+});
+
+test("identity contradictions latch through the handle-operation path; permission failures never do", () => {
+  const output = runLatchScenario(`${patchHelper}
+    const { _resetProjectionRootIdentityLockHealthForTest } = require("./dist/file-identity");
+    let mode = "identity";
+    native.ProjectionRootIdentityLock = class {
+      constructor() {}
+      exchangePaths() {
+        if (mode === "identity") {
+          throw new Error("projection root operation failed: projection identity changed during journaled exchange");
+        }
+        throw new Error("projection root operation failed: access denied (os error 5)");
+      }
+      pathExists() {
+        return true;
+      }
+    };
+    const handle = acquireProjectionRootIdentityLock("/tmp/gsd-latch-probe", "0", "0");
+    const failExchange = () => {
+      try {
+        handle.exchangePaths("a", "b", "1", "2", "g", "3");
+      } catch {
+        // Expected deterministic failure.
+      }
+    };
+    for (let i = 0; i < 3; i++) failExchange();
+    // An unrelated operation succeeding must not clear the contradiction streak.
+    handle.pathExists("");
+    const identityAvailable = isProjectionRootIdentityLockAvailable();
+    _resetProjectionRootIdentityLockHealthForTest();
+    // Permission failures are not protocol contradictions: they stay fail-closed.
+    mode = "permission";
+    for (let i = 0; i < 5; i++) failExchange();
+    const permissionAvailable = isProjectionRootIdentityLockAvailable();
+    process.stdout.write(JSON.stringify({ identityAvailable, permissionAvailable }));
+  `);
+
+  assert.equal(output.identityAvailable, false, "repeated identity contradictions feed the latch");
+  assert.equal(output.permissionAvailable, true, "permission failures must not feed the latch");
+});
