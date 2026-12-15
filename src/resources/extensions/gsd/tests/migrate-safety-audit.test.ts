@@ -3396,7 +3396,14 @@ test("legacy projection cleanup retains evidence when the quarantine identity ch
   const journalRoot = join(base, ".gsd", "migration", "projection-mutations");
   try {
     mkdirSync(orphan, { recursive: true });
-    removeLegacyProjectionTreeSync(base, orphan);
+    // The fault crash lands after the exchange journaled and quarantined the
+    // orphan tree, so the stale-identity scenario below has artifacts to bind
+    // to. (The Windows dev addon resolves the rotation state instead of
+    // crashing here — documented environmental variant; CI Linux is the
+    // authority for this scenario.)
+    _setLegacyProjectionCleanupExchangeFaultForTest(() => { throw new Error("simulated cleanup crash"); });
+    assert.throws(() => removeLegacyProjectionTreeSync(base, orphan), /cleanup crash/);
+    _setLegacyProjectionCleanupExchangeFaultForTest(null);
 
     // The exchange completed and journaled: the orphan now holds the empty
     // placeholder and the quarantine holds the original tree. Replace the
