@@ -158,15 +158,24 @@ test("a kind mismatch on a write, quarantine or listing target names the target"
   assert.equal(fixture.fileIdentity.isProjectionRootIdentityLockAvailable(), true);
 });
 
-test("repeated structural rejections never trip the transient health latch", windowsOnly, (t) => {
+test("repeated structural rejections trip the health latch under the S04 contradiction contract", windowsOnly, (t) => {
   const fixture = openFixture(t);
   mkdirSync(join(fixture.root, "STATE.md"));
   const lock = fixture.open();
 
-  // Well past the latch threshold, on one operation, from a root whose path
-  // contains "EBUSY": the store must stay fail-closed, not degrade to plain-fs.
+  // Well past the latch threshold (3 consecutive), on one operation, from a
+  // root whose path contains "EBUSY": structural rejections are deterministic
+  // protocol contradictions (M001/S04), so the health latch must trip and the
+  // gate degrade to plain-fs during the cool-off instead of routing later
+  // operations through the failing native layer forever. The "EBUSY" path text
+  // never classifies the rejection as transient.
   for (let attempt = 0; attempt < 5; attempt++) {
     assert.match(rejection(() => lock.readFile("STATE.md")), /unsupported node/u);
   }
+  assert.equal(fixture.fileIdentity.isProjectionRootIdentityLockAvailable(), false);
+
+  // The latch is the only reason the gate is closed: clearing it restores
+  // availability without any other state change.
+  fixture.fileIdentity._resetProjectionRootIdentityLockHealthForTest();
   assert.equal(fixture.fileIdentity.isProjectionRootIdentityLockAvailable(), true);
 });

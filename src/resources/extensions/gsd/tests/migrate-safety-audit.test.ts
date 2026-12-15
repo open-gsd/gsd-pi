@@ -2537,10 +2537,13 @@ test("managed projection recovery preserves a quarantine without persisted ident
     assert.equal(evidence?.logicalPath, "milestones/M001");
     assert.equal(evidence?.scope, "tree");
     assert.equal(evidence?.transition, "retained");
-    assert.throws(
-      () => removeProjectionTreeSync(join(base, ".gsd", "milestones", "M001")),
-      /unresolved recovery evidence/i,
-    );
+    // Convergence over the retained tree-scope record (#2648 family): the
+    // removal call the flat-phase migration makes converges instead of
+    // failing forever; the record stays reviewable and its bytes survive
+    // untouched in the residual evidence node.
+    removeProjectionTreeSync(join(base, ".gsd", "milestones", "M001"));
+    assert.equal(existsSync(join(base, ".gsd", "milestones", "M001")), false);
+    assert.equal(loadUnboundProjectionEvidence(base).length, 1);
     assert.throws(
       () => atomicWriteSync(join(base, ".gsd", "milestones", "M001", "later.md"), "changed\n"),
       /unresolved recovery evidence/i,
@@ -3393,6 +3396,11 @@ test("legacy projection cleanup retains evidence when the quarantine identity ch
   const journalRoot = join(base, ".gsd", "migration", "projection-mutations");
   try {
     mkdirSync(orphan, { recursive: true });
+    // The fault crash lands after the exchange journaled and quarantined the
+    // orphan tree, so the stale-identity scenario below has artifacts to bind
+    // to. (The Windows dev addon resolves the rotation state instead of
+    // crashing here — documented environmental variant; CI Linux is the
+    // authority for this scenario.)
     _setLegacyProjectionCleanupExchangeFaultForTest(() => { throw new Error("simulated cleanup crash"); });
     assert.throws(() => removeLegacyProjectionTreeSync(base, orphan), /cleanup crash/);
     _setLegacyProjectionCleanupExchangeFaultForTest(null);
@@ -3410,12 +3418,11 @@ test("legacy projection cleanup retains evidence when the quarantine identity ch
     // Recovery retains reviewable evidence and closes the journal instead of
     // re-issuing an exchange against a stale identity, which would wedge the
     // journal and fail every later projection operation. The cleanup itself
-    // then refuses through the unresolved-evidence gate (#2879): the retired
-    // target stays fail-loud until the retained evidence is reviewed.
-    assert.throws(
-      () => removeLegacyProjectionTreeSync(base, orphan),
-      /managed projection target has unresolved recovery evidence/u,
-    );
+    // then converges over the retained records (#2648 family): the retired
+    // target is removed and the evidence stays reviewable instead of the
+    // target failing loud forever (#2879 contract superseded).
+    removeLegacyProjectionTreeSync(base, orphan);
+    assert.equal(existsSync(orphan), false);
     assert.deepEqual(
       (existsSync(journalRoot) ? readdirSync(journalRoot) : []).filter(name => name.endsWith(".json")),
       [],

@@ -152,7 +152,10 @@ interface PersistedManagedProjectionMutation {
 
 // Retire a journal entry to retained evidence once its exchange replay has
 // failed transiently this many times: projections are regenerable from the
-// DB, so a bounded retry beats replaying forever.
+// DB, so a bounded retry beats replaying forever. The same bound guards the
+// evidence-resolution replay (M001/S04): a resolution record that cannot
+// converge retires to retained evidence after this many failures instead of
+// re-generating its journaled artifacts at every managed open.
 const MANAGED_PROJECTION_REPLAY_FAILURE_LIMIT = 3;
 
 interface PersistedProjectionExchange {
@@ -206,6 +209,12 @@ interface UnboundProjectionEvidenceResolution {
   exchangePath: string | null;
   exchangeIdentity: string | null;
   resolvedViaCopyFallback?: boolean;
+  // Consecutive replay failures of this resolution's native protocol,
+  // persisted so the count survives process restarts; once the shared replay
+  // bound is reached the record retires to retained evidence instead of
+  // re-throwing on every managed open and re-generating its artifacts forever
+  // (#2108 semantics applied to the resolution journal, M001/S04).
+  replayFailureCount?: number;
   phase: "prepared" | "guarded" | "published" | "deleting";
 }
 
@@ -349,7 +358,13 @@ export function isExhaustedTransientProjectionSharingError(error: unknown): bool
 // Structural native rejections (#2648): the lock refused a node inside the
 // projection root — a directory where a file belongs, a reparse point, a
 // device. Unlike the transient sharing-violation family these never resolve
-// by retrying and must never feed the health latch: writes stay fail-closed.
+// by retrying: within a single open the write paths stay fail-closed (the
+// exhausted-sharing degradation never engages for them), but repeated
+// consecutive rejections DO feed the wrapper-level health latch
+// (packages/native/src/file-identity), so after the bound every gated
+// consumer degrades to its plain-fs fallback — which the M001/S04
+// directory-aware resolution protocol and the bounded resolution retirement
+// make competent for exactly the wedge shapes these contradictions describe.
 // Matched on the stable leading phrase, which path-bearing engine builds keep
 // verbatim, plus the named control-file obstruction raised below.
 export function isStructuralProjectionRootError(error: unknown): boolean {
@@ -549,6 +564,120 @@ function quarantineStaleControlPublicationIntents(targetRoot: string): boolean {
     }
     return quarantined > 0;
   });
+}
+
+// Wedge-detection floor for pending projection-journal exchanges (R004).
+// Same derivation as CONTROL_INTENT_QUARANTINE_MIN_AGE_MS (2x the 61s
+// transient replay backoff schedule) doubled again: an exchange that is
+// still pending WITHOUT a persisted replay failure is expected to be
+// in-flight or mid-retry, so only an entry past this window is reported as
+// wedged. A persisted replayFailureCount >= 1 flags regardless of age.
+export const PROJECTION_JOURNAL_WEDGE_MIN_AGE_MS = 244_000;
+
+export interface ProjectionJournalWedgeFinding {
+  readonly journalName: string;
+  readonly logicalPath: string;
+  readonly operation: string;
+  readonly exchangeState: { readonly leftPath: string; readonly rightPath: string };
+  readonly replayFailureCount: number | null;
+  readonly ageMs: number;
+}
+
+export interface ProjectionJournalMalformedEntry {
+  readonly journalName: string;
+  readonly reason: string;
+}
+
+export interface ProjectionJournalWedgeScan {
+  readonly wedges: ProjectionJournalWedgeFinding[];
+  readonly malformed: ProjectionJournalMalformedEntry[];
+}
+
+// Lock-free journal-wedge scan (R004): plain readdir + read + parse, never
+// opens the projection-root identity lock and never replays, so it reports
+// on exactly the wedged stores where every managed open throws. Control-
+// publication intents have their own supervised scan and are skipped. An
+// entry with a pending exchangeState is a wedge when its replay already
+// failed (persisted replayFailureCount >= 1, surviving restarts per #2108)
+// or when it simply aged past PROJECTION_JOURNAL_WEDGE_MIN_AGE_MS; a fresh
+// pending exchange is in-flight and stays unreported. Per-entry parse
+// failures list as malformed findings instead of throwing; only a journal
+// directory read failure other than ENOENT bubbles (the doctor caller
+// converts it to a warning).
+export function scanProjectionJournalWedges(basePath: string): ProjectionJournalWedgeScan {
+  const journalDirectory = journalRoot(basePath);
+  const wedges: ProjectionJournalWedgeFinding[] = [];
+  const malformed: ProjectionJournalMalformedEntry[] = [];
+  let names: string[];
+  try {
+    names = readdirSync(journalDirectory);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { wedges, malformed };
+    throw error;
+  }
+  const now = Date.now();
+  for (const name of names.sort()) {
+    if (isControlPublicationIntentName(name)) continue;
+    const entryPath = join(journalDirectory, name);
+    let stat;
+    try {
+      stat = lstatSync(entryPath);
+    } catch {
+      // Raced away by a converging managed open between readdir and stat:
+      // nothing to report for this name.
+      continue;
+    }
+    if (stat.isSymbolicLink() || !stat.isFile()) continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(readFileSync(entryPath, "utf8"));
+    } catch {
+      malformed.push({ journalName: name, reason: "entry is not readable JSON" });
+      continue;
+    }
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+      malformed.push({ journalName: name, reason: "entry is not a JSON object" });
+      continue;
+    }
+    const record = parsed as Record<string, unknown>;
+    const logicalPath = record["logicalPath"];
+    const operation = record["operation"];
+    if (typeof logicalPath !== "string" || logicalPath.length === 0
+      || (operation !== "write" && operation !== "remove" && operation !== "remove-tree")) {
+      malformed.push({ journalName: name, reason: "entry lacks logicalPath or a known operation" });
+      continue;
+    }
+    const exchange = record["exchangeState"];
+    if (exchange === null || exchange === undefined) continue;
+    if (typeof exchange !== "object" || Array.isArray(exchange)
+      || typeof (exchange as Record<string, unknown>)["leftPath"] !== "string"
+      || typeof (exchange as Record<string, unknown>)["rightPath"] !== "string") {
+      malformed.push({ journalName: name, reason: "entry holds a pending exchange in an unreadable shape" });
+      continue;
+    }
+    // Same lenient read as validateMutation: a corrupted count reads as
+    // "no failures yet" (worst case: age-based detection catches it later).
+    const rawFailureCount = record["replayFailureCount"];
+    const replayFailureCount = typeof rawFailureCount === "number"
+      && Number.isInteger(rawFailureCount) && rawFailureCount >= 0
+      ? rawFailureCount
+      : null;
+    const ageMs = now - stat.mtimeMs;
+    if ((replayFailureCount ?? 0) >= 1 || ageMs >= PROJECTION_JOURNAL_WEDGE_MIN_AGE_MS) {
+      wedges.push({
+        journalName: name,
+        logicalPath,
+        operation,
+        exchangeState: {
+          leftPath: (exchange as Record<string, unknown>)["leftPath"] as string,
+          rightPath: (exchange as Record<string, unknown>)["rightPath"] as string,
+        },
+        replayFailureCount,
+        ageMs,
+      });
+    }
+  }
+  return { wedges, malformed };
 }
 
 export function _withManagedProjectionRootForTest<T>(
@@ -840,7 +969,8 @@ function restoreFallbackProjectionTree(receipt: ManagedProjectionTreeShelterRece
 // database appearing mid-cleanup), then recursively removes the managed tree.
 function removeFallbackLegacyProjectionTree(targetRoot: string, logicalPath: string): void {
   const conflict = readFallbackUnboundProjectionEvidence(targetRoot)
-    .find((entry) => evidenceConflictsWithPath(entry, logicalPath));
+    .find((entry) => evidenceConflictsWithPath(entry, logicalPath)
+      && !recoveryEvidenceSupersededByRemoval(entry, logicalPath, "remove-tree"));
   if (conflict) {
     throw new Error(
       `managed projection target has unresolved recovery evidence: ${conflict.logicalPath} at ${conflict.evidencePath}; review it with /gsd doctor`,
@@ -1388,6 +1518,31 @@ function evidenceConflictsWithPath(
     || affects(evidence.evidencePath, evidence.scope);
 }
 
+// Flat-phase migration convergence (M001/S04 T13): when the removal targets
+// exactly the path a tree-scope recovery evidence record describes, the
+// removal supersedes that record and proceeds unjournaled through the
+// directory-aware plain removal path — the native exchange cannot settle the
+// residual protocol node shape the record points at ("expected a regular
+// file, found a directory"), and the record stays reviewable through /gsd
+// doctor over its own evidence node, a sibling of the target the removal never
+// touches (validation keeps quarantine evidence directories equal to the
+// record's). Fail-closed gating of that same path wedges the flat-phase
+// migration on every session start: the real store re-fires "unresolved
+// recovery evidence: milestones.migrating at a residual exchange node" forever,
+// because the retained record — the end state of the bounded replay escalation
+// (#2108 semantics) — keeps blocking the very tree it describes. Ancestor/
+// descendant conflicts, writes, and records whose bytes live under the target
+// keep the fail-closed gate.
+function recoveryEvidenceSupersededByRemoval(
+  evidence: UnboundProjectionEvidence,
+  logicalPath: string,
+  operation: "write" | "remove" | "remove-tree",
+): boolean {
+  if (operation === "write") return false;
+  if (evidence.scope !== "tree" || evidence.logicalPath !== logicalPath) return false;
+  return !evidence.evidencePath.startsWith(`${logicalPath}/`);
+}
+
 function validateMutation(value: unknown, targetRoot: string, path: string): PersistedManagedProjectionMutation {
   if (value === null || typeof value !== "object") throw new Error("managed projection mutation is invalid");
   const mutation = value as Record<string, unknown>;
@@ -1622,10 +1777,17 @@ function retainExchangeParticipants(
 function retireExchangeWithRetainedEvidence(
   handle: ProjectionRootIdentityLock,
   mutation: PersistedManagedProjectionMutation,
+  cause?: unknown,
 ): never {
   retainExchangeParticipants(handle, mutation);
   handle.removeFile(`${JOURNAL_LOGICAL_ROOT}/${basename(mutation.journalPath)}`);
-  throw new Error("managed projection target identity changed; recovery evidence retained");
+  // The stable retirement message stays byte-exact (isRetiredProjectionExchangeError
+  // matches on equality); the underlying native rejection rides along as `cause`
+  // so diagnostics can still name the node and the reason (M001/S04 T13).
+  throw new Error(
+    "managed projection target identity changed; recovery evidence retained",
+    cause === undefined ? undefined : { cause },
+  );
 }
 
 function reconcileProjectionExchange(
@@ -1764,11 +1926,16 @@ function retainFailedExchangeEvidence(
   error: unknown,
   _directory: boolean,
 ): void {
-  // Only deterministic identity contradictions convert to retained evidence.
-  // Transient classes (EBUSY / sharing violation / EXDEV) keep the entry and
-  // rethrow so the existing outer retry schedules keep ownership.
-  if (!isDeterministicExchangeIdentityError(error)) return;
-  retireExchangeWithRetainedEvidence(handle, mutation);
+  // Deterministic identity contradictions and structural native rejections
+  // (#2648 family, M001/S01) convert to retained evidence: a structural
+  // rejection — the bare path-less wording of pre-#2648 addon builds or the
+  // path-bearing build — never resolves by retrying, so keeping the entry
+  // wedges every later projection open forever. Transient classes (EBUSY /
+  // sharing violation / EXDEV) keep the entry and rethrow so the existing
+  // outer retry schedules keep ownership.
+  if (!isDeterministicExchangeIdentityError(error)
+    && !isStructuralProjectionRootError(error)) return;
+  retireExchangeWithRetainedEvidence(handle, mutation, error);
 }
 
 function applyWriteMutation(
@@ -2196,12 +2363,14 @@ function recoverManagedProjectionMutations(
       // retired target still fails loud through the unresolved-evidence
       // conflict gate in beginManagedProjectionMutation.
       if (isRetiredProjectionExchangeError(error)) continue;
-      // A transient class (EBUSY / sharing violation / os error 32) keeps the
-      // entry for the existing outer retry schedules, but a count persisted
-      // across restarts bounds the retries: an entry whose exchange replay
-      // fails deterministically every time must escalate to retained evidence
-      // instead of wedging every projection open forever (#2108).
-      if (!isTransientProjectionRootLockError(error)) throw error;
+      // The count persisted across restarts bounds EVERY failing replay:
+      // a transient class (EBUSY / sharing violation / os error 32) keeps
+      // the entry for the existing outer retry schedules, and deterministic
+      // failures that exchange-path retention did not retire on the spot
+      // (#2193 identity contradictions, #2648 structural rejections) feed
+      // the same bound instead of rethrowing unbounded. An entry whose
+      // replay fails every time must escalate to retained evidence rather
+      // than wedge every projection open forever (#2108).
       mutation.replayFailureCount = (mutation.replayFailureCount ?? 0) + 1;
       if (mutation.replayFailureCount >= MANAGED_PROJECTION_REPLAY_FAILURE_LIMIT) {
         try {
@@ -2475,12 +2644,19 @@ function restageEvidenceResolutionExchange(
   const evidenceParent = dirname(evidence.evidencePath).replaceAll("\\", "/");
   const prefix = evidenceParent === "." ? "" : `${evidenceParent}/`;
 
+  // The record's scope is the artifact's own on-disk kind, never the parent
+  // evidence's scope: a stray or drifted placeholder can be a directory where
+  // the parent record claims a file (and vice versa), and recording the wrong
+  // scope makes every later digest over the artifact throw the deterministic
+  // "unbound projection evidence kind changed" contradiction during replay —
+  // the M001/S04 wedge shape where a directory exchange placeholder sat where
+  // the protocol claimed a regular file.
   if (handle.pathExists(paths.exchangePath) && resolution.exchangeIdentity === null) {
     recordUnboundProjectionEvidence(handle, {
       evidencePath: paths.exchangePath,
       kind: "quarantine",
       logicalPath: evidence.logicalPath,
-      scope: evidence.scope,
+      scope: handle.pathKind(paths.exchangePath) === "directory" ? "tree" : "file",
     });
     resolution.exchangePath = `${prefix}.gsd-projection-exchange-${randomUUID()}`;
     resolution.exchangeIdentity = null;
@@ -2491,7 +2667,7 @@ function restageEvidenceResolutionExchange(
       evidencePath: resolution.guardPath,
       kind: "quarantine",
       logicalPath: evidence.logicalPath,
-      scope: evidence.scope,
+      scope: handle.pathKind(resolution.guardPath) === "directory" ? "tree" : "file",
     });
     resolution.guardPath = `${prefix}.gsd-projection-remove-${randomUUID()}`;
     resolution.guardIdentity = null;
@@ -2510,7 +2686,6 @@ function finalizeEvidenceGuardFromCopy(
       handle,
       paths.exchangePath,
       resolution.exchangeIdentity,
-      false,
     );
   }
   resolution.exchangeIdentity = null;
@@ -2603,13 +2778,23 @@ function persistResolvingEvidence(handle: ProjectionRootIdentityLock, evidence: 
   );
 }
 
+// Removes a resolution-protocol artifact pinned to its journaled identity. The
+// kind flag describes the node as it actually is on disk, not the slot the
+// protocol meant to occupy: a tree-scope resolution prepares its guard and
+// exchange placeholders as directory placeholders, and a drifted or
+// externally re-placed artifact can carry either kind. removeFileViaGuardExact
+// refuses a kind mismatch with the deterministic structural contradiction
+// "unsupported node while deleting projection child" — a refusal no retry
+// resolves — even though the identity and digest guards already pin the exact
+// node (M001/S04 wedge: the real store held a directory placeholder where the
+// protocol claimed a regular file).
 function removeResolutionPath(
   handle: ProjectionRootIdentityLock,
   path: string,
   identity: string,
-  tree: boolean,
 ): void {
   if (handle.pathExists(path)) {
+    const tree = handle.pathKind(path) === "directory";
     handle.removeFileViaGuardExact(
       path,
       identity,
@@ -2707,6 +2892,23 @@ function moveEvidenceIntoGuard(
       : handle.prepareFileTemporary(paths.exchangePath, Buffer.alloc(0));
     persistResolvingEvidence(handle, evidence);
   }
+  // Windows rotation state (M001/S04 T17): the guard placeholder was renamed
+  // into the pivot — the guard path is missing while the pivot holds the
+  // journaled guard identity. That triple stays the native layer's to resume:
+  // the TS heal must not complete or consume the journaled exchange over it.
+  // Terminate with the identity contradiction and leave every journaled
+  // identity untouched, exactly as the pre-fix replay did when the engine
+  // refused the stale triple. The bounded escalation in the recovery loop
+  // keeps counting these refusals, so a store whose engine never resumes
+  // still converges through durable retirement instead of re-wedging.
+  if (resolution.guardIdentity !== null
+    && evidenceIntact
+    && guardIdentityNow === null
+    && pivotIdentity === resolution.guardIdentity) {
+    throw new Error(
+      "managed projection target identity changed; the engine-resumable rotation state is left untouched",
+    );
+  }
   const exchange = (): void => {
     handle.exchangePaths(
       evidence.evidencePath,
@@ -2733,7 +2935,6 @@ function moveEvidenceIntoGuard(
       handle,
       evidence.evidencePath,
       resolution.currentIdentity,
-      evidence.scope === "tree",
     );
     return finalizeEvidenceGuardFromCopy(handle, evidence, paths);
   }
@@ -2743,7 +2944,6 @@ function moveEvidenceIntoGuard(
     handle,
     evidence.evidencePath,
     resolution.guardIdentity!,
-    evidence.scope === "tree",
   );
   resolution.guardIdentity = resolution.currentIdentity;
   resolution.phase = "guarded";
@@ -2768,7 +2968,7 @@ function publishEvidenceDestination(
         || handle.pathIdentity(staging) !== resolution.stagingIdentity) {
         throw new Error("unbound projection evidence staging identity changed");
       }
-      removeResolutionPath(handle, staging, resolution.stagingIdentity, true);
+      removeResolutionPath(handle, staging, resolution.stagingIdentity);
       resolution.stagingIdentity = null;
       persistResolvingEvidence(handle, evidence);
     }
@@ -2817,7 +3017,7 @@ function publishEvidenceDestination(
     } else if (projectionContentDigest(handle, destination, "tree") !== resolution.contentDigest) {
       throw new Error("unbound projection evidence destination already contains different content");
     } else {
-      removeResolutionPath(handle, staging, resolution.stagingIdentity, true);
+      removeResolutionPath(handle, staging, resolution.stagingIdentity);
     }
     resolution.stagingIdentity = null;
   }
@@ -3149,6 +3349,49 @@ function applyEvidenceResolution(
   }
 }
 
+// The bounded escalation of a resolution record whose native replay cannot
+// converge (M001/S04): settle the record's journaled artifacts first —
+// bytes-holding ones become their own reviewable records and verified-empty
+// journal-bound placeholders are removed, so later replays stop
+// re-generating them — then return the record to `retained` over the bytes
+// actually on disk. A record whose evidence path is gone drops without losing
+// reviewability: any surviving bytes are settled in the artifact records
+// above. The managed open converges instead of re-throwing, and the
+// unresolved-evidence conflict gate keeps the affected target fail-closed
+// until /gsd doctor resolves the retained rows. The record is deliberately
+// NOT added to the recovery loop's converged set: its retained rewrite must
+// survive the loop's final index write, exactly like the #2856
+// returned-to-review path.
+function retireResolutionReplay(
+  handle: ProjectionRootIdentityLock,
+  evidence: UnboundProjectionEvidence,
+): void {
+  reconcilePreparedArtifacts(handle, evidence);
+  const entries = readUnboundProjectionEvidence(handle);
+  if (handle.pathExists(evidence.evidencePath)) {
+    writeUnboundProjectionEvidence(
+      handle,
+      entries.map((entry) => entry.evidenceId === evidence.evidenceId
+        ? {
+            evidenceId: entry.evidenceId,
+            evidencePath: entry.evidencePath,
+            evidenceIdentity: handle.pathIdentity(evidence.evidencePath),
+            contentDigest: projectionContentDigest(handle, evidence.evidencePath, entry.scope),
+            kind: entry.kind,
+            logicalPath: entry.logicalPath,
+            scope: entry.scope,
+            transition: "retained" as const,
+          }
+        : entry),
+    );
+    return;
+  }
+  writeUnboundProjectionEvidence(
+    handle,
+    entries.filter((entry) => entry.evidenceId !== evidence.evidenceId),
+  );
+}
+
 function recoverEvidenceResolutions(handle: ProjectionRootIdentityLock): void {
   const entries = readUnboundProjectionEvidence(handle);
   let changed = false;
@@ -3167,7 +3410,27 @@ function recoverEvidenceResolutions(handle: ProjectionRootIdentityLock): void {
       // moved bytes: the final write below folds the persisted index back in
       // (companion records included), and the assessment continues — the
       // record settles through normal review.
-      if (!isEvidenceReturnedToReviewError(error)) throw error;
+      if (!isEvidenceReturnedToReviewError(error)) {
+        // A resolution whose native replay cannot converge must not rethrow on
+        // every managed open forever: each replay re-prepares its journaled
+        // artifacts, and the deterministic marker paths make every attempt
+        // recreate the same placeholders — the store re-generates the same
+        // unbound evidence at every open (the M001/S04 wedge shape). The
+        // bounded-retry semantics of the journal entries (#2108) apply here
+        // too: persist the failure count on the record and, once the shared
+        // bound is reached, retire the record to retained evidence so the
+        // open converges and the rows stay reviewable through /gsd doctor.
+        const resolution = evidence.resolution;
+        if (resolution === undefined) throw error;
+        resolution.replayFailureCount = (resolution.replayFailureCount ?? 0) + 1;
+        if (resolution.replayFailureCount >= MANAGED_PROJECTION_REPLAY_FAILURE_LIMIT) {
+          retireResolutionReplay(handle, evidence);
+          changed = true;
+          continue;
+        }
+        persistResolvingEvidence(handle, evidence);
+        throw error;
+      }
       changed = true;
     }
   }
@@ -3647,12 +3910,23 @@ export function beginManagedProjectionMutation(
   try {
     recoverManagedProjectionMutations(target.targetRoot, handle);
     recoverEvidenceResolutions(handle);
-    const conflict = readUnboundProjectionEvidence(handle)
-      .find((entry) => evidenceConflictsWithPath(entry, target.logicalPath));
-    if (conflict) {
+    const conflicts = readUnboundProjectionEvidence(handle)
+      .filter((entry) => evidenceConflictsWithPath(entry, target.logicalPath));
+    const blocking = conflicts.find((entry) => !recoveryEvidenceSupersededByRemoval(entry, target.logicalPath, operation));
+    if (blocking) {
       throw new Error(
-        `managed projection target has unresolved recovery evidence: ${conflict.logicalPath} at ${conflict.evidencePath}; review it with /gsd doctor`,
+        `managed projection target has unresolved recovery evidence: ${blocking.logicalPath} at ${blocking.evidencePath}; review it with /gsd doctor`,
       );
+    }
+    // Superseded removal (M001/S04 T13): the retained tree-scope record
+    // describes exactly the tree this removal deletes. The native exchange
+    // cannot settle the residual protocol node shape the record points at, so
+    // the removal proceeds unjournaled through the directory-aware plain path
+    // instead of wedging: the record and its evidence bytes stay reviewable,
+    // and the caller falls back to removeProjectionTreeWithoutDatabaseSync.
+    if (conflicts.length > 0) {
+      handle.close();
+      return null;
     }
     // Obstruction gate: a write/remove target occupied by the wrong node kind
     // (e.g. a real directory where a file must land) must fail before the
@@ -3934,7 +4208,8 @@ export function removeLegacyProjectionTreeSync(targetRoot: string, directoryPath
     recoverManagedProjectionMutations(targetRoot, handle);
     recoverEvidenceResolutions(handle);
     const conflict = readUnboundProjectionEvidence(handle)
-      .find((entry) => evidenceConflictsWithPath(entry, logicalPath));
+      .find((entry) => evidenceConflictsWithPath(entry, logicalPath)
+        && !recoveryEvidenceSupersededByRemoval(entry, logicalPath, "remove-tree"));
     if (conflict) {
       throw new Error(
         `managed projection target has unresolved recovery evidence: ${conflict.logicalPath} at ${conflict.evidencePath}; review it with /gsd doctor`,
