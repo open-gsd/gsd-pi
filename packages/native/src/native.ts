@@ -113,9 +113,11 @@ function findPinnedAddonMtimeMs(): number | null {
 }
 
 /**
- * Startup audit trail (R003): log which addon source is alive and whether it
- * exposes the expected exports; when a LOCAL build was chosen, add the
- * advisory-only freshness warning (D007 — selection order untouched).
+ * Startup audit trail (R003): the addon identity line — which addon source is
+ * alive and whether it exposes the expected exports — is opt-in via
+ * GSD_DEBUG=1 so default startups never print absolute install paths;
+ * when a LOCAL build was chosen, the advisory-only freshness warning (D007 —
+ * selection order untouched, path-free message) is still emitted.
  * Observability must never break addon loading.
  */
 function reportAddonIdentity(
@@ -125,14 +127,16 @@ function reportAddonIdentity(
 ): void {
   try {
     const missing = missingExpectedExports(loaded, EXPECTED_LOCK_EXPORTS);
-    process.stderr.write(
-      describeAddonIdentity({
-        source,
-        platformTag,
-        loadedExportsOk: missing.length === 0,
-        missingExports: missing,
-      }) + "\n",
-    );
+    if (process.env.GSD_DEBUG === "1") {
+      process.stderr.write(
+        describeAddonIdentity({
+          source,
+          platformTag,
+          loadedExportsOk: missing.length === 0,
+          missingExports: missing,
+        }) + "\n",
+      );
+    }
     if (isLocalSource) {
       const advisory = freshnessAdvisory(statMtimeMs(source), findPinnedAddonMtimeMs());
       if (advisory !== null) process.stderr.write(advisory + "\n");
