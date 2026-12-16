@@ -149,6 +149,16 @@ extern "system" {
 
 #[cfg(windows)]
 const FILE_DISPOSITION_INFO_CLASS: u32 = 4;
+// `FileDispositionInfoEx` (Windows 10 1709+). With POSIX semantics the name is
+// unlinked when the disposition is set, as `unlinkat` does on unix, instead of
+// lingering as a delete-pending entry until every other handle to the node
+// closes (#3177).
+#[cfg(windows)]
+const FILE_DISPOSITION_INFO_EX_CLASS: u32 = 21;
+#[cfg(windows)]
+const FILE_DISPOSITION_FLAG_DELETE: u32 = 0x0000_0001;
+#[cfg(windows)]
+const FILE_DISPOSITION_FLAG_POSIX_SEMANTICS: u32 = 0x0000_0002;
 #[cfg(windows)]
 const FILE_RENAME_INFORMATION_NT_CLASS: u32 = 10;
 #[cfg(windows)]
@@ -169,6 +179,12 @@ const GENERIC_WRITE: u32 = 0x4000_0000;
 #[repr(C)]
 struct WindowsFileDispositionInformation {
     delete_file: i32,
+}
+
+#[cfg(windows)]
+#[repr(C)]
+struct WindowsFileDispositionInformationEx {
+    flags: u32,
 }
 
 // Native `IO_STATUS_BLOCK`: a pointer-sized union
@@ -2520,25 +2536,68 @@ fn delete_windows_handle(file: File, directory: bool) -> Result<()> {
     let operation = format!("deleting projection child at {path}");
     retry_windows_projection_operation(
         &operation,
-        || {
-            let mut disposition = WindowsFileDispositionInformation { delete_file: 1 };
-            let result = unsafe {
-                SetFileInformationByHandle(
-                    file.as_raw_handle(),
-                    FILE_DISPOSITION_INFO_CLASS,
-                    (&mut disposition as *mut WindowsFileDispositionInformation).cast(),
-                    std::mem::size_of::<WindowsFileDispositionInformation>() as u32,
-                )
-            };
-            if result == 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        },
+        || set_windows_delete_disposition(&file),
         |delay_ms| std::thread::sleep(std::time::Duration::from_millis(delay_ms)),
     )?;
     drop(file);
     Ok(())
+}
+
+/// Marks the node open on `file` for deletion with POSIX semantics, so its
+/// name leaves the directory immediately even while another process (an
+/// antivirus scanner, the search indexer, an editor or a sync agent) still
+/// holds a handle opened with FILE_SHARE_DELETE. The classic disposition only
+/// marks the node delete-pending: its name stays in the directory until the
+/// last handle closes, and meanwhile opening it fails with ERROR_ACCESS_DENIED
+/// (os error 5), creating or renaming onto it fails with
+/// ERROR_ALREADY_EXISTS (os error 183), and its parent directory cannot be
+/// removed. Those failures stranded journaled publications as retained
+/// recovery evidence (#3177). File systems and releases without POSIX
+/// deletion reject the extended class, and only then is the classic
+/// disposition used.
+#[cfg(windows)]
+fn set_windows_delete_disposition(file: &File) -> std::io::Result<()> {
+    let mut disposition = WindowsFileDispositionInformationEx {
+        flags: FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
+    };
+    let result = unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle(),
+            FILE_DISPOSITION_INFO_EX_CLASS,
+            (&mut disposition as *mut WindowsFileDispositionInformationEx).cast(),
+            std::mem::size_of::<WindowsFileDispositionInformationEx>() as u32,
+        )
+    };
+    if result != 0 {
+        return Ok(());
+    }
+    let error = std::io::Error::last_os_error();
+    if !is_windows_posix_delete_unsupported(&error) {
+        return Err(error);
+    }
+    let mut disposition = WindowsFileDispositionInformation { delete_file: 1 };
+    let result = unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle(),
+            FILE_DISPOSITION_INFO_CLASS,
+            (&mut disposition as *mut WindowsFileDispositionInformation).cast(),
+            std::mem::size_of::<WindowsFileDispositionInformation>() as u32,
+        )
+    };
+    if result == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// The errors with which Windows refuses `FileDispositionInfoEx` itself (a
+/// release before Windows 10 1709, or a file system such as FAT32 or some
+/// network redirectors without POSIX deletion): ERROR_INVALID_FUNCTION (1),
+/// ERROR_NOT_SUPPORTED (50) and ERROR_INVALID_PARAMETER (87). Any other error
+/// is about the node and is reported as it is.
+#[cfg(any(windows, test))]
+fn is_windows_posix_delete_unsupported(error: &std::io::Error) -> bool {
+    matches!(error.raw_os_error(), Some(1 | 50 | 87))
 }
 
 #[cfg(windows)]
@@ -6563,17 +6622,17 @@ fn rename_relative_between_exclusive(
 #[cfg(test)]
 mod sharing_violation_tests {
     use super::{
-        is_windows_sharing_violation, projection_path_error, projection_target_kind_message,
-        retry_windows_projection_operation, unsupported_projection_node_message,
-        unsupported_projection_reparse_point_message,
+        is_windows_posix_delete_unsupported, is_windows_sharing_violation, projection_path_error,
+        projection_target_kind_message, retry_windows_projection_operation,
+        unsupported_projection_node_message, unsupported_projection_reparse_point_message,
     };
     use std::path::Path;
 
     #[cfg(windows)]
     use super::{
-        open_windows_content_guard, open_windows_delete_node, open_windows_root_directory,
-        windows_file_identity, windows_identity_string, ProjectionRootIdentityLock,
-        FILE_SHARE_READ, FILE_SHARE_WRITE,
+        delete_windows_handle, open_windows_content_guard, open_windows_delete_node,
+        open_windows_root_directory, windows_file_identity, windows_identity_string,
+        ProjectionRootIdentityLock, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
     };
     #[cfg(windows)]
     use std::fs::OpenOptions;
@@ -6794,6 +6853,63 @@ mod sharing_violation_tests {
         assert!(message.contains(path.to_string_lossy().as_ref()));
         assert!(message.contains("another process holds an incompatible handle"));
         assert!(message.contains("os error 32"));
+
+        drop(held);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn only_refusals_of_the_extended_disposition_fall_back_to_classic_deletion() {
+        for code in [1, 50, 87] {
+            assert!(is_windows_posix_delete_unsupported(
+                &std::io::Error::from_raw_os_error(code)
+            ));
+        }
+        for code in [5, 32, 145, 183] {
+            assert!(!is_windows_posix_delete_unsupported(
+                &std::io::Error::from_raw_os_error(code)
+            ));
+        }
+    }
+
+    // #3177: a node deleted while another process still holds it (a scanner,
+    // the indexer, an editor) must leave the directory at once, as unlinkat
+    // does on unix, so its name can be reused and its parent removed.
+    #[cfg(windows)]
+    #[test]
+    fn deleted_node_releases_its_name_while_another_handle_is_open() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let directory = std::env::temp_dir().join(format!(
+            "gsd-projection-delete-pending-{}-{nonce}",
+            std::process::id()
+        ));
+        let child_directory = directory.join("M001");
+        std::fs::create_dir_all(&child_directory).unwrap();
+        let path = child_directory.join("held.json");
+        std::fs::write(&path, b"held").unwrap();
+        let held = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .open(&path)
+            .unwrap();
+
+        delete_windows_handle(open_windows_delete_node(&path).unwrap(), false).unwrap();
+
+        assert_eq!(
+            std::fs::symlink_metadata(&path).unwrap_err().kind(),
+            std::io::ErrorKind::NotFound
+        );
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .unwrap();
+        delete_windows_handle(open_windows_delete_node(&path).unwrap(), false).unwrap();
+        delete_windows_handle(open_windows_delete_node(&child_directory).unwrap(), true).unwrap();
+        assert!(!child_directory.exists());
 
         drop(held);
         std::fs::remove_dir_all(directory).unwrap();
