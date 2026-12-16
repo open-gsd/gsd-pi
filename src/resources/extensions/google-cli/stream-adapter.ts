@@ -205,7 +205,9 @@ function argsForProvider(provider: GoogleCliProviderId, modelId: string, prompt?
 	}
 
 	const args = prompt === undefined ? [] : ["-p", prompt];
-	if (reasoning && reasoning !== "off") args.unshift("--effort", reasoning === "minimal" ? "none" : reasoning);
+	if (reasoning && reasoning !== "off" && !/-(?:none|low|medium|high|xhigh|max)$/.test(modelId)) {
+		args.unshift("--effort", reasoning === "minimal" ? "none" : reasoning);
+	}
 	if (modelId !== "default") args.unshift("--model", modelId);
 	return args;
 }
