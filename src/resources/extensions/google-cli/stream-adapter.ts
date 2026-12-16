@@ -6,6 +6,7 @@ import type {
 	Context,
 	Message,
 	Model,
+	ModelThinkingLevel,
 	SimpleStreamOptions,
 	TextContent,
 } from "@gsd/pi-ai";
@@ -196,7 +197,7 @@ function commandForProvider(provider: GoogleCliProviderId): string {
 	return provider === "google-gemini-cli" ? "gemini" : "agy";
 }
 
-function argsForProvider(provider: GoogleCliProviderId, modelId: string, prompt?: string): string[] {
+function argsForProvider(provider: GoogleCliProviderId, modelId: string, prompt?: string, reasoning?: ModelThinkingLevel): string[] {
 	if (provider === "google-gemini-cli") {
 		const args = prompt === undefined ? ["--output-format", "json"] : ["-p", prompt, "--output-format", "json"];
 		if (modelId !== "default") args.unshift("-m", modelId);
@@ -204,7 +205,10 @@ function argsForProvider(provider: GoogleCliProviderId, modelId: string, prompt?
 	}
 
 	const args = prompt === undefined ? [] : ["-p", prompt];
-	if (modelId !== "default") args.unshift("-m", modelId);
+	if (reasoning && reasoning !== "off" && !/-(?:none|low|medium|high|xhigh|max)$/.test(modelId)) {
+		args.unshift("--effort", reasoning === "minimal" ? "none" : reasoning);
+	}
+	if (modelId !== "default") args.unshift("--model", modelId);
 	return args;
 }
 
@@ -224,9 +228,10 @@ export function buildGoogleCliRunPlan(
 	modelId: string,
 	prompt: string,
 	platform: NodeJS.Platform = process.platform,
+	reasoning?: ModelThinkingLevel,
 ): GoogleCliRunPlan {
 	const pipePrompt = platform === "win32";
-	const args = argsForProvider(provider, modelId, pipePrompt ? undefined : prompt);
+	const args = argsForProvider(provider, modelId, pipePrompt ? undefined : prompt, reasoning);
 	return {
 		...buildGoogleCliSpawnInvocation(commandForProvider(provider), args, platform),
 		...(pipePrompt ? { stdin: prompt } : {}),
@@ -337,7 +342,7 @@ export function streamViaGoogleCli(
 	queueMicrotask(async () => {
 		try {
 			const prompt = buildGoogleCliPrompt(context);
-			const result = await runCli(buildGoogleCliRunPlan(provider, model.id, prompt), options);
+			const result = await runCli(buildGoogleCliRunPlan(provider, model.id, prompt, process.platform, options?.reasoning), options);
 
 			if (result.code !== 0) {
 				const detail = (result.stderr || result.stdout || `CLI exited with code ${result.code}`).trim();
