@@ -564,7 +564,7 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): 
 
   function buildStructuredResult(): HeadlessJsonResult {
     const duration = Date.now() - startTime
-    const finalStatus = classifyHeadlessFinalStatus({ blocked, exitCode, totalEvents, recentEvents })
+    const finalStatus = classifyHeadlessFinalStatus({ blocked, exitCode, timedOut, recentEvents })
     const status: HeadlessJsonResult['status'] = finalStatus === 'complete' ? 'success' : finalStatus
     return {
       status,
@@ -890,6 +890,7 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): 
       // A blocked notification that raced ahead of this event must keep its
       // exit code — the summary classifies on `blocked`, but the process exit
       // code comes from here (#2987 family: never exit 0 over blocked work).
+      if (status === 'timeout') timedOut = true
       exitCode = blocked ? EXIT_BLOCKED : mapStatusToExitCode(status)
       if (eventObj.status === 'blocked') blocked = true
       resolveCompletion()
@@ -905,6 +906,7 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): 
     const workflowOutcome = parseWorkflowOutcomeEvent(eventObj)
     if (workflowOutcome && !completed) {
       completed = true
+      if (workflowOutcome.status === 'timeout') timedOut = true
       exitCode = workflowOutcome.exitCode
       if (workflowOutcome.status === 'blocked') blocked = true
       resolveCompletion()
@@ -1267,7 +1269,7 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): 
 
   // Summary
   const duration = ((Date.now() - startTime) / 1000).toFixed(1)
-  const status = classifyHeadlessFinalStatus({ blocked, exitCode, totalEvents, recentEvents })
+  const status = classifyHeadlessFinalStatus({ blocked, exitCode, timedOut, recentEvents })
 
   process.stderr.write(`[headless] Status: ${status}\n`)
   process.stderr.write(`[headless] Duration: ${duration}s\n`)

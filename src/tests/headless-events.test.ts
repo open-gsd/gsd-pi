@@ -389,7 +389,7 @@ test('classifyHeadlessFinalStatus: deterministic tail maps to no-work-determinis
   const status = classifyHeadlessFinalStatus({
     blocked: false,
     exitCode: EXIT_ERROR,
-    totalEvents: 11,
+    timedOut: false,
     recentEvents: [
       { type: 'extension_ui_request', detail: 'select: choose milestone' },
       { type: 'extension_ui_request', detail: 'input: provide context' },
@@ -420,12 +420,32 @@ test('classifyChildExitWithoutTerminal: null child exit code is error', () => {
   assert.equal(classifyChildExitWithoutTerminal(null, false), EXIT_ERROR)
 })
 
+test('a post-run quick task error after activity is not a timeout (#3235)', () => {
+  const status = classifyHeadlessFinalStatus({
+    blocked: false,
+    exitCode: EXIT_ERROR,
+    timedOut: false,
+    recentEvents: [{ type: 'tool_execution_end' }, { type: 'agent_end' }],
+  })
+  assert.equal(status, 'error')
+})
+
+test('a deadline before any RPC events is still a timeout', () => {
+  const status = classifyHeadlessFinalStatus({
+    blocked: false,
+    exitCode: EXIT_ERROR,
+    timedOut: true,
+    recentEvents: [],
+  })
+  assert.equal(status, 'timeout')
+})
+
 test('timed-out clean child exit classifies as timeout status (#1967)', () => {
   const exitCode = classifyChildExitWithoutTerminal(0, true)
   const status = classifyHeadlessFinalStatus({
     blocked: false,
     exitCode,
-    totalEvents: 42,
+    timedOut: true,
     recentEvents: [],
   })
   assert.equal(status, 'timeout')
