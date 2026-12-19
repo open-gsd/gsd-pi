@@ -25,7 +25,7 @@ import { CustomWorkflowEngine } from "../custom-workflow-engine.ts";
 import { customWorkflowRunId } from "../db/custom-workflow-runs.ts";
 import { getRuntimeKv, setRuntimeKv } from "../db/runtime-kv.ts";
 import { PAUSED_SESSION_KV_KEY } from "../interrupted-session.ts";
-import { createRun, listRuns } from "../run-manager.ts";
+import { createRun, listRuns, loadRunDefinition } from "../run-manager.ts";
 
 // ─── Helpers ─────────────────────────────────────────────────────────────
 
@@ -243,6 +243,45 @@ describe("workflow command handler", () => {
         },
       },
     );
+  });
+
+  it("directs bundled Markdown runs to the bare command before creating project state", async (t) => {
+    const priorHome = process.env.GSD_HOME;
+    process.env.GSD_HOME = makeTmpBase();
+    t.after(() => {
+      if (priorHome === undefined) delete process.env.GSD_HOME;
+      else process.env.GSD_HOME = priorHome;
+    });
+    const base = makeTmpBase();
+    process.chdir(base);
+    const { handled, notifications } = await callHandler("workflow run refactor");
+    assert.ok(handled);
+    const error = notifications.find((n) => n.level === "error");
+    assert.ok(error);
+    assert.match(error.message, /markdown-phase.*bundled\/md/);
+    assert.match(error.message, /YAML.*\/gsd workflow refactor/);
+    assert.doesNotMatch(error.message, /workflow-defs|not found/);
+    assert.equal(existsSync(join(base, ".gsd")), false);
+  });
+
+  it("does not run a shadowed legacy YAML definition for a project Markdown plugin", () => {
+    const base = makeTmpBase();
+    writeDefinition(base, "test-workflow", SIMPLE_DEF);
+    const dir = join(base, ".gsd", "workflows");
+    mkdirSync(dir);
+    writeFileSync(join(dir, "test-workflow.md"), "<template_meta>\nmode: oneshot\n</template_meta>");
+    assert.throws(
+      () => loadRunDefinition(base, "test-workflow"),
+      /oneshot.*project\/md.*\/gsd workflow test-workflow/,
+    );
+  });
+
+  it("explains a misdeclared Markdown yaml-step instead of recommending the same failing dispatch", () => {
+    const base = makeTmpBase();
+    const dir = join(base, ".gsd", "workflows");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "wrong-mode.md"), "<template_meta>\nmode: yaml-step\n</template_meta>");
+    assert.throws(() => loadRunDefinition(base, "wrong-mode"), /yaml-step.*requires.*YAML/);
   });
 
   it("'/gsd workflow run nonexistent' shows error for missing definition", async () => {
