@@ -210,6 +210,39 @@ function resolveCacheRetention(cacheRetention?: CacheRetention, env?: ProviderEn
 	return "short";
 }
 
+// SDK request timeouts end at response headers. Bound each pending body read
+// separately so a slow consumer or a long, active stream never spends the budget.
+async function* readWithIdleDeadline<T>(source: AsyncIterable<T>, timeoutMs: number, controller: AbortController) {
+	const iterator = source[Symbol.asyncIterator]();
+	let done = false;
+	try {
+		while (true) {
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			const deadline = new Promise<never>((_, reject) => {
+				timer = setTimeout(() => {
+					const error = new Error(`OpenAI completions: no stream data for ${timeoutMs}ms (GSD_STREAM_IDLE_TIMEOUT_MS)`);
+					reject(error);
+					controller.abort(error);
+				}, timeoutMs);
+			});
+			let result: IteratorResult<T>;
+			try {
+				result = await Promise.race([iterator.next(), deadline]);
+			} finally {
+				clearTimeout(timer);
+			}
+			if (result.done) {
+				done = true;
+				return;
+			}
+			yield result.value;
+		}
+	} finally {
+		// A stalled transport may also leave return() pending.
+		if (!done) void iterator.return?.().catch(() => {});
+	}
+}
+
 export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptions> = (
 	model: Model<"openai-completions">,
 	context: TranscriptContext,
@@ -288,8 +321,16 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 			if (nextParams !== undefined) {
 				params = nextParams as OpenAI.Chat.Completions.ChatCompletionCreateParamsStreaming;
 			}
+			const rawIdle = getProviderEnvValue("GSD_STREAM_IDLE_TIMEOUT_MS", options?.env)?.trim();
+			const parsedIdle = rawIdle ? Number(rawIdle) : NaN;
+			const idleMs =
+				Number.isInteger(parsedIdle) && parsedIdle >= 0 && parsedIdle <= 2_147_483_647 ? parsedIdle : 600_000;
+			const idleController = idleMs > 0 ? new AbortController() : undefined;
+			const signal = idleController && options?.signal
+				? AbortSignal.any([idleController.signal, options.signal])
+				: idleController?.signal ?? options?.signal;
 			const requestOptions = {
-				...(options?.signal ? { signal: options.signal } : {}),
+				...(signal ? { signal } : {}),
 				...(options?.timeoutMs !== undefined ? { timeout: options.timeoutMs } : {}),
 				maxRetries: 0,
 			};
@@ -459,7 +500,8 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 				return { block, state };
 			};
 
-			for await (const chunk of openaiStream) {
+			const chunks = idleController ? readWithIdleDeadline(openaiStream, idleMs, idleController) : openaiStream;
+			for await (const chunk of chunks) {
 				await options?.onProviderStreamEvent?.(chunk, model);
 				if (!chunk || typeof chunk !== "object") continue;
 
