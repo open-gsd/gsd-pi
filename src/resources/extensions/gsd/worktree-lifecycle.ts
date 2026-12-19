@@ -375,8 +375,8 @@ export interface MergeStandaloneResult {
    */
   commitMessage?: string;
   /**
-   * Set when an auto-push attempt at closeout failed (isolation=none skip
-   * path, #2153). Absent when no push ran or the push succeeded.
+   * Set when an auto-push attempt at closeout failed. Absent when no push
+   * ran or the push succeeded.
    */
   pushError?: string;
 }
@@ -1184,12 +1184,16 @@ function _mergeWorktreeModeImpl(
       );
     }
 
+    if (mergeResult.pushError) {
+      notify(`Milestone ${milestoneId} was not pushed. ${mergeResult.pushError}`, "warning");
+    }
     return {
       merged: true,
       mode: "worktree",
       codeFilesChanged: mergeResult.codeFilesChanged,
       pushed: mergeResult.pushed,
       commitMessage: mergeResult.commitMessage,
+      ...(mergeResult.pushError ? { pushError: mergeResult.pushError } : {}),
     };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -1334,6 +1338,9 @@ function _mergeBranchModeImpl(
         "warning",
       );
     }
+    if (mergeResult.pushError) {
+      notify(`Milestone ${milestoneId} was not pushed. ${mergeResult.pushError}`, "warning");
+    }
     debugLog("WorktreeLifecycle", {
       action: "mergeAndExit",
       milestoneId,
@@ -1346,6 +1353,7 @@ function _mergeBranchModeImpl(
       codeFilesChanged: mergeResult.codeFilesChanged,
       pushed: mergeResult.pushed,
       commitMessage: mergeResult.commitMessage,
+      ...(mergeResult.pushError ? { pushError: mergeResult.pushError } : {}),
     };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -1550,6 +1558,9 @@ export function mergeMilestoneStandalone(
       ? undefined
       : (originalBasePath || worktreeBasePath);
     const publication = pushIfAheadAtCloseout(deps, pushAnchor, milestoneId);
+    if (publication.pushError) {
+      notify(`Milestone ${milestoneId} was not pushed. ${publication.pushError}`, "warning");
+    }
     return {
       merged: false,
       mode: "skipped",
