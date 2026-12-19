@@ -7,7 +7,7 @@
 
 import { isAnthropicApi } from "@gsd/pi-ai";
 import { resolveSearchProviderFromPreferences } from "../gsd/preferences.js";
-import { resolveSearchProvider } from "./provider.js";
+import { getSpecStreamApiKey, resolveSearchProvider } from "./provider.js";
 
 /** Tool names for the Brave-backed custom search tools */
 export const BRAVE_TOOL_NAMES = ["search-the-web", "search_and_read"];
@@ -118,6 +118,8 @@ export function preferBraveSearch(): boolean {
   // without the key no custom search tool registers and nothing would work.
   if (prefsPref === "firecrawl") return !!process.env.FIRECRAWL_API_KEY;
   if (prefsPref === "native") return false;
+  if (prefsPref === "specstream") return !!getSpecStreamApiKey();
+  if (getSpecStreamApiKey() && resolveSearchProvider() === "specstream") return true;
   // Fall back to env var
   return process.env.PREFER_BRAVE_SEARCH === "1" || process.env.PREFER_BRAVE_SEARCH === "true";
 }
@@ -189,6 +191,7 @@ export function registerNativeSearchHooks(pi: NativeSearchPI): { getIsAnthropic:
     isAnthropicProvider = supportsNativeWebSearch(event.model);
 
     const hasBrave = !!process.env.BRAVE_API_KEY;
+    const usesSpecStream = !!getSpecStreamApiKey() && resolveSearchProvider() === "specstream";
 
     // When Anthropic (and not preferring Brave): disable custom search tools —
     // native web_search is server-side and more reliable.
@@ -223,8 +226,8 @@ export function registerNativeSearchHooks(pi: NativeSearchPI): { getIsAnthropic:
     if (isAnthropicProvider && !preferBraveSearch() && !wasAnthropic && event.source !== "restore") {
       ctx.ui.notify("Native Anthropic web search active", "info");
     } else if (isAnthropicProvider && preferBraveSearch() && !wasAnthropic && event.source !== "restore") {
-      ctx.ui.notify("Brave search active (PREFER_BRAVE_SEARCH)", "info");
-    } else if (!isAnthropicProvider && !hasBrave) {
+      ctx.ui.notify(usesSpecStream ? "SpecStream search active" : "Brave search active (PREFER_BRAVE_SEARCH)", "info");
+    } else if (!isAnthropicProvider && !hasBrave && !usesSpecStream) {
       ctx.ui.notify(
         "Web search: Set BRAVE_API_KEY or use an Anthropic model for built-in search",
         "warning"

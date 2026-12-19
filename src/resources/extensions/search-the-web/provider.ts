@@ -1,10 +1,10 @@
 /**
  * Search provider selection and preference management.
  *
- * Single source of truth for which search backend (Tavily vs Brave) to use.
+ * Single source of truth for which search backend to use.
  * Reads API keys from process.env at call time (not module load time) so
  * hot-reloaded keys work. Preference is stored in auth.json under the
- * synthetic provider key `search_provider` as { type: "api_key", key: "tavily" | "brave" | "auto" }.
+ * synthetic provider key `search_provider` as { type: "api_key", key: SearchProviderPreference }.
  *
  * @see S01-RESEARCH.md for the storage decision rationale (D002).
  */
@@ -21,15 +21,21 @@ function authFilePath(): string {
   return join(gsdHome(), 'agent', 'auth.json');
 }
 
-export type SearchProvider = 'tavily' | 'brave' | 'ollama' | 'firecrawl'
+export type SearchProvider = 'tavily' | 'brave' | 'ollama' | 'firecrawl' | 'specstream'
 export type SearchProviderPreference = SearchProvider | 'auto'
 
-const VALID_PREFERENCES = new Set<string>(['tavily', 'brave', 'ollama', 'firecrawl', 'auto'])
+export const SEARCH_PREFERENCES: SearchProviderPreference[] = ['tavily', 'brave', 'ollama', 'firecrawl', 'specstream', 'auto']
+const VALID_PREFERENCES = new Set<string>(SEARCH_PREFERENCES)
 const PREFERENCE_KEY = 'search_provider'
+export const SEARCH_KEY_HELP = 'Set the selected provider’s key with secure_env_collect (TAVILY_API_KEY, BRAVE_API_KEY, OLLAMA_API_KEY, FIRECRAWL_API_KEY or SPECSTREAM_API_KEY). Use /search-provider to switch providers.'
 
 /** Returns the Tavily API key from the environment, or empty string if not set. */
 export function getTavilyApiKey(): string {
   return process.env.TAVILY_API_KEY || ''
+}
+
+export function getSpecStreamApiKey(): string {
+  return process.env.SPECSTREAM_API_KEY?.trim() ?? ''
 }
 
 /** Returns the Brave API key from the environment, or empty string if not set. */
@@ -86,13 +92,9 @@ export function setSearchProviderPreference(pref: SearchProviderPreference, auth
 /**
  * Resolve which search provider to use based on available API keys and user preference.
  *
- * Logic:
- * 1. If an explicit override is given, use it — but only if that provider's key exists.
- *    If the key doesn't exist, fall through to the other provider.
- * 2. Otherwise, read the stored preference.
- * 3. If preference is 'auto': prefer Tavily, then Brave.
- * 4. If preference is a specific provider: use it if key exists, else fall back to the other.
- * 5. Return null if neither key is available — explicit signal for "no provider".
+ * Explicit overrides take priority over PREFERENCES.md and auth.json.
+ * Automatic selection and fallback use Tavily, Brave, Ollama, then Firecrawl.
+ * SpecStream is only used by explicit request and needs its own key.
  *
  * @param overridePreference — Optional override (e.g. from a tool parameter).
  */
@@ -122,6 +124,9 @@ export function resolveSearchProvider(overridePreference?: string): SearchProvid
       pref = getSearchProviderPreference()
     }
   }
+
+  // SpecStream requires opt-in. Never send its queries to a fallback if the key is missing.
+  if (pref === 'specstream') return getSpecStreamApiKey() ? 'specstream' : null
 
   // Resolve based on preference
   if (pref === 'auto') {
