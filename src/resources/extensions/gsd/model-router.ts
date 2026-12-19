@@ -195,6 +195,7 @@ export const MODEL_CAPABILITY_TIER: Record<string, ComplexityTier> = {
   "gemini-4-carbon": "standard",
   "gemini-4-hydrogen": "standard",
   "gemini-4-neon": "heavy",
+  "gemini-helium": "standard",
   "kimi-k2-7-code": "standard",
   "deepseek-chat": "standard",
   "gpt-5-6-terra": "standard",          // GitHub Copilot: "balanced everyday interactive and agentic coding"; was misclassified heavy (fixed 2026-09-20)
@@ -227,6 +228,7 @@ export const MODEL_CAPABILITY_TIER: Record<string, ComplexityTier> = {
   "gpt-6-2-astra": "heavy",
   "gpt-6-luna": "light",                   // Luna-line successor to gpt-5-6-luna, ~20x cheaper than Sol
   "gpt-6-astra": "heavy",
+  "gpt-6-3-astra": "heavy",
   "o1": "heavy",
   "o3": "heavy",
   "o4-mini": "heavy",
@@ -235,6 +237,7 @@ export const MODEL_CAPABILITY_TIER: Record<string, ComplexityTier> = {
   "grok-4-6": "heavy",
   "grok-4-7": "heavy",                     // models.dev 2026-10 refresh: Grok-line successor, same class/price as grok-4-6
   "kimi-k3": "heavy",
+  "kimi-k3-1-pro": "heavy",
 };
 
 // ─── Cost Table (per 1K input tokens, approximate USD) ───────────────────────
@@ -294,6 +297,7 @@ const MODEL_COST_PER_1K_INPUT: Record<string, number> = {
   "gpt-6-1-terra": 0.001,
   "gpt-6-luna": 0.0001,
   "gpt-6-astra": 0.01,
+  "gpt-6-3-astra": 0.01,
   "o4-mini": 0.005,
   "o4-mini-deep-research": 0.005,
   "gemini-2-0-flash": 0.0001,
@@ -303,6 +307,7 @@ const MODEL_COST_PER_1K_INPUT: Record<string, number> = {
   "gemini-4-carbon": 0.002,
   "gemini-4-hydrogen": 0.0015,
   "gemini-4-neon": 0.003,
+  "gemini-helium": 0.0015,
   "gemini-3-5-flash": 0.0015,
   "gemini-3-6-flash": 0.00075,
   "gemini-3-7-flash": 0.00075,
@@ -313,6 +318,7 @@ const MODEL_COST_PER_1K_INPUT: Record<string, number> = {
   "grok-4-7": 0.002,
   "kimi-k2-7-code": 0.00095,
   "kimi-k3": 0.003,
+  "kimi-k3-1-pro": 0.003,
 };
 
 // ─── Capability Profiles Data Table ──────────────────────────────────────────
@@ -386,6 +392,7 @@ export const MODEL_CAPABILITY_PROFILES: Record<string, ModelCapabilities> = {
   "gpt-6-1-terra":                { coding: 96, debugging: 93, research: 89, reasoning: 95, speed: 48, longContext: 91, instruction: 93 },
   "gpt-6-luna":                   { coding: 93, debugging: 89, research: 85, reasoning: 92, speed: 72, longContext: 91, instruction: 90 },
   "gpt-6-astra":                  { coding: 98, debugging: 96, research: 93, reasoning: 98, speed: 40, longContext: 94, instruction: 96 },
+  "gpt-6-3-astra":                { coding: 98, debugging: 96, research: 93, reasoning: 98, speed: 40, longContext: 94, instruction: 96 },
 
   // ── OpenAI o-series (reasoning-first) ──────────────────────────────────────
   "o1":                           { coding: 78, debugging: 82, research: 78, reasoning: 90, speed: 20, longContext: 65, instruction: 82 },
@@ -403,6 +410,7 @@ export const MODEL_CAPABILITY_PROFILES: Record<string, ModelCapabilities> = {
   "gemini-4-carbon":              { coding: 80, debugging: 75, research: 88, reasoning: 82, speed: 55, longContext: 95, instruction: 78 },
   "gemini-4-hydrogen":            { coding: 78, debugging: 73, research: 86, reasoning: 80, speed: 58, longContext: 95, instruction: 76 },
   "gemini-4-neon":                { coding: 84, debugging: 78, research: 90, reasoning: 86, speed: 50, longContext: 95, instruction: 80 },
+  "gemini-helium":                { coding: 78, debugging: 73, research: 86, reasoning: 80, speed: 58, longContext: 95, instruction: 76 },
   "gemini-3-5-flash":             { coding: 62, debugging: 55, research: 60, reasoning: 58, speed: 92, longContext: 75, instruction: 72 },
   "gemini-3-6-flash":             { coding: 66, debugging: 58, research: 64, reasoning: 62, speed: 93, longContext: 88, instruction: 74 },
   "gemini-3-7-flash":             { coding: 68, debugging: 60, research: 66, reasoning: 64, speed: 93, longContext: 88, instruction: 75 },
@@ -415,6 +423,7 @@ export const MODEL_CAPABILITY_PROFILES: Record<string, ModelCapabilities> = {
   // ── Moonshot/Kimi ─────────────────────────────────────────────────────────
   "kimi-k2-7-code":               { coding: 82, debugging: 76, research: 62, reasoning: 78, speed: 70, longContext: 78, instruction: 80 },
   "kimi-k3":                      { coding: 90, debugging: 84, research: 78, reasoning: 88, speed: 55, longContext: 95, instruction: 86 },
+  "kimi-k3-1-pro":                { coding: 90, debugging: 84, research: 78, reasoning: 88, speed: 55, longContext: 95, instruction: 86 },
 
   // ── xAI ────────────────────────────────────────────────────────────────────
   // Grok 4.5 (2026-07): Opus-class frontier model tuned for coding and agentic

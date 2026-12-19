@@ -451,6 +451,7 @@ export const BUNDLED_COST_TABLE: ModelCostEntry[] = [
 
   // GitHub Copilot
   { id: "mai-code-1.1-flash", inputPer1k: 0.0002, outputPer1k: 0.0012, updatedAt: "2026-08-14" },
+  { id: "mai-code-2-flash", inputPer1k: 0.0001, outputPer1k: 0.0005, updatedAt: "2026-12-19" },
 
   // Google
   { id: "gemini-2.0-flash", inputPer1k: 0.0001, outputPer1k: 0.0004, updatedAt: "2025-03-15" },

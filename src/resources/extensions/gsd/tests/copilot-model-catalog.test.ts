@@ -478,22 +478,22 @@ test("conflicting live effort aliases are intersected instead of broadened", () 
     supportedReasoningEfforts: ["low", "xhigh"],
   });
 
-  test("live levels preserve static aliases and do not invent Anthropic adaptive compatibility", () => {
-    const alias = synthesizeCopilotOverlayEntry(normalizedRecord("mai-code-1.1-flash", {
-      supportedReasoningEfforts: ["minimal", "low", "high", "xhigh"],
-    }));
-    assert.equal(alias.thinkingLevelMap?.minimal, "low");
-    assert.equal(alias.thinkingLevelMap?.xhigh, "high");
-
-    const unknown = synthesizeCopilotOverlayEntry(normalizedRecord("unknown-anthropic-efforts", {
-      supported_endpoints: ["/v1/messages"],
-      supportedReasoningEfforts: ["high", "xhigh"],
-    }));
-    assert.deepEqual(getSupportedThinkingLevels(unknown), []);
-    assert.equal(unknown.compat, undefined);
-  });
-
   assert.deepEqual(record.execution.reasoningLevels, ["low"]);
+});
+
+test("live levels preserve static aliases and do not invent Anthropic adaptive compatibility", () => {
+  const alias = synthesizeCopilotOverlayEntry(normalizedRecord("mai-code-1.1-flash", {
+    supportedReasoningEfforts: ["minimal", "low", "high", "xhigh"],
+  }));
+  assert.equal(alias.thinkingLevelMap?.minimal, "low");
+  assert.equal(alias.thinkingLevelMap?.xhigh, "high");
+
+  const unknown = synthesizeCopilotOverlayEntry(normalizedRecord("unknown-anthropic-efforts", {
+    supported_endpoints: ["/v1/messages"],
+    supportedReasoningEfforts: ["high", "xhigh"],
+  }));
+  assert.deepEqual(getSupportedThinkingLevels(unknown), []);
+  assert.equal(unknown.compat, undefined);
 });
 
 test("a static Completions model inherits bundled effort metadata and accepts matching live evidence", async () => {

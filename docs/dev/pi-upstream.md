@@ -125,6 +125,7 @@ Every row must have a matching entry in `scripts/pi-upstream.json` → `patchAll
 | pi-ai shims | `ServerToolUse` / `WebSearchResult` types, `server_tool_use` event, `supportsXhigh()` | GSD content blocks + thinking level |
 | Host-compat barrels | `packages/pi-ai/src/host-compat.ts`, `packages/pi-coding-agent/src/host-compat.ts` | Re-export GSD surfaces trimmed from Pi package roots |
 | Models catalog helpers | `packages/pi-ai/src/gsd-models-catalog.ts` | Catalog overlay type guards for host registration |
+| Generated model catalog | `packages/pi-ai/src/models.generated.ts`, `packages/pi-ai/src/providers/*.models.ts` | Machine-refreshed by `update-model-catalog` / `catalog/generate.ts` (not upstream Pi vendor output) |
 | Moonshot tool schema | `packages/pi-ai/src/utils/moonshot-tool-schema.ts` | Sanitize tool schemas for Moonshot providers |
 | GitHub Copilot OAuth URL | `packages/pi-ai/src/auth/oauth/github-copilot.ts` | Host helper for Copilot base URL |
 | API-family predicates | `packages/pi-ai/src/providers/api-family.ts` | `isAnthropicApi` / `isOpenAIApi` / `isGeminiApi` / `isBedrockApi` (ADR-012) |
