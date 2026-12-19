@@ -333,6 +333,8 @@ describe("headless auto pause e2e (fake LLM)", () => {
 		writeFileSync(join(project.dir, "src/conflict.js"), "export const value = \"main\";\n");
 		commitPaths(project.dir, ["src/conflict.js"], "feat: main conflict");
 
+		// Register the requested model, but reject any unexpected inference during recovery.
+		const transcript = writeTranscript([]);
 		const result = gsdSync(
 			[
 				"headless",
@@ -351,6 +353,7 @@ describe("headless auto pause e2e (fake LLM)", () => {
 			{
 				cwd: project.dir,
 				timeoutMs: 60_000,
+				env: { GSD_FAKE_LLM_TRANSCRIPT: transcript },
 			},
 		);
 
@@ -415,6 +418,7 @@ describe("headless auto pause e2e (fake LLM)", () => {
 			{
 				cwd: project.dir,
 				timeoutMs: 60_000,
+				env: { GSD_FAKE_LLM_TRANSCRIPT: transcript },
 			},
 		);
 

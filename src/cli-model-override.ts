@@ -1,5 +1,10 @@
 import type { ModelRegistry as ModelRegistryInstance } from '@gsd/pi-coding-agent'
 
+export function findModelOverride<T extends { provider: string; id: string }>(available: T[], modelFlag: string): T | undefined {
+  return available.find((m) => m.id === modelFlag) ||
+    available.find((m) => `${m.provider}/${m.id}` === modelFlag)
+}
+
 /**
  * Apply the --model CLI flag override to the active session.
  * Searches available models by exact id or provider/id pattern and warns
@@ -14,10 +19,7 @@ export function applyModelOverride(
   modelFlag: string | undefined,
 ): void {
   if (!modelFlag) return
-  const available = modelRegistry.getAvailable()
-  const match =
-    available.find((m) => m.id === modelFlag) ||
-    available.find((m) => `${m.provider}/${m.id}` === modelFlag)
+  const match = findModelOverride(modelRegistry.getAvailable(), modelFlag)
   if (match) {
     void session.setModel(match)
   } else {
