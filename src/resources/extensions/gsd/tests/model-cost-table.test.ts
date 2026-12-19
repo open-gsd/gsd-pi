@@ -50,11 +50,11 @@ test("lookupModelCost finds Claude Sonnet 5 pricing", () => {
   assert.equal(entry.outputPer1k, 0.010);
 });
 
-test("lookupModelCost finds MAI Code 1.1 Flash pricing", () => {
-  const entry = lookupModelCost("github-copilot/mai-code-1.1-flash");
+test("lookupModelCost finds MAI Code 2 Flash pricing", () => {
+  const entry = lookupModelCost("github-copilot/mai-code-2-flash");
   assert.ok(entry);
-  assert.equal(entry.inputPer1k, 0.0002);
-  assert.equal(entry.outputPer1k, 0.0012);
+  assert.equal(entry.inputPer1k, 0.0001);
+  assert.equal(entry.outputPer1k, 0.0005);
 });
 test("lookupModelCost finds GPT-6 Astra pricing", () => {
   const entry = lookupModelCost("github-copilot/gpt-6-astra");

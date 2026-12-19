@@ -45,10 +45,10 @@ test("routes MAI Code 1.1 Flash as a light-tier model", () => {
     makeClassification("light"),
     { primary: "claude-opus-4-6", fallbacks: [] },
     { ...defaultRoutingConfig(), enabled: true },
-    ["claude-opus-4-6", "mai-code-1.1-flash"],
+    ["claude-opus-4-6", "mai-code-2-flash"],
   );
 
-  assert.equal(result.modelId, "mai-code-1.1-flash");
+  assert.equal(result.modelId, "mai-code-2-flash");
   assert.equal(result.wasDowngraded, true);
 });
 

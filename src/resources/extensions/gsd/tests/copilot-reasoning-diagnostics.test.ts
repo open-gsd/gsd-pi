@@ -71,7 +71,12 @@ test("offline reasoning diagnostics preserve working paths and correct the chara
     assert.equal((await capture(streamOpenAIResponses, getModel("github-copilot", "gpt-5.6-sol"))).reasoning, undefined);
   });
   await t.test("MAI Flash maps xhigh to high", async () => {
-    const payload = await capture(streamSimpleOpenAIResponses, getModel("github-copilot", "mai-code-2-flash"), "xhigh");
+    const model = synthesizeCopilotOverlayEntry(record("mai-code-1.1-flash", {
+      supported_endpoints: ["/responses"],
+      supported_reasoning_efforts: ["low", "medium", "high", "xhigh"],
+    }));
+    assertModelApi(model, "openai-responses");
+    const payload = await capture(streamSimpleOpenAIResponses, model, "xhigh");
     assert.equal((payload.reasoning as Record<string, unknown>).effort, "high");
   });
   await t.test("gpt-6.1-sol remains Responses-routed and forwards effort", async () => {
