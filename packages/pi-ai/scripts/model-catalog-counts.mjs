@@ -9,9 +9,26 @@ if (!catalogDir) {
 }
 
 const jsonPath = join(catalogDir, "models.generated.json");
+const providerDataDir = join(catalogDir, "providers", "data");
+const manifestPath = join(providerDataDir, ".manifest.json");
 let providerCounts;
 
-if (existsSync(jsonPath)) {
+if (existsSync(manifestPath)) {
+	providerCounts = {};
+	const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+	for (const filename of Object.keys(manifest.files ?? {})) {
+		if (!filename.endsWith(".json") || filename === ".manifest.json") continue;
+		const providerId = filename.replace(/\.json$/, "");
+		const providerData = JSON.parse(readFileSync(join(providerDataDir, filename), "utf8"));
+		let models = 0;
+		for (const group of Object.values(providerData)) {
+			if (group && typeof group === "object") {
+				models += Object.keys(group).length;
+			}
+		}
+		providerCounts[providerId] = models;
+	}
+} else if (existsSync(jsonPath)) {
 	const catalog = JSON.parse(readFileSync(jsonPath, "utf8"));
 	providerCounts = Object.fromEntries(
 		Object.entries(catalog).map(([provider, models]) => [provider, Object.keys(models).length]),
