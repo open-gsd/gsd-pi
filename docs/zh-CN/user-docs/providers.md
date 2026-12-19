@@ -684,7 +684,7 @@ ollama pull llama3.1:8b
 
 2. **检查可用 models：**
 
-   ```
+   ```text
    /model
    ```
 

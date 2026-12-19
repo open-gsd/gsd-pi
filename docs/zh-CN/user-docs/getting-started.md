@@ -310,7 +310,7 @@ gsd auto "implement the feature described in issue #42"
 
 完成 provider 设置后，GSD 会自动选择一个默认模型。你可以在会话中随时切换：
 
-```
+```text
 /model
 ```
 
@@ -335,7 +335,7 @@ gsd auto "implement the feature described in issue #42"
 
 输入 `/gsd auto` 后就可以离开。GSD 会自主完成 research、planning、execution、verification、commit，并持续推进每个 slice，直到 milestone 完成。
 
-```
+```text
 /gsd auto
 ```
 
@@ -369,7 +369,7 @@ gsd
 
 ## GSD 如何组织工作
 
-```
+```text
 Milestone  →  一个可交付版本（4-10 个 slice）
   Slice    →  一个可演示的垂直能力（1-7 个 task）
     Task   →  一个适合单个上下文窗口的工作单元
@@ -379,7 +379,7 @@ Milestone  →  一个可交付版本（4-10 个 slice）
 
 所有状态都保存在 `.gsd/` 中：
 
-```
+```text
 .gsd/
   PROJECT.md          — 项目当前是什么
   REQUIREMENTS.md     — 需求契约
@@ -446,7 +446,7 @@ npm update -g @opengsd/gsd-pi
 
 或者在会话中执行：
 
-```
+```text
 /gsd update
 ```
 

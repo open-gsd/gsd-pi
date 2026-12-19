@@ -4,7 +4,7 @@
 
 ## 打开可视化器
 
-```
+```text
 /gsd visualize
 ```
 
@@ -22,7 +22,7 @@ auto_visualize: true
 
 以树状视图展示 milestones、slices 和 tasks 的完成状态：
 
-```
+```text
 M001: User Management                        3/6 tasks
   ✅ S01: Auth module                         3/3 tasks
     ✅ T01: Core types
@@ -41,7 +41,7 @@ M001: User Management                        3/6 tasks
 
 用 ASCII 依赖图展示 slices 之间的关系：
 
-```
+```text
 S01 ──→ S02 ──→ S04
   └───→ S03 ──↗
 ```

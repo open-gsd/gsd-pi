@@ -126,7 +126,7 @@ dynamic_routing:
 
 tier 内的路由流程如下：
 
-```
+```text
 classify complexity tier
     ↓
 filter eligible models for tier
@@ -140,7 +140,7 @@ select winner (or first eligible if scoring is disabled)
 
 **评分公式：** 各能力维度的加权平均
 
-```
+```text
 score = Σ(weight × capability) / Σ(weights)
 ```
 
@@ -192,13 +192,13 @@ score = Σ(weight × capability) / Σ(weights)
 
 开启 verbose mode 时，router 会把自己的路由决策打印出来。如果使用了 capability scoring，日志会包含完整评分拆分：
 
-```
+```text
 Dynamic routing [S]: claude-sonnet-4-6 (capability-scored) — claude-sonnet-4-6: 82.3, gpt-4o: 78.1, deepseek-chat: 72.0
 ```
 
 如果只使用了 tier 级路由（例如评分被禁用、只有一个符合条件的 model，或命中了路由守卫）：
 
-```
+```text
 Dynamic routing [S]: claude-sonnet-4-6 (standard complexity, multiple steps)
 ```
 
