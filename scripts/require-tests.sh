@@ -35,6 +35,11 @@ if [[ "$BRANCH" =~ ^(docs|chore|ci)/ ]]; then
   exit 0
 fi
 
+if [[ "$BRANCH" =~ ^dependabot/ ]]; then
+  echo "✓ Dependabot branch is exempt from test requirements"
+  exit 0
+fi
+
 # --- classify changed files ---
 # Source files: .ts/.mts/.mjs/.js in src/ or packages/, excluding tests, type
 # declarations, and generated artifacts (machine-regenerated; bot PRs like
