@@ -20,7 +20,7 @@
 | `/gsd debug list` | List persisted debug sessions |
 | `/gsd debug status <slug>` | Show status for one debug session slug |
 | `/gsd debug continue <slug>` | Resume an existing debug session slug |
-| `/gsd debug --diagnose` | Inspect malformed artifacts and session health (`--diagnose [<slug> | <issue text>]`) |
+| `/gsd debug --diagnose` | Inspect malformed artifacts and session health (`--diagnose [<slug> \| <issue text>]`) |
 | `/gsd dispatch` | Dispatch a specific phase directly |
 | `/gsd history` | View execution history (supports `--cost`, `--phase`, `--model` filters) |
 | `/gsd forensics` | Full debugger for auto-mode failures (includes worktree lifecycle telemetry) |
@@ -206,7 +206,7 @@ Safety behavior:
 
 ## In-Session Update
 
-```
+```text
 /gsd update
 ```
 
