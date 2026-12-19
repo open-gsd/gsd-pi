@@ -8,7 +8,7 @@ Extensions without manifests still load (backwards compatible), but they cannot 
 
 ## File Location
 
-```
+```text
 my-extension/
 ├── extension-manifest.json   ← manifest lives here
 ├── index.ts
@@ -61,7 +61,7 @@ A manifest that fails this check is treated as missing — the extension loads w
 
 Reserved for foundational functionality that GSD cannot operate without. Core extensions cannot be disabled — attempting to disable one returns:
 
-```
+```text
 Cannot disable "gsd" — it is a core extension.
 ```
 
@@ -147,7 +147,7 @@ Extensions are sorted in topological dependency-first order using Kahn's BFS alg
 
 The registry (`registry.json`) tracks enable/disable state separately from manifests. It lives at:
 
-```
+```text
 <appRoot>/extensions/registry.json
 ```
 

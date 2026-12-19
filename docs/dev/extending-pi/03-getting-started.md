@@ -28,7 +28,7 @@ pi
 
 Extensions in auto-discovered locations (`~/.gsd/agent/extensions/` or `.gsd/extensions/`) can be hot-reloaded:
 
-```
+```text
 /reload
 ```
 
