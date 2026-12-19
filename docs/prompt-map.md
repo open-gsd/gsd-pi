@@ -6,7 +6,7 @@
 
 ## 1. Pipeline Overview
 
-```
+```text
 User / gsd auto
       │
       ▼
@@ -57,7 +57,7 @@ User / gsd auto
 
 ## 3. Shared Injected Variables (every prompt gets these for free)
 
-```
+```text
 {{templatesDir}}              path to templates/ dir
 {{planTemplatePath}}          templates/plan.md
 {{taskPlanTemplatePath}}      templates/task-plan.md
@@ -71,7 +71,7 @@ User / gsd auto
 
 Every `buildXxxPrompt()` call assembles context via these layers (in order):
 
-```
+```text
 Preamble  (system.md rules, skill activation block)
     │
 Static section
@@ -129,7 +129,7 @@ Auto-mode unit manifests declare a runtime-enforced `tools` policy. `write-gate.
 
 ### 5b. Project Setup Flow (runs once, sequentially)
 
-```
+```text
 guided-workflow-preferences
          │
          ▼
@@ -151,7 +151,7 @@ guided-research-project  (only when the recorded research decision is `research`
 
 ### 5c. Milestone Planning Flow
 
-```
+```text
 discuss-milestone  OR  discuss-headless  (headless = no questions)
          │
          ▼
@@ -183,7 +183,7 @@ plan-slice  (per slice, sequential)
 
 ### 5d. Execution Flow
 
-```
+```text
 reactive-execute  (≥3 ready tasks → parallel)
     OR
 execute-task  (single task → sequential)
@@ -201,7 +201,7 @@ guided-resume-task  (if task was interrupted)
 
 ### 5e. Quality Gates
 
-```
+```text
 gate-evaluate  (parallel gate subagents)
 
 complete-slice  (writes the slice summary and UAT spec)
@@ -224,7 +224,7 @@ validate-milestone  (3 parallel reviewers after all slices close)
 
 ### 5f. Completion Flow
 
-```
+```text
 complete-slice
          │
          ▼
@@ -278,7 +278,7 @@ named files render from them (the writer matrix lives in
 `docs/dev/state-db-cutover-projection-contract.md`). The database is the
 authority; the file is the view.
 
-```
+```text
 gsd.db (derived GSDState)
   └─► auto.ts
         └─► auto-dispatch.ts (DISPATCH_RULES, first match)
@@ -351,7 +351,7 @@ gsd.db (derived GSDState)
 
 ### 6c. Recovery / Detour Chains
 
-```
+```text
 execute-task  ──[interrupted]──► guided-resume-task
                                     gets the Work Checkpoint row as {{resumeState}}
 
@@ -383,7 +383,7 @@ the same file re-renders on rebuild. `.gsd/PREFERENCES.md` and `CODEBASE.md`
 are not workflow projections: PREFERENCES.md is operator preference frontmatter,
 CODEBASE.md a generated codebase map.
 
-```
+```text
 Phase                   Artifact Written
 ─────────────────────────────────────────────────────
 guided-workflow-preferences  →  .gsd/PREFERENCES.md
@@ -419,7 +419,7 @@ rewrite-docs                 →  DECISIONS.md, task plans, REQUIREMENTS.md, PRO
 
 ## 8. Skill System Dependency
 
-```
+```text
 skill-catalog.ts   (tech-stack → repo + skill names)
        │
        ▼
@@ -453,7 +453,7 @@ projection-delivery contracts are owned by the
 truth is the `DISPATCH_RULES` array in `auto-dispatch.ts`; the canary test
 `tests/dispatch-rule-coverage.test.ts` pins the count.
 
-```
+```text
 Priority  Rule                                          Fires When
 ────────  ────────────────────────────────────────────  ─────────────────────────
  1        escalating-task → pause-for-escalation        a task escalation is awaiting user review
