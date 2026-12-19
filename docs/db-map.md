@@ -1600,7 +1600,7 @@ decision rows retain their current behavior until the later cutover slice.
 | Table | Durable responsibility |
 |---|---|
 | `workflow_milestone_contexts` | Append-only Milestone Kind and advisory planning-horizon history. Kinds are `discovery`, `research`, `requirements`, `roadmap`, `delivery`, or `remediation`; reforecasts supersede the current head without changing readiness or lifecycle state. |
-| `workflow_open_questions` | Focused question identity and its explicit `open` → `answered|withdrawn` lifecycle. Answered transitions require the accepted Answer from the same operation. |
+| `workflow_open_questions` | Focused question identity and its explicit `open` → `answered\|withdrawn` lifecycle. Answered transitions require the accepted Answer from the same operation. |
 | `workflow_question_dependencies` | The exact lifecycle scope a question may inform or cause to be revalidated. |
 | `workflow_interactions` | Presented conversational turns. Interaction Kinds are `open`, `choice`, `clarification`, `recap`, `consent`, and `subjective-uat`; every answer-requiring turn carries recommendation text and rationale. |
 | `workflow_interaction_options` | Up to three ordered options; `choice` Interactions require two or three. Presentation is rejected unless the declared recommendation belongs to the Interaction and is ordinal one. |
