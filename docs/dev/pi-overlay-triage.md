@@ -175,6 +175,8 @@ Overlay inventory for Pi v1.10.0. The v1.6.1 labels identify the migration that 
 | `packages/pi-coding-agent/src/types/host-shims.d.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
 | `packages/pi-coding-agent/src/utils/path-display.ts` | keep-overlay | GSD path formatting | no |
 | `packages/pi-coding-agent/src/utils/shell.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
+| `packages/pi-coding-agent/src/utils/terminate-process-tree.test.ts` | gsd-only | Windows process-tree termination (#3121) | no |
+| `packages/pi-coding-agent/src/utils/terminate-process-tree.ts` | gsd-only | Windows process-tree termination (#3121) | no |
 | `packages/pi-coding-agent/src/utils/shorten-path.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
 | `packages/pi-coding-agent/test/bash-close-hang-windows.test.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
 | `packages/pi-coding-agent/test/bash-executor-truncation.test.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |

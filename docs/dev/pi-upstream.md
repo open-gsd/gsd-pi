@@ -132,6 +132,7 @@ Every row must have a matching entry in `scripts/pi-upstream.json` → `patchAll
 | Config value helpers | `packages/pi-coding-agent/src/core/resolve-config-value.ts` | Allowed command prefix resolution |
 | Skills loader | `packages/pi-coding-agent/src/core/skills.ts` | Host skill discovery re-exports |
 | Shell helpers | `packages/pi-coding-agent/src/utils/shell.ts` | Process-tree kill + command sanitize |
+| Process tree termination | `packages/pi-coding-agent/src/utils/terminate-process-tree.ts` | Cross-platform `terminateProcessTree` (Windows descendant sweep via `@gsd/native`) |
 | Provider display names | `packages/pi-coding-agent/src/core/provider-display-names.ts` | Built-in provider label map for interactive auth selectors |
 | Slash commands list | `packages/pi-coding-agent/src/core/slash-commands.ts` | Browser-safe builtin list (no `config.ts` / Node fs import) |
 | Codex responses stream | `packages/pi-ai/src/api/openai-codex-responses.ts` | GSD-friendly nested Codex error formatting |

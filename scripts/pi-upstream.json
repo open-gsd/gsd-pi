@@ -145,6 +145,8 @@
     "packages/pi-coding-agent/src/types/host-shims.d.ts",
     "packages/pi-coding-agent/src/utils/path-display.ts",
     "packages/pi-coding-agent/src/utils/shell.ts",
+    "packages/pi-coding-agent/src/utils/terminate-process-tree.test.ts",
+    "packages/pi-coding-agent/src/utils/terminate-process-tree.ts",
     "packages/pi-coding-agent/src/utils/shorten-path.ts",
     "packages/pi-coding-agent/test/bash-close-hang-windows.test.ts",
     "packages/pi-coding-agent/test/bash-executor-truncation.test.ts",
