@@ -172,7 +172,7 @@ export function isInteractiveHeadlessTool(toolName: string | undefined): boolean
 /**
  * Decide whether to arm the headless idle-completion timer.
  *
- * Arms once at least one tool call has started (and no interactive tool —
+ * Except for next and quick, arms once a tool call has started (and no interactive tool —
  * ask_user_questions / secure_env_collect — is still awaiting a human answer),
  * so a multi-step command that pauses between tool calls still resolves.
  *
@@ -187,10 +187,14 @@ export function isInteractiveHeadlessTool(toolName: string | undefined): boolean
 export function shouldArmHeadlessIdleTimeout(
   toolCallCount: number,
   interactiveToolCount: number,
-  isQuickCommand = false,
+  command: string,
+  commandArgs: readonly string[] = [],
 ): boolean {
+  // Silent tools and model turns can outlast the idle window. Wait for
+  // next's workflow outcome or quick's agent_end, subject to --timeout.
+  if (command === 'next' || command === 'quick') return false
   if (interactiveToolCount > 0) return false
-  return toolCallCount > 0 || isQuickCommand
+  return toolCallCount > 0 || isQuickCommand(command, commandArgs)
 }
 
 export interface HeadlessTrackedEventLike {
