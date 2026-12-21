@@ -4,7 +4,7 @@
 import { getProviderCapabilities, type Api, type Model, type ProviderCapabilities } from "@gsd/pi-ai";
 import { getToolCompatibility } from "@gsd/pi-coding-agent";
 import type { ClassificationResult, ComplexityTier, TaskMetadata } from "./complexity-classifier.js";
-import { tierOrdinal } from "./complexity-classifier.js";
+import { hasOnlySimpleTaskTags, tierOrdinal } from "./complexity-classifier.js";
 import { incrementLegacyTelemetry } from "./legacy-telemetry.js";
 import { resolveModelEconomics } from "./model-cost-table.js";
 import type { ResolvedModelConfig } from "./preferences.js";
@@ -593,7 +593,7 @@ export function computeTaskRequirements(
 ): Partial<Record<keyof ModelCapabilities, number>> {
   const base = BASE_REQUIREMENTS[unitType] ?? { reasoning: 0.5 };
   if (unitType === "execute-task" && metadata) {
-    if (metadata.tags?.some(t => /^(docs?|readme|comment|config|typo|rename)$/i.test(t))) {
+    if (hasOnlySimpleTaskTags(metadata.tags)) {
       return { ...base, instruction: 0.9, coding: 0.3, speed: 0.7 };
     }
     if (metadata.complexityKeywords?.some(k => k === "concurrency" || k === "compatibility")) {

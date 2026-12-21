@@ -114,19 +114,19 @@ phases:
 
 ### 分类如何工作
 
-Tasks 会通过分析 task plan 来分类：
+Tasks 会根据保存在项目数据库中的 task 来分类：
 
-| 信号 | Simple | Standard | Complex |
-|------|--------|----------|---------|
-| Step 数量 | ≤ 3 | 4-7 | ≥ 8 |
-| 文件数 | ≤ 3 | 4-7 | ≥ 8 |
-| 描述长度 | < 500 chars | 500-2000 | > 2000 chars |
-| 代码块数 | — | — | ≥ 5 |
-| 信号词 | 无 | 任意出现 | — |
+| 信号 | Light | Heavy |
+|------|-------|-------|
+| 标题表明是文档、配置或重命名工作 | 是，且文件数 ≤ 3 | — |
+| 文件数 | 1 个已有文件 | ≥ 6 |
+| 描述中的预估行数 | — | ≥ 500 |
+| Plan 中的代码块数 | — | ≥ 5 |
+| 标题或描述中的复杂度信号 | 无 | ≥ 2 |
 
-**会阻止判定为 simple 的信号词：** `research`、`investigate`、`refactor`、`migrate`、`integrate`、`complex`、`architect`、`redesign`、`security`、`performance`、`concurrent`、`parallel`、`distributed`、`backward compat`、`migration`、`architecture`、`concurrency`、`compatibility`。
+其他情况都是 `standard`，包括只有一个复杂度信号的 task、重构 task，以及会创建文件的小 task。没有已保存 plan 的 task 也是 `standard`。
 
-空 plan 或格式错误的 plan 会默认归类到 `standard`（偏保守的选择）。
+**复杂度信号：** migration、architecture、security、performance、concurrency 和 compatibility。代码和文件路径中的词不计入。
 
 ### Unit Type 默认值
 

@@ -123,19 +123,19 @@ GSD classifies each task by complexity and routes it to an appropriate model tie
 
 ### How Classification Works
 
-Tasks are classified by analyzing the task plan:
+Tasks are classified from the task saved in the project database:
 
-| Signal | Simple | Standard | Complex |
-|--------|--------|----------|---------|
-| Step count | ≤ 3 | 4-7 | ≥ 8 |
-| File count | ≤ 3 | 4-7 | ≥ 8 |
-| Description length | < 500 chars | 500-2000 | > 2000 chars |
-| Code blocks | — | — | ≥ 5 |
-| Signal words | None | Any present | — |
+| Signal | Light | Heavy |
+|--------|-------|-------|
+| Title names docs, config, or rename work | Yes, with ≤ 3 files | — |
+| File count | 1 existing file | ≥ 6 |
+| Estimated lines in the description | — | ≥ 500 |
+| Code blocks in the plan | — | ≥ 5 |
+| Complexity signals in the title or description | None | ≥ 2 |
 
-**Signal words** that prevent simple classification: `research`, `investigate`, `refactor`, `migrate`, `integrate`, `complex`, `architect`, `redesign`, `security`, `performance`, `concurrent`, `parallel`, `distributed`, `backward compat`, `migration`, `architecture`, `concurrency`, `compatibility`.
+Everything else is `standard`, including a task with one complexity signal, a refactoring task, and a small task that creates a file. A task with no saved plan is `standard` too.
 
-Empty or malformed plans default to `standard` (conservative).
+**Complexity signals:** migration, architecture, security, performance, concurrency, and compatibility. Words inside code and file paths do not count.
 
 ### Unit Type Defaults
 

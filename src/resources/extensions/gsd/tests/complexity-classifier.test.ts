@@ -1,8 +1,18 @@
-import test, { describe } from "node:test";
+import test, { afterEach, beforeEach, describe } from "node:test";
 import assert from "node:assert/strict";
 
 import { classifyUnitComplexity, tierLabel, tierOrdinal, extractTaskMetadata } from "../complexity-classifier.js";
 import type { ComplexityTier, TaskMetadata } from "../complexity-classifier.js";
+import {
+  closeDatabase,
+  insertArtifact,
+  insertMilestone,
+  insertSlice,
+  insertTask,
+  openDatabase,
+  type TaskPlanningRecord,
+} from "../gsd-db.js";
+import { computeTaskRequirements } from "../model-router.js";
 
 // ─── tierLabel ───────────────────────────────────────────────────────────────
 
@@ -224,4 +234,158 @@ test("subagent/security-auditor is NOT light (stays at standard default)", () =>
   // Deliberate: analysis agents must not be silently downgraded to haiku.
   const result = classifyUnitComplexity("subagent/security-auditor", "M001", "/tmp/fake");
   assert.notEqual(result.tier, "light", "security-auditor requires reasoning - must not be light");
+});
+
+// ─── Task plans saved in the database (#3310) ────────────────────────────────
+
+describe("execute-task classification from the saved task", () => {
+  const UNIT = "M001/S01/T01";
+
+  beforeEach(() => {
+    openDatabase(":memory:");
+    insertMilestone({ id: "M001", title: "Milestone", status: "active" });
+    insertSlice({ milestoneId: "M001", id: "S01", title: "Slice", status: "active" });
+  });
+
+  afterEach(() => {
+    closeDatabase();
+  });
+
+  function planTask(title: string, planning: Partial<TaskPlanningRecord>): void {
+    insertTask({ milestoneId: "M001", sliceId: "S01", id: "T01", title, status: "pending", planning });
+  }
+
+  function classify() {
+    return classifyUnitComplexity("execute-task", UNIT, "/tmp/fake");
+  }
+
+  test("a README typo fix is light", () => {
+    planTask("Fix README typo", { description: "Fix typo in readme.", files: ["README.md"] });
+    const result = classify();
+    assert.equal(result.tier, "light");
+    assert.match(result.reason, /docs, rename/);
+    assert.equal(result.taskMetadata?.fileCount, 1);
+  });
+
+  test("a change to one existing file is light", () => {
+    planTask("Trim trailing whitespace in names", { description: "Trim the value.", files: ["src/names.ts"] });
+    assert.equal(classify().tier, "light");
+  });
+
+  test("a seven-file task is heavy", () => {
+    planTask("Wire the reporting module", {
+      description: "Connect the module.",
+      files: ["a", "b", "c", "d", "e", "f", "g"].map((name) => `src/${name}.ts`),
+    });
+    const result = classify();
+    assert.equal(result.tier, "heavy");
+    assert.match(result.reason, /7 files/);
+  });
+
+  test("the same file in files and expected output counts once, whatever its separators", () => {
+    planTask("Trim names", {
+      description: "Trim the value.",
+      files: ["src\\names.ts", "./src/names.ts"],
+      expectedOutput: ["`src/names.ts` — trimmed value"],
+    });
+    assert.equal(extractTaskMetadata(UNIT).fileCount, 1);
+  });
+
+  test("expected output counts when no files are listed", () => {
+    planTask("Wire the module", { description: "Connect it.", expectedOutput: ["src/a.ts", "src/b.ts"] });
+    assert.equal(extractTaskMetadata(UNIT).fileCount, 2);
+  });
+
+  test("two complexity keywords in the description are heavy", () => {
+    planTask("Move sessions to the new store", {
+      description: "Run the migration of stored sessions and keep every credential encrypted.",
+      files: ["src/sessions.ts", "src/store.ts"],
+    });
+    const result = classify();
+    assert.equal(result.tier, "heavy");
+    assert.match(result.reason, /migration, security/);
+  });
+
+  test("documented keyword forms are recognised", () => {
+    planTask("Rework the scheduler", { description: "Settle the architecture and its concurrency." });
+    assert.deepEqual(extractTaskMetadata(UNIT).complexityKeywords, ["architecture", "concurrency"]);
+  });
+
+  test("an incidental mention of config or docs does not make a feature light", () => {
+    planTask("Implement the billing endpoint", {
+      description: "Read the limit from config and add a doc comment.",
+      files: ["src/billing.ts", "src/routes.ts", "src/server.ts"],
+    });
+    assert.equal(classify().tier, "standard");
+  });
+
+  test("refactoring config code is not a simple config task", () => {
+    planTask("Refactor config loading", { description: "Split the loader.", files: ["src/config.ts"] });
+    const result = classify();
+    assert.equal(result.tier, "standard");
+    assert.deepEqual(
+      computeTaskRequirements("execute-task", result.taskMetadata),
+      computeTaskRequirements("execute-task"),
+    );
+  });
+
+  test("a docs task that spans many files is not light", () => {
+    planTask("Update docs", { description: "Update them.", files: ["a.md", "b.md", "c.md", "d.md"] });
+    assert.equal(classify().tier, "standard");
+  });
+
+  test("file names and code are not complexity keywords", () => {
+    planTask("Export the helper", {
+      description: "Export it from src/auth/index.ts and `cache.ts`.\n\n```ts\nimport { lock } from './lock';\n```",
+      files: ["src/auth/index.ts", "src/helper.ts"],
+    });
+    const meta = extractTaskMetadata(UNIT);
+    assert.deepEqual(meta.complexityKeywords, []);
+    assert.equal(meta.codeBlockCount, 1);
+  });
+
+  test("code blocks are counted in the full plan", () => {
+    planTask("Wire the module", {
+      description: "Connect it.",
+      files: ["src/a.ts", "src/b.ts"],
+      fullPlanMd: "# T01\n" + "```ts\nx\n```\n".repeat(5),
+    });
+    const result = classify();
+    assert.equal(result.tier, "heavy");
+    assert.match(result.reason, /5 code blocks/);
+  });
+
+  test("an imported task without planning columns uses its saved PLAN artifact", () => {
+    planTask("Fix README typo", {});
+    insertArtifact({
+      path: "phases/01-milestone/T01-PLAN.md",
+      artifact_type: "PLAN",
+      milestone_id: "M001",
+      slice_id: "S01",
+      task_id: "T01",
+      full_content: "# T01: Fix README typo\n- Files: README.md\nFix typo in readme.\n",
+    });
+    const result = classify();
+    assert.equal(result.tier, "light");
+    assert.equal(result.taskMetadata?.fileCount, 1);
+  });
+
+  test("a task that is not in the database is standard", () => {
+    assert.deepEqual(extractTaskMetadata(UNIT), {});
+    assert.equal(classify().tier, "standard");
+  });
+
+  test("large saved slice research is reported for plan-slice", () => {
+    insertArtifact({
+      path: "phases/01-milestone/01-01-RESEARCH.md",
+      artifact_type: "RESEARCH",
+      milestone_id: "M001",
+      slice_id: "S01",
+      task_id: null,
+      full_content: "line\n".repeat(250),
+    });
+    const result = classifyUnitComplexity("plan-slice", "M001/S01", "/tmp/fake");
+    assert.equal(result.tier, "heavy");
+    assert.match(result.reason, /-line research/);
+  });
 });

@@ -2,9 +2,8 @@
 // Classifies unit complexity for dynamic model routing.
 // Pure heuristics + adaptive learning — no LLM calls. Sub-millisecond classification.
 
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
-import { gsdRoot } from "./paths.js";
+import { getScopedArtifact, getTask } from "./db/queries.js";
+import { normalizeFilePath } from "./pre-execution-checks.js";
 import { getAdaptiveTierAdjustment } from "./routing-history.js";
 import { parseUnitId } from "./unit-id.js";
 
@@ -68,14 +67,14 @@ const UNIT_TYPE_TIERS: Record<string, ComplexityTier> = {
  *
  * @param unitType    The type of unit being dispatched
  * @param unitId      The unit ID (e.g. "M001/S01/T01")
- * @param basePath    Project base path (for reading task plans)
+ * @param _basePath   Project base path. Not read: plans come from the open database (ADR-046)
  * @param budgetPct   Current budget usage as fraction (0.0-1.0+), or undefined if no budget
  * @param metadata    Optional pre-parsed task metadata
  */
 export function classifyUnitComplexity(
   unitType: string,
   unitId: string,
-  basePath: string,
+  _basePath: string,
   budgetPct?: number,
   metadata?: TaskMetadata,
 ): ClassificationResult {
@@ -93,15 +92,15 @@ export function classifyUnitComplexity(
   // For execute-task, analyze task metadata for complexity signals
   if (unitType === "execute-task") {
     // Extract metadata once and reuse throughout to avoid double-extraction
-    taskMeta = metadata ?? extractTaskMetadata(unitId, basePath);
-    const taskAnalysis = analyzeTaskComplexity(unitId, basePath, taskMeta);
+    taskMeta = metadata ?? extractTaskMetadata(unitId);
+    const taskAnalysis = analyzeTaskComplexity(taskMeta);
     tier = taskAnalysis.tier;
     reason = taskAnalysis.reason;
   }
 
   // For plan-slice, check if the slice has many tasks (complex planning)
   if (unitType === "plan-slice" || unitType === "plan-milestone") {
-    const planAnalysis = analyzePlanComplexity(unitId, basePath);
+    const planAnalysis = analyzePlanComplexity(unitId);
     if (planAnalysis) {
       tier = planAnalysis.tier;
       reason = planAnalysis.reason;
@@ -150,14 +149,19 @@ interface TaskAnalysis {
   reason: string;
 }
 
-function analyzeTaskComplexity(
-  unitId: string,
-  basePath: string,
-  metadata?: TaskMetadata,
-): TaskAnalysis {
-  // Try to read task plan for complexity signals
-  const meta = metadata ?? extractTaskMetadata(unitId, basePath);
+/** A docs, config or rename task that touches more files than this is not simple. */
+const MAX_SIMPLE_TASK_FILES = 3;
 
+/**
+ * True when the tags describe docs, config or rename work only. Work that also
+ * refactors or tests code is not simple, whatever it touches.
+ */
+export function hasOnlySimpleTaskTags(tags: string[] | undefined): boolean {
+  if (!tags || tags.some(t => /^(refactor|test)$/i.test(t))) return false;
+  return tags.some(t => /^(docs?|readme|comment|config|typo|rename)$/i.test(t));
+}
+
+function analyzeTaskComplexity(meta: TaskMetadata): TaskAnalysis {
   // Heavy signals
   if (meta.dependencyCount && meta.dependencyCount >= 3) {
     return { tier: "heavy", reason: `${meta.dependencyCount} dependencies` };
@@ -183,10 +187,10 @@ function analyzeTaskComplexity(
   }
 
   // Light signals (simple tasks)
-  if (meta.tags?.some(t => /^(docs?|readme|comment|config|typo|rename)$/i.test(t))) {
-    return { tier: "light", reason: `simple task: ${meta.tags.join(", ")}` };
+  if (hasOnlySimpleTaskTags(meta.tags) && !meta.isNewFile && (meta.fileCount ?? 0) <= MAX_SIMPLE_TASK_FILES) {
+    return { tier: "light", reason: `simple task: ${meta.tags?.join(", ")}` };
   }
-  if (meta.fileCount !== undefined && meta.fileCount <= 1 && !meta.isNewFile) {
+  if (meta.fileCount !== undefined && meta.fileCount <= 1 && !meta.isNewFile && !meta.tags?.includes("refactor")) {
     return { tier: "light", reason: "single file modification" };
   }
 
@@ -194,10 +198,7 @@ function analyzeTaskComplexity(
   return { tier: "standard", reason: "standard execution task" };
 }
 
-function analyzePlanComplexity(
-  unitId: string,
-  basePath: string,
-): TaskAnalysis | null {
+function analyzePlanComplexity(unitId: string): TaskAnalysis | null {
   // Check if this is a milestone-level plan (more complex) vs single slice
   const { milestone: mid, slice: sid } = parseUnitId(unitId);
   if (!sid) {
@@ -205,16 +206,12 @@ function analyzePlanComplexity(
     return { tier: "heavy", reason: "milestone-level planning" };
   }
 
-  // For slice planning, try to read the context/research to gauge complexity
-  // If research exists and is large, bump to heavy
-  const researchPath = join(gsdRoot(basePath), mid, "slices", sid, "RESEARCH.md");
+  // For slice planning, use the saved research to gauge complexity
   try {
-    if (existsSync(researchPath)) {
-      const content = readFileSync(researchPath, "utf-8");
-      const lineCount = content.split("\n").length;
-      if (lineCount > 200) {
-        return { tier: "heavy", reason: `complex slice: ${lineCount}-line research` };
-      }
+    const research = getScopedArtifact(mid, sid, null, "RESEARCH")?.full_content;
+    const lineCount = research?.split("\n").length ?? 0;
+    if (lineCount > 200) {
+      return { tier: "heavy", reason: `complex slice: ${lineCount}-line research` };
     }
   } catch {
     // Non-fatal
@@ -223,65 +220,77 @@ function analyzePlanComplexity(
   return null; // Use default tier
 }
 
+/** Remove code and file paths: `src/auth/index.ts` says nothing about how hard a task is. */
+function stripCodeAndPaths(text: string): string {
+  return text
+    .replace(/^```[\s\S]*?^```/gm, " ")
+    .replace(/`[^`\n]*`/g, " ")
+    .replace(/\S*[\\/]\S*/g, " ")
+    .replace(/\b[\w-]+\.[a-z]\w{0,4}\b/gi, " ");
+}
+
+/** Files named on "Files:" lines, for a plan whose row has no file columns. */
+function filesFromPlanText(planText: string): string[] {
+  return planText
+    .split("\n")
+    .filter(line => /^\s*-?\s*files?\s*:/i.test(line))
+    .flatMap(line => line.replace(/^\s*-?\s*files?\s*:\s*/i, "").split(/[,;]/));
+}
+
+function countFiles(files: string[]): number | undefined {
+  const unique = new Set(files.map(file => normalizeFilePath(file.trim())).filter(Boolean));
+  return unique.size > 0 ? unique.size : undefined;
+}
+
 /**
- * Extract task metadata from the task plan file on disk.
+ * Extract task metadata from the task saved in the database. The PLAN file
+ * under `.gsd/` is a projection and is not read (ADR-046). Without a database
+ * or a task row there is no metadata, and the task gets the default tier.
  */
-export function extractTaskMetadata(unitId: string, basePath: string): TaskMetadata {
+export function extractTaskMetadata(unitId: string): TaskMetadata {
   const meta: TaskMetadata = {};
   const { milestone: mid, slice: sid, task: tid } = parseUnitId(unitId);
   if (!mid || !sid || !tid) return meta;
-  const taskPlanPath = join(gsdRoot(basePath), mid, "slices", sid, "tasks", `${tid}-PLAN.md`);
 
   try {
-    if (!existsSync(taskPlanPath)) return meta;
-    const content = readFileSync(taskPlanPath, "utf-8");
-    const lines = content.split("\n");
+    const task = getTask(mid, sid, tid);
+    if (!task) return meta;
+    // Same precedence as the execute-task prompt: the row, then its artifact.
+    const planText = task.full_plan_md.trim()
+      || getScopedArtifact(mid, sid, tid, "PLAN")?.full_content
+      || task.description;
 
-    // Count files mentioned in "Files:" or "- Files:" lines
-    const fileLines = lines.filter(l => /^\s*-?\s*files?\s*:/i.test(l));
-    if (fileLines.length > 0) {
-      // Count comma-separated or bullet-pointed files
-      const allFiles = new Set<string>();
-      for (const line of fileLines) {
-        const filesStr = line.replace(/^\s*-?\s*files?\s*:\s*/i, "");
-        const files = filesStr.split(/[,;]/).map(f => f.trim()).filter(Boolean);
-        files.forEach(f => allFiles.add(f));
-      }
-      meta.fileCount = allFiles.size;
-    }
+    const plannedFiles = [...task.files, ...task.expected_output];
+    meta.fileCount = countFiles(plannedFiles.length > 0 ? plannedFiles : filesFromPlanText(planText));
 
-    // Check for "new file" or "create" keywords
-    meta.isNewFile = lines.some(l => /\b(create|new file|scaffold|bootstrap)\b/i.test(l));
-
-    // Look for tags/labels in frontmatter or content
+    // The title says what kind of work the task is. A description mentions
+    // config, docs or tests in passing, so it does not set a tag.
+    const title = stripCodeAndPaths(task.title);
     const tags: string[] = [];
-    if (content.match(/\b(refactor|migration|architect)/i)) tags.push("refactor");
-    if (content.match(/\b(test|spec|coverage)\b/i)) tags.push("test");
-    if (content.match(/\b(doc|readme|comment|jsdoc)\b/i)) tags.push("docs");
-    if (content.match(/\b(config|env|setting)\b/i)) tags.push("config");
-    if (content.match(/\b(rename|typo|spelling)\b/i)) tags.push("rename");
+    if (/\b(refactor|migration|architect)/i.test(title)) tags.push("refactor");
+    if (/\b(tests?|specs?|coverage)\b/i.test(title)) tags.push("test");
+    if (/\b(docs?|documentation|readme|comments?|jsdoc)\b/i.test(title)) tags.push("docs");
+    if (/\b(config|env|settings?)\b/i.test(title)) tags.push("config");
+    if (/\b(rename|typos?|spelling)\b/i.test(title)) tags.push("rename");
     meta.tags = tags;
 
-    // Try to extract estimated lines from content
-    const estimateMatch = content.match(/~?\s*(\d+)\s*lines?\b/i);
-    if (estimateMatch) {
-      meta.estimatedLines = parseInt(estimateMatch[1], 10);
-    }
+    const prose = stripCodeAndPaths(`${task.title}\n${task.description.trim() || planText}`);
+    meta.isNewFile = /\b(create|new file|scaffold|bootstrap)\b/i.test(prose);
 
-    // Phase 4: Deeper introspection signals
+    const estimateMatch = prose.match(/~?\s*(\d+)\s*lines?\b/i);
+    if (estimateMatch) meta.estimatedLines = parseInt(estimateMatch[1], 10);
 
-    // Count fenced code blocks (```) — more code blocks = more complex implementation
-    const codeBlockMatches = content.match(/^```/gm);
-    meta.codeBlockCount = codeBlockMatches ? Math.floor(codeBlockMatches.length / 2) : 0;
+    // More fenced code blocks (```) mean a more complex implementation
+    meta.codeBlockCount = Math.floor((planText.match(/^```/gm)?.length ?? 0) / 2);
 
     // Detect complexity keywords that suggest harder tasks
     const complexityKeywords: string[] = [];
-    if (content.match(/\b(migration|migrate|schema change)\b/i)) complexityKeywords.push("migration");
-    if (content.match(/\b(architect|design pattern|system design)\b/i)) complexityKeywords.push("architecture");
-    if (content.match(/\b(security|auth|encrypt|credential|vulnerability)\b/i)) complexityKeywords.push("security");
-    if (content.match(/\b(performance|optimize|cache|index)\b/i)) complexityKeywords.push("performance");
-    if (content.match(/\b(concurrent|parallel|race condition|mutex|lock)\b/i)) complexityKeywords.push("concurrency");
-    if (content.match(/\b(backward.?compat|breaking change|deprecat)\b/i)) complexityKeywords.push("compatibility");
+    if (/\b(migrations?|migrate|schema change)\b/i.test(prose)) complexityKeywords.push("migration");
+    if (/\b(architect(ure)?|design pattern|system design)\b/i.test(prose)) complexityKeywords.push("architecture");
+    if (/\b(security|auth|encrypt(ed|ion)?|credentials?|vulnerability)\b/i.test(prose)) complexityKeywords.push("security");
+    if (/\b(performance|optimize|cache|index)\b/i.test(prose)) complexityKeywords.push("performance");
+    if (/\b(concurrent|concurrency|parallel|race condition|mutex|lock)\b/i.test(prose)) complexityKeywords.push("concurrency");
+    if (/\b(backward.?compat\w*|compatibility|breaking change|deprecat\w*)\b/i.test(prose)) complexityKeywords.push("compatibility");
     meta.complexityKeywords = complexityKeywords;
   } catch {
     // Non-fatal — metadata extraction is best-effort

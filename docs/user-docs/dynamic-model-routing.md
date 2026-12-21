@@ -289,17 +289,19 @@ Units are classified using pure heuristics — no LLM calls, sub-millisecond:
 
 ### Task Plan Analysis
 
-For `execute-task` units, the classifier analyzes the task plan:
+For `execute-task` units, the classifier analyzes the task saved in the project database:
 
-| Signal | Simple → Light | Complex → Heavy |
-|--------|---------------|----------------|
-| Step count | ≤ 3 | ≥ 8 |
-| File count | ≤ 3 | ≥ 8 |
-| Description length | < 500 chars | > 2000 chars |
-| Code blocks | — | ≥ 5 |
-| Complexity keywords | None | Present |
+| Signal | Light | Heavy |
+|--------|-------|-------|
+| Title names docs, config, or rename work | Yes, with ≤ 3 files | — |
+| File count | 1 existing file | ≥ 6 |
+| Estimated lines in the description | — | ≥ 500 |
+| Code blocks in the plan | — | ≥ 5 |
+| Complexity signals in the title or description | None | ≥ 2 |
 
-**Complexity keywords:** `research`, `investigate`, `refactor`, `migrate`, `integrate`, `complex`, `architect`, `redesign`, `security`, `performance`, `concurrent`, `parallel`, `distributed`, `backward compat`
+Everything else is standard, including a task with one complexity signal, a refactoring task, and a small task that creates a file.
+
+**Complexity signals:** migration, architecture, security, performance, concurrency, and compatibility. Words inside code and file paths do not count.
 
 ### Adaptive Learning
 

@@ -9,6 +9,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 
 import { ModelPolicyDispatchBlockedError, resolvePreferredModelConfig, resolveModelId, selectAndApplyModel, floorThinkingLevelForUnit } from "../auto-model-selection.js";
 import { blockModelUntil, clearTemporaryModelBlocksForTest } from "../blocked-models.ts";
+import { closeDatabase, insertMilestone, insertSlice, insertTask, openDatabase } from "../gsd-db.js";
 
 function makeTempDir(prefix: string): string {
   return mkdtempSync(join(tmpdir(), prefix));
@@ -713,6 +714,90 @@ test("selectAndApplyModel escalates dynamic routing tier when retry metadata is 
     notifications.some(n => n.message.includes("Tier escalation: light") && n.message.includes("standard")),
     "retry metadata should produce a visible tier escalation notification",
   );
+});
+
+test("selectAndApplyModel routes execute-task by the plan saved in the database (#3310)", async (t) => {
+  const originalCwd = process.cwd();
+  const originalGsdHome = process.env.GSD_HOME;
+  const tempProject = makeTempDir("gsd-routing-plan-project-");
+  const tempGsdHome = makeTempDir("gsd-routing-plan-home-");
+
+  t.after(() => {
+    closeDatabase();
+    process.chdir(originalCwd);
+    if (originalGsdHome === undefined) delete process.env.GSD_HOME;
+    else process.env.GSD_HOME = originalGsdHome;
+    rmSync(tempProject, { recursive: true, force: true });
+    rmSync(tempGsdHome, { recursive: true, force: true });
+  });
+
+  mkdirSync(join(tempProject, ".gsd"), { recursive: true });
+  writeFileSync(
+    join(tempProject, ".gsd", "PREFERENCES.md"),
+    [
+      "---",
+      "token_profile: burn-max",
+      "dynamic_routing:",
+      "  enabled: true",
+      "  hooks: false",
+      "  budget_pressure: false",
+      "  tier_models:",
+      "    light: claude-haiku-4-5",
+      "    standard: claude-sonnet-4-6",
+      "    heavy: claude-opus-4-6",
+      "---",
+    ].join("\n"),
+    "utf-8",
+  );
+  process.env.GSD_HOME = tempGsdHome;
+  process.chdir(tempProject);
+
+  openDatabase(":memory:");
+  insertMilestone({ id: "M001", title: "Milestone", status: "active" });
+  insertSlice({ milestoneId: "M001", id: "S01", title: "Slice", status: "active" });
+  const plan = (id: string, title: string, files: string[]) => insertTask({
+    milestoneId: "M001", sliceId: "S01", id, title, status: "pending", planning: { description: "Do it.", files },
+  });
+  plan("T01", "Fix README typo", ["README.md"]);
+  plan("T02", "Wire the module", ["src/a.ts", "src/b.ts"]);
+  plan("T03", "Wire every module", ["a", "b", "c", "d", "e", "f", "g"].map((name) => `src/${name}.ts`));
+
+  const availableModels = ["claude-haiku-4-5", "claude-sonnet-4-6", "claude-opus-4-6"]
+    .map((id) => ({ id, provider: "anthropic", api: "anthropic-messages" }));
+  const routed: Array<[string | undefined, string | undefined]> = [];
+  for (const taskId of ["T01", "T02", "T03", "T99"]) {
+    const result = await selectAndApplyModel(
+      {
+        modelRegistry: { getAvailable: () => availableModels },
+        sessionManager: { getSessionId: () => "test-session" },
+        ui: { notify: () => {} },
+        model: availableModels[2],
+      } as any,
+      {
+        setModel: async () => true,
+        emitBeforeModelSelect: async () => undefined,
+        getActiveTools: () => [],
+        emitAdjustToolSet: async () => undefined,
+        setActiveTools: () => {},
+      } as any,
+      "execute-task",
+      `M001/S01/${taskId}`,
+      tempProject,
+      undefined,
+      false,
+      { provider: "anthropic", id: "claude-opus-4-6" },
+      undefined,
+      true,
+    );
+    routed.push([result.routing?.tier, result.appliedModel?.id]);
+  }
+
+  assert.deepEqual(routed, [
+    ["light", "claude-haiku-4-5"],
+    ["standard", "claude-sonnet-4-6"],
+    ["heavy", "claude-opus-4-6"],
+    ["standard", "claude-sonnet-4-6"],
+  ]);
 });
 
 // ─── resolveModelId tests ─────────────────────────────────────────────────
