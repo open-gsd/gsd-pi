@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
-import { createHash } from "node:crypto";
+import crypto, { createHash } from "node:crypto";
 import { arch, tmpdir } from "node:os";
 import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { ensureRtkAvailable, resolveRtkAssetName } from "../rtk.ts";
+import { ensureRtkAvailable } from "../rtk.ts";
+import { resolveRtkReleaseAsset } from "../../scripts/install/rtk-release.js";
 
 // Single-entry ZIP fixtures with Unix file modes. Contents are inert test data.
 const ZIP = {
@@ -27,11 +28,18 @@ function fixture(t: TestContext, content: Buffer | string) {
 test("RTK archive extracts the expected executable bytes", { skip: !zipSupported }, async (t) => {
   const { extractRtkBinary } = await import("../../scripts/install/rtk-archive.js");
   const { archivePath, extractDir } = fixture(t, Buffer.from(ZIP.regular, "base64"));
+  const spawn = t.mock.method(childProcess, "spawnSync");
+  syncBuiltinESMExports();
+  t.after(() => {
+    spawn.mock.restore();
+    syncBuiltinESMExports();
+  });
   const binary = extractRtkBinary(archivePath, extractDir, "rtk.exe");
 
   assert.equal(binary, join(extractDir, "rtk.exe"));
   assert.equal(readFileSync(binary, "utf8"), "fixture binary");
   assert.deepEqual(readdirSync(extractDir), ["rtk.exe"]);
+  assert.match(String(spawn.mock.calls[1].arguments[1]?.[0]), /^-x[ko]*o[ko]*f$/);
 });
 
 test("RTK archive refuses a linked executable", { skip: !zipSupported }, async (t) => {
@@ -78,6 +86,29 @@ test("RTK archive reports a missing unpacking tool", async (t) => {
   }
 });
 
+test("RTK retries a Windows move after a transient lock", { skip: process.platform !== "win32" }, async (t) => {
+  const { moveRtkBinary } = await import("../../scripts/install/rtk-archive.js");
+  const { root, archivePath: source } = fixture(t, "new RTK");
+  const destination = join(root, "rtk.exe");
+  writeFileSync(destination, "old RTK");
+  const originalRename = fs.renameSync;
+  const errors = ["EPERM", "EACCES", "EBUSY"];
+  const rename = t.mock.method(fs, "renameSync", (from: string, to: string) => {
+    const code = errors.shift();
+    if (code) throw Object.assign(new Error("fixture lock"), { code });
+    originalRename(from, to);
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    rename.mock.restore();
+    syncBuiltinESMExports();
+  });
+
+  await moveRtkBinary(source, destination);
+  assert.equal(rename.mock.callCount(), 4);
+  assert.equal(readFileSync(destination, "utf8"), "new RTK");
+});
+
 function installFixture(t: TestContext) {
   const home = mkdtempSync(join(tmpdir(), "gsd rtk install-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
@@ -92,26 +123,44 @@ function installFixture(t: TestContext) {
   return { home, runtimeDir, cliDir: join(gsdHome, "agent", "bin") };
 }
 
-test("both RTK installers install verified bytes and clean up", async (t) => {
-  const { installRtk } = await import("../../scripts/install/deps.js");
-  const assetName = resolveRtkAssetName(process.platform, arch());
-  assert.ok(assetName);
-  const { home, runtimeDir, cliDir } = installFixture(t);
+function mockReleaseDownload(t: TestContext, home: string) {
+  const asset = resolveRtkReleaseAsset(process.platform, arch());
+  assert.ok(asset);
   const binaryName = process.platform === "win32" ? "rtk.exe" : "rtk";
   const contents = "fixture binary";
   let archive = Buffer.from(ZIP.regular, "base64");
   if (process.platform !== "win32") {
-    const archivePath = join(home, assetName);
+    const archivePath = join(home, asset.name);
     writeFileSync(join(home, binaryName), contents);
     childProcess.execFileSync("tar", ["-czf", archivePath, "-C", home, binaryName]);
     archive = readFileSync(archivePath);
   }
   const checksum = createHash("sha256").update(archive).digest("hex");
-  t.mock.method(globalThis, "fetch", async (url: string) =>
-    url.endsWith("/checksums.txt")
-      ? new Response(`${checksum}  ${assetName}\n`)
-      : new Response(new Uint8Array(archive)),
-  );
+  // Treat this small fixture as the pinned archive. Hash all other bytes normally.
+  const hashMock = t.mock.method(crypto, "createHash", (algorithm: string) => {
+    const hash = createHashImpl(algorithm);
+    const digest = hash.digest.bind(hash);
+    t.mock.method(hash, "digest", (encoding: crypto.BinaryToTextEncoding) => {
+      const actual = digest(encoding);
+      return actual === checksum ? asset.sha256 : actual;
+    });
+    return hash;
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    hashMock.mock.restore();
+    syncBuiltinESMExports();
+  });
+  const fetch = t.mock.method(globalThis, "fetch", async (_url: string) => new Response(new Uint8Array(archive)));
+  return { binaryName, contents, assetName: asset.name, fetch };
+}
+
+const createHashImpl = createHash;
+
+test("both RTK installers install verified bytes and clean up", async (t) => {
+  const { installRtk } = await import("../../scripts/install/deps.js");
+  const { home, runtimeDir, cliDir } = installFixture(t);
+  const { binaryName, contents, assetName, fetch } = mockReleaseDownload(t, home);
   const originalSpawn = childProcess.spawnSync;
   const spawn = t.mock.method(childProcess, "spawnSync", (
     command: string,
@@ -142,18 +191,67 @@ test("both RTK installers install verified bytes and clean up", async (t) => {
   assert.deepEqual(warnings, []);
   assert.deepEqual(readdirSync(cliDir), [binaryName]);
   assert.equal(readFileSync(join(cliDir, binaryName), "utf8"), contents);
+  const assetUrl = `https://github.com/rtk-ai/rtk/releases/download/v0.33.1/${assetName}`;
+  assert.deepEqual(fetch.mock.calls.map(({ arguments: [url] }) => url), [assetUrl, assetUrl]);
+});
+
+test("RTK runtime declines an unpinned version before downloading", async (t) => {
+  const { runtimeDir } = installFixture(t);
+  const fetch = t.mock.method(globalThis, "fetch", async () => new Response("", { status: 503 }));
+  const result = await ensureRtkAvailable({ targetDir: runtimeDir, env: {}, pathValue: "", releaseVersion: "0.0.0" });
+  assert.match(result.reason ?? "", /no pinned checksum.*0\.0\.0/i);
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+test("both RTK installers validate a staged replacement before moving it", async (t) => {
+  const { installRtk } = await import("../../scripts/install/deps.js");
+  const { home, runtimeDir, cliDir } = installFixture(t);
+  const { binaryName, contents, fetch } = mockReleaseDownload(t, home);
+  const oldBinary = "old RTK";
+  for (const dir of [runtimeDir, cliDir]) {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, binaryName), oldBinary);
+  }
+  const originalSpawn = childProcess.spawnSync;
+  let stagedChecks = 0;
+  const spawn = t.mock.method(childProcess, "spawnSync", (
+    command: string,
+    args: string[],
+    options: childProcess.SpawnSyncOptionsWithStringEncoding,
+  ) => {
+    if (args[0] !== "rewrite") return originalSpawn(command, args, options);
+    const binary = readFileSync(command, "utf8");
+    if (binary === contents) {
+      stagedChecks++;
+      for (const dir of [runtimeDir, cliDir]) {
+        assert.equal(readFileSync(join(dir, binaryName), "utf8"), oldBinary);
+      }
+    }
+    return { status: 1, stdout: "", stderr: "fixture validation failure" };
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    spawn.mock.restore();
+    syncBuiltinESMExports();
+  });
+
+  const runtime = await ensureRtkAvailable({ targetDir: runtimeDir, env: {}, pathValue: "" });
+  assert.match(runtime.reason ?? "", /downloaded RTK binary failed validation/);
+  const warnings: string[] = [];
+  await installRtk({ skip: false, ui: { start: () => () => {}, warn: (_name: string, message: string) => warnings.push(message) } });
+  assert.match(warnings.join("\n"), /binary validation failed/);
+  for (const dir of [runtimeDir, cliDir]) {
+    assert.deepEqual(readdirSync(dir), [binaryName]);
+    assert.equal(readFileSync(join(dir, binaryName), "utf8"), oldBinary);
+  }
+  assert.equal(fetch.mock.callCount(), 2);
+  assert.equal(stagedChecks, 2);
 });
 
 test("both RTK installers reject unverified bytes and clean up", async (t) => {
   const { installRtk } = await import("../../scripts/install/deps.js");
-  const assetName = resolveRtkAssetName(process.platform, arch());
-  assert.ok(assetName);
   const { runtimeDir, cliDir } = installFixture(t);
-  t.mock.method(globalThis, "fetch", async (url: string) =>
-    url.endsWith("/checksums.txt")
-      ? new Response(`${"0".repeat(64)}  ${assetName}\n`)
-      : new Response("unverified archive data"),
-  );
+  t.mock.method(globalThis, "fetch", async () => new Response("unverified archive data"));
   mkdirSync(runtimeDir);
   const runtime = await ensureRtkAvailable({ targetDir: runtimeDir, env: {}, pathValue: "" });
   assert.equal(runtime.available, false);

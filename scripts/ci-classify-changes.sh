@@ -36,7 +36,7 @@ is_web_file() {
 
 is_portability_file() {
   case "$1" in
-    native/*|packages/native/*|packages/pi-tui/native/*|src/loader*|src/native*|src/rtk*|scripts/install/rtk-archive*|scripts/install/deps.js|src/tests/rtk-archive.test.ts|src/tests/windows-*|src/tests/integration/web-mode-windows-hide.test.ts|src/resources/extensions/gsd/validate-directory*|src/resources/extensions/gsd/tests/validate-directory.test.ts|src/resources/extensions/gsd/auto-worktree*|src/resources/extensions/gsd/workflow-mcp*|pnpm-lock.yaml|tsconfig*.json) return 0 ;;
+    native/*|packages/native/*|packages/pi-tui/native/*|src/loader*|src/native*|src/rtk*|scripts/install/rtk-archive*|scripts/install/rtk-release*|scripts/install/deps.js|src/tests/rtk-archive.test.ts|src/tests/windows-*|src/tests/integration/web-mode-windows-hide.test.ts|src/resources/extensions/gsd/validate-directory*|src/resources/extensions/gsd/tests/validate-directory.test.ts|src/resources/extensions/gsd/auto-worktree*|src/resources/extensions/gsd/workflow-mcp*|pnpm-lock.yaml|tsconfig*.json) return 0 ;;
     packages/*/tsconfig.json) return 0 ;;
     *) return 1 ;;
   esac

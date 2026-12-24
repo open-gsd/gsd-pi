@@ -7,17 +7,16 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
-  renameSync,
   rmSync,
 } from 'fs'
 import { arch, homedir, platform } from 'os'
 import { join } from 'path'
 import { Readable } from 'stream'
 import { finished } from 'stream/promises'
-import { extractRtkBinary } from './rtk-archive.js'
+import { extractRtkBinary, moveRtkBinary } from './rtk-archive.js'
+import { resolveRtkReleaseAsset, RTK_VERSION } from './rtk-release.js'
 
-export const RTK_VERSION = '0.33.1'
-const RTK_REPO = 'rtk-ai/rtk'
+export { RTK_VERSION }
 const RTK_ENV = { ...process.env, RTK_TELEMETRY_DISABLED: '1' }
 
 export function getManagedBinaryPath() {
@@ -26,29 +25,6 @@ export function getManagedBinaryPath() {
     managedBinDir,
     managedBinaryPath: join(managedBinDir, platform() === 'win32' ? 'rtk.exe' : 'rtk'),
   }
-}
-
-function resolveAssetName() {
-  const p = platform()
-  const a = arch()
-  if (p === 'darwin' && a === 'arm64') return 'rtk-aarch64-apple-darwin.tar.gz'
-  if (p === 'darwin' && a === 'x64') return 'rtk-x86_64-apple-darwin.tar.gz'
-  if (p === 'linux' && a === 'arm64') return 'rtk-aarch64-unknown-linux-gnu.tar.gz'
-  if (p === 'linux' && a === 'x64') return 'rtk-x86_64-unknown-linux-musl.tar.gz'
-  if (p === 'win32' && a === 'x64') return 'rtk-x86_64-pc-windows-msvc.zip'
-  return null
-}
-
-function parseChecksums(text) {
-  const checksums = new Map()
-  for (const rawLine of text.split(/\r?\n/)) {
-    const line = rawLine.trim()
-    if (!line) continue
-    const match = line.match(/^([a-f0-9]{64})\s+(.+)$/i)
-    if (!match) continue
-    checksums.set(match[2], match[1].toLowerCase())
-  }
-  return checksums
 }
 
 function sha256File(filePath) {
@@ -251,8 +227,8 @@ export async function installRtk({ skip, ui, verifyOnly = false }) {
     return
   }
 
-  const assetName = resolveAssetName()
-  if (!assetName) {
+  const asset = resolveRtkReleaseAsset(platform(), arch())
+  if (!asset) {
     ui?.skip('RTK', `unsupported platform ${platform()}-${arch()}`)
     return
   }
@@ -270,26 +246,15 @@ export async function installRtk({ skip, ui, verifyOnly = false }) {
   }
 
   const stop = ui?.start('Installing RTK...')
-  const releaseBase = `https://github.com/${RTK_REPO}/releases/download/v${RTK_VERSION}`
   let tempRoot
 
   try {
     mkdirSync(managedBinDir, { recursive: true })
     tempRoot = mkdtempSync(join(managedBinDir, '.rtk-install-'))
-    const archivePath = join(tempRoot, assetName)
+    const archivePath = join(tempRoot, asset.name)
     const extractDir = join(tempRoot, 'extract')
-    const checksumsResponse = await fetch(`${releaseBase}/checksums.txt`, {
-      headers: { 'User-Agent': 'gsd-pi-installer' },
-    })
-    if (!checksumsResponse.ok) throw new Error(`checksums fetch failed (${checksumsResponse.status})`)
-
-    const checksums = parseChecksums(await checksumsResponse.text())
-    const expectedSha = checksums.get(assetName)
-    if (!expectedSha) throw new Error(`missing checksum for ${assetName}`)
-
-    await downloadToFile(`${releaseBase}/${assetName}`, archivePath)
-    const actualSha = sha256File(archivePath)
-    if (actualSha !== expectedSha) throw new Error('checksum mismatch')
+    await downloadToFile(asset.url, archivePath)
+    if (sha256File(archivePath) !== asset.sha256) throw new Error(`checksum mismatch for ${asset.name}`)
 
     const extractedBinary = extractRtkBinary(archivePath, extractDir, platform() === 'win32' ? 'rtk.exe' : 'rtk')
     if (platform() !== 'win32') chmodSync(extractedBinary, 0o755)
@@ -297,7 +262,7 @@ export async function installRtk({ skip, ui, verifyOnly = false }) {
     if (!validateRtkBinary(extractedBinary)) {
       throw new Error('binary validation failed')
     }
-    renameSync(extractedBinary, managedBinaryPath)
+    await moveRtkBinary(extractedBinary, managedBinaryPath)
 
     stop?.()
     ui?.step('RTK installed', `v${RTK_VERSION}`)

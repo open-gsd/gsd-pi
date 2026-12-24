@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process'
-import { lstatSync, mkdirSync, realpathSync } from 'node:fs'
+import { lstatSync, mkdirSync, realpathSync, renameSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 
 function systemTar() {
   if (process.platform === 'darwin') return '/usr/bin/tar'
@@ -38,11 +39,25 @@ export function extractRtkBinary(archivePath, extractDir, binaryName) {
   }
 
   mkdirSync(extractDir)
-  runTar(tar, ['-xkf', archivePath, '-C', extractDir, '--', binaryName], 'Could not extract RTK archive')
+  runTar(tar, ['-xokf', archivePath, '-C', extractDir, '--', binaryName], 'Could not extract RTK archive')
   const binaryPath = join(extractDir, binaryName)
   const file = lstatSync(binaryPath, { throwIfNoEntry: false })
   if (!file?.isFile() || file.nlink !== 1 || dirname(realpathSync(binaryPath)) !== realpathSync(extractDir)) {
     throw new Error(`RTK archive must provide ${binaryName} as a regular file inside the extraction directory`)
   }
   return binaryPath
+}
+
+export async function moveRtkBinary(source, destination) {
+  const retryDelays = process.platform === 'win32' ? [100, 200, 400, 800] : []
+  for (let attempt = 0; ; attempt++) {
+    try {
+      renameSync(source, destination)
+      return
+    } catch (error) {
+      const retryDelay = retryDelays[attempt]
+      if (retryDelay === undefined || !['EPERM', 'EACCES', 'EBUSY'].includes(error.code)) throw error
+      await delay(retryDelay)
+    }
+  }
 }

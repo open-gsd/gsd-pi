@@ -70,6 +70,8 @@ test('classifier emits native-attended-changed=false for docs-only changes', () 
 for (const file of [
   'scripts/install/rtk-archive.js',
   'scripts/install/rtk-archive.d.ts',
+  'scripts/install/rtk-release.js',
+  'scripts/install/rtk-release.d.ts',
   'scripts/install/deps.js',
   'src/tests/rtk-archive.test.ts',
 ]) {
