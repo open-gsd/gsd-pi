@@ -39,12 +39,12 @@ overrides:
   "body-parser@2": "2.4.0"
   "brace-expansion@1": "1.1.22"
   "browserslist@4": "4.28.7"
-  "cross-spawn@7": "7.1.2"
+  "cross-spawn@7": "$cross-spawn"
   "fast-uri@3": "3.1.7"
   "js-yaml@4": "4.3.2"
   "source-map-js@1": "1.2.2"
   "vite@7": "7.3.8"
-  "ws@8": "8.23.2"
+  "ws@8": "$ws"
 
 # npm registry rejects tarballs containing hard-linked files (E415). pnpm hard-links
 # by default; copy mode breaks those links so bundledDependencies pack cleanly.
