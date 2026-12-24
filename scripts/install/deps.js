@@ -1,19 +1,20 @@
 import { exec as execCb, spawnSync } from 'child_process'
-import { createHash, randomUUID } from 'crypto'
+import { createHash } from 'crypto'
 import {
   chmodSync,
-  copyFileSync,
   createWriteStream,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
-  readdirSync,
+  renameSync,
   rmSync,
 } from 'fs'
 import { arch, homedir, platform } from 'os'
 import { join } from 'path'
 import { Readable } from 'stream'
 import { finished } from 'stream/promises'
+import { extractRtkBinary } from './rtk-archive.js'
 
 export const RTK_VERSION = '0.33.1'
 const RTK_REPO = 'rtk-ai/rtk'
@@ -62,56 +63,6 @@ async function downloadToFile(url, destination) {
   if (!response.body) throw new Error('no response body')
   const output = createWriteStream(destination)
   await finished(Readable.fromWeb(response.body).pipe(output))
-}
-
-function findBinaryRecursively(rootDir, binaryName) {
-  const stack = [rootDir]
-  while (stack.length > 0) {
-    const current = stack.pop()
-    if (!current) continue
-    const entries = readdirSync(current, { withFileTypes: true })
-    for (const entry of entries) {
-      const fullPath = join(current, entry.name)
-      if (entry.isFile() && entry.name === binaryName) return fullPath
-      if (entry.isDirectory()) stack.push(fullPath)
-    }
-  }
-  return null
-}
-
-function quotePowerShellLiteral(value) {
-  return `'${String(value).replaceAll("'", "''")}'`
-}
-
-function extractZipArchive(archivePath, extractDir) {
-  mkdirSync(extractDir, { recursive: true })
-
-  if (platform() === 'win32') {
-    const command = [
-      'Expand-Archive',
-      '-LiteralPath', quotePowerShellLiteral(archivePath),
-      '-DestinationPath', quotePowerShellLiteral(extractDir),
-      '-Force',
-    ].join(' ')
-    const result = spawnSync('powershell.exe', [
-      '-NoLogo',
-      '-NoProfile',
-      '-NonInteractive',
-      '-ExecutionPolicy',
-      'Bypass',
-      '-Command',
-      command,
-    ], {
-      encoding: 'utf-8',
-      timeout: 30_000,
-    })
-    if (result.error || result.status !== 0) {
-      throw new Error(result.error?.message || result.stderr?.trim() || 'zip extraction failed')
-    }
-    return
-  }
-
-  return import('extract-zip').then(({ default: extractZip }) => extractZip(archivePath, { dir: extractDir }))
 }
 
 export function validateRtkBinary(binaryPath) {
@@ -319,15 +270,14 @@ export async function installRtk({ skip, ui, verifyOnly = false }) {
   }
 
   const stop = ui?.start('Installing RTK...')
-  const tempRoot = join(managedBinDir, `.rtk-install-${randomUUID().slice(0, 8)}`)
-  const archivePath = join(tempRoot, assetName)
-  const extractDir = join(tempRoot, 'extract')
   const releaseBase = `https://github.com/${RTK_REPO}/releases/download/v${RTK_VERSION}`
-
-  mkdirSync(tempRoot, { recursive: true })
-  mkdirSync(managedBinDir, { recursive: true })
+  let tempRoot
 
   try {
+    mkdirSync(managedBinDir, { recursive: true })
+    tempRoot = mkdtempSync(join(managedBinDir, '.rtk-install-'))
+    const archivePath = join(tempRoot, assetName)
+    const extractDir = join(tempRoot, 'extract')
     const checksumsResponse = await fetch(`${releaseBase}/checksums.txt`, {
       headers: { 'User-Agent': 'gsd-pi-installer' },
     })
@@ -341,29 +291,13 @@ export async function installRtk({ skip, ui, verifyOnly = false }) {
     const actualSha = sha256File(archivePath)
     if (actualSha !== expectedSha) throw new Error('checksum mismatch')
 
-    mkdirSync(extractDir, { recursive: true })
-    if (assetName.endsWith('.zip')) {
-      await extractZipArchive(archivePath, extractDir)
-    } else {
-      const extractResult = spawnSync('tar', ['xzf', archivePath, '-C', extractDir], {
-        encoding: 'utf-8',
-        timeout: 30000,
-      })
-      if (extractResult.error || extractResult.status !== 0) {
-        throw new Error(extractResult.error?.message || 'tar extraction failed')
-      }
-    }
+    const extractedBinary = extractRtkBinary(archivePath, extractDir, platform() === 'win32' ? 'rtk.exe' : 'rtk')
+    if (platform() !== 'win32') chmodSync(extractedBinary, 0o755)
 
-    const extractedBinary = findBinaryRecursively(extractDir, platform() === 'win32' ? 'rtk.exe' : 'rtk')
-    if (!extractedBinary) throw new Error('binary not found in archive')
-
-    copyFileSync(extractedBinary, managedBinaryPath)
-    if (platform() !== 'win32') chmodSync(managedBinaryPath, 0o755)
-
-    if (!validateRtkBinary(managedBinaryPath)) {
-      rmSync(managedBinaryPath, { force: true })
+    if (!validateRtkBinary(extractedBinary)) {
       throw new Error('binary validation failed')
     }
+    renameSync(extractedBinary, managedBinaryPath)
 
     stop?.()
     ui?.step('RTK installed', `v${RTK_VERSION}`)
@@ -371,7 +305,7 @@ export async function installRtk({ skip, ui, verifyOnly = false }) {
     stop?.()
     ui?.warn('RTK', describeFetchError(err))
   } finally {
-    rmSync(tempRoot, { recursive: true, force: true })
+    if (tempRoot) rmSync(tempRoot, { recursive: true, force: true, maxRetries: 3 })
   }
 }
 

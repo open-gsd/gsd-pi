@@ -190,7 +190,6 @@
     "cross-spawn": "^7.1.2",
     "diff": "^8.0.2",
     "discord.js": "^14.26.4",
-    "extract-zip": "^2.0.1",
     "get-east-asian-width": "^1.6.0",
     "glob": "^13.0.1",
     "highlight.js": "^10.7.3",
