@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import { createHash } from "node:crypto";
 import { arch, tmpdir } from "node:os";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -164,4 +164,31 @@ test("both RTK installers reject unverified bytes and clean up", async (t) => {
   await installRtk({ skip: false, ui: { start: () => () => {}, warn: (_name: string, message: string) => warnings.push(message) } });
   assert.match(warnings.join("\n"), /checksum mismatch/);
   assert.deepEqual(readdirSync(cliDir), []);
+});
+
+test("both RTK installers stay optional when staging cleanup fails", async (t) => {
+  const { installRtk } = await import("../../scripts/install/deps.js");
+  const { runtimeDir } = installFixture(t);
+  t.mock.method(globalThis, "fetch", async () => new Response("", { status: 503 }));
+  const originalRm = fs.rmSync;
+  const rm = t.mock.method(fs, "rmSync", (path: fs.PathLike, options?: fs.RmOptions) => {
+    if (String(path).includes(".rtk-install-")) {
+      throw Object.assign(new Error("staging is locked"), { code: "EPERM" });
+    }
+    originalRm(path, options);
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    rm.mock.restore();
+    syncBuiltinESMExports();
+  });
+
+  const runtime = await ensureRtkAvailable({ targetDir: runtimeDir, env: {}, pathValue: "" });
+  assert.equal(runtime.available, false);
+  assert.match(runtime.reason ?? "", /503/);
+
+  const warnings: string[] = [];
+  await installRtk({ skip: false, ui: { start: () => () => {}, warn: (_name: string, message: string) => warnings.push(message) } });
+  assert.match(warnings.join("\n"), /503/);
+  assert.equal(rm.mock.callCount(), 2);
 });

@@ -305,7 +305,9 @@ export async function installRtk({ skip, ui, verifyOnly = false }) {
     stop?.()
     ui?.warn('RTK', describeFetchError(err))
   } finally {
-    if (tempRoot) rmSync(tempRoot, { recursive: true, force: true, maxRetries: 3 })
+    try {
+      if (tempRoot) rmSync(tempRoot, { recursive: true, force: true, maxRetries: 3 })
+    } catch {}
   }
 }
 
