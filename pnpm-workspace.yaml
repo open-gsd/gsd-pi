@@ -32,15 +32,15 @@ overrides:
   "@mistralai/mistralai": 2.2.1
   gaxios: 7.1.4
   "c8>yargs": "^18.0.0"
-  "discord.js>undici": "6.29.1"
-  "@discordjs/rest>undici": "6.29.1"
+  "discord.js>undici": "6.29.2"
+  "@discordjs/rest>undici": "6.29.2"
   protobufjs: "^7.6.3"
   hono: ">=4.12.25"
   "body-parser@2": "2.4.0"
   "brace-expansion@1": "1.1.22"
   "browserslist@4": "4.28.7"
   "cross-spawn@7": "$cross-spawn"
-  "fast-uri@3": "3.1.7"
+  "fast-uri@3": "3.1.9"
   "js-yaml@4": "4.3.2"
   "source-map-js@1": "1.2.2"
   "vite@7": "7.3.8"
