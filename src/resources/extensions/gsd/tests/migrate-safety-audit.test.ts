@@ -265,6 +265,68 @@ function recordAcceptedOperation(operationType: string, mutate: () => void): voi
   });
 }
 
+for (const [operation, slot] of [
+  ["legacy cleanup", "guard"], ["legacy cleanup", "placeholder"],
+  ["tree removal", "guard"], ["tree removal", "placeholder"],
+]) {
+  test(`${operation} retains a user file in the ${slot} across two opens`, async (t) => {
+    const base = makeBase("gsd-legacy-retain-");
+    const root = join(base, ".gsd");
+    const orphan = join(root, "milestones", "M003");
+    const journals = join(root, "migration", "projection-mutations");
+    t.after(() => {
+      _setLegacyProjectionCleanupExchangeFaultForTest(null);
+      cleanup(base);
+    });
+    mkdirSync(orphan, { recursive: true });
+    _setLegacyProjectionCleanupExchangeFaultForTest(() => { throw new Error("cleanup crash"); });
+    assert.throws(() => removeLegacyProjectionTreeSync(base, orphan), /cleanup crash/);
+    _setLegacyProjectionCleanupExchangeFaultForTest(null);
+    const journal = join(journals, readdirSync(journals).find(name => name.endsWith(".json"))!);
+    const mutation = JSON.parse(readFileSync(journal, "utf8"));
+    let folder = orphan;
+    if (slot === "guard") {
+      // Reconstruct the point immediately before the swap, preserving both identities.
+      folder = join(root, mutation.exchangeGuardPath);
+      renameSync(orphan, folder);
+      renameSync(join(root, mutation.quarantinePath), orphan);
+      renameSync(folder, join(root, mutation.quarantinePath));
+      const stat = lstatSync(root, { bigint: true });
+      const handle = acquireProjectionRootIdentityLock(root, String(stat.dev), String(stat.ino));
+      mutation.exchangeGuardIdentity = handle.prepareDirectoryPlaceholder(mutation.exchangeGuardPath);
+      handle.close();
+      mutation.exchangeState = {
+        leftPath: mutation.logicalPath, leftIdentity: mutation.quarantineIdentity,
+        rightPath: mutation.quarantinePath, rightIdentity: mutation.placeholderIdentity,
+        guardPath: mutation.exchangeGuardPath, guardIdentity: mutation.exchangeGuardIdentity,
+      };
+    }
+    mutation.legacyCleanup = operation === "legacy cleanup";
+    writeFileSync(journal, JSON.stringify(mutation));
+    const bytes = Buffer.from([0, 248, 59]);
+    writeFileSync(join(folder, "user.bin"), bytes);
+    for (let pass = 0; pass < 2; pass++) {
+      loadManagedProjectionPaths(base);
+      assert.equal(existsSync(journal), false);
+      assert.equal(existsSync(orphan), false);
+      const entries = loadUnboundProjectionEvidence(base);
+      assert.equal(entries.length, 1);
+      const entry = entries[0]!;
+      assert.equal(entry.logicalPath, mutation.logicalPath);
+      assert.deepEqual(readFileSync(join(root, entry.evidencePath, "user.bin")), bytes);
+      const { checkRuntimeHealth } = await import("../doctor-runtime-checks.ts");
+      const issues: Parameters<typeof checkRuntimeHealth>[1] = [];
+      await checkRuntimeHealth(base, issues, [], () => false);
+      const issue = issues.find(item => item.file === `.gsd/${entry.evidencePath}`);
+      assert.ok(issue);
+      assert.ok(issue.message.includes(entry.evidenceId));
+      for (const action of ["preserve", "restore", "discard"]) {
+        assert.ok(issue.message.includes(`--action=${action}`));
+      }
+    }
+  });
+}
+
 test("resolveMigrationPaths treats explicit source as target project root", () => {
   const cwd = "/tmp/current";
 

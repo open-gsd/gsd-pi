@@ -420,6 +420,44 @@ test("the in-flight gate roots the exchange artifact under the projection root",
   assert.equal(readFileSync(join(fixture.rootPath, fixture.evidencePath), "utf8"), REVIEWED);
 });
 
+for (const slot of ["exchange", "placeholder"]) {
+  test(`evidence replay retains a user file in the ${slot} folder`, { skip: !nativeMode }, (t) => {
+    const fixture = seedEvidenceFixture("gsd-retain-tree-");
+    t.after(() => {
+      _setUnboundEvidenceExchangeFaultForTest(null);
+      cleanupFixture(fixture.base);
+    });
+    const source = join(fixture.rootPath, fixture.evidencePath);
+    unlinkSync(source);
+    mkdirSync(source);
+    writeFileSync(join(source, "reviewed.txt"), REVIEWED);
+    writeFileSync(fixture.indexPath, JSON.stringify([{
+      evidencePath: fixture.evidencePath, evidenceIdentity: null,
+      logicalPath: fixture.logicalPath, kind: "quarantine", scope: "tree", transition: "retained",
+    }]));
+    const preview = previewUnboundProjectionEvidenceResolution(fixture.base, fixture.evidencePath, "discard");
+    _setUnboundEvidenceExchangeFaultForTest((exchange) => {
+      if (slot === "placeholder") exchange();
+      throw new Error("exchange crash");
+    });
+    assert.throws(() => resolveUnboundProjectionEvidence(
+      fixture.base, fixture.evidencePath, "discard", preview.consent,
+    ), /exchange crash/);
+    _setUnboundEvidenceExchangeFaultForTest(null);
+    const resolution = readIndex(fixture.base)[0]!.resolution as { exchangePath: string };
+    const folder = slot === "exchange" ? join(fixture.rootPath, resolution.exchangePath) : source;
+    const bytes = Buffer.from([0, 255, 31]);
+    writeFileSync(join(folder, "user.bin"), bytes);
+    for (let pass = 0; pass < 2; pass++) {
+      const entries = loadUnboundProjectionEvidence(fixture.base);
+      assert.equal(entries.length, 1);
+      assert.equal(entries[0]!.transition, "retained");
+      assert.equal(existsSync(source), false);
+      assert.deepEqual(readFileSync(join(fixture.rootPath, entries[0]!.evidencePath, "user.bin")), bytes);
+    }
+  });
+}
+
 test("a mid-rotation missing guard placeholder is not re-prepared", { skip: !nativeMode }, (t) => {
   const fixture = seedEvidenceFixture("gsd-evidence-latch-midrotation-");
   t.after(() => cleanupFixture(fixture.base));
@@ -453,6 +491,15 @@ test("a mid-rotation missing guard placeholder is not re-prepared", { skip: !nat
   };
   writeFileSync(fixture.indexPath, `${JSON.stringify(entries)}\n`);
 
+  if (process.platform === "win32") {
+    for (let pass = 0; pass < 2; pass++) {
+      const retained = loadUnboundProjectionEvidence(fixture.base);
+      assert.equal(retained.length, 1);
+      assert.equal(readFileSync(join(fixture.rootPath, retained[0]!.evidencePath), "utf8"), "guard placeholder bytes\n");
+      assert.equal(existsSync(join(fixture.rootPath, fixture.evidencePath)), false);
+    }
+    return;
+  }
   // The engine cannot resume this triple on Unix (the rotation branch is
   // Windows-only), so the replay fails — but the heal must leave the
   // journaled identities untouched for the state the engine can resume.
@@ -503,10 +550,12 @@ test("an externally cleaned guard with an intact pivot replays to completion", {
   };
   writeFileSync(fixture.indexPath, `${JSON.stringify(entries)}\n`);
 
-  assert.deepEqual(loadUnboundProjectionEvidence(fixture.base), []);
-  assert.equal(existsSync(join(fixture.rootPath, fixture.evidencePath)), false);
-  assert.equal(existsSync(join(fixture.rootPath, exchangePath)), false);
-  assert.deepEqual(readIndex(fixture.base), []);
+  for (let pass = 0; pass < 2; pass++) {
+    const retained = loadUnboundProjectionEvidence(fixture.base);
+    assert.deepEqual(retained.map(entry => entry.evidencePath), [exchangePath]);
+    assert.equal(existsSync(join(fixture.rootPath, fixture.evidencePath)), false);
+    assert.equal(readFileSync(join(fixture.rootPath, exchangePath), "utf8"), "exchange placeholder bytes\n");
+  }
 });
 
 test("a partially persisted heal re-resets the exchange identity on replay", { skip: !nativeMode }, (t) => {

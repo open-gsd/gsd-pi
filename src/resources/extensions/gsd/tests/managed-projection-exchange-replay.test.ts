@@ -157,6 +157,118 @@ function handleFailingExchangePaths(
   });
 }
 
+for (const slot of ["guardPath", "logicalPath"] as const) {
+  test(`write replay retains bytes added to the ${slot} before publication`, (t) => {
+    const fixture = prepareExchangeFixture("gsd-write-retain-");
+    t.after(() => cleanupFixture(fixture.base));
+    writeExchangeJournal(fixture);
+    const bytes = Buffer.from([0, 255, 65]);
+    writeFileSync(join(fixture.rootPath, fixture[slot]), bytes);
+
+    for (let pass = 0; pass < 2; pass++) {
+      assert.ok(loadManagedProjectionPaths(fixture.base).includes(fixture.logicalPath));
+      assert.equal(readFileSync(join(fixture.rootPath, fixture.logicalPath), "utf8"), "replacement\n");
+      const entries = loadUnboundProjectionEvidence(fixture.base);
+      assert.equal(entries.length, 1);
+      assert.equal(entries[0]!.logicalPath, fixture.logicalPath);
+      assert.deepEqual(readFileSync(join(fixture.rootPath, entries[0]!.evidencePath)), bytes);
+      assert.equal(existsSync(fixture.journalPath), false);
+    }
+  });
+}
+
+for (const boundary of ["guard recorded", "placeholder moved"]) {
+  test(`write replay survives another crash after ${boundary}`, (t) => {
+    const f = prepareExchangeFixture("gsd-retain-crash-");
+    t.after(() => cleanupFixture(f.base));
+    writeExchangeJournal(f);
+    writeFileSync(join(f.rootPath, boundary === "guard recorded" ? f.guardPath : f.logicalPath), "mine");
+    const stat = lstatSync(f.rootPath, { bigint: true });
+    const real = acquireProjectionRootIdentityLock(f.rootPath, String(stat.dev), String(stat.ino));
+    const interrupted = new Proxy(real, {
+      get(target, property) {
+        if (boundary === "placeholder moved" && property === "quarantineFile") {
+          return (source: string, destination: string) => {
+            target.quarantineFile(source, destination);
+            throw new Error("second crash");
+          };
+        }
+        if (boundary === "guard recorded" && property === "writeFile") {
+          return (path: string, content: Buffer) => {
+            target.writeFile(path, content);
+            if (path.endsWith("unbound-projection-evidence.json")) throw new Error("second crash");
+          };
+        }
+        const value = Reflect.get(target, property);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    assert.throws(() => _recoverManagedProjectionMutationsForTest(() => interrupted, f.base), /second crash/);
+    for (let pass = 0; pass < 2; pass++) {
+      assert.ok(loadManagedProjectionPaths(f.base).includes(f.logicalPath));
+      const entries = loadUnboundProjectionEvidence(f.base);
+      assert.equal(entries.length, 1);
+      assert.equal(readFileSync(join(f.rootPath, entries[0]!.evidencePath), "utf8"), "mine");
+      assert.equal(readFileSync(join(f.rootPath, f.logicalPath), "utf8"), "replacement\n");
+      assert.equal(existsSync(f.journalPath), false);
+    }
+  });
+}
+
+for (const step of [1, 2, 3]) {
+  test(`write replay finishes rotation step ${step}`, (t) => {
+    const f = prepareExchangeFixture("gsd-rotation-");
+    t.after(() => cleanupFixture(f.base));
+    writeExchangeJournal(f);
+    const left = join(f.rootPath, f.logicalPath);
+    const right = join(f.rootPath, f.temporaryPath);
+    const guard = join(f.rootPath, f.guardPath);
+    if (process.platform === "win32") {
+      rmSync(guard);
+      if (step >= 2) renameSync(right, guard);
+      if (step >= 3) renameSync(left, right);
+    } else {
+      const swap = (a: string, b: string) => {
+        renameSync(a, a + ".swap");
+        renameSync(b, a);
+        renameSync(a + ".swap", b);
+      };
+      swap(right, guard);
+      if (step >= 2) swap(left, guard);
+      if (step >= 3) swap(right, guard);
+    }
+    for (let pass = 0; pass < 2; pass++) {
+      assert.ok(loadManagedProjectionPaths(f.base).includes(f.logicalPath));
+      assert.equal(readFileSync(left, "utf8"), "replacement\n");
+      assert.deepEqual(loadUnboundProjectionEvidence(f.base), []);
+      for (const path of [guard, right, f.journalPath, join(f.rootPath, f.replacementPath)]) {
+        assert.equal(existsSync(path), false);
+      }
+    }
+  });
+}
+
+test("write replay protects a populated guard rotated into the right slot", {
+  skip: process.platform === "win32",
+}, (t) => {
+  const f = prepareExchangeFixture("gsd-rotated-guard-");
+  t.after(() => cleanupFixture(f.base));
+  writeExchangeJournal(f);
+  const right = join(f.rootPath, f.temporaryPath);
+  const guard = join(f.rootPath, f.guardPath);
+  renameSync(right, right + ".swap");
+  renameSync(guard, right);
+  renameSync(right + ".swap", guard);
+  writeFileSync(right, "mine");
+  for (let pass = 0; pass < 2; pass++) {
+    assert.ok(loadManagedProjectionPaths(f.base).includes(f.logicalPath));
+    const entries = loadUnboundProjectionEvidence(f.base);
+    assert.equal(entries.length, 1);
+    assert.equal(readFileSync(join(f.rootPath, entries[0]!.evidencePath), "utf8"), "mine");
+    assert.equal(readFileSync(join(f.rootPath, f.logicalPath), "utf8"), "replacement\n");
+  }
+});
+
 test("converged journaled exchange replay retires the entry without re-exchanging", (t) => {
   const fixture = prepareExchangeFixture("gsd-exchange-replay-converged-");
   t.after(() => cleanupFixture(fixture.base));
