@@ -24,7 +24,7 @@ import { homedir } from "node:os";
 import { basename, isAbsolute, relative, resolve } from "node:path";
 import type { TaskRow } from "./db-task-slice-rows.js";
 import type { PreExecutionCheckJSON } from "./verification-evidence.ts";
-import { validateVerificationCommand } from "./verification-gate.js";
+import { taskPlanVerifyProblem } from "./verification-gate.js";
 import { isClosedStatus, normalizeLegacyLifecycleStatus } from "./status-guards.js";
 import { FRAMEWORK_METADATA_DIRS, PLANNING_ARTIFACT_NAME_RE } from "./paths.js";
 
@@ -100,25 +100,15 @@ export function checkVerificationCommands(tasks: TaskRow[]): PreExecutionCheckJS
     // demanded repair is impossible and the retry loop burns out (#1615).
     if (isClosedStatus(task.status)) continue;
 
-    const verify = task.verify.trim();
-    if (!verify) continue;
-
-    const commands = verify
-      .split("&&")
-      .map((command) => command.trim())
-      .filter(Boolean);
-
-    for (const command of commands) {
-      const validation = validateVerificationCommand(command);
-      if (!validation.ok) {
-        results.push({
-          category: "tool",
-          target: `${task.id} Verify`,
-          passed: false,
-          message: `Unsafe or non-runnable Verify command: ${command} (${validation.reason})`,
-          blocking: true,
-        });
-      }
+    const problem = taskPlanVerifyProblem(task.verify);
+    if (problem) {
+      results.push({
+        category: "tool",
+        target: `${task.id} Verify`,
+        passed: false,
+        message: `Unsafe or non-runnable Verify command: ${problem}`,
+        blocking: true,
+      });
     }
   }
 

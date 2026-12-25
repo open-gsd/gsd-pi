@@ -1,5 +1,6 @@
+import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -15,6 +16,8 @@ import {
   openDatabase,
   readDomainOperationFence,
 } from "../gsd-db.ts";
+import { discoverCommands, runVerificationGate } from "../verification-gate.ts";
+import { checkVerificationCommands } from "../pre-execution-checks.ts";
 import { internalPlanningInvocation } from "../planning-invocation.ts";
 import { handlePlanSlice } from "../tools/plan-slice.ts";
 import { handlePlanTask } from "../tools/plan-task.ts";
@@ -119,51 +122,71 @@ const writers = [
   },
 ];
 
+const cases = [
+  { label: "command beside prose", verify: "true\nManual review: the page loads without errors.", commands: ["true"], sliceSaves: true, taskSaves: false },
+  { label: "label above command", verify: "Run:\ntrue", commands: ["true"], sliceSaves: true, taskSaves: false },
+  { label: "fenced command", verify: "```bash\ntrue\n```", commands: ["true"], sliceSaves: true, taskSaves: false },
+  { label: "directory chain", verify: "cd web && npm test", source: "preference", commands: ["true"], sliceSaves: true, taskSaves: false },
+  { label: "command beside CJK prose", verify: "true\nManual review。", commands: ["true"], sliceSaves: true, taskSaves: false },
+  { label: "command beside workflow tool", verify: "true\ngsd_exec second line", commands: ["true"], sliceSaves: true, taskSaves: false },
+  { label: "command beside unsafe line", verify: `true\n${unsafeVerify}`, commands: ["true"], sliceSaves: true, taskSaves: false },
+  { label: "main-compatible later unclosed quote", verify: "npm test\nRun:'test", commands: ["npm test"], sliceSaves: true, taskSaves: true },
+  { label: "multiple commands", verify: safeVerify, commands: ["npm test", "npm run lint"], sliceSaves: true, taskSaves: true },
+  { label: "CRLF commands", verify: "npm test\r\nnpm run lint", commands: ["npm test", "npm run lint"], sliceSaves: true, taskSaves: true },
+  { label: "item wrappers", verify: "<item>npm test</item><item>npm run lint</item>", commands: ["npm test", "npm run lint"], sliceSaves: true, taskSaves: true },
+  { label: "quoted workflow tool name", verify: quotedToolNameVerify, commands: [quotedToolNameVerify], sliceSaves: true, taskSaves: true },
+  { label: "workflow tool as prose", verify: "npm test\ngsd_exec second line", commands: ["npm test"], sliceSaves: true, taskSaves: false },
+  { label: "issue #3200 command", verify: unsafeVerify, source: "task-plan-unsafe", commands: [], sliceSaves: false, taskSaves: false },
+  { label: "unsafe redirect", verify: "npm test 2>&1", source: "task-plan-unsafe", commands: [], sliceSaves: false, taskSaves: false },
+  { label: "unsafe fallback", verify: "npm test || npm run lint", source: "task-plan-unsafe", commands: [], sliceSaves: false, taskSaves: false },
+] as const;
+
 for (const { name, taskIds, blockerTaskId, write } of writers) {
-  test(`${name} rejects issue #3200's Verify command without saving any changes`, async (t) => {
-    const base = setup(t, taskIds, blockerTaskId);
-    const before = planningState(base);
+  for (const entry of cases) {
+    test(`${name} handles ${entry.label}`, async (t) => {
+      const base = setup(t, taskIds, blockerTaskId);
+      const before = planningState(base);
+      const source = "source" in entry ? entry.source : "task-plan";
+      assert.deepEqual(discoverCommands({
+        cwd: base,
+        preferenceCommands: ["true"],
+        taskPlanVerify: entry.verify,
+      }), { source, commands: entry.commands });
 
-    const result = await write(base, unsafeVerify);
-
-    assert.ok("error" in result, `${name} accepted the unsafe Verify command`);
-    assert.match(result.error, /T02/);
-    assert.match(result.error, /shell control syntax/);
-    assert.match(result.error, /one plain (?:shell )?command per line/i);
-    assert.deepEqual(planningState(base), before);
-  });
-
-  test(`${name} saves a quoted operand whose second line starts with a GSD tool name`, async (t) => {
-    const base = setup(t, taskIds, blockerTaskId);
-
-    const result = await write(base, quotedToolNameVerify);
-
-    assert.ok(!("error" in result), "error" in result ? result.error : undefined);
-    const saved = getSliceTasks(slice.milestoneId, slice.sliceId).find(({ id }) => id === "T02");
-    assert.equal(saved?.verify, quotedToolNameVerify);
-  });
-
-  test(`${name} rejects a GSD tool name on its own Verify line without saving any changes`, async (t) => {
-    const base = setup(t, taskIds, blockerTaskId);
-    const before = planningState(base);
-
-    const result = await write(base, "npm test\ngsd_exec second line");
-
-    assert.ok("error" in result, `${name} accepted a GSD tool name as a command`);
-    assert.match(result.error, /T02.*GSD tool invocation/);
-    assert.doesNotMatch(result.error, /as prose/);
-    assert.deepEqual(planningState(base), before);
-  });
+      const result = await write(base, entry.verify);
+      if (name.endsWith("_slice") ? entry.sliceSaves : entry.taskSaves) {
+        assert.ok(!("error" in result), "error" in result ? result.error : undefined);
+        const saved = getSliceTasks(slice.milestoneId, slice.sliceId).find(({ id }) => id === "T02");
+        assert.equal(saved?.verify, entry.verify);
+        assert.deepEqual(checkVerificationCommands([saved!]), []);
+      } else {
+        assert.ok("error" in result, `${name} accepted ${entry.label}`);
+        assert.match(result.error, /T02/);
+        if (source === "task-plan-unsafe") assert.ok(result.error.includes(entry.verify));
+        assert.deepEqual(planningState(base), before);
+      }
+    });
+  }
 }
 
-test("gsd_plan_slice rejects an unsafe Verify line even when another line can run", async (t) => {
+test("the issue command runs when moved to the script named in the refusal", async (t) => {
   const base = setup(t);
-  const result = await handlePlanSlice(
-    plan([task("T02", `npm test\n${unsafeVerify}`)]), base, internalPlanningInvocation(),
-  );
-  assert.ok("error" in result, "the runnable first line hid the unsafe second line");
-  assert.match(result.error, /T02.*shell control syntax/);
-  assert.deepEqual(getSliceTasks(slice.milestoneId, slice.sliceId), []);
+  const rejected = await handlePlanSlice(plan([task("T02", unsafeVerify)]), base, internalPlanningInvocation());
+  assert.ok("error" in rejected);
+  const replacement = rejected.error.match(/Verify to: (sh \.\/verify-task\.sh)/)?.[1];
+  assert.ok(replacement);
+
+  execFileSync("git", ["init", "-q"], { cwd: base });
+  writeFileSync(join(base, "package.json"), JSON.stringify({ scripts: { test: "node --version", lint: "node --version" } }));
+  writeFileSync(join(base, "verify-task.sh"), `#!/bin/sh\n${unsafeVerify}\n`);
+  const saved = await handlePlanSlice(plan([task("T02", replacement)]), base, internalPlanningInvocation());
+  assert.ok(!("error" in saved), "error" in saved ? saved.error : undefined);
+  assert.deepEqual(checkVerificationCommands(getSliceTasks(slice.milestoneId, slice.sliceId)), []);
+  const gate = await runVerificationGate({ cwd: base, taskPlanVerify: replacement });
+  assert.equal(gate.discoverySource, "task-plan");
+  assert.deepEqual(gate.checks.map(({ command, exitCode }) => ({ command, exitCode })), [
+    { command: replacement, exitCode: 0 },
+  ]);
 });
 
 test("gsd_plan_slice saves a Verify block with two plain commands", async (t) => {

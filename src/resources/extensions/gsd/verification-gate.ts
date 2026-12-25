@@ -252,10 +252,23 @@ function classifyTaskPlanCandidate(normalized: string): TaskPlanCandidateClass {
 }
 
 /** Split and normalize task Verify candidates for both planning and host discovery. */
-function taskPlanVerifyCandidates(verify: string): string[] {
+export function taskPlanVerifyCandidates(verify: string): string[] {
   // Treat <item> wrappers as separators and remove any interpreter labels (#1922).
   return splitUnquotedLines(verify.replace(ITEM_WRAPPER_RE, "\n"))
     .map((candidate) => candidate.replace(INTERPRETER_PREFIX_RE, "").trim());
+}
+
+function classifyTaskPlanVerify(verify: string) {
+  const commands: string[] = [];
+  let hasTaskPlanProse = false;
+  let firstUnsafe: string | undefined;
+  for (const command of taskPlanVerifyCandidates(verify)) {
+    const classification = classifyTaskPlanCandidate(command);
+    if (classification === "command") commands.push(command);
+    else if (classification === "unsafe") firstUnsafe ??= command;
+    else hasTaskPlanProse = true;
+  }
+  return { commands, hasTaskPlanProse, firstUnsafe, isUnsafe: commands.length === 0 && !hasTaskPlanProse && firstUnsafe !== undefined };
 }
 
 /**
@@ -286,26 +299,15 @@ export function discoverCommands(options: DiscoverCommandsOptions): DiscoveredCo
   const taskPlanVerify = options.taskPlanVerify && options.taskPlanVerify.trim()
     ? options.taskPlanVerify
     : undefined;
-  let hasTaskPlanProse = false;
-  let hasUnsafeTaskPlanCommand = false;
+  const { commands, hasTaskPlanProse, firstUnsafe, isUnsafe } = classifyTaskPlanVerify(taskPlanVerify ?? "");
+  const hasUnsafeTaskPlanCommand = firstUnsafe !== undefined;
 
   // 1. Task plan verify field (commands are untrusted — sanitize)
   if (taskPlanVerify) {
-    const commands: string[] = [];
-    for (const normalized of taskPlanVerifyCandidates(taskPlanVerify)) {
-      const classification = classifyTaskPlanCandidate(normalized);
-      if (classification === "command") {
-        commands.push(normalized);
-      } else if (classification === "tool-prose" || classification === "prose") {
-        hasTaskPlanProse = true;
-      } else {
-        hasUnsafeTaskPlanCommand = true;
-      }
-    }
     if (commands.length > 0) {
       return { commands, source: "task-plan" };
     }
-    if (hasUnsafeTaskPlanCommand && !hasTaskPlanProse) {
+    if (isUnsafe) {
       // The Task named verify commands but none were shell-safe. Do not
       // silently replace the planner's intent with project-wide checks (#1922).
       return { commands: [], source: "task-plan-unsafe" };
@@ -1229,22 +1231,11 @@ export function validateVerificationCommand(cmd: string): { ok: true } | { ok: f
   return { ok: true };
 }
 
-/** The planning contract uses the host's candidate boundaries and command validator. */
+/** Report only fields that host discovery would settle as task-plan-unsafe. */
 export function taskPlanVerifyProblem(verify: string): string | null {
-  if (!verify.trim()) return null;
-  try {
-    assertVerifyIsShellCheckable(verify);
-  } catch (err) {
-    return err instanceof Error ? err.message : String(err);
-  }
-
-  const candidates = taskPlanVerifyCandidates(verify);
-  if (candidates.length === 0) return "does not look like a runnable command";
-  for (const command of candidates) {
-    const validation = validateVerificationCommand(command);
-    if (!validation.ok) return validation.reason;
-  }
-  return null;
+  const { firstUnsafe, isUnsafe } = classifyTaskPlanVerify(verify);
+  if (!isUnsafe) return null;
+  return `shell control syntax in Verify command: ${firstUnsafe}. Put the full check in ./verify-task.sh, preserving any command chains. Set Verify to: sh ./verify-task.sh`;
 }
 
 export interface RunVerificationGateOptions {

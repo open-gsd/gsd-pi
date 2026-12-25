@@ -1323,7 +1323,7 @@ function nestedTaskCandidates(
       if (problem) {
         addLegacyImportDiagnosis(
           diagnoses, file, "legacy-task-verify", "warning",
-          `Task ${target.key} Verify: ${problem}. Use one plain shell command per line.`,
+          `Task ${target.key} Verify: ${problem}`,
           "mapped", entry.span.start, entry.span.end, target, detail.verify,
         );
       }

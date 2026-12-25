@@ -141,7 +141,7 @@ function validateParams(params: ReplanSliceParams): ReplanSliceParams {
     const toolRequirementError = validateTaskToolRequirements(t.taskId, requiredWorkflowTools);
     if (toolRequirementError) throw new Error(toolRequirementError);
     const verify = t.verify || "";
-    assertPlanningTaskVerify(verify, { milestoneId: params.milestoneId, sliceId: params.sliceId, taskId: t.taskId });
+    assertPlanningTaskVerify(verify, { milestoneId: params.milestoneId, sliceId: params.sliceId, taskId: t.taskId }, "slice");
     return { ...t, verify, requiredWorkflowTools };
   });
 

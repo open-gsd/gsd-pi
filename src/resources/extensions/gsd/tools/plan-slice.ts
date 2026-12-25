@@ -188,7 +188,7 @@ function validateParams(params: PlanSliceParams): PlanSliceParams {
 
   const tasks = validateTasks(params.tasks);
   for (const task of tasks ?? []) {
-    assertPlanningTaskVerify(task.verify, { milestoneId: params.milestoneId, sliceId: params.sliceId, taskId: task.taskId });
+    assertPlanningTaskVerify(task.verify, { milestoneId: params.milestoneId, sliceId: params.sliceId, taskId: task.taskId }, "slice");
   }
 
   return {
