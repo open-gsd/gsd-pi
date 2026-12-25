@@ -698,7 +698,7 @@ export async function selectAndApplyModel(
     let routingEligibleModels = availableModels;
 
     const taskMetadataForPolicy = unitType === "execute-task"
-      ? extractTaskMetadata(unitId, basePath)
+      ? extractTaskMetadata(unitId)
       : undefined;
 
     let policyDenyReasons: Array<{ provider: string; modelId: string; reason: string }> = [];

@@ -184,7 +184,7 @@ score = Σ(weight × capability) / Σ(weights)
 
 For `execute-task`, requirements are further refined by task metadata signals:
 
-- Tags like `docs`, `config`, `readme` → boost instruction weight
+- Light tasks about docs, config, or renames → boost instruction weight
 - Keywords like `concurrency`, `compatibility` → boost debugging and reasoning
 - Keywords like `migration`, `architecture` → boost reasoning and coding
 - Large file counts (≥6) or large estimated line counts (≥500) → boost coding and reasoning
@@ -289,17 +289,22 @@ Units are classified using pure heuristics — no LLM calls, sub-millisecond:
 
 ### Task Plan Analysis
 
-For `execute-task` units, the classifier analyzes the task plan:
+For `execute-task` units, the classifier reads the task saved in the project database:
 
-| Signal | Simple → Light | Complex → Heavy |
-|--------|---------------|----------------|
-| Step count | ≤ 3 | ≥ 8 |
-| File count | ≤ 3 | ≥ 8 |
-| Description length | < 500 chars | > 2000 chars |
-| Code blocks | — | ≥ 5 |
-| Complexity keywords | None | Present |
+| Signal | Light | Heavy |
+|--------|-------|-------|
+| Files in the task's saved lists (`files` and `expected_output`) | Exactly 1 | ≥ 6 |
+| Groups of complexity words in the text | None | ≥ 2 |
+| Estimated lines in the text | — | ≥ 500 |
+| Code blocks in the text (lines that start with three backticks, divided by two) | — | ≥ 5 |
 
-**Complexity keywords:** `research`, `investigate`, `refactor`, `migrate`, `integrate`, `complex`, `architect`, `redesign`, `security`, `performance`, `concurrent`, `parallel`, `distributed`, `backward compat`
+These signals give the base tier. It is light when both light signals are there and the text has no word for a new file (`create`, `new file`, `scaffold`, `bootstrap`). One heavy signal makes it heavy. Everything else is standard. Without a heavy signal, this includes a task that lists no file, a directory (`src/components/`), or a glob. A path with brackets, such as `app/[slug]/page.tsx`, counts as a glob.
+
+The tier can still change afterwards: [`budget_pressure`](#budget_pressure) can lower it, and the routing history can raise it.
+
+The text is the task's title, description, and full plan. The signals in it make a task heavier. It is read as it is, so a complexity word inside a code example also counts.
+
+**Complexity word groups:** migration (`migration`, `migrate`, `schema change`), architecture (`architect`, `design pattern`, `system design`), security (`security`, `auth`, `encrypt`, `credential`, `vulnerability`), performance (`performance`, `optimize`, `cache`, `index`), concurrency (`concurrent`, `parallel`, `race condition`, `mutex`, `lock`), and compatibility (`backward compat`, `breaking change`, `deprecat`).
 
 ### Adaptive Learning
 
