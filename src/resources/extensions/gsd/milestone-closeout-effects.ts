@@ -30,11 +30,19 @@ export const INTEGRATION_PUSH_EFFECT = "integration-push";
  * The GitHub close of a synced Milestone. The effect carries the GitHub
  * numbers, so the close does not need the mapping file of a removed worktree.
  */
-function githubMilestoneCloseEffect(basePath: string, milestoneId: string): CloseoutEffectInput[] {
-  if (!loadEffectiveGSDPreferences(basePath)?.preferences?.github?.enabled) return [];
+function githubMilestoneCloseEffect(basePath: string, milestoneId: string, needsMerge: boolean): CloseoutEffectInput[] {
+  // A removed worktree may have held the only mapping for a prepared close.
+  const plan = readMilestoneCloseoutPlan(milestoneId);
+  const previous = plan?.lifecycleStatus !== "completed" && plan?.effects.find(
+    (effect) => effect.effectKind === GITHUB_MILESTONE_CLOSE_EFFECT && !effect.receipt,
+  );
+  if (!previous && (!needsMerge || !loadEffectiveGSDPreferences(basePath)?.preferences?.github?.enabled)) return [];
   const mapping = loadSyncMapping(basePath);
   const record = mapping ? getMilestoneRecord(mapping, milestoneId) : null;
-  if (!mapping || !record || record.state === "closed") return [];
+  if (record?.state === "closed") return [];
+  if (!mapping || !record) {
+    return previous ? [{ effectKind: previous.effectKind, required: false, spec: previous.spec }] : [];
+  }
   return [{
     effectKind: GITHUB_MILESTONE_CLOSE_EFFECT,
     required: false,
@@ -61,20 +69,10 @@ export function milestoneCloseoutEffects(basePath: string, milestoneId: string):
   const effects: CloseoutEffectInput[] = needsMerge
     ? [{ effectKind: MILESTONE_MERGE_EFFECT, required: true, spec: { milestoneBranch } }]
     : [];
-  // The removed worktree may have held the only mapping or push preference.
-  // Keep outstanding publication in dependency order, preferring current specs.
-  const plan = readMilestoneCloseoutPlan(milestoneId);
-  const outstanding = plan && plan.lifecycleStatus !== "completed"
-    ? plan.effects.filter((effect) => !effect.required && !effect.receipt)
-    : [];
-  if ((needsMerge && git.auto_push === true && git.auto_pr !== true) ||
-      outstanding.some((effect) => effect.effectKind === INTEGRATION_PUSH_EFFECT)) {
+  if (needsMerge && git.auto_push === true && git.auto_pr !== true) {
     effects.push({ effectKind: INTEGRATION_PUSH_EFFECT, required: false });
   }
-  const [close] = needsMerge ? githubMilestoneCloseEffect(basePath, milestoneId) : [];
-  const previous = outstanding.find((effect) => effect.effectKind === GITHUB_MILESTONE_CLOSE_EFFECT);
-  if (close) effects.push(close);
-  else if (previous) effects.push({ effectKind: previous.effectKind, required: false, spec: previous.spec });
+  effects.push(...githubMilestoneCloseEffect(basePath, milestoneId, needsMerge));
   return effects;
 }
 

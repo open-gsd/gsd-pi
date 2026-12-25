@@ -1487,8 +1487,24 @@ test("a recognized receipt does not let the merge delete a branch whose work is 
   assert.equal(git(["rev-parse", "main"], repo), mainHead);
 });
 
+test("a closed root mapping supersedes the removed worktree's open GitHub close", async () => {
+  const { repo, worktree } = await milestoneInWorktree({ githubSync: true, autoPush: true });
+  process.chdir(repo);
+  git(["merge", "--ff-only", "milestone/M001"], repo);
+  git(["worktree", "remove", "--force", worktree], repo);
+  const mapping = createEmptyMapping("owner/repo");
+  setMilestoneRecord(mapping, "M001", {
+    issueNumber: 10, ghMilestoneNumber: 3, lastSyncedAt: "2025-01-01T00:00:00Z", state: "closed",
+  });
+  writeFileSync(join(repo, ".gsd", "github-sync.json"), JSON.stringify(mapping));
+  writeFileSync(join(repo, ".gsd", "PREFERENCES.md"), "---\nversion: 1\ngit:\n  isolation: worktree\n  auto_push: false\n---\n");
+  await assertCompletes(repo, "tool/direct-closed");
+  assert.deepEqual(readMilestoneCloseoutPlan("M001")?.effects.map((effect) => effect.effectKind), ["milestone-merge"]);
+});
+
 test("a plan that waits for a branch merged and deleted by hand is superseded and the Milestone completes", async () => {
-  const { repo, worktree } = await milestoneInWorktree();
+  const { repo, worktree } = await milestoneInWorktree({ autoPush: true, githubSync: true });
+  const closes = countGitHubCloses();
   process.chdir(repo);
   git(["merge", "milestone/M001"], repo);
   git(["worktree", "remove", "--force", worktree], repo);
@@ -1504,7 +1520,11 @@ test("a plan that waits for a branch merged and deleted by hand is superseded an
 
   assert.ok(!("error" in completed), `completion failed: ${"error" in completed ? completed.error : ""}`);
   assert.equal(completed.pendingCloseoutEffects, undefined);
-  assert.deepEqual(readMilestoneCloseoutPlan("M001")?.effects, []);
+  assert.deepEqual(completed.remainingCloseoutEffects, ["github-milestone-close"]);
+  assert.deepEqual(readMilestoneCloseoutPlan("M001")?.effects.map((effect) => effect.effectKind), ["github-milestone-close"]);
+  await runMilestoneCloseoutGitHub(repo, "M001");
+  assert.equal(closes.calls, 2);
+  assert.equal(githubCloseReceipt()?.outcome, "performed");
   assert.equal(getMilestone("M001")?.status, "complete");
   assert.equal(readMilestoneLifecycleStatus("M001"), "completed");
   assert.equal(git(["show", "main:feature.txt"], repo), "milestone work");
