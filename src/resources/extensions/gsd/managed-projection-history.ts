@@ -2599,6 +2599,7 @@ function finishEvidenceCopy(handle: ProjectionRootIdentityLock, evidence: Unboun
   // A completed copy can outlive a failed source removal. Reuse it on
   // every retry. Never overwrite an interrupted or edited copy.
   if (handle.pathExists(source)) {
+    if (!handle.pathExists(guard)) returnDriftedResolutionToReview(handle, evidence);
     if (projectionContentDigest(handle, guard, evidence.scope) !== resolution.contentDigest) {
       if (handle.pathIdentity(guard) !== resolution.guardIdentity
         || preparedArtifactStateUnderLock(handle, guard).state !== "empty"
@@ -2613,7 +2614,7 @@ function finishEvidenceCopy(handle: ProjectionRootIdentityLock, evidence: Unboun
     }
     if (handle.pathIdentity(source) !== resolution.currentIdentity
       || projectionContentDigest(handle, source, evidence.scope) !== resolution.contentDigest) {
-      handle.removeFileViaGuardExact(guard, handle.pathIdentity(guard), guard, tree, resolution.contentDigest);
+      // The source may be only partially removed. Retain both versions.
       returnDriftedResolutionToReview(handle, evidence);
     }
     handle.removeFileViaGuardExact(source, resolution.currentIdentity, source, tree, resolution.contentDigest);
@@ -3046,7 +3047,9 @@ function reconcilePreparedArtifacts(handle: ProjectionRootIdentityLock, evidence
     if (observed.state === "absent") continue;
     const isTree = handle.pathKind(artifactPath) === "directory";
     const artifactScope = isTree ? "tree" as const : "file" as const;
-    if (observed.state === "holds-content" || handle.pathIdentity(artifactPath) !== artifactIdentity) {
+    // An empty file or tree can itself be the complete reviewed copy.
+    if (observed.state === "holds-content" || handle.pathIdentity(artifactPath) !== artifactIdentity
+      || (resolution.phase === "copying" && artifactPath === resolution.guardPath && observed.emptyDigest === resolution.contentDigest)) {
       // An artifact holding bytes, or one whose identity no longer matches
       // the journaled slot (an exchange that rotated further than the
       // journal recorded): never removed — it becomes its own reviewed

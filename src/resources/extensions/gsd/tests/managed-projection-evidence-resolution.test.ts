@@ -2027,8 +2027,17 @@ for (const mode of ["interrupt", "pivot", "source edit", "guard edit"] as const)
     _setUnboundEvidenceExchangeFaultForTest(null);
     for (let pass = 0; pass < 2; pass++) {
       const entries = loadUnboundProjectionEvidence(base);
-      assert.equal(entries.length, mode === "interrupt" ? 0 : 1);
-      if (entries.length) assert.deepEqual(readFileSync(join(rootPath, entries[0]!.evidencePath)), user);
+      if (mode === "source edit") {
+        // A changed source may be only a partial tree. Keep the full reviewed
+        // copy separately so the user can review both versions.
+        assert.equal(entries.length, 2);
+        const original = entries.find(entry => entry.evidencePath !== evidencePath)!;
+        assert.equal(readFileSync(join(rootPath, original.evidencePath), "utf8"), REVIEWED);
+        assert.deepEqual(readFileSync(join(rootPath, evidencePath)), user);
+      } else {
+        assert.equal(entries.length, mode === "interrupt" ? 0 : 1);
+        if (entries.length) assert.deepEqual(readFileSync(join(rootPath, entries[0]!.evidencePath)), user);
+      }
       assert.equal(existsSync(pivot), false);
     }
   });
@@ -2071,4 +2080,149 @@ test("copy fallback reuses one tree while a terminal holds the source", {
   _resetProjectionRootIdentityLockHealthForTest();
   assert.deepEqual(loadUnboundProjectionEvidence(base), []);
   assert.deepEqual(readdirSync(join(rootPath, "notes")), []);
+});
+
+function checkCopyReview(base: string, paths: string[]): void {
+  const rows = loadUnboundProjectionEvidence(base);
+  assert.deepEqual(rows.map(row => row.evidencePath).sort(), [...paths].sort());
+  assert.ok(rows.every(row => row.transition === "retained" && !row.resolution));
+  for (let i = 0; i < 2; i++) assert.deepEqual(loadUnboundProjectionEvidence(base), rows);
+}
+
+for (const tree of [false, true]) {
+  for (const state of ["recreated source", "missing guard", "edited source after guard removal"] as const) {
+    test(`copy recovery reviews ${state} for a ${tree ? "folder" : "file"}`, { skip: !nativeMode }, (t) => {
+      const { base, rootPath, logicalPath, indexPath } = seedCanonicalFixture("gsd-copy-restart-");
+      t.after(() => {
+        _setUnboundEvidenceCopyFaultForTest(null);
+        _setUnboundEvidenceExchangeFaultForTest(null);
+        cleanupFixture(base);
+      });
+      const source = join(rootPath, logicalPath);
+      const data = (path: string) => tree ? join(path, "original.bin") : path;
+      if (tree) {
+        unlinkSync(source);
+        mkdirSync(source);
+      }
+      const original = Buffer.from([1, 0, 254, 99]);
+      writeFileSync(data(source), original);
+      writeFileSync(indexPath, JSON.stringify([{
+        evidencePath: logicalPath, logicalPath, evidenceIdentity: null,
+        kind: "canonical", scope: tree ? "tree" : "file", transition: "retained",
+      }]));
+      const preview = previewUnboundProjectionEvidenceResolution(base, logicalPath, "restore");
+      _setUnboundEvidenceExchangeFaultForTest(() => {
+        throw Object.assign(new Error("cross-device"), { code: "EXDEV" });
+      });
+      _setUnboundEvidenceCopyFaultForTest(() => { throw new Error("copy stopped"); });
+      assert.throws(() => resolveUnboundProjectionEvidence(base, logicalPath, "restore", preview.consent), /copy stopped/);
+      _setUnboundEvidenceExchangeFaultForTest(null);
+      _setUnboundEvidenceCopyFaultForTest(null);
+      const { phase, guardPath } = readIndex(base)[0]!.resolution as { phase: string; guardPath: string };
+      assert.equal(phase, "copying");
+      const guard = join(rootPath, guardPath);
+      assert.deepEqual(readFileSync(data(guard)), original);
+      const edit = Buffer.from("later");
+      if (state === "recreated source") {
+        // Reconstruct the crash after source removal and before the phase update.
+        rmSync(source, { recursive: true });
+        if (tree) mkdirSync(source);
+        writeFileSync(data(source), edit);
+      } else {
+        if (state === "edited source after guard removal") {
+          writeFileSync(data(source), Buffer.concat([original, edit]));
+        }
+        rmSync(guard, { recursive: true });
+      }
+      checkCopyReview(base, state === "recreated source" ? [logicalPath, guardPath] : [logicalPath]);
+      if (state === "recreated source") {
+        assert.deepEqual(readFileSync(data(guard)), original);
+        assert.deepEqual(readFileSync(data(source)), edit);
+      } else {
+        assert.deepEqual(readFileSync(data(source)), state === "missing guard" ? original : Buffer.concat([original, edit]));
+      }
+    });
+  }
+}
+
+test("copy recovery reviews the complete tree after partial source removal", {
+  skip: !nativeMode || process.platform !== "win32",
+}, async (t) => {
+  const { base, rootPath, evidencePath, logicalPath, indexPath } = seedEvidenceFixture("gsd-copy-partial-");
+  const holders = new Set<() => Promise<void>>();
+  t.after(async () => {
+    for (const release of holders) await release();
+    _resetProjectionRootIdentityLockHealthForTest();
+    cleanupFixture(base);
+  });
+  const source = join(rootPath, evidencePath);
+  unlinkSync(source);
+  mkdirSync(join(source, "m-sub"), { recursive: true });
+  const files = ["a.md", "m-sub/b.md", "z.md"];
+  for (const file of files) writeFileSync(join(source, file), REVIEWED + file);
+  writeFileSync(indexPath, JSON.stringify([{
+    evidencePath, logicalPath, evidenceIdentity: null, kind: "quarantine", scope: "tree", transition: "retained",
+  }]));
+  const preview = previewUnboundProjectionEvidenceResolution(base, evidencePath, "preserve");
+  const hold = async (terminal: boolean) => {
+    const child = terminal
+      ? spawn(process.execPath, ["-e", "process.stdin.resume(); console.log('ready')"], { cwd: source })
+      : spawn("powershell.exe", ["-NoProfile", "-Command",
+          "$f=[IO.File]::Open($env:GSD_HELD_FILE,'Open','Read','ReadWrite'); if (!$f) { exit 1 }; 'ready'; [Console]::ReadLine(); $f.Dispose()",
+        ], { env: { ...process.env, GSD_HELD_FILE: join(source, "z.md") }, windowsHide: true });
+    const closed = once(child, "close");
+    const release = async () => {
+      child.stdin.end();
+      await closed;
+      holders.delete(release);
+    };
+    holders.add(release);
+    const ready = await Promise.race([once(child.stdout, "data"), closed]);
+    assert.match(String(ready[0]), /ready/);
+    return release;
+  };
+  const releaseTerminal = await hold(true);
+  assert.throws(() => resolveUnboundProjectionEvidence(base, evidencePath, "preserve", preview.consent),
+    /sharing|error 32|in use/i);
+  await releaseTerminal();
+  const { phase, guardPath } = readIndex(base)[0]!.resolution as { phase: string; guardPath: string };
+  assert.equal(phase, "copying");
+  const releaseFile = await hold(false);
+  _resetProjectionRootIdentityLockHealthForTest();
+  assert.throws(() => loadUnboundProjectionEvidence(base), /sharing|error 32|in use/i);
+  await releaseFile();
+  assert.equal(existsSync(join(source, "a.md")), false);
+  assert.equal(existsSync(join(source, "m-sub/b.md")), false);
+  _resetProjectionRootIdentityLockHealthForTest();
+  checkCopyReview(base, [evidencePath, guardPath]);
+  for (const file of files) assert.equal(readFileSync(join(rootPath, guardPath, file), "utf8"), REVIEWED + file);
+  assert.equal(readFileSync(join(source, "z.md"), "utf8"), REVIEWED + "z.md");
+});
+
+test("copy recovery reviews a complete zero-byte guard separately from the changed source", {
+  skip: !nativeMode,
+}, (t) => {
+  const { base, rootPath, logicalPath, indexPath } = seedCanonicalFixture("gsd-copy-empty-");
+  t.after(() => {
+    _setUnboundEvidenceExchangeFaultForTest(null);
+    cleanupFixture(base);
+  });
+  const source = join(rootPath, logicalPath);
+  writeFileSync(source, "");
+  writeFileSync(indexPath, JSON.stringify([{
+    evidencePath: logicalPath, logicalPath, evidenceIdentity: null,
+    kind: "canonical", scope: "file", transition: "retained",
+  }]));
+  const preview = previewUnboundProjectionEvidenceResolution(base, logicalPath, "restore");
+  let guardPath = "";
+  _setUnboundEvidenceExchangeFaultForTest(() => {
+    guardPath = (readIndex(base)[0]!.resolution as { guardPath: string }).guardPath;
+    writeFileSync(source, "updated");
+    throw Object.assign(new Error("cross-device"), { code: "EXDEV" });
+  });
+  assert.throws(() => resolveUnboundProjectionEvidence(base, logicalPath, "restore", preview.consent), /review/);
+  _setUnboundEvidenceExchangeFaultForTest(null);
+  checkCopyReview(base, [logicalPath, guardPath]);
+  assert.equal(readFileSync(join(rootPath, guardPath)).length, 0);
+  assert.equal(readFileSync(source, "utf8"), "updated");
 });
