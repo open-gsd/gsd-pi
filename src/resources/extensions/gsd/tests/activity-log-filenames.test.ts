@@ -50,7 +50,7 @@ test("hook activity stays in one directory and keeps similar names distinct", (t
   assert.equal(readdirSync(activityDir).length, cases.length);
 });
 
-test("a failed activity write emits one workflow warning and can be retried", (t) => {
+test("repeated failed saves of one transcript emit one workflow warning and can be retried", (t) => {
   const base = mkdtempSync(join(tmpdir(), "gsd-activity-warning-"));
   t.after(() => rmSync(base, { recursive: true, force: true }));
   setUnifiedAuditSuppressedForBasePath(base, true);
@@ -61,11 +61,19 @@ test("a failed activity write emits one workflow warning and can be retried", (t
   const activityPath = join(base, ".gsd", "activity");
   writeFileSync(activityPath, "obstructed");
 
+  // Closeout can run twice for one unit.
+  assert.equal(saveActivityLog(ctx, base, "plan-slice", "M001/S01"), null);
   assert.equal(saveActivityLog(ctx, base, "plan-slice", "M001/S01"), null);
   const warnings = drainLogs();
   assert.equal(warnings.length, 1);
   assert.equal(warnings[0].severity, "warn");
   assert.match(warnings[0].message, /activity log.*plan-slice.*M001\/S01/i);
+
+  const nextCtx = {
+    sessionManager: { getEntries: () => [...ctx.sessionManager.getEntries(), { type: "message" }] },
+  } as unknown as ExtensionContext;
+  assert.equal(saveActivityLog(nextCtx, base, "plan-slice", "M001/S01"), null);
+  assert.equal(drainLogs().length, 1, "a new transcript that fails is reported");
 
   rmSync(activityPath);
   assert.ok(saveActivityLog(ctx, base, "plan-slice", "M001/S01"));

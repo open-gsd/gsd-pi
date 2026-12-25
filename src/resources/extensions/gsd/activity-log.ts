@@ -28,6 +28,8 @@ interface ActivityLogState {
 }
 
 const activityLogState = new Map<string, ActivityLogState>();
+/** Last snapshot whose failed save was reported, by project and unit. */
+const reportedFailureKeyByUnit = new Map<string, string>();
 
 /**
  * Clear accumulated activity log state (#611).
@@ -36,6 +38,7 @@ const activityLogState = new Map<string, ActivityLogState>();
  */
 export function clearActivityLogState(): void {
   activityLogState.clear();
+  reportedFailureKeyByUnit.clear();
 }
 
 function scanNextSequence(activityDir: string): number {
@@ -108,17 +111,19 @@ export function saveActivityLog(
   unitType: string,
   unitId: string,
 ): string | null {
+  const failureUnit = `${basePath}\0${unitType}\0${unitId}`;
+  let key: string | undefined;
   try {
     const entries = ctx.sessionManager.getEntries();
     if (!entries || entries.length === 0) return null;
 
+    // Use lightweight fingerprint instead of serializing all entries (#611)
+    key = snapshotKey(unitType, unitId, entries);
     const activityDir = join(gsdRoot(basePath), "activity");
     mkdirSync(activityDir, { recursive: true });
 
     const stem = unitFileStem(unitType, unitId);
     const state = getActivityState(activityDir);
-    // Use lightweight fingerprint instead of serializing all entries (#611)
-    const key = snapshotKey(unitType, unitId, entries);
     if (state.lastSnapshotKeyByUnit.get(stem) === key) return null;
 
     const { filePath, fd } = openNextActivityFile(activityDir, state, stem);
@@ -135,6 +140,7 @@ export function saveActivityLog(
       closeSync(fd);
     }
     state.lastSnapshotKeyByUnit.set(stem, key);
+    reportedFailureKeyByUnit.delete(failureUnit);
 
     if (isUnifiedAuditEnabled(basePath)) {
       try {
@@ -162,6 +168,11 @@ export function saveActivityLog(
 
     return filePath;
   } catch (e) {
+    // Closeout can run twice for one unit. Retry the save, but report it once.
+    if (key !== undefined) {
+      if (reportedFailureKeyByUnit.get(failureUnit) === key) return null;
+      reportedFailureKeyByUnit.set(failureUnit, key);
+    }
     logWarning("fs", redactSecrets(
       `Could not save activity log for ${unitType} ${unitId}: ${e instanceof Error ? e.message : String(e)}`,
     ));
