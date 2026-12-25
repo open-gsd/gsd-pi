@@ -108,7 +108,7 @@
   Each task should usually include:
   - description: why this task exists, concrete steps, and done-when acceptance
   - files: JSON array of likely touched paths
-  - verify: the command, test, or runtime check that proves it worked
+  - verify: the runnable shell command that proves it worked
   - inputs: JSON array of existing paths or prior task outputs this task consumes
   - expectedOutput: JSON array of paths this task creates or overwrites
 
@@ -143,7 +143,7 @@
   - MUST NOT use inline `node -e` assertions for verification; put assertions in a real test file and run it with `node --test` or a package test script
   - For content/document tasks: verify file existence, section count, YAML validity, or word count
     NOT exact phrasing, specific formulas, or "zero TBD" aspirational criteria
-  - If no command can verify the output, write: "Manual review — file exists and is non-empty"
+  - If no other command can verify the output, check that the actual artifact is non-empty: `test -s path/to/output`
   - BAD: `python3 -m pytest tests/ -q --tb=short 2>&1 | tail -5`
   - BAD: `grep -c "old_api" src/index.ts`
   - BAD: "Sections 3.1 and 3.2 exist with exact formulas. Zero TBD/TODO."

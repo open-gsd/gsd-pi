@@ -20,7 +20,6 @@ import {
 } from "node:fs";
 import { join, basename, delimiter, dirname } from "node:path";
 import { tmpdir } from "node:os";
-import { killProcessTree } from "@gsd/pi-coding-agent";
 import type { AuditWarning, RuntimeError, VerificationCheck, VerificationResult } from "./types.js";
 import { DEFAULT_COMMAND_TIMEOUT_MS } from "./constants.js";
 import { redactSecrets } from "./redact-secrets.js";
@@ -252,6 +251,26 @@ function classifyTaskPlanCandidate(normalized: string): TaskPlanCandidateClass {
   return "unsafe";
 }
 
+/** Split and normalize task Verify candidates for both planning and host discovery. */
+export function taskPlanVerifyCandidates(verify: string): string[] {
+  // Treat <item> wrappers as separators and remove any interpreter labels (#1922).
+  return splitUnquotedLines(verify.replace(ITEM_WRAPPER_RE, "\n"))
+    .map((candidate) => candidate.replace(INTERPRETER_PREFIX_RE, "").trim());
+}
+
+function classifyTaskPlanVerify(verify: string) {
+  const commands: string[] = [];
+  let hasTaskPlanProse = false;
+  let firstUnsafe: string | undefined;
+  for (const command of taskPlanVerifyCandidates(verify)) {
+    const classification = classifyTaskPlanCandidate(command);
+    if (classification === "command") commands.push(command);
+    else if (classification === "unsafe") firstUnsafe ??= command;
+    else hasTaskPlanProse = true;
+  }
+  return { commands, hasTaskPlanProse, firstUnsafe, isUnsafe: commands.length === 0 && !hasTaskPlanProse && firstUnsafe !== undefined };
+}
+
 /**
  * The runnable shell commands of a Task Verify field, exactly as the gate's
  * task-plan branch discovers them (same splitting, interpreter-prefix strip
@@ -261,9 +280,8 @@ function classifyTaskPlanCandidate(normalized: string): TaskPlanCandidateClass {
 export function runnableTaskPlanCommands(verify: string): string[] {
   if (!verify || !verify.trim()) return [];
   const commands: string[] = [];
-  for (const candidate of splitUnquotedLines(verify.replace(ITEM_WRAPPER_RE, "\n"))) {
-    const normalized = candidate.replace(INTERPRETER_PREFIX_RE, "").trim();
-    if (classifyTaskPlanCandidate(normalized) === "command") commands.push(normalized);
+  for (const command of taskPlanVerifyCandidates(verify)) {
+    if (classifyTaskPlanCandidate(command) === "command") commands.push(command);
   }
   return commands;
 }
@@ -281,31 +299,15 @@ export function discoverCommands(options: DiscoverCommandsOptions): DiscoveredCo
   const taskPlanVerify = options.taskPlanVerify && options.taskPlanVerify.trim()
     ? options.taskPlanVerify
     : undefined;
-  let hasTaskPlanProse = false;
-  let hasUnsafeTaskPlanCommand = false;
+  const { commands, hasTaskPlanProse, firstUnsafe, isUnsafe } = classifyTaskPlanVerify(taskPlanVerify ?? "");
+  const hasUnsafeTaskPlanCommand = firstUnsafe !== undefined;
 
   // 1. Task plan verify field (commands are untrusted — sanitize)
   if (taskPlanVerify) {
-    const commands: string[] = [];
-    // LLM planners sometimes wrap each command in `<item>…</item>` tags. The
-    // tags are separators, not shell syntax — turn them into newlines so each
-    // wrapped command is validated on its own (#1922).
-    const candidates = splitUnquotedLines(taskPlanVerify.replace(ITEM_WRAPPER_RE, "\n"));
-    for (const candidate of candidates) {
-      const normalized = candidate.replace(INTERPRETER_PREFIX_RE, "").trim();
-      const classification = classifyTaskPlanCandidate(normalized);
-      if (classification === "command") {
-        commands.push(normalized);
-      } else if (classification === "tool-prose" || classification === "prose") {
-        hasTaskPlanProse = true;
-      } else {
-        hasUnsafeTaskPlanCommand = true;
-      }
-    }
     if (commands.length > 0) {
       return { commands, source: "task-plan" };
     }
-    if (hasUnsafeTaskPlanCommand && !hasTaskPlanProse) {
+    if (isUnsafe) {
       // The Task named verify commands but none were shell-safe. Do not
       // silently replace the planner's intent with project-wide checks (#1922).
       return { commands: [], source: "task-plan-unsafe" };
@@ -1178,24 +1180,21 @@ export function isGsdWorkflowToolInvocation(candidate: string): boolean {
  * rejection (#1628). Returns null when every line is tool-name-free.
  */
 export function findGsdToolInvocationInVerify(verify: string): string | null {
-  return verify
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean)
+  return splitUnquotedLines(verify)
     .find((line) => isGsdWorkflowToolInvocation(line)) ?? null;
 }
 
 /**
  * Plan-time guard (#1628): throw when a task verify names a GSD workflow tool,
  * so tool-name verifies never persist and never reach the gate as exit-127
- * noise. Shared by gsd_plan_task and gsd_replan_task.
+ * noise. Shared by the task planning tools.
  */
 export function assertVerifyIsShellCheckable(verify: string): void {
   const toolVerifyLine = findGsdToolInvocationInVerify(verify);
   if (toolVerifyLine) {
     throw new Error(
       `verify must be a shell command, not a GSD tool invocation: "${toolVerifyLine}" — ` +
-      "use a shell-checkable command, or describe the tool-verified outcome as prose",
+      "use a shell-checkable command",
     );
   }
   // CJK prose sentence in the verify field would otherwise execute verbatim
@@ -1230,6 +1229,25 @@ export function validateVerificationCommand(cmd: string): { ok: true } | { ok: f
     return { ok: false, reason: "does not look like a runnable command" };
   }
   return { ok: true };
+}
+
+function unsafeVerifyProblem(command: string, taskId: string): string {
+  // Keep ordinary task IDs readable. Encode other IDs without shell metacharacters or filename collisions.
+  const suffix = /^[A-Z0-9-]+$/.test(taskId) ? taskId : `_${Buffer.from(taskId, "utf16le").toString("hex")}`;
+  const script = `./verify-${suffix}.sh`;
+  return `shell control syntax in Verify command: ${command}. Put the full check in ${script}, preserving any command chains. Set Verify to: sh ${script}. Name ${script} in the task description and expectedOutput so the task creates it.`;
+}
+
+/** Report only fields that host discovery would settle as task-plan-unsafe. */
+export function taskPlanVerifyProblem(verify: string, taskId: string): string | null {
+  const { firstUnsafe, isUnsafe } = classifyTaskPlanVerify(verify);
+  return isUnsafe && firstUnsafe !== undefined ? unsafeVerifyProblem(firstUnsafe, taskId) : null;
+}
+
+/** Block execution when unsafe text would leave the host without a task command. */
+export function preExecutionVerifyProblem(verify: string, taskId: string): string | null {
+  const { commands, firstUnsafe } = classifyTaskPlanVerify(verify);
+  return commands.length === 0 && firstUnsafe !== undefined ? unsafeVerifyProblem(firstUnsafe, taskId) : null;
 }
 
 export interface RunVerificationGateOptions {
@@ -1757,7 +1775,7 @@ interface VerificationSpawnResult {
  * `spawnSync` the TUI could not paint, take input or honor Escape for that
  * whole time, and session heartbeats stopped.
  */
-function spawnVerificationCommand(
+async function spawnVerificationCommand(
   bin: string,
   args: string[],
   options: {
@@ -1768,6 +1786,8 @@ function spawnVerificationCommand(
     windowsVerbatimArguments: boolean;
   },
 ): Promise<VerificationSpawnResult> {
+  // Import at execution time so planning and legacy import do not load MCP stdio.
+  const { killProcessTree } = await import("@gsd/pi-coding-agent");
   return new Promise((resolve) => {
     const { timeout, ...spawnOptions } = options;
     let child: ReturnType<typeof spawn>;
