@@ -575,7 +575,7 @@ function migrateSchema(
     rebuildWorkflowItemLifecyclesForBlockerAccepted(db);
   }
 
-  let movedSliceArtifacts: string[] = [];
+  let sliceNames: ReturnType<typeof applyMigrationV52SliceArtifactNames> = { moved: [], reruns: [] };
   db.exec(startupTransactionOpen ? "SAVEPOINT schema_migration" : "BEGIN");
   try {
     if (currentVersion < 2) {
@@ -872,7 +872,7 @@ function migrateSchema(
 
     if (currentVersion < 52) {
       // V52 — no slice row has the file name of its milestone (#3237).
-      movedSliceArtifacts = applyMigrationV52SliceArtifactNames(db);
+      sliceNames = applyMigrationV52SliceArtifactNames(db);
       stampStateCutoverPragmas(db, 52);
       recordSchemaVersion(db, 52);
     }
@@ -887,15 +887,16 @@ function migrateSchema(
     throw err;
   }
 
-  if (movedSliceArtifacts.length > 0) {
+  if (sliceNames.moved.length > 0) {
     logWarning(
       "db",
-      `Moved ${movedSliceArtifacts.length} slice artifact(s) that an older release stored under a milestone file name: ` +
-        `${movedSliceArtifacts.join(", ")}.` +
+      `Moved ${sliceNames.moved.length} slice artifact(s) that an older release stored under a milestone file name: ` +
+        `${sliceNames.moved.join(", ")}.` +
         (backupPath ? ` Backup: ${basename(backupPath)}.` : "") +
         " Run /gsd rebuild markdown to write the files now.",
     );
   }
+  for (const line of sliceNames.reruns) logWarning("db", line);
 }
 let currentDb: DbAdapter | null = null;
 let currentPath: string | null = null;

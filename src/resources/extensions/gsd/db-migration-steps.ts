@@ -602,7 +602,7 @@ export function applyMigrationV51OutboxAuditLink(db: DbAdapter): void {
   }
 }
 
-/** Returns the moved names, for the message to the user. */
-export function applyMigrationV52SliceArtifactNames(db: DbAdapter): string[] {
-  return normalizeSliceArtifactNames(db, { artifacts: "artifacts", assessments: "assessments" });
+/** Returns the moved names and the UAT checks that run again, for the messages to the user. */
+export function applyMigrationV52SliceArtifactNames(db: DbAdapter): { moved: string[]; reruns: string[] } {
+  return normalizeSliceArtifactNames(db);
 }

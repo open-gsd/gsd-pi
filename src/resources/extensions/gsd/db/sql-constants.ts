@@ -126,3 +126,14 @@ export const TASK_HAS_OPEN_ESCALATION_SQL = taskEscalationExistsSql("= 'open'");
 
 /** Event that records the delivery of an escalation response to the next task's prompt. */
 export const TASK_ESCALATION_OVERRIDE_CLAIMED_EVENT = "task.escalation.override_claimed";
+
+export const OF_SLICE = "milestone_id = :milestone_id AND slice_id = :slice_id";
+
+/** The rows of the UAT sign-off of a slice: a reopen and the v52 step (#3237) remove them, so that the check runs again. */
+export const UAT_SIGN_OFF_ROWS = [
+  ["assessments", `${OF_SLICE} AND scope = 'run-uat'`],
+  ["quality_gates", `${OF_SLICE} AND gate_id = 'UAT'`],
+  ["uat_retry_counters", OF_SLICE],
+] as const;
+
+export const UNLINK_UAT_EXEC_RUNS = `UPDATE exec_runs SET attempt_ref = NULL WHERE kind = 'uat_exec' AND ${OF_SLICE}`;

@@ -3,8 +3,8 @@
 
 import type { DomainJsonValue, DomainOperationContext } from "../domain-operation.js";
 import { getDb } from "../engine.js";
+import { UAT_SIGN_OFF_ROWS, UNLINK_UAT_EXEC_RUNS } from "../sql-constants.js";
 import { requireActiveDomainOperationContext } from "./lifecycle-commands.js";
-import { PARKED_TYPE_GLOB } from "./slice-artifact-names.js";
 
 export interface SliceCompanionIdentity {
   milestoneId: string;
@@ -88,13 +88,9 @@ export function invalidateSliceEvidence(
     ["verification_evidence", ofSlice],
     // A SUMMARY row of the Slice or of its Tasks claims the completion that the
     // reopen voids: left in place it reads as artifact/DB drift.
-    ["artifacts", `(${ofSlice} AND artifact_type = 'SUMMARY') OR (artifact_type NOT GLOB '${PARKED_TYPE_GLOB}' AND '.gsd/' || path IN (SELECT path FROM assessments WHERE ${ofSlice} AND scope = 'run-uat'))`],
-    ["assessments", `${ofSlice} AND scope = 'run-uat'`],
-    ["quality_gates", `${ofSlice} AND gate_id = 'UAT'`],
-    ["uat_retry_counters", ofSlice],
+    ["artifacts", `(${ofSlice} AND artifact_type = 'SUMMARY') OR '.gsd/' || path IN (SELECT path FROM assessments WHERE ${ofSlice} AND scope = 'run-uat')`],
+    ...UAT_SIGN_OFF_ROWS,
   ], parameters);
-  getDb().prepare(
-    `UPDATE exec_runs SET attempt_ref = NULL WHERE kind = 'uat_exec' AND ${ofSlice}`,
-  ).run(parameters);
+  getDb().prepare(UNLINK_UAT_EXEC_RUNS).run(parameters);
   return removed;
 }

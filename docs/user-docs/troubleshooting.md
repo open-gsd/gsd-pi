@@ -444,9 +444,15 @@ In these states GSD does not auto-stash and does not auto-fix; it stops so you c
 
 **What it means:** An older release saved a slice under the file name of its milestone when both had the same number (`S02` of `M002`). GSD now stores the text under the name of the slice. This happens once for each database. If the milestone had its own file of that type, the older release overwrote it. GSD cannot bring that text back.
 
-A file such as `02-02-RESEARCH-PRE3237-1A2B3C4D.md` appears when the slice had two different texts of one type. The file with the normal name is the current one. The `PRE3237` file is the other text. GSD keeps it, does not use it, and never removes it. If you delete the file, the next render writes it again from the database.
+A file such as `02-02-RESEARCH-PRE3237-1A2B3C4D.md` appears when the slice had two different texts of one type. The file with the normal name, if there is one, is the current one. The `PRE3237` file is an older text. GSD keeps it, does not use it, and never removes it. If you delete the file, the next render writes it again from the database.
 
-A UAT verdict that is kept in this way does not count. If the slice has no other verdict, GSD runs the UAT check again.
+**When a UAT check runs again:** the update keeps the UAT verdict of such a slice when it is clear: the slice has one verdict, with its own `ASSESSMENT` text, and one UAT text. In every other case the update removes the verdict and the check runs again. You see one line for each slice:
+
+`M002/S02 had more than one UAT text or verdict from an older release. Its UAT check runs again. The old texts are kept as *-PRE3237-*.md.`
+
+This can also happen when the check was correct, for example when the two UAT texts differ only in the header that GSD writes at slice completion. No text is lost, and the new check replaces the old verdict. If `uat_dispatch` is off, GSD starts only the UAT checks that it always starts. Set it to `true` when you want the other checks to run again too.
+
+`/worktree import-db` follows the same rule. Its preview shows this line before you confirm the import.
 
 **Before you import or render:** update GSD everywhere, for the main project and for all worktrees. An older version that imports the database of an updated worktree can write slice text under the name of the milestone again, and its next render can then lose text.
 

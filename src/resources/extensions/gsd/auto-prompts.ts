@@ -3600,7 +3600,8 @@ export async function buildValidateMilestonePrompt(
     onDemandValidationPaths.push(summaryRel);
     trackPromptContext(contextTelemetry, "slice-summary", "excerpt", summaryExcerpt);
 
-    const assessmentPath = resolveSliceFile(base, mid, sid, "ASSESSMENT");
+    // Only with its saved row: the file of a removed UAT verdict can still be on disk (#3237).
+    const assessmentPath = sliceNarrative(base, mid, sid, "ASSESSMENT").saved ? resolveSliceFile(base, mid, sid, "ASSESSMENT") : null;
     const assessmentRel = relSliceFile(base, mid, sid, "ASSESSMENT");
     const assessmentExcerpt = await buildSliceAssessmentExcerpt(assessmentPath, assessmentRel, sid);
     if (assessmentExcerpt) {
