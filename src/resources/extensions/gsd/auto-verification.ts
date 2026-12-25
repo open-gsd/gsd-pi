@@ -760,6 +760,21 @@ export async function runPostUnitVerification(
   vctx: VerificationContext,
   pauseAuto: PauseAutoFn,
 ): Promise<VerificationResult> {
+  try {
+    return await verifyCurrentUnit(vctx, pauseAuto);
+  } catch (err) {
+    if (!(err instanceof TaskRouteConflictError)) throw err;
+    // The verdict is stored; only its route is refused, on every retry.
+    logWarning("engine", `verification-gate error: ${err.message}`);
+    await pauseAuto(vctx.ctx, vctx.pi, "machine_fixable", { message: err.message, category: "unknown" });
+    return "pause";
+  }
+}
+
+async function verifyCurrentUnit(
+  vctx: VerificationContext,
+  pauseAuto: PauseAutoFn,
+): Promise<VerificationResult> {
   const { s, ctx, pi } = vctx;
 
   if (!s.currentUnit) {
@@ -1477,13 +1492,9 @@ export async function runPostUnitVerification(
     }
     throw new Error("Failed host verification is missing its durable recovery action");
   } catch (err) {
+    if (err instanceof TaskRouteConflictError) throw err;
     const message = (err as Error).message;
     logWarning("engine", `verification-gate error: ${message}`);
-    if (err instanceof TaskRouteConflictError) {
-      // The verdict is stored; only its route is refused, on every retry.
-      await pauseAuto(ctx, pi, "machine_fixable", { message, category: "unknown" });
-      return "pause";
-    }
     ctx.ui.notify(
       `Verification gate errored before producing an authoritative verdict: ${message}`,
       "error",

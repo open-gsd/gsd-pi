@@ -137,6 +137,7 @@ import {
   readTaskAttempt,
   settleTaskAttempt,
 } from "../task-execution-domain-operation.js";
+import { TASK_ROUTE_CONFLICT_PREFIX } from "../auto-task-failure-route.js";
 import { publishVerifiedTaskCompletion } from "../task-completion-compatibility-adapter.js";
 import { readTaskTechnicalVerdict } from "../task-verification-domain-operation.js";
 import {
@@ -505,12 +506,15 @@ export async function autoLoop(
       ...details,
     }),
   };
-  const pauseForTaskRecoveryAbort = async (reason: string): Promise<void> => {
-    if (!reason.startsWith("task-recovery-abort")) return;
-    ctx.ui.notify(
-      `Task recovery requires a verified repair before auto-mode can continue. ${reason}`,
-      "warning",
-    );
+  const pauseForTaskRecoveryStop = async (reason: string): Promise<void> => {
+    if (reason.startsWith("task-recovery-abort")) {
+      ctx.ui.notify(
+        `Task recovery requires a verified repair before auto-mode can continue. ${reason}`,
+        "warning",
+      );
+    } else if (!reason.startsWith(TASK_ROUTE_CONFLICT_PREFIX)) {
+      return;
+    }
     await deps.pauseAuto(ctx, pi, "machine_fixable", {
       message: reason,
       category: "unknown",
@@ -1078,6 +1082,7 @@ export async function autoLoop(
           }
           dispatchSettled = customDispatchSettled;
           await closeRun("failed", breakReason, exitReasonForBreak(breakReason));
+          await pauseForTaskRecoveryStop(breakReason);
           finishIncompleteIteration({
             status: "stopped",
             reason: breakReason,
@@ -1889,7 +1894,7 @@ export async function autoLoop(
       if (unitPhaseResult.action === "break") {
         const breakReason = unitPhaseResult.reason ?? "unit-break";
         await closeRun("failed", breakReason, exitReasonForBreak(breakReason));
-        await pauseForTaskRecoveryAbort(breakReason);
+        await pauseForTaskRecoveryStop(breakReason);
         finishIncompleteIteration({
           status: "stopped",
           reason: breakReason,

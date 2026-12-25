@@ -43,6 +43,9 @@ export interface AutoTaskFailureRouteDeps {
   routeTaskFailure(input: RouteFailureInput): TaskRecoveryReceipt;
 }
 
+/** Starts the reason of every route conflict, so the auto loop can recognize it. */
+export const TASK_ROUTE_CONFLICT_PREFIX = "task-recovery-conflict: ";
+
 /** The route request key holds different contents and no route is stored to use instead. */
 export class TaskRouteConflictError extends GSDError {}
 
@@ -120,7 +123,7 @@ export function routeAutoTaskFailure(
     if (!(error instanceof GSDError) || error.code !== GSD_IDEMPOTENCY_CONFLICT) throw error;
     throw new TaskRouteConflictError(
       GSD_IDEMPOTENCY_CONFLICT,
-      `Task recovery stopped for Attempt ${failure.attemptId}: the database already holds the request ` +
+      `${TASK_ROUTE_CONFLICT_PREFIX}Task recovery stopped for Attempt ${failure.attemptId}: the database already holds the request ` +
         `${request.invocation.idempotencyKey} with different contents, but no recovery route for this Attempt. ` +
         "A retry sends the same request, so auto-mode does not retry, and it changed nothing. " +
         "Inspect the stored request with /gsd forensics before you run /gsd auto again.",

@@ -47,6 +47,7 @@ import {
   recordTaskTechnicalVerdict,
 } from "../task-verification-domain-operation.ts";
 import { recordFailureAndSelectRecovery } from "../task-recovery-domain-operation.ts";
+import { GSDError, GSD_IDEMPOTENCY_CONFLICT } from "../errors.ts";
 import { internalExecutionInvocation } from "../execution-invocation.ts";
 
 // ─── Test Fixtures ───────────────────────────────────────────────────────────
@@ -815,6 +816,49 @@ describe("Post-execution blocking failure retry bypass", () => {
     assert.equal(routed[0]?.resultId, "result-test");
     assert.equal(pauseAutoMock.mock.callCount(), 0);
   });
+
+  for (const verdictStored of [false, true]) {
+    test(`a route conflict after a gate error pauses with its reason (verdict stored before the error: ${verdictStored}) (#3316)`, async () => {
+      createBasicTask();
+      const s = makeMockSession(tempDir, { type: "execute-task", id: "M001/S01/T01" });
+      const vctx = makeVerificationContext(s, makeMockCtx(), makeMockPi());
+      const pauses: Array<{ kind: string; message: string | undefined }> = [];
+      let gateFailed = false;
+      vctx.runVerificationGate = () => {
+        gateFailed = true;
+        throw new Error("verification process could not start");
+      };
+      vctx.taskAuthority = {
+        ...vctx.taskAuthority!,
+        readTaskTechnicalVerdict: () => verdictStored && gateFailed
+          ? {
+            attemptId: "attempt-test",
+            verdictId: "verdict-1",
+            evidenceId: "evidence-1",
+            verdict: "fail",
+            testedSourceRevision: "unavailable",
+            nextStage: "route",
+            operationId: "operation-1",
+            resultingRevision: 3,
+          }
+          : null,
+        routeTaskFailure: () => {
+          throw new GSDError(GSD_IDEMPOTENCY_CONFLICT, "domain operation idempotency conflict");
+        },
+      };
+
+      const result = await runPostUnitVerification(vctx, async (_ctx, _pi, kind, errorContext) => {
+        pauses.push({ kind, message: errorContext?.message });
+      });
+
+      assert.equal(gateFailed, true);
+      assert.equal(result, "pause");
+      assert.equal(pauses.length, 1);
+      assert.equal(pauses[0]?.kind, "machine_fixable");
+      assert.match(pauses[0]?.message ?? "", /Task recovery stopped for Attempt attempt-test/);
+      assert.equal(s.pendingVerificationRetry, null);
+    });
+  }
 
   test("lost verdict and route responses resume from canonical facts without pausing", async () => {
     createBasicTask("node -e \"process.exit(1)\"");
