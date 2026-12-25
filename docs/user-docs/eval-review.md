@@ -1,6 +1,6 @@
 # `/gsd eval-review`
 
-Audit a slice's AI evaluation strategy after it ships. Scores the implemented eval coverage and infrastructure, identifies gaps with cited evidence, and writes a scored `<sliceId>-EVAL-REVIEW.md` next to the slice's other artefacts.
+Audit a slice's AI evaluation strategy after it ships. Scores the implemented eval coverage and infrastructure, identifies gaps with cited evidence, and writes a scored `EVAL-REVIEW.md` file (see [Output contract](#output-contract) for its name) next to the slice's other artefacts.
 
 The command is **audit-only** — it never modifies source code. Companion command `/gsd eval-fix` (issue #5115) is planned to address gaps once this audit lands.
 
@@ -18,8 +18,8 @@ The command is **audit-only** — it never modifies source code. Companion comma
 | Argument / Flag | Effect |
 |---|---|
 | `<sliceId>` | Required. Must match `/^S\d+$/` (e.g. `S07`). |
-| `--force` | Overwrite an existing `<sliceId>-EVAL-REVIEW.md`. Without this flag, a present file is preserved. |
-| `--show` | Print an existing `<sliceId>-EVAL-REVIEW.md` to the UI and exit; do not run a new audit. |
+| `--force` | Overwrite an existing `EVAL-REVIEW.md` of the slice. Without this flag, a present file is preserved. |
+| `--show` | Print an existing `EVAL-REVIEW.md` of the slice to the UI and exit; do not run a new audit. |
 
 Examples:
 

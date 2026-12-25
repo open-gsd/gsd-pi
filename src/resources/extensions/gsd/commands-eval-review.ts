@@ -383,7 +383,7 @@ export function evalReviewWritePath(basePath: string, milestoneId: string, slice
 }
 
 /**
- * Locate an existing `<sliceId>-EVAL-REVIEW.md` for the slice via the same
+ * Locate an existing EVAL-REVIEW.md for the slice via the same
  * resolver other slice files use, returning `null` if absent.
  *
  * @param basePath - project root.
