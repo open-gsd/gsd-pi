@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
 import test, { type TestContext } from "node:test";
+import { SessionManager } from "@gsd/pi-coding-agent";
 import { RpcClient } from "@gsd/agent-modes/modes/rpc/rpc-client.js";
 import { buildSubagentProcessArgs, buildSubagentProcessEnv } from "../../resources/extensions/subagent/launch.js";
+import { getProjectSessionsDir } from "../../project-sessions.js";
 import { createTempDir, runGsd } from "./cli-process.ts";
 
 type ProviderRequest = { model: string; reasoning_effort?: string };
@@ -78,14 +80,38 @@ async function setup(t: TestContext) {
     GSD_HOME: gsdHome,
     GSD_RTK_DISABLED: "1",
   };
+  const sessionsDir = getProjectSessionsDir(realpathSync(cwd), join(gsdHome, "sessions"));
   return {
     cwd,
     childEnv,
+    sessionsDir,
     requests,
     settings: () => readFileSync(settingsPath, "utf8"),
     checkUnchanged: () => assert.equal(readFileSync(settingsPath, "utf8"), original),
     run: (args: string[], child: NodeJS.ProcessEnv = childEnv, timeoutMs = 35_000) => runGsd(args, timeoutMs, child, cwd),
   };
+}
+
+function createClient(fixture: Awaited<ReturnType<typeof setup>>, args: string[]) {
+  return new RpcClient({
+    cliPath: resolve("dist/loader.js"),
+    cwd: fixture.cwd,
+    env: fixture.childEnv,
+    args,
+  });
+}
+
+async function createSavedSession(fixture: Awaited<ReturnType<typeof setup>>) {
+  const client = createClient(fixture, ["--session-dir", fixture.sessionsDir, "--thinking", "medium"]);
+  try {
+    await client.start();
+    await client.promptAndWait(prompt);
+    const { sessionFile, sessionId } = await client.getState();
+    assert.ok(sessionFile);
+    return { sessionFile, sessionId };
+  } finally {
+    await client.stop();
+  }
 }
 
 const prompt = "Reply with the single word OK.";
@@ -148,14 +174,45 @@ test("headless startup preserves settings while selecting a model and thinking l
   fixture.checkUnchanged();
 });
 
+test("headless resume preserves settings while applying startup overrides", async (t) => {
+  const fixture = await setup(t);
+  const saved = await createSavedSession(fixture);
+  fixture.checkUnchanged();
+  const result = await fixture.run([
+    "headless", "--max-restarts", "0", "--resume", saved.sessionId,
+    "--model", "local-override/selected", "--thinking", "low", "status",
+  ], fixture.childEnv, 60_000);
+  assert.equal(result.timedOut, false, result.stderr);
+  assert.equal(result.code, 0, result.stderr);
+  const context = SessionManager.open(saved.sessionFile).buildSessionContext();
+  assert.deepEqual(context.model, { provider: "local-override", modelId: "selected" });
+  assert.equal(context.thinkingLevel, "low");
+  fixture.checkUnchanged();
+});
+
+test("RPC session switch restores the saved thinking level without changing settings", async (t) => {
+  const fixture = await setup(t);
+  const saved = await createSavedSession(fixture);
+  fixture.checkUnchanged();
+  const client = createClient(fixture, ["--session-dir", fixture.sessionsDir]);
+  try {
+    await client.start();
+    const initial = await client.getState();
+    assert.notEqual(initial.sessionId, saved.sessionId);
+    assert.equal(initial.thinkingLevel, "high");
+    assert.deepEqual(await client.switchSession(saved.sessionFile), { cancelled: false });
+    const restored = await client.getState();
+    assert.equal(restored.sessionId, saved.sessionId);
+    assert.equal(restored.thinkingLevel, "medium");
+  } finally {
+    await client.stop();
+  }
+  fixture.checkUnchanged();
+});
+
 test("explicit model and thinking changes while a session is running still save", async (t) => {
   const fixture = await setup(t);
-  const client = new RpcClient({
-    cliPath: resolve("dist/loader.js"),
-    cwd: fixture.cwd,
-    env: fixture.childEnv,
-    args: ["--no-session", "--model", "local-override/selected", "--thinking", "low"],
-  });
+  const client = createClient(fixture, ["--no-session", "--model", "local-override/selected", "--thinking", "low"]);
   try {
     await client.start();
     const state = await client.getState();
