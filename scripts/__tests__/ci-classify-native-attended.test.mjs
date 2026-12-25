@@ -74,6 +74,10 @@ for (const file of [
   'scripts/install/rtk-release.d.ts',
   'scripts/install/deps.js',
   'src/tests/rtk-archive.test.ts',
+  'src/resources/extensions/gsd/flat-phase-migration.ts',
+  'src/resources/extensions/gsd/managed-projection-history.ts',
+  'src/resources/extensions/gsd/tests/dispatch-during-migration.test.ts',
+  'src/resources/extensions/gsd/tests/flat-phase-migration.test.ts',
 ]) {
   test(`classifier emits portability-changed=true for ${file} alone`, () => {
     assert.equal(classify([file])['portability-changed'], 'true');

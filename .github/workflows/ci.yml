@@ -541,6 +541,8 @@ jobs:
           src/tests/windows-portability.test.ts
           src/tests/rtk-archive.test.ts
           src/resources/extensions/gsd/tests/validate-directory.test.ts
+          src/resources/extensions/gsd/tests/dispatch-during-migration.test.ts
+          src/resources/extensions/gsd/tests/flat-phase-migration.test.ts
           src/tests/integration/web-mode-windows-hide.test.ts
 
       - name: Run Windows e2e smoke suite (non-blocking)

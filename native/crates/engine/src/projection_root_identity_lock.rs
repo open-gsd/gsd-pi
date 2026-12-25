@@ -524,10 +524,32 @@ impl ProjectionRootIdentityLock {
                             "projection exchange guard identity changed after completion",
                         ));
                     }
+                    if relative_is_directory(&parent, &guard)? {
+                        // The protocol only creates empty guard directories, so
+                        // anything inside is foreign and must stay: rmdir
+                        // refuses it, and `remove_node_at` would delete it.
+                        // rmdir goes by name, so check the identity again first.
+                        require_relative_identity(
+                            &parent,
+                            &guard,
+                            &guard_identity,
+                            "projection exchange guard identity changed after completion",
+                        )?;
+                        if unsafe {
+                            libc::unlinkat(parent.as_raw_fd(), guard.as_ptr(), libc::AT_REMOVEDIR)
+                        } != 0
+                        {
+                            return Err(projection_error(format!(
+                                "while deleting projection exchange guard at {guard_path}: {}",
+                                std::io::Error::last_os_error(),
+                            )));
+                        }
+                        return parent.sync_all().map_err(projection_error);
+                    }
                     return remove_node_at(
                         &parent,
                         &guard,
-                        relative_is_directory(&parent, &guard)?,
+                        false,
                         Some(parse_unix_identity(&guard_identity)?),
                     );
                 }
@@ -593,7 +615,16 @@ impl ProjectionRootIdentityLock {
                     && right_actual.as_deref() == Some(&right_identity)
                     && guard_actual.as_deref() == Some(&guard_identity)
                 {
-                    delete_windows_handle(guard_file.unwrap(), false)?;
+                    // The guard is a directory when directories are exchanged,
+                    // so the open handle, not the caller, names its kind.
+                    // Deleting a directory by handle is never recursive:
+                    // Windows refuses one with content (ERROR_DIR_NOT_EMPTY,
+                    // os error 145), before anything has moved.
+                    let guard_file = guard_file.unwrap();
+                    let directory = windows_file_information(&guard_file)?.file_attributes
+                        & FILE_ATTRIBUTE_DIRECTORY
+                        != 0;
+                    delete_windows_handle(guard_file, directory)?;
                 } else if left_actual.as_deref() == Some(&left_identity)
                     && right_actual.as_deref() == Some(&right_identity)
                     && guard_actual.is_none()
@@ -6916,7 +6947,7 @@ mod sharing_violation_tests {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::path::{Path, PathBuf};
@@ -6958,6 +6989,12 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
+    fn node_identity(path: &Path) -> String {
+        windows_identity_string(&open_windows_node(path, false).unwrap()).unwrap()
+    }
+
+    #[cfg(unix)]
     fn node_identity(path: &Path) -> String {
         let metadata = std::fs::metadata(path).unwrap();
         format!("{}:{}", metadata.dev(), metadata.ino())
@@ -6993,6 +7030,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn hash_open_file_digests_through_the_handle() {
         let root = TestRoot::new("hash-file");
@@ -7009,6 +7047,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn projection_content_digest_at_hashes_tree_via_open_handles() {
         let root = TestRoot::new("hash-tree");
@@ -7067,6 +7106,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn exchange_paths_completes_from_intermediate_state() {
         let root = TestRoot::new("exchange-partial");
@@ -7103,6 +7143,149 @@ mod tests {
         .unwrap();
     }
 
+    /// Creates a node of the given kind that carries `label` as its content.
+    fn make_node(root: &TestRoot, name: &str, directory: bool, label: &str) -> String {
+        if !directory {
+            return root.write(name, label.as_bytes());
+        }
+        std::fs::create_dir(root.path().join(name)).unwrap();
+        std::fs::write(root.path().join(name).join("child.md"), label).unwrap();
+        root.identity(name)
+    }
+
+    fn read_node(root: &TestRoot, name: &str) -> String {
+        let path = root.path().join(name);
+        let path = if path.is_dir() {
+            path.join("child.md")
+        } else {
+            path
+        };
+        std::fs::read_to_string(path).unwrap()
+    }
+
+    fn make_guard(root: &TestRoot, directory: bool) -> String {
+        if !directory {
+            return root.write("guard", b"");
+        }
+        std::fs::create_dir(root.path().join("guard")).unwrap();
+        root.identity("guard")
+    }
+
+    /// Runs the exchange twice: the second run is the replay after a stop
+    /// between the finished exchange and the journal update.
+    fn exchange_and_replay(root: &TestRoot, left: &str, right: &str, guard: &str, case: &str) {
+        let lock = open_lock(root);
+        for attempt in 0..2 {
+            lock.exchange_paths(
+                "left".to_owned(),
+                "right".to_owned(),
+                left.to_owned(),
+                right.to_owned(),
+                "guard".to_owned(),
+                guard.to_owned(),
+            )
+            .unwrap_or_else(|error| panic!("{case}, attempt {attempt}: {error}"));
+            assert_eq!(root.identity("left"), right, "{case}");
+            assert_eq!(root.identity("right"), left, "{case}");
+            assert_eq!(read_node(root, "left"), "right content", "{case}");
+            assert_eq!(read_node(root, "right"), "left content", "{case}");
+            assert!(!root.path().join("guard").exists(), "{case}");
+        }
+    }
+
+    // (left is a directory, right is a directory, guard is a directory)
+    const EXCHANGE_KINDS: [(bool, bool, bool); 5] = [
+        (true, true, true),
+        (false, true, false),
+        (false, true, true),
+        (true, false, false),
+        (true, false, true),
+    ];
+
+    #[test]
+    fn exchange_paths_swaps_directories_and_mixed_kinds() {
+        for (left_directory, right_directory, guard_directory) in EXCHANGE_KINDS {
+            let case = format!("{left_directory}/{right_directory}/{guard_directory}");
+            let root = TestRoot::new("exchange-kinds");
+            let left = make_node(&root, "left", left_directory, "left content");
+            let right = make_node(&root, "right", right_directory, "right content");
+            let guard = make_guard(&root, guard_directory);
+            exchange_and_replay(&root, &left, &right, &guard, &case);
+        }
+    }
+
+    #[test]
+    fn exchange_paths_finishes_directories_after_a_stop_between_steps() {
+        // Where the left (l), right (r) and guard (g) nodes are after each
+        // step, as (left, right, guard) slots; "-" is an empty slot.
+        #[cfg(unix)]
+        const STOPS: [[&str; 3]; 3] = [["l", "g", "r"], ["r", "g", "l"], ["r", "l", "g"]];
+        #[cfg(windows)]
+        const STOPS: [[&str; 3]; 4] = [
+            ["l", "r", "-"],
+            ["l", "-", "r"],
+            ["-", "l", "r"],
+            ["r", "l", "-"],
+        ];
+        for (left_directory, right_directory, guard_directory) in EXCHANGE_KINDS {
+            for stop in STOPS {
+                let case = format!("{left_directory}/{right_directory}/{guard_directory} {stop:?}");
+                let root = TestRoot::new("exchange-stop");
+                let guard = make_guard(&root, guard_directory);
+                std::fs::rename(root.path().join("guard"), root.path().join("g")).unwrap();
+                let left = make_node(&root, "l", left_directory, "left content");
+                let right = make_node(&root, "r", right_directory, "right content");
+                for (node, slot) in stop.into_iter().zip(["left", "right", "guard"]) {
+                    if node != "-" {
+                        std::fs::rename(root.path().join(node), root.path().join(slot)).unwrap();
+                    }
+                }
+                exchange_and_replay(&root, &left, &right, &guard, &case);
+            }
+        }
+    }
+
+    #[test]
+    fn exchange_paths_keeps_a_guard_directory_with_content() {
+        let root = TestRoot::new("exchange-guard-content");
+        let left = make_node(&root, "left", true, "left content");
+        let right = make_node(&root, "right", true, "right content");
+        let guard = make_guard(&root, true);
+        let foreign = root.path().join("guard").join("later.md");
+        std::fs::write(&foreign, "later work").unwrap();
+        let lock = open_lock(&root);
+        for _ in 0..2 {
+            let message = lock
+                .exchange_paths(
+                    "left".to_owned(),
+                    "right".to_owned(),
+                    left.clone(),
+                    right.clone(),
+                    "guard".to_owned(),
+                    guard.clone(),
+                )
+                .unwrap_err()
+                .to_string();
+            assert!(message.contains("while deleting projection"), "{message}");
+            assert!(message.contains("guard: "), "{message}");
+            // Windows error texts are localized; the code is not.
+            #[cfg(windows)]
+            assert!(message.contains("os error 145"), "{message}");
+            #[cfg(unix)]
+            assert!(message.contains("not empty"), "{message}");
+            assert_eq!(std::fs::read_to_string(&foreign).unwrap(), "later work");
+            // Windows deletes the guard before it moves anything, unix after.
+            #[cfg(windows)]
+            assert_eq!(root.identity("left"), left);
+            #[cfg(unix)]
+            assert_eq!(root.identity("left"), right);
+        }
+        drop(lock);
+        // Once a person has moved the content away the same exchange finishes.
+        std::fs::remove_file(&foreign).unwrap();
+        exchange_and_replay(&root, &left, &right, &guard, "emptied guard");
+    }
+
     #[test]
     fn exchange_paths_rejects_unexpected_guard_occupant() {
         let root = TestRoot::new("exchange-occupant");
@@ -7123,6 +7306,7 @@ mod tests {
         assert_eq!(root.identity("guard"), foreign_identity);
     }
 
+    #[cfg(unix)]
     #[test]
     fn publish_file_temporary_rejects_and_reclaims_the_temporary() {
         let root = TestRoot::new("publish-temporary");
