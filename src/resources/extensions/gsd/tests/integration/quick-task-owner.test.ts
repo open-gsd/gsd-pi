@@ -218,6 +218,21 @@ function installHook(project: ReturnType<typeof createProject>, name: string, bo
 	return () => rmSync(hookPath);
 }
 
+// Blocking Git calls in other cases must not delay the timer that releases this lock.
+test("owner closeout waits for a brief retry lock", async (t) => {
+	const project = createProject(t);
+	const owner = await startSession(t, project.dir, "owner");
+	await owner.run("headless", "add one");
+	project.commit("one.txt");
+	const lock = project.statePath + ".lock";
+	mkdirSync(lock);
+	const closing = owner.run("end");
+	await new Promise(resolve => setTimeout(resolve, 300));
+	rmSync(lock, { recursive: true });
+	assert.deepEqual(await closing, []);
+	project.assertClosedOut(["one.txt"]);
+});
+
 // Each test owns a temporary repository, child sessions and cleanup callbacks.
 describe("quick task owner (#3307)", { concurrency: 3 }, () => {
 	for (const isolation of ["branch", "none"]) {
@@ -326,20 +341,6 @@ describe("quick task owner (#3307)", { concurrency: 3 }, () => {
 			assert.equal(readFileSync(marker, "utf8"), original);
 		});
 	}
-
-	test("owner closeout waits for a brief retry lock", async (t) => {
-		const project = createProject(t);
-		const owner = await startSession(t, project.dir, "owner");
-		await owner.run("headless", "add one");
-		project.commit("one.txt");
-		const lock = project.statePath + ".lock";
-		mkdirSync(lock);
-		const closing = owner.run("end");
-		await new Promise(resolve => setTimeout(resolve, 300));
-		rmSync(lock, { recursive: true });
-		assert.deepEqual(await closing, []);
-		project.assertClosedOut(["one.txt"]);
-	});
 
 	test("no other session changes anything while the owner works", async (t) => {
 		const project = createProject(t);
