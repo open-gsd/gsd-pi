@@ -1319,7 +1319,7 @@ function nestedTaskCandidates(
       const taskId = entry.match[2];
       const target = { kind: "task" as const, key: `${milestoneId}/${sliceId}/${taskId}` };
       const detail = taskSectionDetail(file, taskId);
-      const problem = taskPlanVerifyProblem(detail.verify ?? "");
+      const problem = taskPlanVerifyProblem(detail.verify ?? "", taskId);
       if (problem) {
         addLegacyImportDiagnosis(
           diagnoses, file, "legacy-task-verify", "warning",

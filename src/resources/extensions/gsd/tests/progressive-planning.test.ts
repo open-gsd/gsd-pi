@@ -524,7 +524,7 @@ test("ADR-011 P3 #19: refine-slice prompt incorporates prior slice findings + sk
   const fallbackVerify = prompt.match(/If no [^\n]*command can verify the output[^\n`"]*[`"]([^`"\n]+)[`"]/)?.[1];
   assert.ok(fallbackVerify, "refine prompt must give a fallback Verify value");
   assert.equal(
-    taskPlanVerifyProblem(fallbackVerify),
+    taskPlanVerifyProblem(fallbackVerify, "T01"),
     null,
     "gsd_plan_slice must accept the fallback Verify value that the refine prompt recommends",
   );

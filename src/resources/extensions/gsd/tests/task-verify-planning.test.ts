@@ -17,6 +17,7 @@ import {
   readDomainOperationFence,
 } from "../gsd-db.ts";
 import { discoverCommands, runVerificationGate } from "../verification-gate.ts";
+import { decideVerificationVerdict } from "../verification-verdict.ts";
 import { checkVerificationCommands } from "../pre-execution-checks.ts";
 import { internalPlanningInvocation } from "../planning-invocation.ts";
 import { handlePlanSlice } from "../tools/plan-slice.ts";
@@ -169,16 +170,68 @@ for (const { name, taskIds, blockerTaskId, write } of writers) {
   }
 }
 
+for (const [label, verify] of [
+  ["label and redirect", "Run:\nnpm test 2>&1 | tail -5"],
+  ["label and fallback", "Unit tests:\nnpm test || true"],
+  ["redirect and prose", "npm test > log.txt\nThe log shows no errors."],
+]) {
+  test(`pre-execution blocks ${label} when the host has no runnable command`, async (t) => {
+    const base = setup(t);
+    const result = await handlePlanSlice(plan([task("T02", verify)]), base, internalPlanningInvocation());
+    assert.ok(!("error" in result), "error" in result ? result.error : undefined);
+    const saved = getSliceTasks(slice.milestoneId, slice.sliceId);
+    assert.equal(saved[0]?.verify, verify);
+
+    const checks = checkVerificationCommands(saved);
+    const gate = await runVerificationGate({
+      cwd: base,
+      taskPlanVerify: verify,
+      taskEvidence: [{ command: "npm test", exitCode: 0, verdict: "pass", durationMs: 1 }],
+    });
+    assert.equal(gate.discoverySource, "none");
+    const verdict = decideVerificationVerdict(gate);
+    assert.equal(verdict.reason, "no-host-checks");
+    assert.equal(verdict.retryable, false);
+    assert.equal(checks.length, 1);
+    assert.equal(checks[0]?.blocking, true);
+    assert.match(checks[0]?.message ?? "", /Set Verify to: sh \.\/verify-T02\.sh/);
+  });
+}
+
+test("refusals in one slice name distinct shell-safe script paths", async (t) => {
+  const base = setup(t);
+  const getScript = (message: string) =>
+    message.match(/Set Verify to: sh (\.\/verify-[A-Za-z0-9_-]+\.sh)/)?.[1];
+  const mixedVerify = "Run:\nnpm test 2>&1 | tail -5";
+  const saved = await handlePlanSlice(
+    plan([task("T01", mixedVerify), task("T02", mixedVerify)]), base, internalPlanningInvocation(),
+  );
+  assert.ok(!("error" in saved));
+  const checks = checkVerificationCommands(getSliceTasks(slice.milestoneId, slice.sliceId));
+  assert.deepEqual(checks.map(({ message }) => getScript(message)), ["./verify-T01.sh", "./verify-T02.sh"]);
+
+  for (const [taskId, path] of [
+    ["T01", "./verify-T01.sh"],
+    ["T02", "./verify-T02.sh"],
+    ["T02;", "./verify-_5400300032003b00.sh"],
+  ]) {
+    const result = await handlePlanSlice(plan([task(taskId, unsafeVerify)]), base, internalPlanningInvocation());
+    assert.ok("error" in result);
+    assert.equal(getScript(result.error), path);
+    assert.ok(result.error.includes(`Name ${path} in the task description and expectedOutput so the task creates it.`));
+  }
+});
+
 test("the issue command runs when moved to the script named in the refusal", async (t) => {
   const base = setup(t);
   const rejected = await handlePlanSlice(plan([task("T02", unsafeVerify)]), base, internalPlanningInvocation());
   assert.ok("error" in rejected);
-  const replacement = rejected.error.match(/Verify to: (sh \.\/verify-task\.sh)/)?.[1];
+  const replacement = rejected.error.match(/Verify to: (sh \.\/verify-T02\.sh)/)?.[1];
   assert.ok(replacement);
 
   execFileSync("git", ["init", "-q"], { cwd: base });
   writeFileSync(join(base, "package.json"), JSON.stringify({ scripts: { test: "node --version", lint: "node --version" } }));
-  writeFileSync(join(base, "verify-task.sh"), `#!/bin/sh\n${unsafeVerify}\n`);
+  writeFileSync(join(base, "verify-T02.sh"), `#!/bin/sh\n${unsafeVerify}\n`);
   const saved = await handlePlanSlice(plan([task("T02", replacement)]), base, internalPlanningInvocation());
   assert.ok(!("error" in saved), "error" in saved ? saved.error : undefined);
   assert.deepEqual(checkVerificationCommands(getSliceTasks(slice.milestoneId, slice.sliceId)), []);

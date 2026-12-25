@@ -709,7 +709,7 @@ test("Application preserves a legacy task with a shell-unsafe Verify command", (
 
   const warning = prepared.preview.preview.diagnoses.find(({ code }) => code === "legacy-task-verify");
   assert.equal(warning?.severity, "warning");
-  assert.match(warning.message, /M001\/S01\/T01.*Set Verify to: sh \.\/verify-task\.sh/);
+  assert.match(warning.message, /M001\/S01\/T01.*Set Verify to: sh \.\/verify-T01\.sh/);
 
   applyLegacyImport(prepared.input);
 

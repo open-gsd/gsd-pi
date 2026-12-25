@@ -1231,11 +1231,23 @@ export function validateVerificationCommand(cmd: string): { ok: true } | { ok: f
   return { ok: true };
 }
 
+function unsafeVerifyProblem(command: string, taskId: string): string {
+  // Keep ordinary task IDs readable. Encode other IDs without shell metacharacters or filename collisions.
+  const suffix = /^[A-Z0-9-]+$/.test(taskId) ? taskId : `_${Buffer.from(taskId, "utf16le").toString("hex")}`;
+  const script = `./verify-${suffix}.sh`;
+  return `shell control syntax in Verify command: ${command}. Put the full check in ${script}, preserving any command chains. Set Verify to: sh ${script}. Name ${script} in the task description and expectedOutput so the task creates it.`;
+}
+
 /** Report only fields that host discovery would settle as task-plan-unsafe. */
-export function taskPlanVerifyProblem(verify: string): string | null {
+export function taskPlanVerifyProblem(verify: string, taskId: string): string | null {
   const { firstUnsafe, isUnsafe } = classifyTaskPlanVerify(verify);
-  if (!isUnsafe) return null;
-  return `shell control syntax in Verify command: ${firstUnsafe}. Put the full check in ./verify-task.sh, preserving any command chains. Set Verify to: sh ./verify-task.sh`;
+  return isUnsafe && firstUnsafe !== undefined ? unsafeVerifyProblem(firstUnsafe, taskId) : null;
+}
+
+/** Block execution when unsafe text would leave the host without a task command. */
+export function preExecutionVerifyProblem(verify: string, taskId: string): string | null {
+  const { commands, firstUnsafe } = classifyTaskPlanVerify(verify);
+  return commands.length === 0 && firstUnsafe !== undefined ? unsafeVerifyProblem(firstUnsafe, taskId) : null;
 }
 
 export interface RunVerificationGateOptions {

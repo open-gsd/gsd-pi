@@ -72,7 +72,7 @@ export function assertPlanningTaskVerify(
   { milestoneId, sliceId, taskId }: { milestoneId: string; sliceId: string; taskId: string },
   scope: "task" | "slice" = "task",
 ): void {
-  const problem = taskPlanVerifyProblem(verify) ?? (scope === "task" ? individualTaskVerifyProblem(verify) : null);
+  const problem = taskPlanVerifyProblem(verify, taskId) ?? (scope === "task" ? individualTaskVerifyProblem(verify) : null);
   if (!problem) return;
 
   const decisions = activeVerifyFieldDecisions(milestoneId, derivePlanningDecisionScope(milestoneId, sliceId));

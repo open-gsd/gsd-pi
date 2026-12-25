@@ -24,7 +24,7 @@ import { homedir } from "node:os";
 import { basename, isAbsolute, relative, resolve } from "node:path";
 import type { TaskRow } from "./db-task-slice-rows.js";
 import type { PreExecutionCheckJSON } from "./verification-evidence.ts";
-import { taskPlanVerifyProblem } from "./verification-gate.js";
+import { preExecutionVerifyProblem } from "./verification-gate.js";
 import { isClosedStatus, normalizeLegacyLifecycleStatus } from "./status-guards.js";
 import { FRAMEWORK_METADATA_DIRS, PLANNING_ARTIFACT_NAME_RE } from "./paths.js";
 
@@ -100,7 +100,7 @@ export function checkVerificationCommands(tasks: TaskRow[]): PreExecutionCheckJS
     // demanded repair is impossible and the retry loop burns out (#1615).
     if (isClosedStatus(task.status)) continue;
 
-    const problem = taskPlanVerifyProblem(task.verify);
+    const problem = preExecutionVerifyProblem(task.verify, task.id);
     if (problem) {
       results.push({
         category: "tool",
