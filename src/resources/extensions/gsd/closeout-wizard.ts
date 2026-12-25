@@ -26,6 +26,7 @@ import {
   isMilestoneWorktreeResidueCandidate,
   pruneEphemeralGhostWorktreeDirectories,
 } from "./worktree-manager.js";
+import { normalizeWorktreePathForCompare, resolveWorktreeProjectRoot } from "./worktree-root.js";
 
 export type CloseoutActionId = "finish_quick" | "finish_milestone";
 
@@ -127,12 +128,28 @@ export function detectIdleMilestoneResidueHint(basePath: string): IdleMilestoneR
   };
 }
 
+/**
+ * The folder the user runs the command in. basePath is the project root, also
+ * for a command in a GSD worktree, and a quick task stays in its own checkout.
+ */
+async function quickTaskCheckout(basePath: string): Promise<string> {
+  try {
+    const { currentDirectoryRoot } = await import("./commands/context.js");
+    const cwd = currentDirectoryRoot();
+    const [here, project] = [cwd, basePath].map((dir) => normalizeWorktreePathForCompare(resolveWorktreeProjectRoot(dir)));
+    if (here === project) return cwd;
+  } catch {
+    // The current folder is gone.
+  }
+  return basePath;
+}
+
 export async function loadCloseoutContext(basePath: string): Promise<CloseoutContext> {
   const unmergedMilestones = await findUnmergedCompletedMilestones(basePath);
   const idleResidueHint =
     unmergedMilestones.length === 0 ? detectIdleMilestoneResidueHint(basePath) : null;
   return {
-    strandedQuick: detectStrandedQuickBranch(basePath),
+    strandedQuick: detectStrandedQuickBranch(await quickTaskCheckout(basePath)),
     unmergedMilestones,
     idleResidueHint,
   };
@@ -231,7 +248,7 @@ export async function runMergeQuickTask(
   strandedQuick?: StrandedQuickBranch | null,
 ): Promise<boolean> {
   try {
-    const merged = cleanupQuickBranch(basePath, { sessionId: ctx.sessionManager?.getSessionId?.(), adopt: true });
+    const merged = cleanupQuickBranch(await quickTaskCheckout(basePath), { sessionId: ctx.sessionManager?.getSessionId?.(), adopt: true });
     ctx.ui.notify(
       merged
         ? `Merged quick task Q${strandedQuick?.taskNum ?? "?"} into ${strandedQuick?.originalBranch ?? "main"}.`

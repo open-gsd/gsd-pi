@@ -24,6 +24,7 @@ import { createInterface } from "node:readline";
 const { registerHooks } = await import(${JSON.stringify(gsdUrl)} + "bootstrap/register-hooks.ts");
 const { handleQuick } = await import(${JSON.stringify(gsdUrl)} + "quick.ts");
 const { handleCloseoutChoice, loadCloseoutContext } = await import(${JSON.stringify(gsdUrl)} + "closeout-wizard.ts");
+const { projectRoot } = await import(${JSON.stringify(gsdUrl)} + "commands/context.ts");
 const { handleOpsCommand } = await import(${JSON.stringify(gsdUrl)} + "commands/handlers/ops.ts");
 const { _resetHasChangesCache } = await import(${JSON.stringify(gsdUrl)} + "native-git-bridge.ts");
 let notes = [];
@@ -36,7 +37,7 @@ function session(id) {
     sessions.set(id, { hooks, ctx: {
       cwd: process.cwd(),
       hasUI: false,
-      sessionManager: { getSessionId: () => id },
+      sessionManager: { getSessionId: () => id, getSessionFile: () => process.cwd() + "/.gsd/" + id + ".jsonl" },
       ui: { notify: (message) => notes.push(message), setStatus() {}, setWidget() {} },
     } });
   }
@@ -58,7 +59,7 @@ const commands = {
     sessions.set(ctx.sessionManager.getSessionId(), { hooks, ctx });
   },
   menu: async ({ ctx }) => {
-    await handleCloseoutChoice(ctx, process.cwd(), "finish_quick", await loadCloseoutContext(process.cwd()));
+    await handleCloseoutChoice(ctx, projectRoot(), "finish_quick", await loadCloseoutContext(projectRoot()));
   },
   cleanup: async ({ ctx }) => { await handleOpsCommand("cleanup quick", ctx, {}); },
 };
@@ -155,7 +156,7 @@ function createProject(t: TestContext) {
 	};
 }
 
-const UNFINISHED = /^Quick task Q1 on gsd\/quick\/1-add-one is not finished\. Nothing was changed\. Resume (session owner|the session that started it), or, when it no longer runs, merge the task: \/gsd and "Merge quick task", or without a screen: gsd headless cleanup quick\./;
+const UNFINISHED = /^Quick task Q1 on gsd\/quick\/1-add-one is not finished\. Nothing was changed\. If its session no longer runs, (resume it: gsd --session "[^"]+", or )?merge the task: \/gsd and "Merge quick task", or without a screen: gsd headless cleanup quick\./;
 
 /** Look and tell once; a new quick task is refused with the same words. */
 async function assertOnlyLooks(project: ReturnType<typeof createProject>, session: Pick<Session, "run">) {
@@ -297,6 +298,110 @@ describe("quick task owner (#3307)", { concurrency: 1 }, () => {
 			assert.equal(readFileSync(join(project.dir, "notes.md"), "utf-8"), "edited by the user after the crash\n");
 		});
 	}
+
+	for (const way of ["menu", "cleanup"] as const) {
+		test(`the user merges a task of a GSD worktree in that worktree (${way})`, async (t) => {
+			const project = createProject(t);
+			const worktree = join(project.dir, ".gsd-worktrees", "M001");
+			project.git("worktree", "add", "-q", "-b", "milestone/M001", worktree);
+			const [owner, inRoot, inWorktree] = await Promise.all([
+				startSession(t, worktree, "owner"),
+				startSession(t, project.dir, "root"),
+				startSession(t, worktree, "next"),
+			]);
+			await owner.run("quick", "add one");
+			const git = (...args: string[]) => project.git("-C", worktree, ...args);
+			writeFileSync(join(worktree, "one.txt"), "one\n");
+			git("add", "one.txt");
+			git("commit", "-qm", "feat: one");
+			await owner.kill();
+
+			const before = project.snapshot();
+			const message = (await inRoot.run(way))!.join("\n");
+			assert.ok(message.includes(`Do that in ${worktree}.`), message);
+			assert.deepEqual(project.snapshot(), before);
+
+			assert.deepEqual(await inWorktree.run(way), ["Merged quick task Q1 into milestone/M001."]);
+			assert.equal(git("branch", "--show-current"), "milestone/M001");
+			assert.equal(git("log", "-1", "--format=%s"), "quick(Q1): add-one");
+			assert.equal(project.git("branch", "--list", BRANCH), "");
+			assert.equal(existsSync(project.statePath), false);
+			assert.equal(project.snapshot().branch, "main");
+		});
+	}
+
+	for (const why of ["a conflict", "staged work"]) {
+		test(`the next quick task starts after the printed steps for ${why}`, async (t) => {
+			const project = createProject(t);
+			const [owner, cleaner, next] = await Promise.all(
+				["owner", "cleaner", "next"].map((id) => startSession(t, project.dir, id)),
+			);
+			await owner.run("quick", "add one");
+			writeFileSync(join(project.dir, "notes.md"), "task\n");
+			project.git("commit", "-qam", "feat: task");
+			await owner.kill();
+			if (why === "a conflict") {
+				project.git("checkout", "-q", "main");
+				writeFileSync(join(project.dir, "notes.md"), "main\n");
+				project.git("commit", "-qam", "feat: main");
+			} else {
+				writeFileSync(join(project.dir, "two.txt"), "staged\n");
+				project.git("add", "two.txt");
+			}
+			const message = (await cleaner.run("cleanup"))!.join("\n");
+			await cleaner.kill();
+
+			if (why === "a conflict") {
+				assert.match(message, /First solve the conflict and commit the result\. After that, delete the quick branch: git branch -D gsd\/quick\/1-add-one$/);
+				writeFileSync(join(project.dir, "notes.md"), "solved\n");
+				project.git("commit", "-qam", "fix: solved by the user");
+			} else {
+				assert.match(message, /or merge gsd\/quick\/1-add-one yourself and then delete it\.$/);
+				project.git("commit", "-qm", "feat: two");
+				project.git("checkout", "-q", "main");
+				project.git("merge", "-q", BRANCH);
+			}
+			project.git("branch", "-D", BRANCH);
+
+			assert.doesNotMatch((await next.run("quick", "another task"))!.join("\n"), /did not start/);
+			assert.equal(project.snapshot().branch, "gsd/quick/2-another-task");
+			assert.equal(JSON.parse(project.snapshot().state!).sessionId, "next");
+		});
+	}
+
+	test("a task that has not made its branch yet keeps its state", { skip: process.platform === "win32" }, async (t) => {
+		const project = createProject(t);
+		const [owner, other] = await Promise.all([
+			startSession(t, project.dir, "owner"),
+			startSession(t, project.dir, "other"),
+		]);
+		const [waits, go] = ["waits", "go"].map((name) => join(project.dir, ".gsd", name));
+		const unhook = installHook(project, "reference-transaction",
+			`[ "$1" = prepared ] && grep -q "refs/heads/${BRANCH}" || exit 0\ntouch "${waits}"\nwhile [ ! -e "${go}" ]; do sleep 0.1; done`);
+		const started = owner.run("quick", "add one");
+		while (!existsSync(waits)) await new Promise((resolve) => setTimeout(resolve, 50));
+		assert.equal(project.git("branch", "--list", BRANCH), "");
+		await assertOnlyLooks(project, other);
+		writeFileSync(go, "");
+		assert.doesNotMatch((await started)!.join("\n"), /did not start|Could not create/);
+		unhook();
+
+		project.commit("one.txt");
+		assert.deepEqual(await owner.run("end"), []);
+		project.assertClosedOut(["one.txt"]);
+	});
+
+	test("the message names a session to resume only when its file is there", async (t) => {
+		const project = createProject(t);
+		const [owner, first, second] = await Promise.all(
+			["owner", "first", "second"].map((id) => startSession(t, project.dir, id)),
+		);
+		await owner.run("quick", "add one");
+		assert.doesNotMatch(await assertOnlyLooks(project, first), /[Rr]esume/);
+		const file = join(project.dir, ".gsd", "owner.jsonl");
+		writeFileSync(file, "");
+		assert.ok((await assertOnlyLooks(project, second)).includes(`resume it: gsd --session "${file}", or merge the task`));
+	});
 
 	test("cleanup without an open quick task changes nothing", async (t) => {
 		const project = createProject(t);
@@ -462,7 +567,8 @@ describe("quick task owner (#3307)", { concurrency: 1 }, () => {
 				unhook();
 				assert.ok(existsSync(project.statePath));
 
-				if (finisher === "user") {
+				// Without the branch there is nothing left to merge, so nobody is asked.
+				if (finisher === "user" && project.git("branch", "--list", BRANCH)) {
 					await assertOnlyLooks(project, next);
 					assert.doesNotMatch((await next.run("cleanup"))!.join("\n"), /blocked/);
 				} else {

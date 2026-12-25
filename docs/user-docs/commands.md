@@ -60,14 +60,14 @@
 
 Quick-task right-sizing flags are composable. Use `--discuss` to surface design choices before planning, `--research` to investigate approaches first, and `--validate` to add plan checking and independent post-execution verification. Passing all three is equivalent to `--full`; passing none preserves the lightweight quick-task flow.
 
-With `git.isolation` set to `branch` or `worktree`, a quick task runs on its own `gsd/quick/*` branch. Only the session that started it merges that branch by itself, at the end of the turn, also after you reload or resume that session. Every other session changes nothing: it tells you once which quick task is open, and it cannot start a second one (`gsd headless quick` exits with code 10).
+With `git.isolation` set to `branch` or `worktree`, a quick task runs on its own `gsd/quick/*` branch. Only the session that started it merges that branch by itself, at the end of the turn, also after you reload or resume that session. Every other session changes nothing: it tells you once which quick task is open and what to do, and it cannot start a second one (`gsd headless quick` exits with code 10).
 
-After a crash gsd does not merge the task by itself. You have two ways on:
+After a crash gsd does not merge the task by itself. When its session no longer runs, you have two ways on:
 
-- Resume the session that started the task. It merges at the end of its next turn.
-- When that session no longer runs, run `/gsd` and select **Merge quick task**. Without a screen, use `gsd headless cleanup quick` (exit code 10 when the merge is blocked). gsd then merges the committed work and leaves uncommitted changes in the checkout. It cannot check that the session is really gone, so do not use this while the task still runs.
+- Resume that session with the command that gsd shows: `gsd --session "<session file>"`. It merges at the end of its next turn. gsd shows this command only when the session was saved. `gsd headless --resume` does not find a session that was started by `gsd headless quick`.
+- Run `/gsd` and select **Merge quick task**. Without a screen, use `gsd headless cleanup quick` (exit code 10 when the merge is blocked). gsd then merges the committed work and leaves uncommitted changes in the checkout. Do this in the checkout of the task: for a quick task that was started in a GSD worktree, that is the worktree, and gsd names it when you are somewhere else. gsd cannot check that the session is really gone, so do not use this while the task still runs.
 
-If gsd cannot finish a merge, it says why and keeps the branch. After a merge conflict, solve the conflict, commit the result, and then delete the quick branch; until you do, no new quick task can start. A task that was started by 1.23.0 or older also waits for you to merge it. Sessions that still run 1.23.0 or older do not know this rule and can merge an open quick task: update and restart all sessions of a project.
+If gsd cannot finish a merge, it says why and keeps the branch. After a merge conflict, solve the conflict, commit the result, and then delete the quick branch; until you do, no new quick task can start. You can also merge the quick branch yourself and then delete it. When the quick branch is gone, the task is closed and the next quick task can start. A task that was started by 1.23.0 or older also waits for you to merge it. Sessions that still run 1.23.0 or older do not know this rule and can merge an open quick task: update and restart all sessions of a project.
 
 ## Visual Briefs
 
