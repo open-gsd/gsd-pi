@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 
-import { _getAdapter, closeDatabase, insertMilestone, insertSlice, openDatabase, reconcileWorktreeDb } from "../gsd-db.ts";
+import { _getAdapter, closeDatabase, insertMilestone, insertSlice, isUatSignOffRemoved, openDatabase, reconcileWorktreeDb } from "../gsd-db.ts";
 import { normalizeSliceArtifactNames } from "../db/writers/slice-artifact-names.ts";
 import { drainLogs } from "../workflow-logger.ts";
 
@@ -196,7 +196,7 @@ test(`${PROJECTS} random projects: upgrade and import lose no text and keep only
       closeDatabase();
       fresh(main);
     } else {
-      _getAdapter()!.exec("DELETE FROM artifacts; DELETE FROM assessments; DELETE FROM quality_gates");
+      _getAdapter()!.exec("DELETE FROM artifacts; DELETE FROM assessments; DELETE FROM quality_gates; DELETE FROM gate_runs");
     }
     fill(main, rand, column, rand() < 0.5);
     const input = readFile(main);
@@ -209,6 +209,15 @@ test(`${PROJECTS} random projects: upgrade and import lose no text and keep only
       upgradeReruns = normalizeSliceArtifactNames(_getAdapter()!).reruns.length;
     }
     checkS02(`${label}, upgrade`, [input], input, upgradeReruns);
+    // The record of a removed sign-off, whatever text it had: a verdict was there, and now there is none.
+    let removed = false;
+    const checkRemoved = (action: string, before: State[]) => {
+      const live = ofSlice(readOpen(), "S02").verdicts.length > 0;
+      removed ||= !live && before.some((state) => ofSlice(state, "S02").verdicts.length > 0);
+      assert.equal(isUatSignOffRemoved("M002", "S02"), removed && !live, `${label}, ${action}: the record of a removed sign-off`);
+      assert.equal(isUatSignOffRemoved("M002", "S03"), false, label);
+    };
+    checkRemoved("upgrade", [input]);
     const upgraded = readOpen();
     assert.deepEqual(ofSlice(upgraded, "S03"), ofSlice(input, "S03"), `${label}: S03 does not change`);
     seen.parked += upgraded.rows.filter((row) => PARKED.test(row.type)).length;
@@ -219,6 +228,7 @@ test(`${PROJECTS} random projects: upgrade and import lose no text and keep only
     // A worktree of an older release, or one that this release opened before.
     fresh(worktree);
     fill(worktree, rand, column, false);
+    const worktreeInput = readFile(worktree);
     if (realUpgrade && rand() < 0.5) {
       closeDatabase();
       openDatabase(worktree);
@@ -240,6 +250,7 @@ test(`${PROJECTS} random projects: upgrade and import lose no text and keep only
     assert.equal(first.error, undefined, label);
     const importReruns = first.conflicts.filter((line) => line.includes("Its UAT check runs again")).length;
     checkS02(`${label}, import`, [own, incoming], merged, importReruns);
+    checkRemoved("import", [own, worktreeInput]); // `own` has no verdict whose path the import replaced, as on main
     const imported = readOpen();
     const byPath = <T extends { path: string }>(rows: T[]) => new Map(rows.map((row) => [row.path, row]));
     const s03 = (state: State) => ofSlice(state, "S03");
@@ -254,6 +265,7 @@ test(`${PROJECTS} random projects: upgrade and import lose no text and keep only
     // back, so this needs a file that a person renamed by hand.
     assert.equal(reconcileWorktreeDb(main, worktree).error, undefined, label);
     const again = readOpen();
+    checkRemoved("second import", [worktreeInput]);
     const [storedOnce, storedTwice] = [textsOf([imported]), textsOf([again])];
     for (const text of storedOnce) assert.ok(storedTwice.has(text), `${label}: the second import lost ${text}`);
     const fullNamed = [...ofSlice(incoming, "S02").verdicts, ...ofSlice(incoming, "S02").rows.filter((row) => row.type === "ASSESSMENT")]

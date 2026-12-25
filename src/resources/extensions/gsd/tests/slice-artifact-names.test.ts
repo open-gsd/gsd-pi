@@ -6,6 +6,8 @@
 // Random projects: slice-artifact-names-generated.test.ts.
 
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -16,6 +18,7 @@ import { snapshotUnitTargetRows } from "../auto-liveness-backstop.ts";
 import { buildRewriteDocsPrompt, buildValidateMilestonePrompt } from "../auto-prompts.ts";
 import { checkEngineHealth, checkProjectionWork } from "../doctor-engine-checks.ts";
 import type { DoctorIssue } from "../doctor-types.ts";
+import { recordExecRun } from "../db/writers/exec-runs.ts";
 import { adoptOrTransitionLifecycle } from "../db/writers/lifecycle-commands.ts";
 import { internalExecutionInvocation } from "../execution-invocation.ts";
 import {
@@ -37,11 +40,11 @@ import {
   setSliceSummaryMd,
 } from "../gsd-db.ts";
 import { comparableProjectionContent, renderAllFromDb } from "../markdown-renderer.ts";
-import { structuredBrowserEvidenceRejection } from "../milestone-validation-evidence.ts";
 import { clearPathCache } from "../paths.ts";
 import { handleReopenMilestone } from "../tools/reopen-milestone.ts";
 import { handleReopenSlice } from "../tools/reopen-slice.ts";
-import { executeSummarySave } from "../tools/workflow-tool-executors.ts";
+import { handleValidateMilestone } from "../tools/validate-milestone.ts";
+import { executeSummarySave, executeUatResultSave } from "../tools/workflow-tool-executors.ts";
 import { checkNeedsRunUat } from "../uat-dispatch.ts";
 import { drainLogs } from "../workflow-logger.ts";
 
@@ -309,6 +312,65 @@ const DOUBTS: Array<[name: string, seed: (p: Project) => void]> = [
   }],
 ];
 
+const BROWSER_DEMO = "Open index.html in a browser and click the button";
+
+/** S02 and S03 need a UAT in a browser, and M002 can be validated. Call it in the seed of a project. */
+function needBrowser(p: Project): void {
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: p.base, stdio: "ignore" });
+  writeFileSync(join(p.base, ".gitignore"), ".gsd/\n");
+  git("init", "--initial-branch=main");
+  git("add", ".gitignore");
+  git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "fixture");
+  adoptCompleted();
+  _getAdapter()!.exec(`UPDATE slices SET demo = '${BROWSER_DEMO}'`);
+}
+
+/** What a PASS of the milestone validation says about the saved evidence, and what its prompt shows and offers. */
+async function validation(p: Project, key: string) {
+  const prompt = await buildValidateMilestonePrompt("M002", "M002", p.base);
+  const result = await handleValidateMilestone({
+    milestoneId: "M002", verdict: "pass", remediationRound: 0, successCriteriaChecklist: "- [x] All pass", sliceDeliveryAudit: "| S02 | delivered |",
+    crossSliceIntegration: "No issues", requirementCoverage: "All covered", verdictRationale: "All pass",
+  }, p.base, { invocation: internalExecutionInvocation(`test/validate/${key}`) });
+  return {
+    result: "error" in result ? /Missing: [^.]*/.exec(result.error)?.[0] ?? result.error : result.verdict,
+    shown: [...new Set(prompt.match(/S0\d Assessment(?= \(excerpt)/g))],
+    offered: [...new Set(prompt.match(/02-0\d-ASSESSMENT\.md/g))],
+  };
+}
+const ONLY_S03 = { result: "Missing: S02", shown: ["S03 Assessment"], offered: ["02-03-ASSESSMENT.md"] };
+const BOTH = { result: "pass", shown: ["S02 Assessment", "S03 Assessment"], offered: ["02-02-ASSESSMENT.md", "02-03-ASSESSMENT.md"] };
+
+/** The ledger row of an earlier UAT run of S02. */
+const oldUatRun = () => _getAdapter()!.exec(`INSERT INTO gate_runs (trace_id, turn_id, gate_id, gate_type, unit_type, milestone_id, slice_id, outcome, evaluated_at)
+  VALUES ('uat:M002:S02', 'old-run', 'UAT', 'uat', 'run-uat', 'M002', 'S02', 'pass', '2026-09-01T00:00:00.000Z')`);
+
+/** The UAT check of S02 runs again and passes. */
+async function saveNewPass(p: Project): Promise<void> {
+  const exec = join(p.base, ".gsd", "exec");
+  const run = { id: "new-run", runtime: "bash", exit_code: 0, signal: null, started_at: new Date().toISOString(), duration_ms: 1 } as const;
+  mkdirSync(exec, { recursive: true });
+  for (const stream of ["stdout", "stderr"]) writeFileSync(join(exec, `new-run.${stream}`), "");
+  writeFileSync(join(exec, "new-run.meta.json"), JSON.stringify({
+    ...run, timed_out: false, aborted: false, stdout_bytes: 0, stderr_bytes: 0, stdout_truncated: false, stderr_truncated: false,
+    stdout_path: join(exec, "new-run.stdout"), stderr_path: join(exec, "new-run.stderr"),
+  }));
+  recordExecRun({
+    ...run, kind: "uat_exec", command: "true", cwd: p.base, timedOut: false, aborted: false, output_hash: `sha256:${createHash("sha256").digest("hex")}`,
+    milestoneId: "M002", sliceId: "S02", checkId: "UAT-01",
+  });
+  const saved = await executeUatResultSave({
+    milestoneId: "M002", sliceId: "S02", uatType: "runtime-executable", verdict: "PASS", notes: "All pass.",
+    checks: [{ id: "UAT-01", description: "The button works", mode: "runtime", result: "PASS", evidence: [{ kind: "gsd_uat_exec", ref: "new-run" }], notes: "ok" }],
+    presentation: {
+      surface: "mcp",
+      presentedTools: ["gsd_uat_exec", "gsd_uat_result_save", "gsd_resume", "gsd_milestone_status", "gsd_journal_query"],
+      blockedTools: ["gsd_exec", "gsd_summary_save", "gsd_save_gate_result"].map((name) => ({ name, reason: "forbidden during run-uat" })),
+    },
+  }, p.base);
+  assert.notEqual(saved.isError, true, JSON.stringify(saved.content));
+}
+
 const SEQUENCES: Array<{ name: string; run: (p: Project, t: TestContext) => Promise<void> }> = [
   {
     name: "1: only the old row, then render, doctor and repair",
@@ -399,39 +461,56 @@ const SEQUENCES: Array<{ name: string; run: (p: Project, t: TestContext) => Prom
       _getAdapter()!.exec("ROLLBACK TO parked; RELEASE parked");
     },
   })),
-  {
-    name: "6: the file of a removed PASS counts nowhere, before and after a render; a file without any saved row counts as before",
-    run: async (p) => {
+  ...([["its text", PASS], ["an empty text", ""]] as const).map(([label, text]) => ({
+    name: `6: the file of a removed PASS with ${label} counts nowhere until a new verdict is saved`,
+    run: async (p: Project, t: TestContext) => {
       p.create(() => {
-        _getAdapter()!.exec("UPDATE slices SET demo = 'Open index.html in a browser and click the button'");
+        needBrowser(p);
         setSliceSummaryMd("M002", "S02", "", UAT);
         p.old("02-UAT.md", "UAT", "S02", "old uat\n");
-        p.signOff("02", PASS);
-        p.write("02-02-ASSESSMENT.md", PASS); // the file of the older release
-        p.write("02-03-ASSESSMENT.md", PASS); // S03 has only this file
+        verdict("02-02-ASSESSMENT.md", text, "pass");
+        for (const [slice, nn] of [["S02", "02"], ["S03", "03"]] as const) p.write(`02-${nn}-ASSESSMENT.md`, PASS); // S03 has only this file
       });
-      const validation = async () => {
-        const prompt = await buildValidateMilestonePrompt("M002", "M002", p.base);
-        const missing = await structuredBrowserEvidenceRejection(
-          { milestoneId: "M002", verdict: "pass", successCriteriaChecklist: "", verdictRationale: "" }, p.base);
-        return {
-          missing: /Missing: [^.]*/.exec(missing ?? "")?.[0] ?? null,
-          shown: prompt.match(/S0\d Assessment(?= \(excerpt)/g),
-          offered: [...new Set(prompt.match(/02-0\d-ASSESSMENT\.md/g))],
-        };
-      };
-      const onlyS03 = { missing: "Missing: S02", shown: ["S03 Assessment"], offered: ["02-03-ASSESSMENT.md"] };
-      p.open();
-      assert.deepEqual(await validation(), onlyS03, "before a render");
+      assert.deepEqual(openAndReadReruns(p), [RERUN]);
+      assert.deepEqual(await validation(p, "open"), ONLY_S03, "before a render");
       await p.render();
-      assert.deepEqual(await validation(), onlyS03, "after a render");
-      assert.equal(p.file("02-02-ASSESSMENT.md"), PASS.trim(), "the old file is still on disk");
-      // Another text of the slice is saved, and the file still has the PASS: the render did not run yet.
-      insertArtifact({ path: `${PHASE}/02-02-ASSESSMENT.md`, artifact_type: "ASSESSMENT", milestone_id: "M002", slice_id: "S02", task_id: null, full_content: "note\n" });
-      assert.deepEqual(await validation(), onlyS03, "beside a saved note");
-      // The new check saves its text in the row and in the file.
-      await p.save("ASSESSMENT", "S02", PASS);
-      assert.deepEqual(await validation(), { missing: null, shown: ["S02 Assessment", "S03 Assessment"], offered: ["02-02-ASSESSMENT.md", "02-03-ASSESSMENT.md"] });
+      assert.deepEqual(await validation(p, "render"), ONLY_S03, "after a render");
+      await p.doctor(true);
+      assert.deepEqual(await validation(p, "repair"), ONLY_S03, "after a repair");
+      const worktree = project(t);
+      worktree.create(() => {
+        _getAdapter()!.exec(`UPDATE slices SET demo = '${BROWSER_DEMO}'`); // the import replaces the slice text
+        worktree.old("02-RESEARCH.md", "RESEARCH", "S02", "worktree research\n");
+        // An older passing run: the import gives it a higher id than the record of the removal.
+        oldUatRun();
+      });
+      importInto(p, worktree);
+      assert.deepEqual(await validation(p, "import"), ONLY_S03, "after an import");
+      await p.save("ASSESSMENT", "S02", "note\n");
+      p.write("02-02-ASSESSMENT.md", PASS);
+      assert.deepEqual(await validation(p, "note"), ONLY_S03, "a saved note is no verdict");
+      p.texts.delete("note"); // the new result replaces it
+      await saveNewPass(p);
+      p.write("02-02-ASSESSMENT.md", PASS);
+      assert.deepEqual(await validation(p, "new"), BOTH, "after the new check");
+    },
+  })),
+  {
+    name: "6: a project that never had a saved verdict keeps its file as evidence, also when old notes are parked",
+    run: async (p) => {
+      p.create(() => {
+        needBrowser(p);
+        oldUatRun(); // no record of a removal
+        for (const dir of ["02-older", "02-other"]) {
+          insertArtifact({ path: `phases/${dir}/02-ASSESSMENT.md`, artifact_type: "ASSESSMENT", milestone_id: "M002", slice_id: "S02", task_id: null, full_content: `${dir} note\n` });
+        }
+        for (const nn of ["02", "03"]) p.write(`02-${nn}-ASSESSMENT.md`, PASS);
+      });
+      assert.deepEqual(openAndReadReruns(p), []);
+      assert.equal(p.rows().filter((row) => row.type.startsWith("ASSESSMENT-PRE3237-")).length, 2);
+      assert.deepEqual(await validation(p, "open"), BOTH, "before a render");
+      await p.render();
+      assert.deepEqual(await validation(p, "render"), BOTH, "after a render");
     },
   },
   {

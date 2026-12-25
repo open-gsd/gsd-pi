@@ -136,4 +136,7 @@ export const UAT_SIGN_OFF_ROWS = [
   ["uat_retry_counters", OF_SLICE],
 ] as const;
 
+/** gate_runs.gate_type of the record that the v52 step (#3237) removed the UAT sign-off of a slice. */
+export const UAT_REMOVED = "uat-removed";
+
 export const UNLINK_UAT_EXEC_RUNS = `UPDATE exec_runs SET attempt_ref = NULL WHERE kind = 'uat_exec' AND ${OF_SLICE}`;

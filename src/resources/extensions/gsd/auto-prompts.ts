@@ -41,6 +41,7 @@ import {
   getRoadmapAssessmentForSlice,
   getScopedArtifact,
   getSliceRunUatAssessment,
+  isUatSignOffRemoved,
   getSlice,
   isDbAvailable,
 } from "./gsd-db.js";
@@ -49,7 +50,6 @@ import {
   readMilestoneCloseoutAuthorization,
   type MilestoneCloseoutAuthorization,
 } from "./db/milestone-closeout-readiness.js";
-import { loadSliceAssessmentFile } from "./milestone-validation-evidence.js";
 import { captureMilestoneVerificationSourceRevision } from "./verification-source-integrity.js";
 import {
   milestoneWorktreeAbsentForValidation,
@@ -3599,16 +3599,18 @@ export async function buildValidateMilestonePrompt(
     onDemandValidationPaths.push(summaryRel);
     trackPromptContext(contextTelemetry, "slice-summary", "excerpt", summaryExcerpt);
 
-    const assessment = getSliceRunUatAssessment(mid, sid)?.fullContent || await loadSliceAssessmentFile(base, mid, sid);
+    const removed = isUatSignOffRemoved(mid, sid);
+    const assessmentPath = removed ? null : resolveSliceFile(base, mid, sid, "ASSESSMENT");
+    const assessment = getSliceRunUatAssessment(mid, sid)?.fullContent || (assessmentPath ? await loadFile(assessmentPath) : null);
     const assessmentRel = relSliceFile(base, mid, sid, "ASSESSMENT");
     const assessmentExcerpt = buildSliceAssessmentExcerpt(assessment, assessmentRel, sid);
     if (assessmentExcerpt) {
       inlined.push(assessmentExcerpt);
-      onDemandValidationPaths.push(assessmentRel);
       trackPromptContext(contextTelemetry, "slice-assessment", "excerpt", assessmentExcerpt);
     } else {
       trackPromptContext(contextTelemetry, "slice-assessment", "skipped", null, "missing");
     }
+    if (!removed) onDemandValidationPaths.push(assessmentRel);
   }
   if (onDemandValidationPaths.length > 0) {
     const pathList = onDemandValidationPaths.map(p => `- \`${p}\``).join("\n");

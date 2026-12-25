@@ -34,6 +34,7 @@ import {
   TASK_HAS_ESCALATION_SQL,
   TASK_HAS_OPEN_ESCALATION_SQL,
   TERMINAL_STATUS_SQL,
+  UAT_REMOVED,
 } from "./sql-constants.js";
 import {
   compareLifecycleShadow,
@@ -949,6 +950,20 @@ export function getLatestUatAttempt(milestoneId: string, sliceId: string): numbe
       AND slice_id = :slice_id
   `).get({ ":milestone_id": milestoneId, ":slice_id": sliceId });
   return Number(row?.["attempt"] ?? 0);
+}
+
+/**
+ * True when the v52 step (#3237) removed the UAT sign-off of the slice and no
+ * verdict was saved since. The ASSESSMENT file can still show the removed one.
+ * By time: an import gives the older rows of a worktree a higher id.
+ */
+export function isUatSignOffRemoved(milestoneId: string, sliceId: string): boolean {
+  const last = getDbOrNull()?.prepare(`
+    SELECT gate_type FROM gate_runs
+    WHERE gate_id = 'UAT' AND milestone_id = :milestone_id AND slice_id = :slice_id
+    ORDER BY evaluated_at DESC, id DESC LIMIT 1
+  `).get({ ":milestone_id": milestoneId, ":slice_id": sliceId });
+  return last?.["gate_type"] === UAT_REMOVED && getSliceRunUatAssessment(milestoneId, sliceId) === null;
 }
 
 /** True when `runId` is a saved run-uat run of the slice. */

@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import type { DbAdapter } from "../../db-adapter.js";
 import { LAYOUT_SEGMENTS, milestoneIdToPhaseNum } from "../../layout-policy.js";
 import { comparableProjectionContent, normalizeForHash } from "../../projection-content-hash.js";
-import { OF_SLICE, UAT_SIGN_OFF_ROWS, UNLINK_UAT_EXEC_RUNS } from "../sql-constants.js";
+import { OF_SLICE, UAT_REMOVED, UAT_SIGN_OFF_ROWS, UNLINK_UAT_EXEC_RUNS } from "../sql-constants.js";
 
 type Row = Record<string, unknown>;
 
@@ -26,7 +26,7 @@ const typeOf = (row: Row): string => String(row["artifact_type"] ?? "ASSESSMENT"
 const keyOf = (row: Row): string => `${row["milestone_id"]}/${row["slice_id"]}`;
 const sliceOf = (row: Row) => ({ ":milestone_id": row["milestone_id"], ":slice_id": row["slice_id"] });
 /** The text without its stamp, white space at line ends and empty last lines; "" when there is no text. */
-export const textOf = (row: Row | undefined): string =>
+const textOf = (row: Row | undefined): string =>
   normalizeForHash(comparableProjectionContent(String(row?.["full_content"] ?? ""))).trimEnd();
 
 /**
@@ -53,8 +53,8 @@ export function readOldSliceRows(db: DbAdapter, table: string): Row[] {
  * of the type, park the old one as 02-02-TYPE-PRE3237-<hash>.md. A run-uat
  * verdict stays only as the one verdict of its slice, beside the one ASSESSMENT
  * text and with one UAT text, and only if no other assessment row has its path.
- * Otherwise remove the sign-off as a reopen does, so that the check runs again.
- * A second run finds nothing to do.
+ * Otherwise remove the sign-off as a reopen does, so that the check runs again,
+ * and record it in `gate_runs`. A second run finds nothing to do.
  *
  * `held`: the old and parked artifact rows of a worktree database that an import
  * did not merge, so that their names are decided against both databases.
@@ -127,12 +127,15 @@ export function normalizeSliceArtifactNames(db: DbAdapter, held: Row[] = []): { 
       continue;
     }
     for (const verdict of saved) if (textOf(verdict)) park(verdict, ownStem(row)!, "ASSESSMENT");
-    // The validation prompt reads the ASSESSMENT file: the text of a removed verdict must not stay there as a result.
+    // The text of a removed verdict must not stay as the ASSESSMENT of the slice.
     for (const live of rowsOf(row)) {
       if (typeOf(live) === "ASSESSMENT" && saved.some((verdict) => textOf(verdict) === textOf(live))) remove("artifacts", live);
     }
     for (const [table, where] of UAT_SIGN_OFF_ROWS) db.prepare(`DELETE FROM ${table} WHERE ${where}`).run(sliceOf(row));
     db.prepare(UNLINK_UAT_EXEC_RUNS).run(sliceOf(row));
+    db.prepare(`INSERT INTO gate_runs (trace_id, turn_id, gate_id, gate_type, milestone_id, slice_id, outcome, attempt, evaluated_at)
+      VALUES ('uat:' || :milestone_id || ':' || :slice_id, 'v52', 'UAT', '${UAT_REMOVED}', :milestone_id, :slice_id, 'manual-attention', 0, :at)`)
+      .run({ ...sliceOf(row), ":at": new Date().toISOString() });
     reruns.push(`${key} had more than one UAT text or verdict from an older release. ` +
       "Its UAT check runs again. The old texts are kept as *-PRE3237-*.md.");
   }

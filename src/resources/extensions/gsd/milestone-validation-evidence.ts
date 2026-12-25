@@ -4,8 +4,7 @@
 import { readdirSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
 
-import { textOf, unparkedType } from "./db/writers/slice-artifact-names.js";
-import { getArtifact, getMilestone, getMilestoneSlices, getSliceRunUatAssessment, getSliceScopedArtifacts } from "./gsd-db.js";
+import { getArtifact, getMilestone, getMilestoneSlices, getSliceRunUatAssessment, isUatSignOffRemoved } from "./gsd-db.js";
 import { loadFile } from "./files.js";
 import { resolveGsdPathContract, resolveSliceFile } from "./paths.js";
 import {
@@ -113,20 +112,6 @@ function persistedBrowserEvidencePasses(basePath: string, evidenceText: string):
     referencedBrowserTimelinePasses(basePath, evidenceText);
 }
 
-/**
- * The ASSESSMENT file of a slice. After the v52 step parked an ASSESSMENT text
- * (#3237), the file can still hold a removed verdict: then it counts only when
- * a saved row has its text.
- */
-export async function loadSliceAssessmentFile(basePath: string, milestoneId: string, sliceId: string): Promise<string | null> {
-  const path = resolveSliceFile(basePath, milestoneId, sliceId, "ASSESSMENT");
-  const text = path ? await loadFile(path) : null;
-  const rows = getSliceScopedArtifacts(milestoneId, sliceId).filter((row) => unparkedType(row.artifact_type) === "ASSESSMENT");
-  const saved = rows.filter((row) => row.artifact_type === "ASSESSMENT");
-  if (saved.length === rows.length || saved.some((row) => textOf({ ...row }) === textOf({ full_content: text }))) return text;
-  return null;
-}
-
 async function loadSliceEvidencePairs(
   params: MilestoneValidationEvidenceParams,
   basePath: string,
@@ -140,7 +125,10 @@ async function loadSliceEvidencePairs(
     const artifactPath = `milestones/${params.milestoneId}/slices/${slice.id}/${slice.id}-ASSESSMENT.md`;
     const artifact = getArtifact(artifactPath);
     if (artifact?.full_content) chunks.push(artifact.full_content);
-    const assessmentContent = await loadSliceAssessmentFile(basePath, params.milestoneId, slice.id);
+    const assessmentPath = isUatSignOffRemoved(params.milestoneId, slice.id)
+      ? null
+      : resolveSliceFile(basePath, params.milestoneId, slice.id, "ASSESSMENT");
+    const assessmentContent = assessmentPath ? await loadFile(assessmentPath) : null;
     if (assessmentContent) chunks.push(assessmentContent);
     sliceEvidencePairs.push({
       sliceId: slice.id,
