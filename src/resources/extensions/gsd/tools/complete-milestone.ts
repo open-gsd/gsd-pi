@@ -26,8 +26,10 @@ import {
   readMilestoneCloseoutAuthorization,
   readMilestoneLifecycleStatus,
 } from "../db/milestone-closeout-readiness.js";
-import { prepareCloseout, readMilestoneCloseoutPlan } from "../closeout-domain-operation.js";
+import { prepareCloseout } from "../closeout-domain-operation.js";
 import {
+  completeSettledCloseout,
+  describeOpenCloseoutEffects,
   hasPendingCloseoutEffect,
   MILESTONE_MERGE_EFFECT,
   milestoneCloseoutEffects,
@@ -94,8 +96,8 @@ export interface CompleteMilestoneResult {
   pendingCloseoutEffects?: string[];
   /** Set with `pendingCloseoutEffects`: what has to happen before the Milestone can complete. */
   pendingNextStep?: string;
-  /** Publication left to the host after local completion. */
-  remainingCloseoutEffects?: string[];
+  /** Set when the Milestone is completed and effects of its Closeout Plan are still open. */
+  openEffectsNote?: string;
   stale?: boolean;
   alreadyComplete?: boolean;
   operationId?: string;
@@ -286,6 +288,7 @@ export async function handleCompleteMilestone(
     // (the branch was merged and deleted by hand, or the work now runs on
     // the integration branch) is superseded by a plan with the current
     // effects, so it does not block completion forever.
+    const autoOwnsCloseout = isAutoActive();
     if (effects.length > 0 || hasPendingCloseoutEffect(params.milestoneId)) {
       prepareCloseout({
         invocation: { ...invocation, idempotencyKey: `${invocation.idempotencyKey}/closeout.prepare` },
@@ -298,7 +301,7 @@ export async function handleCompleteMilestone(
       // The merge is the only required effect. It is checked on each call, so
       // an old receipt does not cover commits the branch got after it.
       let nextStep: string | null = null;
-      if (isAutoActive()) {
+      if (autoOwnsCloseout) {
         if (hasPendingCloseoutEffect(params.milestoneId)) {
           nextStep = "Auto-mode will check and merge the milestone branch. Do not merge it yourself.";
         }
@@ -321,6 +324,10 @@ export async function handleCompleteMilestone(
       closeout: completionCloseout(params),
       audit,
     });
+    // The plan can hold the GitHub close, which waits for completion.
+    if (!autoOwnsCloseout && effects.length && loadEffectiveGSDPreferences(artifactBasePath)?.preferences?.github?.enabled) {
+      completeSettledCloseout(artifactBasePath, params.milestoneId);
+    }
     completedAt = canonicalReceipt.completedAt;
     alreadyComplete = canonicalReceipt.status === "replayed";
   } catch (error) {
@@ -436,15 +443,11 @@ export async function handleCompleteMilestone(
     }
   }
 
-  const remaining = current && !superseded
-    ? readMilestoneCloseoutPlan(params.milestoneId)?.effects
-      .filter((effect) => !effect.required && !effect.receipt)
-      .map((effect) => effect.effectKind)
-    : undefined;
+  const openEffectsNote = superseded ? null : describeOpenCloseoutEffects(params.milestoneId);
   return {
     milestoneId: params.milestoneId,
     summaryPath,
-    ...(remaining?.length ? { remainingCloseoutEffects: remaining } : {}),
+    ...(openEffectsNote ? { openEffectsNote } : {}),
     ...(projectionStale ? { stale: true } : {}),
     ...(alreadyComplete ? { alreadyComplete: true } : {}),
     operationId: canonicalReceipt.operationId,

@@ -2055,23 +2055,15 @@ export async function executeCompleteMilestone(
       : result.alreadyComplete
         ? `Milestone ${result.milestoneId} is already complete. Summary available at ${result.summaryPath}`
         : `Completed milestone ${result.milestoneId}. Summary written to ${result.summaryPath}`;
-    const remaining = result.remainingCloseoutEffects;
-    const followUp = remaining?.map((effect) => {
-      if (effect === "integration-push") return "The integration branch still needs to be pushed.";
-      if (effect === "github-milestone-close") {
-        return remaining?.includes("integration-push")
-          ? "GSD will close the GitHub milestone after it pushes the integration branch. You can also close it on GitHub by hand."
-          : "The next /gsd auto run will close the GitHub milestone. You can also close it on GitHub by hand.";
-      }
-      return `The ${effect} effect is still pending.`;
-    });
     return {
-      content: [{ type: "text", text: [message, ...(followUp ?? [])].join(" ") }],
+      content: [{
+        type: "text",
+        text: result.openEffectsNote && !historical ? `${message.replace(/\.$/, "")}. ${result.openEffectsNote}` : message,
+      }],
       details: {
         operation: "complete_milestone",
         milestoneId: result.milestoneId,
         summaryPath: result.summaryPath,
-        ...(remaining ? { remainingCloseoutEffects: remaining } : {}),
         ...(result.alreadyComplete ? { alreadyComplete: true } : {}),
         ...(result.operationId ? { operationId: result.operationId } : {}),
         ...(result.resultingRevision !== undefined ? { resultingRevision: result.resultingRevision } : {}),

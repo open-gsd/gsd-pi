@@ -1397,44 +1397,80 @@ test("direct completion keeps the GitHub close mapped only in the removed worktr
   const closes = countGitHubCloses();
   const result = await handleCompleteMilestone(completionParams, repo, invocation("tool/direct-mapping"));
   assert.ok(!("error" in result), JSON.stringify(result));
-  assert.deepEqual(result.remainingCloseoutEffects, ["github-milestone-close"]);
+  assert.equal(result.openEffectsNote, undefined);
   assert.equal(readMilestoneLifecycleStatus("M001"), "completed");
-  assert.equal(closes.calls, 0);
+  assert.equal(closes.calls, 2);
+  assert.equal(githubCloseReceipt()?.outcome, "performed");
 });
 
-for (const autoPush of [false, true]) {
-  test(`direct completion reports outstanding publication (auto_push=${autoPush})`, async () => {
-    const { repo, remote } = await mergedOutsideGsd(undefined, { githubSync: true, autoPush });
-    const mapping = createEmptyMapping("owner/repo");
-    setMilestoneRecord(mapping, "M001", {
-      issueNumber: 10, ghMilestoneNumber: 3, lastSyncedAt: "2025-01-01T00:00:00Z", state: "open",
-    });
-    writeFileSync(join(repo, ".gsd", "github-sync.json"), JSON.stringify(mapping));
-    const closes = countGitHubCloses();
-    const remoteHead = git(["rev-parse", "main"], remote);
-    const remaining = autoPush ? ["integration-push", "github-milestone-close"] : ["github-milestone-close"];
-    for (const attempt of ["first", "replay"]) {
-      const result = await executeCompleteMilestone(completionParams, repo, invocation("tool/direct"));
-      assert.notEqual(result.isError, true, JSON.stringify(result));
-      assert.deepEqual(result.details?.remainingCloseoutEffects, remaining, attempt);
-      assert.equal(result.details?.pendingCloseoutEffects, undefined);
-      const text = String((result.content[0] as { text?: string }).text);
-      assert.match(text, /close it on GitHub by hand/);
-      if (!autoPush) assert.match(text, /next \/gsd auto run will close the GitHub milestone/);
-      assert.equal(text.includes("integration branch still needs to be pushed"), autoPush);
-    }
-    assert.equal(readMilestoneLifecycleStatus("M001"), "completed");
-    assert.equal(git(["rev-parse", "main"], remote), remoteHead);
-    assert.equal(closes.calls, 0);
-    assert.equal(githubCloseReceipt(), null);
-    await runMilestoneCloseoutGitHub(repo, "M001");
-    const receipt = githubCloseReceipt();
-    assert.equal(receipt?.outcome, autoPush ? undefined : "performed");
-    await runMilestoneCloseoutGitHub(repo, "M001");
-    assert.deepEqual(githubCloseReceipt(), receipt);
-    assert.equal(closes.calls, autoPush ? 0 : 2, "one issue and one milestone close only after earlier effects settle");
+test("direct completion respects disabled GitHub sync even with a prepared close", async () => {
+  const { repo, worktree } = await milestoneInWorktree({ githubSync: true });
+  process.chdir(repo);
+  git(["merge", "--ff-only", "milestone/M001"], repo);
+  git(["worktree", "remove", "--force", worktree], repo);
+  writeFileSync(join(repo, ".gsd", "PREFERENCES.md"), "---\nversion: 1\ngithub:\n  enabled: false\n---\n");
+  const closes = countGitHubCloses();
+  assert.match(await completionText(repo, "tool/direct-disabled"), /Close the milestone on GitHub by hand/);
+  assert.equal(closes.calls, 0);
+  assert.equal(githubCloseReceipt(), null);
+});
+
+function mapGitHubMilestone(repo: string): void {
+  const mapping = createEmptyMapping("owner/repo");
+  setMilestoneRecord(mapping, "M001", {
+    issueNumber: 10, ghMilestoneNumber: 3, lastSyncedAt: "2025-01-01T00:00:00Z", state: "open",
   });
+  writeFileSync(join(repo, ".gsd", "github-sync.json"), JSON.stringify(mapping));
 }
+
+async function completionText(repo: string, key: string): Promise<string> {
+  const result = await executeCompleteMilestone(completionParams, repo, invocation(key));
+  assert.notEqual(result.isError, true, JSON.stringify(result));
+  assert.equal(readMilestoneLifecycleStatus("M001"), "completed");
+  return String((result.content[0] as { text?: string }).text);
+}
+
+test("with auto_push the tool does not push and names the effects that are still open", async () => {
+  const { repo, remote } = await mergedOutsideGsd(undefined, { autoPush: true, githubSync: true });
+  mapGitHubMilestone(repo);
+  const closes = countGitHubCloses();
+  const remoteRefs = git(["show-ref"], remote);
+  const openEffects = /SUMMARY\.md\. integration-push, github-milestone-close still open\. The next GSD push of main settles publication\.$/;
+
+  assert.match(await completionText(repo, "tool/direct"), openEffects);
+  assert.match(await completionText(repo, "tool/direct"), openEffects);
+
+  assert.equal(git(["show-ref"], remote), remoteRefs);
+  assert.equal(closes.calls, 0);
+  assert.equal(githubCloseReceipt(), null);
+});
+
+test("a GitHub close that fails without a push to wait for is named in the answer", async () => {
+  const { repo } = await mergedOutsideGsd(undefined, { githubSync: true });
+  mapGitHubMilestone(repo);
+  const closes = countGitHubCloses();
+  _setGhAvailableForTest(false);
+
+  assert.match(
+    await completionText(repo, "tool/direct"),
+    /github-milestone-close still open\. Close the milestone on GitHub by hand\.$/,
+  );
+  _setGhAvailableForTest(true);
+  await completionText(repo, "tool/direct");
+  assert.equal(closes.calls, 0, "replay does not retry a failed close");
+});
+
+test("completion after a merge outside GSD closes the GitHub milestone once", async () => {
+  const { repo } = await mergedOutsideGsd(undefined, { githubSync: true });
+  mapGitHubMilestone(repo);
+  const closes = countGitHubCloses();
+
+  await assertCompletes(repo, "tool/direct");
+  assert.doesNotMatch(await completionText(repo, "tool/direct"), /still open/);
+
+  assert.equal(closes.calls, 2, "one issue close and one milestone close");
+  assert.equal(githubCloseReceipt()?.outcome, "performed");
+});
 
 test("a branch that is already merged is recognized and the Milestone completes", async () => {
   const { repo } = await milestoneInWorktree();
@@ -1589,9 +1625,8 @@ test("a plan that waits for a branch merged and deleted by hand is superseded an
 
   assert.ok(!("error" in completed), `completion failed: ${"error" in completed ? completed.error : ""}`);
   assert.equal(completed.pendingCloseoutEffects, undefined);
-  assert.deepEqual(completed.remainingCloseoutEffects, ["github-milestone-close"]);
+  assert.equal(completed.openEffectsNote, undefined);
   assert.deepEqual(readMilestoneCloseoutPlan("M001")?.effects.map((effect) => effect.effectKind), ["github-milestone-close"]);
-  await runMilestoneCloseoutGitHub(repo, "M001");
   assert.equal(closes.calls, 2);
   assert.equal(githubCloseReceipt()?.outcome, "performed");
   assert.equal(getMilestone("M001")?.status, "complete");
