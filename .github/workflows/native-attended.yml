@@ -131,7 +131,7 @@ jobs:
           rc=0
           node --import tsx --test --test-concurrency=1 src/tests/coordination-maintenance-attended.test.ts \
             > native-attended.tap.log 2>&1 || rc=$?
-          tail -20 native-attended.tap.log
+          cat native-attended.tap.log
           if [ "$rc" -ne 0 ]; then
             echo "::error::native attended fixtures failed (exit $rc)"
             exit "$rc"
