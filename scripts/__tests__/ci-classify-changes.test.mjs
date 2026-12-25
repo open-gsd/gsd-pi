@@ -26,8 +26,8 @@ function classify(t, before, after, env = {}) {
     cwd, input: 'blob\nmark :1\ndata 1\nx\n' + commit(before) + commit(after),
   });
   const out = join(cwd, 'output');
-  execFileSync('bash', [classifier], {
-    cwd,
+  const stdout = execFileSync('bash', [classifier], {
+    cwd, encoding: 'utf8',
     env: {
       ...process.env, GITHUB_OUTPUT: out, EVENT_NAME: 'pull_request',
       PR_BASE_SHA: 'HEAD~1', HEAD_SHA: 'HEAD', PUSH_BEFORE_SHA: '',
@@ -35,10 +35,11 @@ function classify(t, before, after, env = {}) {
       CI_DIFF_REF: 'HEAD~1', ...env,
     },
   });
-  return Object.fromEntries(readFileSync(out, 'utf8').trim().split('\n').map(line => line.split('=')));
+  const output = Object.fromEntries(readFileSync(out, 'utf8').trim().split('\n').map(line => line.split('=')));
+  return { output, stdout };
 }
 
-function expectGates(output, enabled) {
+function expectGates({ output }, enabled) {
   assert.deepEqual(output, Object.fromEntries(gates.map(gate => [gate + '-changed', String(enabled.includes(gate))])));
 }
 
@@ -57,16 +58,24 @@ test('deletion with a line break', t => {
   expectGates(classify(t, ['tests/e2e/docker/one\ntwo.sh'], []), ['heavy-code', 'windows-e2e', 'docker']);
 });
 
+test('a line break in a filename stays on one log line', t => {
+  const { stdout } = classify(t, [], ['src/one\n::error::two.ts']);
+  assert.match(stdout, /Changed: [^\r\n]*src\/one[^\r\n]*::error::two\.ts/);
+});
+
 for (const file of [
   'src/café.ts', 'src/with "quotes".ts', 'src/one\ntwo.ts', 'vscode-extension/src/main.ts',
   'pkg/package.json', 'build.mjs', 'docs/example.ts', '.gitattributes', '.gitignore', '.config/actionlint.yaml',
+  'README.md', 'LICENSE', 'docs/dev/state-db-cutover-projection-contract.md',
+  'docs/dev/what-is-pi/15-pi-packages-the-ecosystem.md',
+  'src/resources/GSD-WORKFLOW.md', 'packages/pi-coding-agent/README.md',
 ]) {
   test('heavy checks for ' + JSON.stringify(file), t => {
     expectGates(classify(t, [], [file]), ['heavy-code']);
   });
 }
 
-for (const file of ['pnpm-workspace.yaml', '.npmrc']) {
+for (const file of ['pnpm-lock.yaml', 'pnpm-workspace.yaml', '.npmrc']) {
   test(file + ' selects the lockfile checks', t => {
     expectGates(classify(t, [], [file]), gates.filter(gate => gate !== 'native-attended'));
   });
@@ -97,6 +106,6 @@ for (const event of ['pull_request', 'push', 'merge_group']) {
     expectGates(classify(t, ['README.md'], ['README.md'], env), gates);
   });
   test('documentation only skips heavy checks for ' + event, t => {
-    expectGates(classify(t, ['README.md'], ['docs/café "one"\ntwo.md', 'CONTRIBUTING.md'], env), []);
+    expectGates(classify(t, ['docs/old.md'], ['docs/café "one"\ntwo.md', 'CONTRIBUTING.md'], env), []);
   });
 }

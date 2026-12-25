@@ -17,12 +17,14 @@ esac
 # source directories should get coverage without a classifier update.
 is_core_file() {
   case "$1" in
+    # Unit tests read these files, and the package also ships README.md.
+    README.md|docs/dev/state-db-cutover-projection-contract.md|docs/dev/what-is-pi/15-pi-packages-the-ecosystem.md) return 0 ;;
     docs/*|gitbook/*|mintlify-docs/*|plans/*|.plans/*|.project/*)
       case "$1" in
         *.md|*.mdx|*.txt|*.png|*.jpg|*.svg) return 1 ;;
       esac ;;
     */*) return 0 ;;
-    *.md|*.mdx|LICENSE|screenshot-context-breakdown.jpg) return 1 ;;
+    *.md|*.mdx|screenshot-context-breakdown.jpg) return 1 ;;
   esac
   return 0
 }
