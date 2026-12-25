@@ -8,7 +8,7 @@
  * Diagnostic extraction is handled by session-forensics.ts.
  */
 
-import { writeFileSync, writeSync, mkdirSync, readdirSync, unlinkSync, statSync, openSync, closeSync, constants } from "node:fs";
+import { writeSync, mkdirSync, readdirSync, unlinkSync, statSync, openSync, closeSync, constants } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { GSDError, GSD_IO_ERROR } from "./errors.js";
@@ -19,6 +19,8 @@ import { gsdRoot } from "./paths.js";
 import { redactSecrets } from "./redact-secrets.js";
 import { buildAuditEnvelope, emitUokAuditEvent } from "./uok/audit.js";
 import { isUnifiedAuditEnabled } from "./uok/audit-toggle.js";
+import { unitFileStem } from "./unit-file-name.js";
+import { logWarning } from "./workflow-logger.js";
 
 interface ActivityLogState {
   nextSeq: number;
@@ -26,6 +28,8 @@ interface ActivityLogState {
 }
 
 const activityLogState = new Map<string, ActivityLogState>();
+/** Last snapshot whose failed save was reported, by project and unit. */
+const reportedFailureKeyByUnit = new Map<string, string>();
 
 /**
  * Clear accumulated activity log state (#611).
@@ -34,6 +38,7 @@ const activityLogState = new Map<string, ActivityLogState>();
  */
 export function clearActivityLogState(): void {
   activityLogState.clear();
+  reportedFailureKeyByUnit.clear();
 }
 
 function scanNextSequence(activityDir: string): number {
@@ -76,20 +81,18 @@ function snapshotKey(unitType: string, unitId: string, entries: unknown[]): stri
   return hash.digest("hex");
 }
 
-function nextActivityFilePath(
+function openNextActivityFile(
   activityDir: string,
   state: ActivityLogState,
-  unitType: string,
-  safeUnitId: string,
-): string {
+  stem: string,
+): { filePath: string; fd: number } {
   // Use O_CREAT | O_EXCL for atomic "create if absent" — no directory scan needed.
   for (let attempts = 0; attempts < 1000; attempts++) {
     const seq = String(state.nextSeq).padStart(3, "0");
-    const filePath = join(activityDir, `${seq}-${unitType}-${safeUnitId}.jsonl`);
+    const filePath = join(activityDir, `${seq}-${stem}.jsonl`);
     try {
       const fd = openSync(filePath, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY);
-      closeSync(fd);
-      return filePath;
+      return { filePath, fd };
     } catch (err: any) {
       if (err?.code === "EEXIST") {
         state.nextSeq++;
@@ -108,24 +111,25 @@ export function saveActivityLog(
   unitType: string,
   unitId: string,
 ): string | null {
+  const failureUnit = `${basePath}\0${unitType}\0${unitId}`;
+  let key: string | undefined;
   try {
     const entries = ctx.sessionManager.getEntries();
     if (!entries || entries.length === 0) return null;
 
+    // Use lightweight fingerprint instead of serializing all entries (#611)
+    key = snapshotKey(unitType, unitId, entries);
     const activityDir = join(gsdRoot(basePath), "activity");
     mkdirSync(activityDir, { recursive: true });
 
-    const safeUnitId = unitId.replace(/\//g, "-");
+    const stem = unitFileStem(unitType, unitId);
     const state = getActivityState(activityDir);
-    const unitKey = `${unitType}\0${safeUnitId}`;
-    // Use lightweight fingerprint instead of serializing all entries (#611)
-    const key = snapshotKey(unitType, safeUnitId, entries);
-    if (state.lastSnapshotKeyByUnit.get(unitKey) === key) return null;
+    if (state.lastSnapshotKeyByUnit.get(stem) === key) return null;
 
-    const filePath = nextActivityFilePath(activityDir, state, unitType, safeUnitId);
+    const { filePath, fd } = openNextActivityFile(activityDir, state, stem);
+    state.nextSeq += 1;
     // Stream entries to disk line-by-line instead of building one massive string (#611).
     // For large sessions, the single-string approach allocated hundreds of MB.
-    const fd = openSync(filePath, "w");
     try {
       for (const entry of entries) {
         // Redact secret-shaped substrings before persisting; .gsd/ is skipped by
@@ -135,31 +139,43 @@ export function saveActivityLog(
     } finally {
       closeSync(fd);
     }
-    state.nextSeq += 1;
-    state.lastSnapshotKeyByUnit.set(unitKey, key);
+    state.lastSnapshotKeyByUnit.set(stem, key);
+    reportedFailureKeyByUnit.delete(failureUnit);
 
     if (isUnifiedAuditEnabled(basePath)) {
-      emitUokAuditEvent(
-        basePath,
-        buildAuditEnvelope({
-          traceId: `activity:${unitType}:${unitId}`,
-          turnId: unitId,
-          category: "execution",
-          type: "activity-log-saved",
-          payload: {
-            unitType,
-            unitId,
-            filePath,
-            entryCount: entries.length,
-          },
-        }),
-      );
+      try {
+        emitUokAuditEvent(
+          basePath,
+          buildAuditEnvelope({
+            traceId: `activity:${unitType}:${unitId}`,
+            turnId: unitId,
+            category: "execution",
+            type: "activity-log-saved",
+            payload: {
+              unitType,
+              unitId,
+              filePath,
+              entryCount: entries.length,
+            },
+          }),
+        );
+      } catch (e) {
+        logWarning("db", redactSecrets(
+          `Activity log saved for ${unitType} ${unitId}, but its audit event was not recorded: ${e instanceof Error ? e.message : String(e)}`,
+        ));
+      }
     }
 
     return filePath;
   } catch (e) {
-    // Don't let logging failures break auto-mode
-    void e;
+    // Closeout can run twice for one unit. Retry the save, but report it once.
+    if (key !== undefined) {
+      if (reportedFailureKeyByUnit.get(failureUnit) === key) return null;
+      reportedFailureKeyByUnit.set(failureUnit, key);
+    }
+    logWarning("fs", redactSecrets(
+      `Could not save activity log for ${unitType} ${unitId}: ${e instanceof Error ? e.message : String(e)}`,
+    ));
     return null;
   }
 }

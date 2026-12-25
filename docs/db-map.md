@@ -958,7 +958,8 @@ recovery_json             TEXT              ← execute-task durability snapshot
 PRIMARY KEY (work_root, unit_type, unit_id)
 ```
 
-- Diagnostic copy: `.gsd/runtime/units/<type>-<id>.json`.
+- Diagnostic copy: `.gsd/runtime/units/<stem>.json`, where `<stem>` comes from
+  `unitFileStem` in `unit-file-name.ts`.
 
 ##### `hook_state`
 
