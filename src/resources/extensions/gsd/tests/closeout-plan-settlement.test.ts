@@ -1168,7 +1168,7 @@ test("a merge commit with a later edit on main completes on a validation of that
 
 for (const validation of ["passed", "none"] as const) {
   test(`a reachable branch does not complete the Milestone when the validation is ${validation === "none" ? "missing" : "stale"}`, async () => {
-    const { repo } = await mergedOutsideGsd(mergeThenFollowUp, { validation });
+    const { repo, worktree } = await mergedOutsideGsd(mergeThenFollowUp, { validation });
 
     const result = await handleCompleteMilestone(completionParams, repo, invocation("tool/direct-unvalidated"));
 
@@ -1179,7 +1179,12 @@ for (const validation of ["passed", "none"] as const) {
     const files = readdirSync(join(repo, ".gsd"), { recursive: true, encoding: "utf-8" });
     assert.deepEqual(files.filter((file) => file.endsWith("SUMMARY.md")), []);
 
-    await recordValidation(repo, "passed", "fixture/validate-root");
+    // Worktree isolation requires re-entering the worktree to validate (#2997).
+    git(["worktree", "add", worktree, "milestone/M001"], repo);
+    git(["merge", "--ff-only", "main"], worktree);
+    mkdirSync(join(worktree, ".gsd"), { recursive: true });
+    await recordValidation(worktree, "passed", "fixture/validate-current-tree");
+    git(["worktree", "remove", "--force", worktree], repo);
     await assertCompletes(repo, "tool/direct-revalidated");
     assert.equal(mergeEffectReceipt()?.outcome, "recognized");
   });
