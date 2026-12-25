@@ -469,7 +469,18 @@ function claimHeadlessQuick(
   const gitDir = runGit(basePath, ["rev-parse", "--absolute-git-dir"]);
   const returnPath = quickReturnStatePath(basePath);
   const marker = isolated ? returnPath : join(gitDir, `gsd-quick-${taskNum}.json`);
-  if (resume && !lstatSync(marker, { throwIfNoEntry: false })?.isFile()) throw new Error("Missing quick task owner.");
+  const inactiveOwner = () => {
+    if (!lstatSync(marker, { throwIfNoEntry: false })?.isFile()) throw new Error("Missing quick task owner.");
+    const current = JSON.parse(readFileSync(marker, "utf8"));
+    const owner: QuickRetry | undefined = isolated ? current.retry : current;
+    if (typeof current.sessionId !== "string" || !current.sessionId || current.sessionId === sessionId
+      || !owner || owner.host !== hostname() || isProcessAlive(owner.pid) || existsSync(retryVeto(gitDir, current.sessionId))) {
+      throw new Error("The previous owner is active or its status is unknown.");
+    }
+    return { current, owner };
+  };
+  // Do not contend with a live owner's closeout. Recheck under the lock.
+  const previous = resume ? inactiveOwner() : undefined;
 
   withFileLockSync(marker, () => {
     const repo = lstatSync(gitDir);
@@ -496,18 +507,16 @@ function claimHeadlessQuick(
       record && { ...record, retry: undefined },
     ])).digest("hex");
 
-    if (resume) {
+    if (previous) {
       const matches = readdirSync(join(gsdRoot(basePath), "quick")).filter(name => name.startsWith(`${taskNum}-`));
       if (matches.length !== 1) throw new Error("Ambiguous quick task directory.");
       if (lstatSync(join(taskDir, `${taskNum}-SUMMARY.md`), { throwIfNoEntry: false })) throw new Error("A summary already exists.");
       if (runGit(basePath, ["status", "--porcelain", "--untracked-files=all"])) {
         throw new Error("Review uncommitted changes before retrying.");
       }
-      const current = JSON.parse(readFileSync(marker, "utf8"));
-      const owner: QuickRetry | undefined = state ? current.retry : current;
-      if (!current.sessionId || current.sessionId === sessionId || (state && JSON.stringify(current) !== JSON.stringify(state))
-        || !owner || owner.host !== hostname() || isProcessAlive(owner.pid) || owner.fingerprint !== fingerprint(state)
-        || existsSync(retryVeto(gitDir, current.sessionId))) {
+      const { current, owner } = inactiveOwner();
+      if (current.sessionId !== previous.current.sessionId || owner.pid !== previous.owner.pid
+        || (state && JSON.stringify(current) !== JSON.stringify(state)) || owner.fingerprint !== fingerprint(state)) {
         throw new Error("The previous owner is active or the host, task, flags, branch or commit changed.");
       }
       // Transfer closeout together with the new retry details in one atomic
@@ -548,7 +557,7 @@ export function cleanupQuickBranch(
   // Serialize a manual merge or an old session's closeout with a retry.
   const close = () => finishPendingQuick(basePath, sessionId, adopt);
   return readReturnState(basePath)?.retry
-    ? withFileLockSync(quickReturnStatePath(basePath), close, { retries: 0 })
+    ? withFileLockSync(quickReturnStatePath(basePath), close, { retries: 60 })
     : close();
 }
 
