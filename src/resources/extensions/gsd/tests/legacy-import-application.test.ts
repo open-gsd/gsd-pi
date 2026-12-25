@@ -697,6 +697,30 @@ test("public Application commits one real mutating Preview with exact durable ou
   });
 });
 
+test("Application preserves a legacy task with a shell-unsafe Verify command", () => {
+  const applyLegacyImport = getApplyLegacyImport();
+  const verify = 'npm test && npm run lint && test -z "$(git status --porcelain -- src tests)"';
+  const prepared = prepareCase("gsd-nested", undefined, (source) => {
+    appendFileSync(
+      join(source, ".gsd", "milestones", "M001-foundation", "slices", "S01-core", "S01-PLAN.md"),
+      ["", "### T01: Create the project skeleton", "", "Verification:", `- \`${verify}\``, ""].join("\n"),
+    );
+  });
+
+  const warning = prepared.preview.preview.diagnoses.find(({ code }) => code === "legacy-task-verify");
+  assert.equal(warning?.severity, "warning");
+  assert.match(warning.message, /M001\/S01\/T01.*one plain shell command per line/);
+
+  applyLegacyImport(prepared.input);
+
+  assert.deepEqual(row(`SELECT title, status, verify FROM tasks
+    WHERE milestone_id = 'M001' AND slice_id = 'S01' AND id = 'T01'`), {
+    title: "Create the project skeleton",
+    status: "complete",
+    verify,
+  });
+});
+
 test("Application persists per-task Verification, Inputs, and Expected Output from a nested slice plan", () => {
   const applyLegacyImport = getApplyLegacyImport();
   const prepared = prepareCase("gsd-nested", undefined, (source) => {

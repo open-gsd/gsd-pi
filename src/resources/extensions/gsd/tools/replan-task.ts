@@ -8,7 +8,6 @@ import { releaseExhaustedUnits } from "../db/unit-dispatch-budgets.js";
 import { UnknownLegacyStatusError, adoptionLifecycleStatus } from "../status-guards.js";
 import { readSlice, readTask } from "../db/lifecycle-read.js";
 import { isNonEmptyString, validateStringArray } from "../validation.js";
-import { assertVerifyIsShellCheckable, validateVerificationCommand } from "../verification-gate.js";
 import { normalizeVerifyCommandForVenv } from "../python-resolver.js";
 import { loadEffectiveGSDPreferences } from "../preferences.js";
 import {
@@ -38,10 +37,7 @@ import {
 } from "../planning-domain-operation.js";
 import type { PlanningInvocation } from "../planning-invocation.js";
 import { validateTaskToolRequirements } from "../task-tool-requirements.js";
-import {
-  derivePlanningDecisionScope,
-  validateVerifyAgainstActiveDecisions,
-} from "../planning-decision-guard.js";
+import { assertPlanningTaskVerify } from "../planning-decision-guard.js";
 
 export interface ReplanTaskParams {
   milestoneId: string;
@@ -80,19 +76,7 @@ function validateParams(params: ReplanTaskParams): ReplanTaskParams {
   if (!isNonEmptyString(params?.description)) throw new Error("description is required");
   if (!isNonEmptyString(params?.estimate)) throw new Error("estimate is required");
   if (!isNonEmptyString(params?.verify)) throw new Error("verify is required");
-  const decisionVerifyError = validateVerifyAgainstActiveDecisions(
-    params.verify,
-    params.milestoneId,
-    derivePlanningDecisionScope(params.milestoneId, params.sliceId),
-  );
-  if (decisionVerifyError) {
-    throw new Error(decisionVerifyError);
-  }
-  assertVerifyIsShellCheckable(params.verify);
-  const verifyValidation = validateVerificationCommand(params.verify);
-  if (!verifyValidation.ok) {
-    throw new Error(`verify must be a shell-checkable command: ${verifyValidation.reason}`);
-  }
+  assertPlanningTaskVerify(params.verify, params);
   const requiredWorkflowTools = params.requiredWorkflowTools === undefined
     ? []
     : Array.from(new Set(validateStringArray(params.requiredWorkflowTools, "requiredWorkflowTools")));

@@ -252,6 +252,13 @@ function classifyTaskPlanCandidate(normalized: string): TaskPlanCandidateClass {
   return "unsafe";
 }
 
+/** Split and normalize task Verify candidates for both planning and host discovery. */
+function taskPlanVerifyCandidates(verify: string): string[] {
+  // Treat <item> wrappers as separators and remove any interpreter labels (#1922).
+  return splitUnquotedLines(verify.replace(ITEM_WRAPPER_RE, "\n"))
+    .map((candidate) => candidate.replace(INTERPRETER_PREFIX_RE, "").trim());
+}
+
 /**
  * The runnable shell commands of a Task Verify field, exactly as the gate's
  * task-plan branch discovers them (same splitting, interpreter-prefix strip
@@ -261,9 +268,8 @@ function classifyTaskPlanCandidate(normalized: string): TaskPlanCandidateClass {
 export function runnableTaskPlanCommands(verify: string): string[] {
   if (!verify || !verify.trim()) return [];
   const commands: string[] = [];
-  for (const candidate of splitUnquotedLines(verify.replace(ITEM_WRAPPER_RE, "\n"))) {
-    const normalized = candidate.replace(INTERPRETER_PREFIX_RE, "").trim();
-    if (classifyTaskPlanCandidate(normalized) === "command") commands.push(normalized);
+  for (const command of taskPlanVerifyCandidates(verify)) {
+    if (classifyTaskPlanCandidate(command) === "command") commands.push(command);
   }
   return commands;
 }
@@ -287,12 +293,7 @@ export function discoverCommands(options: DiscoverCommandsOptions): DiscoveredCo
   // 1. Task plan verify field (commands are untrusted — sanitize)
   if (taskPlanVerify) {
     const commands: string[] = [];
-    // LLM planners sometimes wrap each command in `<item>…</item>` tags. The
-    // tags are separators, not shell syntax — turn them into newlines so each
-    // wrapped command is validated on its own (#1922).
-    const candidates = splitUnquotedLines(taskPlanVerify.replace(ITEM_WRAPPER_RE, "\n"));
-    for (const candidate of candidates) {
-      const normalized = candidate.replace(INTERPRETER_PREFIX_RE, "").trim();
+    for (const normalized of taskPlanVerifyCandidates(taskPlanVerify)) {
       const classification = classifyTaskPlanCandidate(normalized);
       if (classification === "command") {
         commands.push(normalized);
@@ -1188,7 +1189,7 @@ export function findGsdToolInvocationInVerify(verify: string): string | null {
 /**
  * Plan-time guard (#1628): throw when a task verify names a GSD workflow tool,
  * so tool-name verifies never persist and never reach the gate as exit-127
- * noise. Shared by gsd_plan_task and gsd_replan_task.
+ * noise. Shared by the task planning tools.
  */
 export function assertVerifyIsShellCheckable(verify: string): void {
   const toolVerifyLine = findGsdToolInvocationInVerify(verify);
@@ -1230,6 +1231,24 @@ export function validateVerificationCommand(cmd: string): { ok: true } | { ok: f
     return { ok: false, reason: "does not look like a runnable command" };
   }
   return { ok: true };
+}
+
+/** The planning contract uses the host's candidate boundaries and command validator. */
+export function taskPlanVerifyProblem(verify: string): string | null {
+  if (!verify.trim()) return null;
+  try {
+    assertVerifyIsShellCheckable(verify);
+  } catch (err) {
+    return err instanceof Error ? err.message : String(err);
+  }
+
+  const candidates = taskPlanVerifyCandidates(verify);
+  if (candidates.length === 0) return "does not look like a runnable command";
+  for (const command of candidates) {
+    const validation = validateVerificationCommand(command);
+    if (!validation.ok) return validation.reason;
+  }
+  return null;
 }
 
 export interface RunVerificationGateOptions {

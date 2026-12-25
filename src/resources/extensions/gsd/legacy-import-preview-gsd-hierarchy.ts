@@ -4,6 +4,7 @@
 import { createHash } from "node:crypto";
 
 import { compareText } from "./legacy-import-utils.js";
+import { taskPlanVerifyProblem } from "./verification-gate.js";
 
 import type { LegacyImportValue } from "./legacy-import-contract.js";
 import {
@@ -1315,16 +1316,24 @@ function nestedTaskCandidates(
       );
     }
     for (const entry of checkboxes) {
-      addCandidate(candidates, file, {
-        kind: "task",
-        key: `${milestoneId}/${sliceId}/${entry.match[2]}`,
-      }, {
-        id: entry.match[2],
+      const taskId = entry.match[2];
+      const target = { kind: "task" as const, key: `${milestoneId}/${sliceId}/${taskId}` };
+      const detail = taskSectionDetail(file, taskId);
+      const problem = taskPlanVerifyProblem(detail.verify ?? "");
+      if (problem) {
+        addLegacyImportDiagnosis(
+          diagnoses, file, "legacy-task-verify", "warning",
+          `Task ${target.key} Verify: ${problem}. Use one plain shell command per line.`,
+          "mapped", entry.span.start, entry.span.end, target, detail.verify,
+        );
+      }
+      addCandidate(candidates, file, target, {
+        id: taskId,
         milestone_id: milestoneId,
         slice_id: sliceId,
         status: entry.match[1].toLowerCase() === "x" ? "complete" : "pending",
         title: entry.match[3].trim(),
-        ...taskSectionDetail(file, entry.match[2]),
+        ...detail,
       }, checkboxReason, entry.span);
     }
     return;

@@ -46,6 +46,7 @@ import {
   type PlanningInvocation,
 } from "../planning-invocation.js";
 import { ensurePendingSliceQ8 } from "../db/writers/slice-companion-state.js";
+import { assertPlanningTaskVerify } from "../planning-decision-guard.js";
 import { validateTaskToolRequirements } from "../task-tool-requirements.js";
 import { executeTaskIllegalPlanToolsError } from "../execute-task-plan-tool-guard.js";
 
@@ -185,6 +186,11 @@ function validateParams(params: PlanSliceParams): PlanSliceParams {
     params.targetRepositories,
   );
 
+  const tasks = validateTasks(params.tasks);
+  for (const task of tasks ?? []) {
+    assertPlanningTaskVerify(task.verify, { milestoneId: params.milestoneId, sliceId: params.sliceId, taskId: task.taskId });
+  }
+
   return {
     ...params,
     // Keep optional enrichment fields empty when omitted. The renderer supplies
@@ -194,7 +200,7 @@ function validateParams(params: PlanSliceParams): PlanSliceParams {
     integrationClosure: params.integrationClosure ?? "",
     observabilityImpact: params.observabilityImpact ?? "",
     targetRepositories: validatedTargetRepositories ?? undefined,
-    tasks: validateTasks(params.tasks),
+    tasks,
   };
 }
 

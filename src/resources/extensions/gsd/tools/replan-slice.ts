@@ -37,6 +37,7 @@ import {
 } from "../db/writers/slice-lifecycle.js";
 import { readLatestTaskAttempt } from "../task-execution-domain-operation.js";
 import { ensurePendingSliceQ8 } from "../db/writers/slice-companion-state.js";
+import { assertPlanningTaskVerify } from "../planning-decision-guard.js";
 import { validateTaskToolRequirements } from "../task-tool-requirements.js";
 
 export interface ReplanSliceTaskInput {
@@ -139,7 +140,9 @@ function validateParams(params: ReplanSliceParams): ReplanSliceParams {
       : Array.from(new Set(validateStringArray(t.requiredWorkflowTools, `updatedTasks[${i}].requiredWorkflowTools`)));
     const toolRequirementError = validateTaskToolRequirements(t.taskId, requiredWorkflowTools);
     if (toolRequirementError) throw new Error(toolRequirementError);
-    return { ...t, requiredWorkflowTools };
+    const verify = t.verify || "";
+    assertPlanningTaskVerify(verify, { milestoneId: params.milestoneId, sliceId: params.sliceId, taskId: t.taskId });
+    return { ...t, verify, requiredWorkflowTools };
   });
 
   const updatedIds = updatedTasks.map((task) => task.taskId);
@@ -423,7 +426,7 @@ export async function handleReplanSlice(
               description: updatedTask.description || "",
               estimate: updatedTask.estimate || "",
               files: updatedTask.files || [],
-              verify: updatedTask.verify || "",
+              verify: updatedTask.verify,
               inputs: updatedTask.inputs || [],
               expectedOutput: updatedTask.expectedOutput || [],
               requiredWorkflowTools: updatedTask.requiredWorkflowTools ?? [],
@@ -442,7 +445,7 @@ export async function handleReplanSlice(
               description: updatedTask.description || "",
               estimate: updatedTask.estimate || "",
               files: updatedTask.files || [],
-              verify: updatedTask.verify || "",
+              verify: updatedTask.verify,
               inputs: updatedTask.inputs || [],
               expectedOutput: updatedTask.expectedOutput || [],
               requiredWorkflowTools: updatedTask.requiredWorkflowTools ?? [],
