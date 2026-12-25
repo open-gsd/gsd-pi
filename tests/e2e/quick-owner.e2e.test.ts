@@ -160,6 +160,60 @@ test("headless cleanup quick works in the GSD worktree that the root names", { s
 	assert.equal(git("branch", "--list", branch), "");
 });
 
+for (const isolation of ["branch", "none"]) {
+	test(`headless quick retries a killed run in place (${isolation})`, { skip }, async (t) => {
+		const { project, git } = createProject();
+		writeFileSync(join(project.dir, ".gsd", "PREFERENCES.md"), `---\ngit:\n  isolation: ${isolation}\n---\n`);
+		const args = ["headless", "--timeout", "120000", "--model", "gsd-fake-model", "quick"];
+		const task = ".gsd/quick/1-add-one";
+		const quick = gsdAsync([...args, "add one"], {
+			cwd: project.dir,
+			env: {
+				GSD_TOOL_APPROVAL: "auto",
+				GSD_FAKE_LLM_TRANSCRIPT: writeTranscript([
+					{ turn: 1, emit: { kind: "tool_use", calls: [{
+						name: "write", input: { path: task + "/1-PLAN.md", content: "partial plan" },
+					}] } },
+					{ turn: 2, emit: { kind: "timeout", delayMs: 120000 } },
+				]),
+			},
+		}, { detached: process.platform !== "win32" });
+		t.after(async () => { await quick.kill(); project.cleanup(); });
+		const plan = join(project.dir, task, "1-PLAN.md");
+		await quick.waitFor(() => existsSync(plan), 90_000);
+		assert.equal(git("branch", "--show-current"), isolation === "branch" ? branch : "main");
+		if (process.platform === "win32") {
+			execFileSync("taskkill", ["/PID", String(quick.child.pid), "/T", "/F"]);
+		} else {
+			process.kill(-quick.child.pid!, "SIGKILL");
+		}
+		assert.notEqual((await quick.done()).code, 0);
+
+		const retry = gsdSync([...args, "--resume-task", "1", "add one"], {
+			cwd: project.dir,
+			timeoutMs: 150_000,
+			env: {
+				GSD_TOOL_APPROVAL: "auto",
+				GSD_FAKE_LLM_TRANSCRIPT: writeTranscript([
+					{ turn: 1, emit: { kind: "tool_use", calls: [{
+						name: "bash",
+						input: { command: "echo one > one.txt && git add one.txt && git commit -qm 'feat: one'"
+							+ " && echo done > .gsd/quick/1-add-one/1-SUMMARY.md" },
+					}] } },
+					{ turn: 2, emit: { kind: "text", text: "done" } },
+				]),
+			},
+		});
+		assert.equal(retry.code, 0, retry.stderrClean.slice(-1000));
+		assert.equal(readFileSync(plan, "utf8"), "partial plan");
+		assert.ok(existsSync(join(project.dir, task, "1-SUMMARY.md")));
+		assert.equal(existsSync(join(project.dir, ".gsd", "quick", "2-add-one")), false);
+		assert.equal(git("branch", "--show-current"), "main");
+		assert.equal(git("log", "-1", "--format=%s"), isolation === "branch" ? "quick(Q1): add-one" : "feat: one");
+		assert.equal(headless(project.dir, "quick", "--resume-task", "1", "add one").code, 10);
+	});
+}
+
 test("the printed command resumes a killed headless quick task", { skip: skip || process.platform === "win32" }, async (t) => {
 	const { project, git } = createProject();
 	const started = join(project.dir, ".gsd", "started");
