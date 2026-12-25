@@ -74,10 +74,13 @@ describe("milestone GitHub closeout", () => {
       writeFileSync(path, original);
       let calls = 0;
       _setGhCloseOverridesForTest({
+        detectRepo: () => ({ ok: false, error: "offline" }),
         closeIssue: () => { calls++; return { ok: true }; },
         closeMilestone: () => { calls++; return { ok: true }; },
       });
-      assert.equal(closeMilestoneFromRecord(tmpDir, repo, "M001", openMilestoneRecord()), false);
+      const result = closeMilestoneFromRecord(tmpDir, repo, "M001", openMilestoneRecord());
+      assert.equal(result.closed, false);
+      assert.match(result.warning ?? "", configured ? /Verify github\.repo/ : /gh auth status/);
       assert.equal(calls, 0);
       assert.equal(readFileSync(path, "utf8"), original);
     });
@@ -91,7 +94,8 @@ describe("milestone GitHub closeout", () => {
       closeIssue: (_, repo) => { calls.push(repo); return { ok: true }; },
       closeMilestone: (_, repo) => { calls.push(repo); return { ok: true }; },
     });
-    assert.equal(closeMilestoneFromRecord(tmpDir, "OWNER/repo", "M001", openMilestoneRecord()), true);
+    assert.deepEqual(closeMilestoneFromRecord(tmpDir, "OWNER/repo", "M001", openMilestoneRecord()),
+      { closed: true, warning: null });
     assert.deepEqual(calls, ["owner/REPO", "owner/REPO"]);
   });
 

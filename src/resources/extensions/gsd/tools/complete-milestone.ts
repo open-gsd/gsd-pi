@@ -267,6 +267,7 @@ export async function handleCompleteMilestone(
   let completedAt = new Date().toISOString();
   let alreadyComplete = false;
   let recognizedBranch: string | undefined;
+  let githubClose: ReturnType<typeof completeSettledCloseout>;
   let canonicalReceipt: MilestoneCompletionReceipt;
 
   try {
@@ -314,7 +315,8 @@ export async function handleCompleteMilestone(
       let nextStep: string | null = null;
       if (autoOwnsMerge) {
         if (hasPendingCloseoutEffect(params.milestoneId)) {
-          nextStep = "Auto-mode will check and merge the milestone branch. Do not merge it yourself.";
+          nextStep = "Auto-mode will check and merge the milestone branch. Do not merge it yourself. " +
+            "If auto-mode is paused, run /gsd auto to resume it or /gsd stop before calling this tool again.";
         }
       } else if (needsMerge) {
         nextStep = recognizeDirectMilestoneMerge(artifactBasePath, params.milestoneId);
@@ -340,7 +342,7 @@ export async function handleCompleteMilestone(
     });
     // Without a merge step, even auto has no later settlement for a retained GitHub close.
     if (!autoOwnsMerge && effects.length > 0 && githubEnabled) {
-      completeSettledCloseout(artifactBasePath, params.milestoneId);
+      githubClose = completeSettledCloseout(artifactBasePath, params.milestoneId);
     }
     completedAt = canonicalReceipt.completedAt;
     alreadyComplete = canonicalReceipt.status === "replayed";
@@ -457,7 +459,9 @@ export async function handleCompleteMilestone(
     }
   }
 
-  const openEffectsNote = superseded ? null : describeOpenCloseoutEffects(artifactBasePath, params.milestoneId, githubEnabled);
+  const openEffectsNote = superseded ? null : describeOpenCloseoutEffects(
+    artifactBasePath, params.milestoneId, githubEnabled, githubClose,
+  );
   return {
     milestoneId: params.milestoneId,
     summaryPath,

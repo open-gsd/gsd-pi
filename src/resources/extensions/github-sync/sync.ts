@@ -67,6 +67,7 @@ type GhAddSubIssue = typeof ghAddSubIssue;
 type GhGetParentIssue = typeof ghGetParentIssue;
 
 let _ghCloseIssueImpl: GhCloseIssue = ghCloseIssue;
+let _ghDetectRepoImpl = ghDetectRepo;
 let _ghCloseMilestoneImpl: GhCloseMilestone = ghCloseMilestone;
 let _ghCreateIssueImpl: GhCreateIssue = ghCreateIssue;
 let _ghCreateMilestoneImpl: GhCreateMilestone = ghCreateMilestone;
@@ -75,10 +76,12 @@ let _ghGetParentIssueImpl: GhGetParentIssue = ghGetParentIssue;
 
 /** Test hook: override gh close calls (reset with null). */
 export function _setGhCloseOverridesForTest(overrides: {
+  detectRepo?: typeof ghDetectRepo;
   closeIssue?: GhCloseIssue;
   closeMilestone?: GhCloseMilestone;
 } | null): void {
   _ghCloseIssueImpl = overrides?.closeIssue ?? ghCloseIssue;
+  _ghDetectRepoImpl = overrides?.detectRepo ?? ghDetectRepo;
   _ghCloseMilestoneImpl = overrides?.closeMilestone ?? ghCloseMilestone;
 }
 
@@ -830,6 +833,9 @@ export function milestoneCloseRepositoryWarning(
 ): string | null {
   const config = loadEffectiveGSDPreferences(basePath)?.preferences?.github;
   const current = config?.repo ?? resolveRepo(basePath);
+  if (current == null) {
+    return "GSD could not ask GitHub which repository this is. Check your connection and run gh auth status.";
+  }
   if (typeof current === "string" && current && recordRepo.toLowerCase() === current.toLowerCase() &&
       (!mapping || (typeof mapping.repo === "string" && mapping.repo.toLowerCase() === current.toLowerCase()))) return null;
   return `GitHub close skipped. The project repository is ${current || "unknown"}, ` +
@@ -839,28 +845,28 @@ export function milestoneCloseRepositoryWarning(
 
 /**
  * Close a milestone on GitHub from a record carried outside the mapping file,
- * and store the result in the mapping under `basePath`. Returns true when the
- * milestone is closed on GitHub.
+ * and store the result in the mapping under `basePath`. Return the repository
+ * check with the outcome so the caller can explain a skipped close without another lookup.
  */
 export function closeMilestoneFromRecord(
   basePath: string,
   repo: string,
   mid: string,
   numbers: { issueNumber: number; ghMilestoneNumber: number },
-): boolean {
+): { closed: boolean; warning: string | null } {
   const mapping = loadSyncMapping(basePath) ?? createEmptyMapping(repo);
   const warning = milestoneCloseRepositoryWarning(basePath, repo, mapping);
   if (warning) {
     debugLog("github-sync", { skip: warning, mid });
-    return false;
+    return { closed: false, warning };
   }
-  if (!ghIsAvailable() || !ghHasRateLimit(basePath)) return false;
+  if (!ghIsAvailable() || !ghHasRateLimit(basePath)) return { closed: false, warning };
   if (!getMilestoneRecord(mapping, mid)) {
     setMilestoneRecord(mapping, mid, { ...numbers, lastSyncedAt: new Date().toISOString(), state: "open" });
   }
   closeMilestoneOnGitHub(basePath, mapping, mid);
   saveSyncMapping(basePath, mapping);
-  return getMilestoneRecord(mapping, mid)?.state === "closed";
+  return { closed: getMilestoneRecord(mapping, mid)?.state === "closed", warning };
 }
 
 async function syncMilestoneComplete(
@@ -957,7 +963,7 @@ export function _resetConfigCache(): void {
 }
 
 function resolveRepo(basePath: string): string | null {
-  const result = ghDetectRepo(basePath);
+  const result = _ghDetectRepoImpl(basePath);
   return result.ok ? result.data! : null;
 }
 

@@ -1464,6 +1464,37 @@ async function completionText(repo: string, key: string): Promise<string> {
   return String((result.content[0] as { text?: string }).text);
 }
 
+async function offlineGitHubCompletion() {
+  const { repo } = await mergedOutsideGsd(undefined, { githubSync: true });
+  mapGitHubMilestone(repo);
+  writeFileSync(join(repo, ".gsd", "PREFERENCES.md"),
+    "---\nversion: 1\ngit:\n  isolation: worktree\ngithub:\n  enabled: true\n---\n");
+  let lookups = 0;
+  _setGhAvailableForTest(false);
+  _setGhCloseOverridesForTest({
+    detectRepo: () => { lookups++; return { ok: false, error: "offline" }; },
+  });
+  return { repo, lookups: () => lookups };
+}
+
+test("offline GitHub lookup explains how to restore access while the close stays open", async () => {
+  const { repo } = await offlineGitHubCompletion();
+  const text = await completionText(repo, "tool/offline");
+  assert.match(text, /github-milestone-close still open/);
+  assert.match(text, /could not ask GitHub which repository this is/i);
+  assert.match(text, /connection.*gh auth status/i);
+  assert.doesNotMatch(text, /verify github\.repo/i);
+  assert.equal(githubCloseReceipt(), null);
+});
+
+test("offline GitHub lookup runs once per completion and is fresh on replay", async () => {
+  const { repo, lookups } = await offlineGitHubCompletion();
+  await completionText(repo, "tool/offline");
+  assert.equal(lookups(), 1);
+  await completionText(repo, "tool/offline");
+  assert.equal(lookups(), 2);
+});
+
 test("direct completion reports a copied GitHub mapping and keeps the recognized branch", async () => {
   const { repo } = await mergedOutsideGsd(undefined, { githubSync: true });
   mapGitHubMilestone(repo, "other/project");
@@ -1574,7 +1605,7 @@ test("a live auto worker at the project root owns the merge even outside its pro
   const { repo } = await mergedOutsideGsd();
   assert.equal(autoSession.active, false);
   registerAutoWorker({ projectRootRealpath: repo });
-  await assertPending(repo, "tool/mcp-active", /Auto-mode will check and merge/);
+  await assertPending(repo, "tool/mcp-active", /Auto-mode will check and merge.*paused.*\/gsd auto.*resume.*stop.*again/);
   assert.equal(mergeEffectReceipt(), null);
 });
 

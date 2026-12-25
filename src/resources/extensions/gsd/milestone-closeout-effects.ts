@@ -239,23 +239,27 @@ export function closeoutPlanClosesGitHubMilestone(milestoneId: string): boolean 
   );
 }
 
+type GitHubCloseResult = ReturnType<typeof closeMilestoneFromRecord>;
+
 /**
  * Close the Milestone on GitHub once it is completed and every effect ahead of
  * the close has a receipt. The receipt makes the close run once; a failed
  * close keeps no receipt and never fails the closeout.
  */
-function settleGitHubMilestoneClose(projectRoot: string, milestoneId: string): void {
+function settleGitHubMilestoneClose(projectRoot: string, milestoneId: string): GitHubCloseResult | undefined {
   const plan = readMilestoneCloseoutPlan(milestoneId);
   const effect = plan?.effects.find((candidate) => candidate.effectKind === GITHUB_MILESTONE_CLOSE_EFFECT);
   if (plan?.lifecycleStatus !== "completed" || !effect || effect.receipt) return;
   if (plan.effects.some((earlier) => earlier.ordinal < effect.ordinal && !earlier.receipt)) return;
+  let result: GitHubCloseResult | undefined;
   try {
     const repo = String(effect.spec["repo"]);
     const issueNumber = Number(effect.spec["issueNumber"]);
     const ghMilestoneNumber = Number(effect.spec["ghMilestoneNumber"]);
-    if (!closeMilestoneFromRecord(projectRoot, repo, milestoneId, { issueNumber, ghMilestoneNumber })) {
+    result = closeMilestoneFromRecord(projectRoot, repo, milestoneId, { issueNumber, ghMilestoneNumber });
+    if (!result.closed) {
       logWarning("worktree", `GitHub milestone for ${milestoneId} was not closed; it stays open on ${repo}.`);
-      return;
+      return result;
     }
     recordSettlementReceipt({
       milestoneId,
@@ -270,6 +274,7 @@ function settleGitHubMilestoneClose(projectRoot: string, milestoneId: string): v
       `GitHub milestone close for ${milestoneId} failed: ${err instanceof Error ? err.message : String(err)}`,
     );
   }
+  return result;
 }
 
 /**
@@ -277,7 +282,9 @@ function settleGitHubMilestoneClose(projectRoot: string, milestoneId: string): v
  * null when nothing is open. A push of the integration branch settles the push
  * effect and then runs the GitHub close; a close that failed has no retry.
  */
-export function describeOpenCloseoutEffects(basePath: string, milestoneId: string, githubEnabled: boolean): string | null {
+export function describeOpenCloseoutEffects(
+  basePath: string, milestoneId: string, githubEnabled: boolean, githubClose?: GitHubCloseResult,
+): string | null {
   const plan = readMilestoneCloseoutPlan(milestoneId);
   if (plan?.lifecycleStatus !== "completed") return null;
   const open = plan.effects
@@ -286,7 +293,10 @@ export function describeOpenCloseoutEffects(basePath: string, milestoneId: strin
   if (open.length === 0) return null;
   if (open.includes(GITHUB_MILESTONE_CLOSE_EFFECT)) {
     const close = plan.effects.find((effect) => effect.effectKind === GITHUB_MILESTONE_CLOSE_EFFECT);
-    const warning = milestoneCloseRepositoryWarning(basePath, String(close?.spec["repo"] ?? ""));
+    // Only a replay or a deferred close needs its own repository check.
+    const warning = githubClose
+      ? githubClose.warning
+      : milestoneCloseRepositoryWarning(basePath, String(close?.spec["repo"] ?? ""));
     if (warning) return `${open.join(", ")} still open. ${warning}`;
   }
   const next = open.includes(INTEGRATION_PUSH_EFFECT)
@@ -299,9 +309,9 @@ export function describeOpenCloseoutEffects(basePath: string, milestoneId: strin
  * Complete the Milestone when its required effects have receipts, then run the
  * follow-on effects that wait for completion. No-op without a Closeout Plan.
  */
-export function completeSettledCloseout(projectRoot: string, milestoneId: string): void {
+export function completeSettledCloseout(projectRoot: string, milestoneId: string): GitHubCloseResult | undefined {
   settleCloseout(milestoneId);
-  settleGitHubMilestoneClose(projectRoot, milestoneId);
+  return settleGitHubMilestoneClose(projectRoot, milestoneId);
 }
 
 function pendingIntegrationPushes(integrationBranch: string): Array<{ milestoneId: string; commitSha: string }> {
