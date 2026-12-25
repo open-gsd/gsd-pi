@@ -60,10 +60,11 @@
 
 Quick-task right-sizing flags are composable. Use `--discuss` to surface design choices before planning, `--research` to investigate approaches first, and `--validate` to add plan checking and independent post-execution verification. Passing all three is equivalent to `--full`; passing none preserves the lightweight quick-task flow.
 
-With `git.isolation` set to `branch` or `worktree`, a quick task runs on its own `gsd/quick/*` branch. Only the session that started it merges that branch by itself, at the end of the turn, also after you reload or resume that session. Every other session changes nothing: it tells you once which quick task is open and what to do, and it cannot start a second one (`gsd headless quick` exits with code 10).
+With `git.isolation` set to `branch` or `worktree`, a quick task runs on its own `gsd/quick/*` branch. Only the session that owns it merges that branch by itself, at the end of the turn, also after you reload or resume that session. Every other session changes nothing: it tells you once which quick task is open and what to do, and it cannot start a second one (`gsd headless quick` exits with code 10).
 
-After a crash gsd does not merge the task by itself. When its session no longer runs, you have two ways on:
+After a crash gsd does not merge the task by itself. When its session no longer runs, you can do one of the following:
 
+- For an interrupted headless task with no commit or summary, [retry the task](#retry-an-interrupted-quick-task) in a new session.
 - Resume that session with the command that gsd shows: `gsd --session "<session file>"`. It merges at the end of its next turn. gsd shows this command only when the session was saved. `gsd headless --resume` does not find a session that was started by `gsd headless quick`.
 - Run `/gsd` and select **Merge quick task**. Without a screen, use `gsd headless cleanup quick` (exit code 10 when the merge is blocked). gsd then merges the committed work and leaves uncommitted changes in the checkout. Do this in the checkout of the task: for a quick task that was started in a GSD worktree, that is the worktree, and gsd names it when you are somewhere else. gsd cannot check that the session is really gone, so do not use this while the task still runs.
 
@@ -816,9 +817,9 @@ There is no separate `autonomous` alias: `/gsd auto` is the autonomous entry poi
 
 ### Retry an interrupted quick task
 
-To continue a killed headless run, pass its number and repeat the original quick flags and description. For example, use `gsd headless quick --resume-task 3 --validate "fix login"`. Without `--resume-task`, repeating the same description starts a new task.
+To continue a killed headless run, pass its number and repeat the original quick flags and description. For example, use `gsd headless quick --resume-task 3 --validate "fix login"`. Without `--resume-task`, repeating the same description requests a new number. An open isolated quick branch still blocks a new task (exit 10).
 
-GSD checks a local ownership record created by the original run. Use the same host, Git worktree, branch and commit. The old process must have exited, the task directory must still exist, and there must be no summary or uncommitted changes. Review and preserve partial edits yourself before retrying. An older task with no record cannot be resumed. This reuses the task directory and quality checks. The separate `--resume` option restores a conversation.
+GSD checks a local ownership record created by the original run. Use the same host, Git worktree, branch and commit. The old process must have exited, the task directory must still exist, and there must be no summary or uncommitted changes. Review and preserve partial edits yourself before retrying. An older task with no record cannot be resumed. A successful retry reuses the task directory and quality checks. The new session takes ownership of the quick branch and merges only committed work. A live process with a reused process ID also blocks retry. The separate `--resume` option restores a conversation.
 
 ## Headless Mode
 

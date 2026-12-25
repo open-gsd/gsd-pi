@@ -25,7 +25,14 @@ import { nativeBranchExists, nativeDetectMainBranch, nativeDiffNumstat } from ".
 import { nativeHasStagedChanges, nativeIsRepo } from "./native-git-bridge.js";
 import { resolveUokFlags } from "./uok/flags.js";
 
+interface QuickRetry {
+  pid: number;
+  host: string;
+  fingerprint: string;
+}
+
 interface QuickReturnState {
+  retry?: QuickRetry;
   basePath: string;
   originalBranch: string;
   quickBranch: string;
@@ -402,47 +409,79 @@ function isGitOpsEnabled(): boolean {
   return resolveUokFlags(prefs).gitops;
 }
 
-// Only an interrupted headless process leaves a claim behind. Keep it out of
-// the worktree and hash the request rather than storing another prompt copy.
-let quickClaim: { basePath: string; marker: string } | undefined;
+// An isolated task has one owner in quick-return.json. Without a quick
+// branch, keep a per-task claim in the worktree's Git directory instead.
+const localClaims = new Map<string, { basePath: string; marker: string; contents: string }>();
 
 function claimHeadlessQuick(
-  basePath: string,
-  taskNum: number,
+  pending: QuickReturnState,
   taskDir: string,
   branch: string,
   request: QuickOptions,
+  isolated: boolean,
   resume: boolean,
 ): void {
+  const { basePath, taskNum, sessionId, sessionFile } = pending;
+  if (!sessionId) throw new Error("Missing quick session.");
   const gitDir = runGit(basePath, ["rev-parse", "--absolute-git-dir"]);
-  const marker = join(gitDir, `gsd-quick-${taskNum}.json`);
-  const dir = lstatSync(taskDir);
-  if (!dir.isDirectory() || branch === "(detached)") throw new Error("An attached branch and original task directory are required.");
   const returnPath = quickReturnStatePath(basePath);
-  const pending = existsSync(returnPath) ? readFileSync(returnPath, "utf8") : null;
-  if (QUICK_BRANCH_RE.test(branch) !== !!pending) throw new Error("Inconsistent quick branch return state.");
-  const head = runGit(basePath, ["rev-parse", "HEAD"]);
-  const fingerprint = createHash("sha256").update(JSON.stringify([
-    basePath, realpathSync(taskDir), dir.dev, dir.ino, taskNum, branch, head, request, pending,
-  ])).digest("hex");
-  const claim = JSON.stringify({ pid: process.pid, host: hostname(), fingerprint });
-  if (!resume) {
-    writeFileSync(marker, claim, { flag: "wx", mode: 0o600 });
-  } else {
-    withFileLockSync(marker, () => {
-      if (!lstatSync(marker).isFile()) throw new Error("Missing quick task owner.");
-      const owner = JSON.parse(readFileSync(marker, "utf8"));
-      if (owner.host !== hostname() || isProcessAlive(owner.pid) || owner.fingerprint !== fingerprint) {
+  const marker = isolated ? returnPath : join(gitDir, `gsd-quick-${taskNum}.json`);
+  if (resume && !lstatSync(marker, { throwIfNoEntry: false })?.isFile()) throw new Error("Missing quick task owner.");
+
+  withFileLockSync(marker, () => {
+    const repo = lstatSync(gitDir);
+    const dir = lstatSync(taskDir);
+    if (!dir.isDirectory() || runGit(basePath, ["symbolic-ref", "--short", "HEAD"]) !== branch) {
+      throw new Error("An attached branch and original task directory are required.");
+    }
+    const state = isolated ? readReturnState(basePath) : null;
+    if (isolated) {
+      if (!state || !state.sessionId || (resume && state.sessionId === sessionId) || state.starting || state.conflict || state.basePath !== basePath
+        || state.taskNum !== taskNum || state.slug !== pending.slug || state.description !== request.description
+        || state.quickBranch !== branch || branch !== pending.quickBranch || state.originalBranch === branch
+        || (!resume && (state.sessionId !== sessionId || state.retry))) {
+        throw new Error("Inconsistent quick branch return state.");
+      }
+    } else if (QUICK_BRANCH_RE.test(branch) || lstatSync(returnPath, { throwIfNoEntry: false })) {
+      throw new Error("An isolated quick task may still be open.");
+    }
+
+    const head = runGit(basePath, ["rev-parse", "HEAD"]);
+    const target = state && runGit(basePath, ["rev-parse", "--verify", `refs/heads/${state.originalBranch}`]);
+    const fingerprint = (record: QuickReturnState | null) => createHash("sha256").update(JSON.stringify([
+      basePath, gitDir, repo.dev, repo.ino, realpathSync(taskDir), dir.dev, dir.ino, taskNum, branch, head, request, target,
+      record && { ...record, retry: undefined },
+    ])).digest("hex");
+
+    if (resume) {
+      const owner: QuickRetry | undefined = state ? state.retry : JSON.parse(readFileSync(marker, "utf8"));
+      if (!owner || owner.host !== hostname() || isProcessAlive(owner.pid) || owner.fingerprint !== fingerprint(state)) {
         throw new Error("The previous owner is active or the host, task, flags, branch or commit changed.");
       }
-      if (readdirSync(taskDir).includes(`${taskNum}-SUMMARY.md`)) throw new Error("A summary already exists.");
+      const matches = readdirSync(join(gsdRoot(basePath), "quick")).filter(name => name.startsWith(`${taskNum}-`));
+      if (matches.length !== 1) throw new Error("Ambiguous quick task directory.");
+      if (lstatSync(join(taskDir, `${taskNum}-SUMMARY.md`), { throwIfNoEntry: false })) throw new Error("A summary already exists.");
       if (runGit(basePath, ["status", "--porcelain", "--untracked-files=all"])) {
         throw new Error("Review uncommitted changes before retrying.");
       }
-      atomicWriteSync(marker, claim);
-    }, { retries: 0 });
-  }
-  quickClaim = { basePath, marker };
+      // Transfer closeout together with the new retry details in one atomic
+      // write. As with manual adoption, never auto-commit someone else's edits.
+      if (state) {
+        state.sessionId = sessionId;
+        state.sessionFile = sessionFile;
+        state.adopted = true;
+      }
+    }
+    const retry = { pid: process.pid, host: hostname(), fingerprint: fingerprint(state) };
+    if (state) {
+      writeReturnState({ ...state, retry });
+    } else {
+      const contents = JSON.stringify({ ...retry, sessionId });
+      if (resume) atomicWriteSync(marker, contents);
+      else writeFileSync(marker, contents, { flag: "wx", mode: 0o600 });
+      localClaims.set(sessionId, { basePath, marker, contents });
+    }
+  }, { retries: 0 });
 }
 
 /**
@@ -454,16 +493,26 @@ export function cleanupQuickBranch(
   basePath = process.cwd(),
   { sessionId, adopt }: { sessionId?: string; adopt?: boolean } = {},
 ): boolean {
-  if (quickClaim?.basePath === basePath) {
-    rmSync(quickClaim.marker, { force: true });
-    quickClaim = undefined;
+  const claim = sessionId && localClaims.get(sessionId);
+  if (sessionId && claim && claim.basePath === basePath) {
+    localClaims.delete(sessionId);
+    if (lstatSync(claim.marker, { throwIfNoEntry: false })?.isFile()
+      && readFileSync(claim.marker, "utf8") === claim.contents) rmSync(claim.marker);
   }
+  // Serialize a manual merge or an old session's closeout with a retry.
+  const close = () => finishPendingQuick(basePath, sessionId, adopt);
+  return readReturnState(basePath)?.retry
+    ? withFileLockSync(quickReturnStatePath(basePath), close, { retries: 0 })
+    : close();
+}
+
+function finishPendingQuick(basePath: string, sessionId?: string, adopt?: boolean): boolean {
   let state = readPendingReturn(basePath);
   if (!state) return false;
   const here = isInCheckout(state, basePath);
   if (!here || !sessionId || state.sessionId !== sessionId) {
     if (!here || !adopt) throw new Error(openTaskMessage(state, basePath));
-    state = { ...state, sessionId, sessionFile: undefined, starting: undefined, adopted: true };
+    state = { ...state, sessionId, sessionFile: undefined, starting: undefined, retry: undefined, adopted: true };
     mkdirSync(join(gsdRoot(state.basePath), "runtime"), { recursive: true });
     writeReturnState(state);
   }
@@ -656,7 +705,7 @@ export async function handleQuick(
   if (headless && (isRepo || resume)) {
     try {
       if (resume && usesBranch !== (actualBranch === branchName)) throw new Error("Branch isolation changed.");
-      claimHeadlessQuick(basePath, taskNum, taskDir, actualBranch, quickOptions, !!resume);
+      claimHeadlessQuick(pending, taskDir, actualBranch, quickOptions, usesBranch, !!resume);
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       if (resume) {
