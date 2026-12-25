@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Pack dist/ and packages/*/dist for CI artifact upload.
+# Pack dist/, pkg/dist and packages/*/dist for CI artifact upload.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -11,7 +11,7 @@ if [ ! -d dist ]; then
   exit 1
 fi
 
-paths=(dist)
+paths=(dist pkg/dist)
 for pkg_dist in packages/*/dist; do
   [ -d "$pkg_dist" ] && paths+=("$pkg_dist")
 done

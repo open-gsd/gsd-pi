@@ -54,13 +54,14 @@ for (const id of ['build', 'unit', 'integration', 'package-e2e']) {
   });
 }
 
-test('portable archive omits web links and Linux requires the server and addon', t => {
+test('portable archive carries both themes and Linux checks all required outputs', t => {
   const cwd = mkdtempSync(join(tmpdir(), 'ci-restore-'));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   const pack = 'scripts/ci-pack-build-artifacts.sh';
   const unpack = 'scripts/ci-unpack-build-artifacts.sh';
   const server = 'dist/web/standalone/server.js';
-  for (const dir of ['scripts', 'dist/web/standalone', 'native/addon', 'packages/example/dist']) {
+  const themes = ['pkg/dist/theme/dark.json', 'pkg/dist/theme/light.json'];
+  for (const dir of ['scripts', 'pkg/dist/theme', 'dist/web/standalone', 'native/addon', 'packages/example/dist']) {
     mkdirSync(join(cwd, dir), { recursive: true });
   }
   for (const script of [pack, unpack]) {
@@ -73,17 +74,26 @@ test('portable archive omits web links and Linux requires the server and addon',
     assert.ifError(result.error);
     return result;
   };
-  const files = ['dist/loader.js', 'native/addon/test.node', 'packages/example/dist/index.js', server];
+  const files = ['dist/loader.js', 'native/addon/test.node', 'packages/example/dist/index.js', server, ...themes];
   for (const file of files) writeFileSync(join(cwd, file), 'fixture');
   const packed = run('bash ' + pack);
   assert.equal(packed.status, 0, packed.stderr);
   for (const file of files) rmSync(join(cwd, file));
   assert.equal(run('bash ' + unpack).status, 0);
+  for (const file of themes) assert.equal(readFileSync(join(cwd, file), 'utf8'), 'fixture');
   assert.throws(() => readFileSync(join(cwd, server)), { code: 'ENOENT' });
   assert.equal(run('bash ' + unpack, true).status, 0);
   for (const file of files) assert.equal(readFileSync(join(cwd, file), 'utf8'), 'fixture');
+  for (const file of themes) {
+    rmSync(join(cwd, file));
+    assert.equal(run('tar czf ci-build-artifacts.tar.gz dist/loader.js native/addon pkg/dist').status, 0);
+    const missingTheme = run('bash ' + unpack, true);
+    assert.equal(missingTheme.status, 1);
+    assert.ok(missingTheme.stdout.includes(file), missingTheme.stdout);
+    writeFileSync(join(cwd, file), 'fixture');
+  }
   rmSync(join(cwd, 'native/addon/test.node'));
-  assert.equal(run('tar czf ci-build-artifacts.tar.gz dist/loader.js').status, 0);
+  assert.equal(run('tar czf ci-build-artifacts.tar.gz dist/loader.js pkg/dist').status, 0);
   const noAddon = run('bash ' + unpack, true);
   assert.equal(noAddon.status, 1);
   assert.match(noAddon.stdout, /addon missing/);
@@ -92,4 +102,40 @@ test('portable archive omits web links and Linux requires the server and addon',
   const missing = run('bash ' + unpack, true);
   assert.equal(missing.status, 1);
   assert.match(missing.stdout, /server\.js missing/);
+});
+
+test('native package tests use the build toolchain and cache for portability changes', () => {
+  const steps = jobs['package-e2e'].steps;
+  const packages = steps.findIndex(step => step.run === 'pnpm run test:packages:compiled');
+  const condition = "needs.fast-gates.outputs.portability-changed == 'true'";
+  assert.equal(steps[packages].env.GSD_SKIP_NATIVE_PACKAGE_TESTS, "${{ " + condition + " && '0' || '1' }}");
+  let previous = -1;
+  for (const action of ['dtolnay/rust-toolchain@', 'Swatinem/rust-cache@']) {
+    const build = jobs.build.steps.find(step => step.uses?.startsWith(action));
+    const index = steps.findIndex(step => step.uses === build.uses);
+    assert.ok(previous < index && index < packages, action);
+    assert.equal(steps[index].if, condition);
+    assert.deepEqual(steps[index].with, build.with);
+    previous = index;
+  }
+});
+
+test('unit, integration and daemon commands are required steps', () => {
+  for (const [job, command] of [
+    ['unit', 'node scripts/run-unit-shard.mjs ${{ matrix.part }} 3'],
+    ['integration', 'pnpm run test:integration'],
+    ['package-e2e', 'pnpm run test:daemon'],
+  ]) {
+    const step = jobs[job].steps.find(step => step.run === command);
+    assert.ok(step, command);
+    assert.equal(step['continue-on-error'], undefined, command);
+    assert.equal(step.if, undefined, command);
+  }
+});
+
+test('both build archives remain available for three days', () => {
+  for (const name of ['ci-build-artifacts', 'ci-web']) {
+    const upload = jobs.build.steps.find(step => step.with?.name === name);
+    assert.equal(upload.with['retention-days'], 3, name);
+  }
 });

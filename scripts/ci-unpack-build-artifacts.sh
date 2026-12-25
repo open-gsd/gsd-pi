@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Restore dist/ and packages/*/dist from CI artifact tarball.
+# Restore dist/, pkg/dist and packages/*/dist from CI artifact tarball.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -20,6 +20,12 @@ if [ ! -f dist/loader.js ]; then
 fi
 
 if [ "${RESTORE_WEB:-false}" = true ]; then
+  for theme in pkg/dist/theme/{dark,light}.json; do
+    if [ ! -f "$theme" ]; then
+      echo "::error::$theme missing after unpack"
+      exit 1
+    fi
+  done
   tar xzf ci-web.tar.gz
   if [ ! -f dist/web/standalone/server.js ]; then
     echo "::error::dist/web/standalone/server.js missing after unpack"

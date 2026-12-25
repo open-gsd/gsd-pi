@@ -213,7 +213,7 @@ jobs:
         with:
           name: ci-build-artifacts
           path: ci-build-artifacts.tar.gz
-          retention-days: 1
+          retention-days: 3
 
       - name: Upload Linux web host
         uses: actions/upload-artifact@v7
@@ -221,7 +221,7 @@ jobs:
           name: ci-web
           path: ci-web.tar.gz
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 3
 
   unit:
     strategy:
@@ -370,6 +370,17 @@ jobs:
           mkdir -p dist-test/native/addon
           cp native/addon/*.node dist-test/native/addon/
           ls -la dist-test/native/addon/
+
+      - name: Setup Rust toolchain (native addon for tests)
+        if: needs.fast-gates.outputs.portability-changed == 'true'
+        uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
+
+      - name: Cache Rust build (native addon)
+        if: needs.fast-gates.outputs.portability-changed == 'true'
+        uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
+        with:
+          shared-key: native-linux-x64-gnu
+          workspaces: native -> target
 
       - name: Run package tests
         env:
@@ -690,6 +701,7 @@ jobs:
           NATIVE_ATTENDED: ${{ needs.native-attended.result }}
           NATIVE_RELEVANT: ${{ needs.fast-gates.outputs.native-attended-changed }}
           HEAVY: ${{ needs.fast-gates.outputs.heavy-code-changed }}
+          WEB: ${{ needs.fast-gates.outputs.web-changed }}
           PORTABILITY: ${{ needs.fast-gates.outputs.portability-changed }}
           WINDOWS_E2E: ${{ needs.fast-gates.outputs.windows-e2e-changed }}
           DOCKER: ${{ needs.fast-gates.outputs.docker-changed }}
@@ -697,9 +709,14 @@ jobs:
         run: |
           set -euo pipefail
           status=0
-          for flag in HEAVY PORTABILITY WINDOWS_E2E DOCKER NATIVE_RELEVANT; do
+          for flag in HEAVY WEB PORTABILITY WINDOWS_E2E DOCKER NATIVE_RELEVANT; do
             case "${!flag}" in
-              true|false) ;;
+              true)
+                if [[ "$HEAVY" != true ]]; then
+                  echo "::error::$flag requires heavy-code-changed=true"
+                  status=1
+                fi ;;
+              false) ;;
               *) echo "::error::Missing or invalid classifier $flag"; status=1 ;;
             esac
           done

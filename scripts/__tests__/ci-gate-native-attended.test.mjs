@@ -16,6 +16,7 @@ const flags = {
   'windows-e2e-changed': 'false',
   'native-attended-changed': 'true',
   'docker-changed': 'false',
+  'web-changed': 'false',
 };
 
 // Exercise the real YAML bindings as well as the shell policy.
@@ -77,4 +78,17 @@ test('report the combined unit counts and warn above the reference skip count', 
   const increased = executeGate({}, {}, { part3: '6305,27' });
   assert.match(increased.stdout, /Unit total: 18917 passed, 77 skipped/);
   assert.match(increased.stdout, /::warning::Unit skips increased from 76 to 77/);
+});
+
+test('every positive path classifier requires a heavy build', () => {
+  const light = Object.fromEntries(Object.keys(flags).map(key => [key, 'false']));
+  const skipped = Object.fromEntries(['build', 'unit', 'integration', 'package-e2e',
+    'windows-portability', 'node22-smoke', 'native-attended'].map(job => [job, 'skipped']));
+  assert.equal(runGate(skipped, light), 0);
+  for (const flag of Object.keys(flags)) {
+    if (flag === 'heavy-code-changed') continue;
+    const contradictory = { ...light, [flag]: 'true' };
+    assert.equal(runGate(skipped, contradictory), 1, flag);
+    assert.equal(runGate({}, contradictory), 1, flag);
+  }
 });
