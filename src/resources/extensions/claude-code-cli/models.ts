@@ -5,8 +5,7 @@
  * subscription. The SDK's `result` message still provides token counts
  * for display in the TUI.
  *
- * Context windows and max tokens match the Anthropic API definitions
- * in models.generated.ts.
+ * Context windows and output limits follow the Claude Platform model specs.
  *
  * The hardcoded list is merged with the pi-ai anthropic catalog at
  * registration time (#2437) so new Claude releases register without a code
@@ -17,8 +16,19 @@ import { getModels } from "@gsd/pi-ai";
 
 const ZERO_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 
+/** Metadata used by the Claude Code SDK adapter. */
+export interface ClaudeCodeModelMetadata {
+	thinkingLevelMap?: Record<string, string | null>;
+	compat?: {
+		forceAdaptiveThinking?: boolean;
+		strictRequestParams?: boolean;
+		thinkingOffMode?: "between_tools" | "low_effort";
+		rejectsTemperature?: boolean;
+	};
+}
+
 /** Structural model shape accepted by `registerProvider` for this provider. */
-export interface ClaudeCodeModelDefinition {
+export interface ClaudeCodeModelDefinition extends ClaudeCodeModelMetadata {
 	id: string;
 	name: string;
 	reasoning: boolean;
@@ -26,13 +36,6 @@ export interface ClaudeCodeModelDefinition {
 	cost: { input: number; output: number; cacheRead: number; cacheWrite: number };
 	contextWindow: number;
 	maxTokens: number;
-	thinkingLevelMap?: Record<string, string | null>;
-	compat?: {
-		forceAdaptiveThinking?: boolean;
-		strictRequestParams?: boolean;
-		thinkingOffMode?: "between_tools";
-		rejectsTemperature?: boolean;
-	};
 }
 
 export const CLAUDE_CODE_MODELS: ClaudeCodeModelDefinition[] = [
@@ -137,6 +140,19 @@ export const CLAUDE_CODE_MODELS: ClaudeCodeModelDefinition[] = [
 		// umbrella (#2701). Curated entries win the catalog merge (#2437).
 		compat: { forceAdaptiveThinking: true, rejectsTemperature: true },
 	},
+	// Claude Platform Docs: Claude Opus 5.6 and Claude Sonnet 5.6 model overviews.
+	// Ship the Claude Code entries independently of the generated catalog refresh.
+	...(["Opus", "Sonnet"] as const).map((family): ClaudeCodeModelDefinition => ({
+		id: `claude-${family.toLowerCase()}-5-6`,
+		name: `Claude ${family} 5.6 (via Claude Code)`,
+		reasoning: true,
+		input: ["text", "image"],
+		cost: ZERO_COST,
+		contextWindow: 1_000_000,
+		maxTokens: 128_000,
+		thinkingLevelMap: { off: null, minimal: null, xhigh: "xhigh", max: "max" },
+		compat: { forceAdaptiveThinking: true, thinkingOffMode: "low_effort" },
+	})),
 ];
 
 // Durable first-party release ids only: dated snapshot aliases

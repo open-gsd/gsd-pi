@@ -184,6 +184,7 @@ export const MODEL_CAPABILITY_TIER: Record<string, ComplexityTier> = {
   "claude-sonnet-4-6": "standard",
   "claude-sonnet-5": "standard",           // GA on GitHub Copilot, Anthropic, Vertex, Bedrock
   "claude-sonnet-5-5": "standard",         // models.dev 2026-10 refresh: Sonnet 5.5 point release, same class as Sonnet 5
+  "claude-sonnet-5-6": "standard",
   "claude-sonnet-4-5-20250514": "standard",
   "claude-3-5-sonnet-latest": "standard",
   "gpt-4o": "standard",
@@ -208,6 +209,7 @@ export const MODEL_CAPABILITY_TIER: Record<string, ComplexityTier> = {
   "claude-opus-4-8": "heavy",
   "claude-opus-5": "heavy",
   "claude-opus-5-5": "heavy",          // Opus 5.5: Opus-line successor to Opus 5, cheaper per token
+  "claude-opus-5-6": "heavy",
   "claude-fable-5": "heavy",
   "claude-fable-5-1": "heavy",             // models.dev 2026-09 refresh: Fable 5.1 point release, same class/pricing as Fable 5
   "claude-fable-5-2": "heavy",
@@ -253,6 +255,7 @@ const MODEL_COST_PER_1K_INPUT: Record<string, number> = {
   "claude-sonnet-4-6": 0.003,
   "claude-sonnet-5": 0.002,                // $2.00/M input; matches pi-ai catalog (#2500)
   "claude-sonnet-5-5": 0.002,              // $2.00/M input; matches pi-ai catalog (#2500)
+  "claude-sonnet-5-6": 0.002,
   "claude-sonnet-4-5-20250514": 0.003,
   "claude-opus-4-5": 0.005,
   "claude-opus-4-6": 0.005,
@@ -260,6 +263,7 @@ const MODEL_COST_PER_1K_INPUT: Record<string, number> = {
   "claude-opus-4-8": 0.005,
   "claude-opus-5": 0.005,
   "claude-opus-5-5": 0.004,
+  "claude-opus-5-6": 0.004,
   "claude-fable-5": 0.010,
   "claude-fable-5-1": 0.010,
   "claude-fable-5-2": 0.008,
@@ -333,6 +337,7 @@ export const MODEL_CAPABILITY_PROFILES: Record<string, ModelCapabilities> = {
   "claude-opus-4-8":              { coding: 97, debugging: 92, research: 87, reasoning: 97, speed: 30, longContext: 85, instruction: 92 },
   "claude-opus-5":                { coding: 97, debugging: 92, research: 87, reasoning: 97, speed: 30, longContext: 85, instruction: 92 },
   "claude-opus-5-5":              { coding: 97, debugging: 92, research: 87, reasoning: 97, speed: 30, longContext: 85, instruction: 92 },
+  "claude-opus-5-6":              { coding: 97, debugging: 92, research: 87, reasoning: 97, speed: 30, longContext: 85, instruction: 92 },
   "claude-fable-5":               { coding: 97, debugging: 92, research: 87, reasoning: 97, speed: 30, longContext: 85, instruction: 92 },
   // models.dev 2026-09 refresh: Fable 5.1 shares Fable 5's class and pricing; no published eval deltas yet.
   "claude-fable-5-1":             { coding: 97, debugging: 92, research: 87, reasoning: 97, speed: 30, longContext: 85, instruction: 92 },
@@ -342,6 +347,7 @@ export const MODEL_CAPABILITY_PROFILES: Record<string, ModelCapabilities> = {
   "claude-sonnet-4-6":            { coding: 85, debugging: 80, research: 75, reasoning: 80, speed: 60, longContext: 75, instruction: 85 },
   "claude-sonnet-5":              { coding: 90, debugging: 85, research: 80, reasoning: 87, speed: 55, longContext: 80, instruction: 88 },
   "claude-sonnet-5-5":            { coding: 91, debugging: 86, research: 81, reasoning: 88, speed: 55, longContext: 80, instruction: 89 },
+  "claude-sonnet-5-6":            { coding: 91, debugging: 86, research: 81, reasoning: 88, speed: 55, longContext: 80, instruction: 89 },
   "claude-sonnet-4-5-20250514":   { coding: 85, debugging: 80, research: 75, reasoning: 80, speed: 60, longContext: 75, instruction: 85 },
   "claude-3-5-sonnet-latest":     { coding: 82, debugging: 78, research: 72, reasoning: 78, speed: 62, longContext: 70, instruction: 82 },
   "claude-haiku-5-5":             { coding: 60, debugging: 50, research: 45, reasoning: 50, speed: 95, longContext: 75, instruction: 75 }, // Haiku 4.5 scores; longContext raised for the 1M window (#2701)
