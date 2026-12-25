@@ -22,7 +22,7 @@ const gsdUrl = new URL("../../", import.meta.url).href;
 const SESSION_SOURCE = `
 import { createInterface } from "node:readline";
 const { registerHooks } = await import(${JSON.stringify(gsdUrl)} + "bootstrap/register-hooks.ts");
-const { handleQuick, refreshQuickOwner } = await import(${JSON.stringify(gsdUrl)} + "quick.ts");
+const { handleQuick } = await import(${JSON.stringify(gsdUrl)} + "quick.ts");
 const { handleCloseoutChoice, loadCloseoutContext } = await import(${JSON.stringify(gsdUrl)} + "closeout-wizard.ts");
 const { projectRoot } = await import(${JSON.stringify(gsdUrl)} + "commands/context.ts");
 const { handleOpsCommand } = await import(${JSON.stringify(gsdUrl)} + "commands/handlers/ops.ts");
@@ -30,21 +30,31 @@ const { _resetHasChangesCache } = await import(${JSON.stringify(gsdUrl)} + "nati
 let notes = [];
 // One process can hold more than one session. Each has its own hooks and context.
 const sessions = new Map();
+function captureHooks(register) {
+  const hooks = [];
+  const starts = [];
+  register({ on: (event, handler) => {
+    if (event === "agent_end") hooks.push(handler);
+    if (event === "session_start") starts.push(handler);
+  } }, []);
+  return { hooks, starts };
+}
 function session(id) {
   if (!sessions.has(id)) {
-    const hooks = [];
-    registerHooks({ on: (event, handler) => { if (event === "agent_end") hooks.push(handler); } }, []);
-    sessions.set(id, { hooks, ctx: {
+    sessions.set(id, { ...captureHooks(registerHooks), ctx: {
       cwd: process.cwd(),
-      hasUI: false,
+      hasUI: false, model: null, setCompactionThresholdOverride() {},
       sessionManager: { getSessionId: () => id, getSessionFile: () => process.cwd() + "/.gsd/" + id + ".jsonl" },
-      ui: { notify: (message) => notes.push(message), setStatus() {}, setWidget() {} },
+      ui: { notify: (message) => notes.push(message), setStatus() {}, setWidget() {}, setWorkingMessage() {}, onTerminalInput: () => () => {} },
     } });
   }
   return sessions.get(id);
 }
 const commands = {
-  start: async ({ ctx }) => refreshQuickOwner(process.cwd(), ctx.sessionManager.getSessionId()),
+  start: async ({ starts, ctx }) => {
+    if (!starts.length) throw new Error("session_start was not registered");
+    for (const hook of starts) await hook({ type: "session_start", reason: "startup" }, ctx);
+  },
   headless: async (session, description) => {
     process.env.GSD_HEADLESS = "1";
     await commands.quick(session, description);
@@ -59,9 +69,7 @@ const commands = {
   // A reloaded session loads the extension again: its module state is gone.
   reload: async ({ ctx }) => {
     const { registerHooks } = await import(${JSON.stringify(gsdUrl)} + "bootstrap/register-hooks.ts?reload");
-    const hooks = [];
-    registerHooks({ on: (event, handler) => { if (event === "agent_end") hooks.push(handler); } }, []);
-    sessions.set(ctx.sessionManager.getSessionId(), { hooks, ctx });
+    sessions.set(ctx.sessionManager.getSessionId(), { ...captureHooks(registerHooks), ctx });
   },
   menu: async ({ ctx }) => {
     await handleCloseoutChoice(ctx, projectRoot(), "finish_quick", await loadCloseoutContext(projectRoot()));
