@@ -25,6 +25,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   readdirSync,
   renameSync,
   rmSync,
@@ -44,6 +45,7 @@ import {
   _setUnboundEvidenceExchangeFaultForTest,
   _setUnboundEvidenceCopyFaultForTest,
   loadUnboundProjectionEvidence,
+  loadUnboundProjectionEvidenceLockFree,
   previewUnboundProjectionEvidenceResolution,
   resolveUnboundProjectionEvidence,
   type UnboundProjectionEvidenceResolutionAction,
@@ -74,11 +76,11 @@ interface EvidenceFixture {
 
 // Seeds a retained file-scope evidence record the way the persisted index
 // stores it, mirroring the engine's evidenceId/digest derivations.
-function seedEvidenceFixture(prefix: string): EvidenceFixture {
+function seedEvidenceFixture(prefix: string, directory = "notes"): EvidenceFixture {
   const base = mkdtempSync(join(tmpdir(), prefix));
   const rootPath = join(base, ".gsd");
-  const logicalPath = "notes/result.md";
-  const evidencePath = `notes/.gsd-projection-remove-${randomUUID()}`;
+  const logicalPath = `${directory}/result.md`;
+  const evidencePath = `${directory}/.gsd-projection-remove-${randomUUID()}`;
   const indexPath = join(rootPath, "migration", "unbound-projection-evidence.json");
   mkdirSync(dirname(join(rootPath, evidencePath)), { recursive: true });
   writeFileSync(join(rootPath, evidencePath), REVIEWED);
@@ -2225,4 +2227,99 @@ test("copy recovery reviews a complete zero-byte guard separately from the chang
   checkCopyReview(base, [logicalPath, guardPath]);
   assert.equal(readFileSync(join(rootPath, guardPath)).length, 0);
   assert.equal(readFileSync(source, "utf8"), "updated");
+});
+
+// Use only sibling directories inside the fixture, even on readers that
+// accept the old record. Neither reader should start recovery.
+for (const reader of ["locked", "plain"]) {
+  for (const field of ["guardPath", "exchangePath", "guardIdentity", "empty identity", "guard name", "exchange name"]) {
+    test(`${reader} reader validates saved recovery ${field} before resuming`, {
+      skip: reader === "locked" && !nativeMode,
+    }, (t) => {
+      const f = seedEvidenceFixture("gsd-saved-path-");
+      t.after(() => {
+        assert.equal(dirname(realpathSync(f.base)), realpathSync(tmpdir()));
+        cleanupFixture(f.base);
+      });
+      const [entry] = readIndex(f.base);
+      mkdirSync(join(f.rootPath, "plans"));
+      const guardPath = field === "guard name" ? "notes/guard.txt"
+        : `${field === "guardPath" ? "plans" : "notes"}/.gsd-projection-remove-${randomUUID()}`;
+      const exchangePath = field === "exchange name" ? "notes/exchange.txt"
+        : `${field === "exchangePath" ? "plans" : "notes"}/.gsd-projection-exchange-${randomUUID()}`;
+      const guard = join(f.rootPath, guardPath);
+      const exchange = join(f.rootPath, exchangePath);
+      for (const path of [guard, exchange]) {
+        assert.equal(dirname(realpathSync(dirname(path))), realpathSync(f.rootPath));
+      }
+      renameSync(join(f.rootPath, f.evidencePath), guard);
+      writeFileSync(exchange, "other");
+      const index = JSON.stringify([{
+        ...entry, transition: "resolving",
+        resolution: {
+          action: "discard", currentIdentity: entry!.evidenceIdentity, contentDigest: f.contentDigest,
+          destinationPath: null, guardPath,
+          guardIdentity: field === "guardIdentity" ? null : field === "empty identity" ? "" : entry!.evidenceIdentity,
+          exchangePath, exchangeIdentity: null, phase: "copying",
+        },
+      }]);
+      writeFileSync(f.indexPath, index);
+      const load = reader === "locked" ? loadUnboundProjectionEvidence : loadUnboundProjectionEvidenceLockFree;
+      assert.throws(() => load(f.base), /unbound projection evidence is invalid/);
+      assert.equal(readFileSync(f.indexPath, "utf8"), index);
+      assert.equal(readFileSync(guard, "utf8"), REVIEWED);
+      assert.equal(readFileSync(exchange, "utf8"), "other");
+    });
+  }
+}
+
+test("resolution replay lists a moved exchange placeholder after its name is reused", { skip: !nativeMode }, (t) => {
+  const f = seedEvidenceFixture("gsd-moved-pivot-");
+  t.after(() => {
+    _setUnboundEvidenceExchangeFaultForTest(null);
+    assert.equal(dirname(realpathSync(f.base)), realpathSync(tmpdir()));
+    cleanupFixture(f.base);
+  });
+  const preview = previewUnboundProjectionEvidenceResolution(f.base, f.evidenceId, "discard");
+  _setUnboundEvidenceExchangeFaultForTest(() => { throw new Error("paused exchange"); });
+  assert.throws(() => resolveUnboundProjectionEvidence(f.base, f.evidenceId, "discard", preview.consent), /paused exchange/);
+  _setUnboundEvidenceExchangeFaultForTest(null);
+  const { guardPath, exchangePath, exchangeIdentity } = readIndex(f.base)[0]!.resolution as Record<string, string>;
+  const pivot = join(f.rootPath, exchangePath!);
+  const source = join(f.rootPath, f.evidencePath);
+  const guard = join(f.rootPath, guardPath!);
+  const scratch = join(f.rootPath, "notes", "scratch");
+  renameSync(guard, scratch);
+  renameSync(source, guard);
+  renameSync(scratch, source);
+  const hex = createHash("sha256").update(`placeholder\0${exchangePath}\0${exchangeIdentity}`).digest("hex");
+  const token = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+  const moved = `notes/.gsd-projection-remove-${token}`;
+  writeFileSync(pivot, "saved");
+  renameSync(pivot, join(f.rootPath, moved));
+  writeFileSync(pivot, "new");
+  for (let pass = 0; pass < 2; pass++) {
+    assert.deepEqual(loadUnboundProjectionEvidence(f.base).map(e => e.evidencePath), [moved]);
+    assert.equal(readFileSync(join(f.rootPath, moved), "utf8"), "saved");
+    assert.equal(readFileSync(pivot, "utf8"), "new");
+  }
+});
+
+test("saved recovery paths remain relative after a project rename", { skip: !nativeMode }, (t) => {
+  const f = seedEvidenceFixture("gsd-saved-case-", "Notes/MixedCase");
+  let base = f.base;
+  t.after(() => {
+    _setUnboundEvidenceExchangeFaultForTest(null);
+    assert.equal(dirname(realpathSync(base)), realpathSync(tmpdir()));
+    cleanupFixture(base);
+  });
+  const preview = previewUnboundProjectionEvidenceResolution(base, f.evidenceId, "preserve");
+  _setUnboundEvidenceExchangeFaultForTest(() => { throw new Error("paused exchange"); });
+  assert.throws(() => resolveUnboundProjectionEvidence(base, f.evidenceId, "preserve", preview.consent), /paused exchange/);
+  _setUnboundEvidenceExchangeFaultForTest(null);
+  renameSync(base, `${base}-Renamed`);
+  base += "-Renamed";
+  assert.equal(loadUnboundProjectionEvidenceLockFree(base)[0]!.transition, "resolving");
+  assert.deepEqual(loadUnboundProjectionEvidence(base), []);
+  assert.equal(readFileSync(join(base, ".gsd", preview.destinationPath!), "utf8"), REVIEWED);
 });

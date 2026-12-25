@@ -706,7 +706,8 @@ function readFallbackUnboundProjectionEvidence(targetRoot: string): UnboundProje
       || (evidence.transition !== "retained" && evidence.transition !== "resolving")
       || classifyGsdLogicalPath(logicalPath) !== "managed"
       || (kind === "canonical" && evidencePath !== logicalPath)
-      || evidence.evidenceId !== evidenceId(evidencePath, kind, logicalPath, scope)) {
+      || evidence.evidenceId !== evidenceId(evidencePath, kind, logicalPath, scope)
+      || (evidence.resolution !== undefined && !validResolutionArtifacts(evidence.resolution, evidencePath))) {
       throw new Error("unbound projection evidence is invalid");
     }
     fallbackProjectionPath(targetRoot, evidencePath);
@@ -1190,20 +1191,11 @@ function readUnboundProjectionEvidence(handle: ProjectionRootIdentityLock): Unbo
         || typeof parsedResolution.currentIdentity !== "string"
         || typeof parsedResolution.contentDigest !== "string"
         || (parsedResolution.destinationPath !== null && typeof parsedResolution.destinationPath !== "string")
-        || typeof parsedResolution.guardPath !== "string"
-        || !isEvidenceResolutionGuardPath(
-          parsedResolution.guardPath,
-          defaultResolutionPaths!.guardPath,
-        )
+        || !validResolutionArtifacts(parsedResolution, evidencePath)
         || (parsedResolution.guardIdentity !== null && typeof parsedResolution.guardIdentity !== "string")
         || (parsedResolution.stagingPath !== null && typeof parsedResolution.stagingPath !== "string")
         || parsedResolution.stagingPath !== defaultResolutionPaths?.stagingPath
         || (parsedResolution.stagingIdentity !== null && typeof parsedResolution.stagingIdentity !== "string")
-        || typeof parsedResolution.exchangePath !== "string"
-        || !isEvidenceResolutionExchangePath(
-          parsedResolution.exchangePath,
-          defaultResolutionPaths!.exchangePath,
-        )
         || (parsedResolution.exchangeIdentity !== null && typeof parsedResolution.exchangeIdentity !== "string")
         || (parsedResolution.phase !== "prepared"
           && parsedResolution.phase !== "copying"
@@ -2272,6 +2264,7 @@ function recoverManagedProjectionMutations(
       join(journalRoot(targetRoot), name),
     );
     try {
+      retainMovedPlaceholder(handle, mutation.exchangeGuardPath, mutation.exchangeGuardIdentity, mutation.logicalPath);
       const slot = mutation.temporaryPath ?? mutation.logicalPath;
       if (handle.pathExists(slot)) retainMovedPlaceholder(handle, slot, mutation.placeholderIdentity, mutation.logicalPath);
       if (mutation.legacyCleanup) applyLegacyCleanupMutation(handle, mutation);
@@ -2524,20 +2517,17 @@ function evidenceResolutionPaths(
   };
 }
 
-function isRandomizedEvidenceGuardPath(path: string): boolean {
-  return /^\.gsd-projection-remove-[0-9a-f-]{36}$/u.test(basename(path));
-}
-
-function isRandomizedEvidenceExchangePath(path: string): boolean {
-  return /^\.gsd-projection-exchange-[0-9a-f-]{36}$/u.test(basename(path));
-}
-
-function isEvidenceResolutionGuardPath(guardPath: string, expectedDefault: string): boolean {
-  return guardPath === expectedDefault || isRandomizedEvidenceGuardPath(guardPath);
-}
-
-function isEvidenceResolutionExchangePath(exchangePath: string, expectedDefault: string): boolean {
-  return exchangePath === expectedDefault || isRandomizedEvidenceExchangePath(exchangePath);
+function validResolutionArtifacts(resolution: unknown, evidencePath: string): boolean {
+  if (resolution === null || typeof resolution !== "object") return false;
+  const { guardPath, exchangePath, guardIdentity, phase } = resolution as Record<string, unknown>;
+  // Restaging changes the token, but never the directory or the name format.
+  const parent = dirname(evidencePath).replaceAll("\\", "/");
+  const prefix = parent === "." ? "" : `${parent}/`;
+  const matches = (path: unknown, name: RegExp): boolean =>
+    typeof path === "string" && path.startsWith(prefix) && name.test(path.slice(prefix.length));
+  return matches(guardPath, /^\.gsd-projection-remove-[0-9a-f-]{36}$/u)
+    && (exchangePath == null || matches(exchangePath, /^\.gsd-projection-exchange-[0-9a-f-]{36}$/u))
+    && (phase !== "copying" || (typeof guardIdentity === "string" && guardIdentity.length > 0));
 }
 
 function resolveEvidenceResolutionPaths(
@@ -3107,6 +3097,9 @@ function applyEvidenceResolution(
   evidence: UnboundProjectionEvidence,
 ): void {
   const resolution = evidence.resolution!;
+  if (resolution.exchangePath !== null) {
+    retainMovedPlaceholder(handle, resolution.exchangePath, resolution.exchangeIdentity, evidence.logicalPath);
+  }
   if (evidence.origin === "native-control") {
     markNativeEvidenceDescriptorResolving(handle, evidence.evidencePath);
   }

@@ -13,12 +13,13 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 
 import {
@@ -839,5 +840,33 @@ test("write guard retains bytes added to the initial publication placeholder", (
     const rows = loadUnboundProjectionEvidence(base);
     assert.equal(rows.length, 1);
     assert.deepEqual(readFileSync(join(root, rows[0]!.evidencePath)), userBytes);
+  }
+});
+
+test("write replay lists a moved exchange placeholder after its name is reused", (t) => {
+  const f = prepareExchangeFixture("gsd-moved-guard-");
+  t.after(() => {
+    assert.equal(dirname(realpathSync(f.base)), realpathSync(tmpdir()));
+    cleanupFixture(f.base);
+  });
+  writeExchangeJournal(f);
+  const guard = join(f.rootPath, f.guardPath);
+  const target = join(f.rootPath, f.logicalPath);
+  const staging = join(f.rootPath, f.temporaryPath);
+  const scratch = join(f.rootPath, "notes", "scratch");
+  renameSync(target, scratch);
+  renameSync(staging, target);
+  renameSync(scratch, staging);
+  const hex = createHash("sha256").update(`placeholder\0${f.guardPath}\0${f.guardIdentity}`).digest("hex");
+  const token = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+  const moved = `notes/.gsd-projection-remove-${token}`;
+  writeFileSync(guard, "saved");
+  renameSync(guard, join(f.rootPath, moved));
+  writeFileSync(guard, "new");
+  for (let pass = 0; pass < 2; pass++) {
+    assert.ok(loadManagedProjectionPaths(f.base).includes(f.logicalPath));
+    assert.deepEqual(loadUnboundProjectionEvidence(f.base).map(e => e.evidencePath), [moved]);
+    assert.equal(readFileSync(join(f.rootPath, moved), "utf8"), "saved");
+    assert.equal(readFileSync(guard, "utf8"), "new");
   }
 });
