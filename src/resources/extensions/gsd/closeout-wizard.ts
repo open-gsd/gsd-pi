@@ -230,7 +230,7 @@ export async function runMergeQuickTask(
   basePath: string,
   strandedQuick?: StrandedQuickBranch | null,
 ): Promise<boolean> {
-  const merged = cleanupQuickBranch(basePath);
+  const merged = cleanupQuickBranch(basePath, { adopt: true });
   if (merged) {
     ctx.ui.notify(
       `Merged quick task Q${strandedQuick?.taskNum ?? "?"} into ${strandedQuick?.originalBranch ?? "main"}.`,

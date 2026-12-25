@@ -60,6 +60,8 @@
 
 Quick-task right-sizing flags are composable. Use `--discuss` to surface design choices before planning, `--research` to investigate approaches first, and `--validate` to add plan checking and independent post-execution verification. Passing all three is equivalent to `--full`; passing none preserves the lightweight quick-task flow.
 
+With `git.isolation` set to `branch` or `worktree`, a quick task runs on its own `gsd/quick/*` branch, and the session that started it merges that branch when the task ends. Other sessions of the project leave the branch, the checkout and the task state alone while that session lives, and cannot start a second quick task. If that session is gone, the next session that ends a turn merges the committed work once and leaves uncommitted changes in the checkout. If gsd cannot finish the merge, it says why and keeps the branch. A task started by 1.23.0 or older has no recorded owner: gsd changes nothing until you run `/gsd` and select **Merge quick task**.
+
 ## Visual Briefs
 
 `/gsd brief` asks the agent to gather evidence and write a single responsive HTML artifact for visual review, planning, recap, or presentation. Usage:

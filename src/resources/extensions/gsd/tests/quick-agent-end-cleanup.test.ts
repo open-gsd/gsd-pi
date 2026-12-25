@@ -61,6 +61,7 @@ function makeQuickTaskRepo(t: After): string {
 		taskNum: 1,
 		slug: "test",
 		description: "test",
+		owner: { pid: process.pid, identity: null, claimedAt: 0 },
 	}) + "\n");
 	return repo;
 }

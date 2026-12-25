@@ -18,6 +18,9 @@ import { captureIntegrationBranch, getCurrentBranch } from "../../worktree.ts";
 import { readIntegrationBranch, QUICK_BRANCH_RE } from "../../git-service.ts";
 import { disableDebug, enableDebug, getDebugCounters } from "../../debug-logger.ts";
 
+/** The session that started the task is gone, so any session may close it out (#3307). */
+const DEAD_OWNER = { pid: 999_999_999, identity: null, claimedAt: 0 };
+
 function run(command: string, cwd: string): string {
   return execSync(command, { cwd, stdio: ["ignore", "pipe", "pipe"], encoding: "utf-8" }).trim();
 }
@@ -129,6 +132,7 @@ test('cleanupQuickBranch: merges back and cleans up (same session)', async () =>
       taskNum: 1,
       slug: "fix-typo",
       description: "fix typo",
+      owner: DEAD_OWNER,
     };
     const runtimeDir = join(repo, ".gsd", "runtime");
     mkdirSync(runtimeDir, { recursive: true });
@@ -184,6 +188,7 @@ test('cleanupQuickBranch: recovers from disk state (cross-session)', async () =>
       taskNum: 2,
       slug: "add-docs",
       description: "add docs",
+      owner: DEAD_OWNER,
     }) + "\n");
 
     process.chdir(repo);
