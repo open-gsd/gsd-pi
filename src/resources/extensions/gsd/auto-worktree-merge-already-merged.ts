@@ -94,8 +94,6 @@ function knownIntegrationBranch(projectRoot: string, milestoneId: string): strin
  */
 export function recognizeDirectMilestoneMerge(projectRoot: string, milestoneId: string): string | null {
   const milestoneBranch = autoWorktreeBranch(milestoneId);
-  // GSD's own merge is on record and still holds. Git cannot show a squash merge.
-  if (milestoneBranchMergeState(projectRoot, milestoneId, milestoneBranch) === "settled") return null;
 
   const callAgain = "then call gsd_complete_milestone again";
   try {
@@ -121,6 +119,10 @@ export function recognizeDirectMilestoneMerge(projectRoot: string, milestoneId: 
     )) {
       return `The project root has uncommitted changes. Commit or remove them, ${callAgain}.`;
     }
+    // A performed squash can prove integration only on its recorded target.
+    const settled = readSettledMilestoneMerge(milestoneId);
+    if (settled?.integrationBranch === integrationBranch &&
+        milestoneBranchMergeState(projectRoot, milestoneId, milestoneBranch) === "settled") return null;
     // Full ref names: a tag with the same name must not stand in for a branch.
     // Plain reachability is enough: nothing is torn down here, and completion
     // needs a current validation of the tree on the integration branch.
@@ -128,7 +130,6 @@ export function recognizeDirectMilestoneMerge(projectRoot: string, milestoneId: 
       return `${milestoneBranch} has commits that are not on ${integrationBranch}. Run /gsd auto to merge them. ` +
         `This is also the way to go after a squash merge by hand, which git cannot prove. Keep ${milestoneBranch}.`;
     }
-    const settled = readSettledMilestoneMerge(milestoneId);
     if (settled && (
       settled.integrationBranch !== integrationBranch ||
       settled.commitSha !== branchTip(projectRoot, integrationBranch) ||

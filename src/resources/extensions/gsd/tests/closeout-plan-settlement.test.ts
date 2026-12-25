@@ -1176,6 +1176,23 @@ for (const validation of ["passed", "none"] as const) {
   });
 }
 
+test("a performed receipt on another integration branch cannot settle the current target", async () => {
+  const { repo, worktree } = await milestoneInWorktree();
+  process.chdir(repo);
+  git(["merge", "--ff-only", "milestone/M001"], repo);
+  git(["worktree", "remove", "--force", worktree], repo);
+  const head = git(["rev-parse", "main"], repo);
+  git(["branch", "previous", head], repo);
+  writeFileSync(join(repo, ".gsd", "PREFERENCES.md"), "---\nversion: 1\ngit:\n  isolation: worktree\n---\n");
+  recordSettlementReceipt({
+    milestoneId: "M001", effectKind: "milestone-merge", outcome: "performed", externalRef: head,
+    proof: { commitSha: head, integrationBranch: "previous", milestoneBranchSha: head, codeFilesChanged: true },
+  });
+  await assertCompletes(repo, "tool/direct-new-target");
+  assert.equal(mergeEffectReceipt()?.outcome, "recognized");
+  assert.equal(mergeEffectReceipt()?.proof["integrationBranch"], "main");
+});
+
 test("a performed receipt whose commit was dropped is replaced only after git proves the new merge", async () => {
   const { repo } = await mergedOutsideGsd((root) => {
     git(["merge", "--squash", "milestone/M001"], root);
@@ -1201,7 +1218,7 @@ test("a performed receipt whose commit was dropped is replaced only after git pr
   assert.deepEqual(readMilestoneCloseoutPlan("M001"), plan);
 
   git(["reset", "--hard", "HEAD~1"], repo);
-  git(["merge", "--no-ff", "-m", "manual merge", "milestone/M001"], repo);
+  git(["merge", "--ff-only", "milestone/M001"], repo);
   await assertCompletes(repo, "tool/direct-merged-again");
 
   const head = git(["rev-parse", "main"], repo);
