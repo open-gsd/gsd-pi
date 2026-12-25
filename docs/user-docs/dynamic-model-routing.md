@@ -184,7 +184,7 @@ score = Σ(weight × capability) / Σ(weights)
 
 For `execute-task`, requirements are further refined by task metadata signals:
 
-- Tags like `docs`, `config`, `readme` → boost instruction weight
+- Light-tier tasks tagged `docs`, `config`, or `rename` → boost instruction weight
 - Keywords like `concurrency`, `compatibility` → boost debugging and reasoning
 - Keywords like `migration`, `architecture` → boost reasoning and coding
 - Large file counts (≥6) or large estimated line counts (≥500) → boost coding and reasoning
@@ -293,15 +293,17 @@ For `execute-task` units, the classifier analyzes the task saved in the project 
 
 | Signal | Light | Heavy |
 |--------|-------|-------|
-| Title names docs, config, or rename work | Yes, with ≤ 3 files | — |
+| Title names docs, config, or rename work | Yes, with 1 to 3 existing files | — |
 | File count | 1 existing file | ≥ 6 |
-| Estimated lines in the description | — | ≥ 500 |
+| Estimated lines in the description or plan | — | ≥ 500 |
 | Code blocks in the plan | — | ≥ 5 |
-| Complexity signals in the title or description | None | ≥ 2 |
+| Complexity signals in the title, description, or plan | None | ≥ 2 |
 
-Everything else is standard, including a task with one complexity signal, a refactoring task, and a small task that creates a file.
+Everything else is standard, including a task with one complexity signal, a refactoring or test task, a small task that creates a file, and a task that names no files (for example, a task with only a title).
 
 **Complexity signals:** migration, architecture, security, performance, concurrency, and compatibility. Words inside code and file paths do not count.
+
+The plan is the one the agent gets: the saved task plan, or else the task's section in the slice plan. Capability scoring uses the same judgement of what is simple work.
 
 ### Adaptive Learning
 

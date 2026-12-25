@@ -959,7 +959,7 @@ test("computeTaskRequirements returns base vector for known unit type", () => {
 });
 
 test("computeTaskRequirements boosts instruction for docs-tagged tasks", () => {
-  const reqs = computeTaskRequirements("execute-task", { tags: ["docs"] });
+  const reqs = computeTaskRequirements("execute-task", { tags: ["docs"], fileCount: 1 });
   assert.ok((reqs.instruction ?? 0) >= 0.8);
   assert.ok((reqs.coding ?? 1) <= 0.4);
 });
@@ -1120,14 +1120,14 @@ describe("computeTaskRequirements", () => {
   });
 
   test("execute-task with tags:['docs'] adjusts requirements", () => {
-    const req = computeTaskRequirements("execute-task", { tags: ["docs"] });
+    const req = computeTaskRequirements("execute-task", { tags: ["docs"], fileCount: 1 });
     assert.equal(req.instruction, 0.9);
     assert.equal(req.coding, 0.3);
     assert.equal(req.speed, 0.7);
   });
 
   test("execute-task with tags:['config'] adjusts requirements", () => {
-    const req = computeTaskRequirements("execute-task", { tags: ["config"] });
+    const req = computeTaskRequirements("execute-task", { tags: ["config"], fileCount: 1 });
     assert.equal(req.instruction, 0.9);
   });
 

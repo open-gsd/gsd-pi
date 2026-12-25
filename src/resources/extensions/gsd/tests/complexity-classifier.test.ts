@@ -12,7 +12,8 @@ import {
   openDatabase,
   type TaskPlanningRecord,
 } from "../gsd-db.js";
-import { computeTaskRequirements } from "../model-router.js";
+import { buildExecuteTaskPrompt } from "../auto-prompts.js";
+import { computeTaskRequirements, defaultRoutingConfig, resolveModelForComplexity } from "../model-router.js";
 
 // ─── tierLabel ───────────────────────────────────────────────────────────────
 
@@ -106,7 +107,7 @@ test("execute-task with large estimated lines classifies as heavy", () => {
 });
 
 test("execute-task with docs tags classifies as light", () => {
-  const metadata: TaskMetadata = { tags: ["docs"] };
+  const metadata: TaskMetadata = { tags: ["docs"], fileCount: 1 };
   const result = classifyUnitComplexity("execute-task", "M001/S01/T01", "/tmp/fake", undefined, metadata);
   assert.equal(result.tier, "light");
 });
@@ -355,6 +356,17 @@ describe("execute-task classification from the saved task", () => {
     assert.match(result.reason, /5 code blocks/);
   });
 
+  test("code blocks that the saved plan repeats from the description count once", () => {
+    const description = "Connect it.\n" + "```ts\nx\n```\n".repeat(3);
+    planTask("Wire the module", {
+      description,
+      files: ["src/a.ts", "src/b.ts"],
+      fullPlanMd: `# T01: Wire the module\n\n${description}`,
+    });
+    assert.equal(extractTaskMetadata(UNIT).codeBlockCount, 3);
+    assert.equal(classify().tier, "standard");
+  });
+
   test("an imported task without planning columns uses its saved PLAN artifact", () => {
     planTask("Fix README typo", {});
     insertArtifact({
@@ -368,6 +380,118 @@ describe("execute-task classification from the saved task", () => {
     const result = classify();
     assert.equal(result.tier, "light");
     assert.equal(result.taskMetadata?.fileCount, 1);
+  });
+
+  function saveSlicePlan(content: string): void {
+    insertArtifact({
+      path: "phases/01-milestone/01-01-PLAN.md",
+      artifact_type: "PLAN",
+      milestone_id: "M001",
+      slice_id: "S01",
+      task_id: null,
+      full_content: content,
+    });
+  }
+
+  test("a task planned only in the slice plan is sized from the section the prompt inlines", async () => {
+    planTask("Implement handler", {});
+    saveSlicePlan([
+      "# S01: Slice",
+      "<tasks>",
+      "- [ ] **T01: Implement handler**",
+      "  Migration with concurrency.",
+      "  - Files: `src/a.ts`, `src/b.ts`, `src/c.ts`, `src/d.ts`, `src/e.ts`, `src/f.ts`",
+      "- [ ] **T02: Other work**",
+      "  Keep every credential encrypted.",
+      "  - Files: `src/other.ts`",
+      "</tasks>",
+    ].join("\n"));
+
+    const prompt = await buildExecuteTaskPrompt("M001", "S01", "Slice", "T01", "Implement handler", "/tmp/fake");
+    const inlined = prompt.split("## Inlined Task Plan")[1]!.split("\n## ")[0]!;
+    assert.match(inlined, /Migration with concurrency[\s\S]*src\/f\.ts/);
+    assert.doesNotMatch(inlined, /src\/other\.ts/);
+
+    const result = classify();
+    assert.equal(result.tier, "heavy");
+    assert.equal(result.taskMetadata?.fileCount, 6);
+    assert.deepEqual(result.taskMetadata?.complexityKeywords, ["migration", "concurrency"]);
+  });
+
+  test("files in a <task> block of the slice plan are counted", () => {
+    planTask("Implement handler", {});
+    saveSlicePlan('<tasks>\n<task id="T01"><files>src/a.ts, src/b.ts</files></task>\n<task id="T02"><files>src/c.ts</files></task>\n</tasks>');
+    assert.equal(extractTaskMetadata(UNIT).fileCount, 2);
+  });
+
+  test("a short description does not hide the full plan", () => {
+    planTask("Implement handler", {
+      description: "Implement handler.",
+      files: ["src/handler.ts"],
+      fullPlanMd: "Create a new file for migration and concurrency.\n\nAbout 20 lines of glue and 600 lines of handler.",
+    });
+    const result = classify();
+    assert.equal(result.tier, "heavy");
+    assert.equal(result.taskMetadata?.isNewFile, true);
+    assert.equal(result.taskMetadata?.estimatedLines, 600);
+    assert.deepEqual(result.taskMetadata?.complexityKeywords, ["migration", "concurrency"]);
+  });
+
+  test("a short file list does not hide the files in the full plan", () => {
+    planTask("Implement handler", {
+      description: "Implement handler.",
+      files: ["src/a.ts"],
+      fullPlanMd: "**Files:** `src/a.ts`, `src/b.ts`, `src/c.ts`, `src/d.ts`, `src/e.ts`, `src/f.ts`",
+    });
+    assert.equal(classify().tier, "heavy");
+  });
+
+  test("plan frontmatter is not a complexity signal", () => {
+    planTask("Implement handler", {
+      files: ["src/handler.ts"],
+      fullPlanMd: "---\nskills_used:\n  - security-review\n  - performance\n---\n\n# T01\n\nTrim the value.",
+    });
+    assert.deepEqual(extractTaskMetadata(UNIT).complexityKeywords, []);
+  });
+
+  test("a complex config task is not scored as simple work", () => {
+    planTask("Adjust config", { description: "Keep backward compatibility.", files: ["src/config.ts"] });
+    const result = classify();
+    assert.equal(result.tier, "standard");
+    const decision = resolveModelForComplexity(
+      result,
+      { primary: "claude-opus-4-6", fallbacks: [] },
+      { ...defaultRoutingConfig(), enabled: true, capability_routing: true },
+      ["claude-opus-4-6", "gpt-4o", "claude-sonnet-4-6"],
+      "execute-task",
+      result.taskMetadata,
+    );
+    assert.equal(decision.selectionMethod, "capability-scored");
+    assert.equal(decision.modelId, "claude-sonnet-4-6");
+  });
+
+  test("a large docs task is scored by its size", () => {
+    planTask("Update docs", { description: "Update them.", files: ["a", "b", "c", "d", "e", "f"].map((name) => `${name}.md`) });
+    const result = classify();
+    assert.equal(result.tier, "heavy");
+    assert.equal(computeTaskRequirements("execute-task", result.taskMetadata).coding, 0.9);
+  });
+
+  test("a docs or config task with only a title is standard", () => {
+    for (const title of ["Update docs", "Adjust config"]) {
+      planTask(title, {});
+      const result = classify();
+      assert.equal(result.tier, "standard", title);
+      assert.deepEqual(
+        computeTaskRequirements("execute-task", result.taskMetadata),
+        computeTaskRequirements("execute-task"),
+      );
+    }
+  });
+
+  test("test work on one config file is standard", () => {
+    planTask("Add config tests", { description: "Cover the loader.", files: ["src/config.test.ts"] });
+    assert.equal(classify().tier, "standard");
   });
 
   test("a task that is not in the database is standard", () => {

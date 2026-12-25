@@ -59,14 +59,14 @@ describe("computeTaskRequirements", () => {
   });
 
   test("execute-task with docs tag returns docs-adjusted requirements", () => {
-    const req = computeTaskRequirements("execute-task", { tags: ["docs"] });
+    const req = computeTaskRequirements("execute-task", { tags: ["docs"], fileCount: 1 });
     assert.equal(req.instruction, 0.9);
     assert.equal(req.coding, 0.3);
     assert.equal(req.speed, 0.7);
   });
 
   test("execute-task with readme tag returns docs-adjusted requirements", () => {
-    const req = computeTaskRequirements("execute-task", { tags: ["readme"] });
+    const req = computeTaskRequirements("execute-task", { tags: ["readme"], fileCount: 1 });
     assert.equal(req.instruction, 0.9);
   });
 

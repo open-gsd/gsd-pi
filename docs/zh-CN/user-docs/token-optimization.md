@@ -118,15 +118,17 @@ Tasks 会根据保存在项目数据库中的 task 来分类：
 
 | 信号 | Light | Heavy |
 |------|-------|-------|
-| 标题表明是文档、配置或重命名工作 | 是，且文件数 ≤ 3 | — |
+| 标题表明是文档、配置或重命名工作 | 是，且涉及 1 到 3 个已有文件 | — |
 | 文件数 | 1 个已有文件 | ≥ 6 |
-| 描述中的预估行数 | — | ≥ 500 |
+| 描述或 plan 中的预估行数 | — | ≥ 500 |
 | Plan 中的代码块数 | — | ≥ 5 |
-| 标题或描述中的复杂度信号 | 无 | ≥ 2 |
+| 标题、描述或 plan 中的复杂度信号 | 无 | ≥ 2 |
 
-其他情况都是 `standard`，包括只有一个复杂度信号的 task、重构 task，以及会创建文件的小 task。没有已保存 plan 的 task 也是 `standard`。
+其他情况都是 `standard`，包括只有一个复杂度信号的 task、重构或测试 task、会创建文件的小 task，以及没有列出文件的 task（例如只有标题的 task）。
 
 **复杂度信号：** migration、architecture、security、performance、concurrency 和 compatibility。代码和文件路径中的词不计入。
+
+Plan 就是 agent 收到的那一份：已保存的 task plan；如果没有，则是 slice plan 中该 task 的部分。Capability scoring 使用同一个判断来确定哪些是简单工作。
 
 ### Unit Type 默认值
 

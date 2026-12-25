@@ -3,9 +3,11 @@
 // Pure heuristics + adaptive learning — no LLM calls. Sub-millisecond classification.
 
 import { getScopedArtifact, getTask } from "./db/queries.js";
+import { extractInlineTaskPlan } from "./files.js";
 import { normalizeFilePath } from "./pre-execution-checks.js";
 import { getAdaptiveTierAdjustment } from "./routing-history.js";
 import { parseUnitId } from "./unit-id.js";
+import { splitFrontmatter } from "../shared/frontmatter.js";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -152,13 +154,16 @@ interface TaskAnalysis {
 /** A docs, config or rename task that touches more files than this is not simple. */
 const MAX_SIMPLE_TASK_FILES = 3;
 
+function hasSimpleTaskTag(tags: string[] | undefined): boolean {
+  return tags?.some(t => /^(docs?|readme|comment|config|typo|rename)$/i.test(t)) ?? false;
+}
+
 /**
- * True when the tags describe docs, config or rename work only. Work that also
- * refactors or tests code is not simple, whatever it touches.
+ * True for docs, config or rename work that the classifier puts in the light
+ * tier. Capability scoring uses it, so both make the same judgement.
  */
-export function hasOnlySimpleTaskTags(tags: string[] | undefined): boolean {
-  if (!tags || tags.some(t => /^(refactor|test)$/i.test(t))) return false;
-  return tags.some(t => /^(docs?|readme|comment|config|typo|rename)$/i.test(t));
+export function isSimpleTask(meta: TaskMetadata): boolean {
+  return hasSimpleTaskTag(meta.tags) && analyzeTaskComplexity(meta).tier === "light";
 }
 
 function analyzeTaskComplexity(meta: TaskMetadata): TaskAnalysis {
@@ -186,12 +191,16 @@ function analyzeTaskComplexity(meta: TaskMetadata): TaskAnalysis {
     return { tier: "standard", reason: `${meta.complexityKeywords[0]} task` };
   }
 
-  // Light signals (simple tasks)
-  if (hasOnlySimpleTaskTags(meta.tags) && !meta.isNewFile && (meta.fileCount ?? 0) <= MAX_SIMPLE_TASK_FILES) {
-    return { tier: "light", reason: `simple task: ${meta.tags?.join(", ")}` };
-  }
-  if (meta.fileCount !== undefined && meta.fileCount <= 1 && !meta.isNewFile && !meta.tags?.includes("refactor")) {
-    return { tier: "light", reason: "single file modification" };
+  // Light signals (simple tasks). A task that names no files has an unknown
+  // size, and refactoring or test work is not simple, whatever it touches.
+  const refactorsOrTests = meta.tags?.some(t => /^(refactor|test)$/i.test(t));
+  if (meta.fileCount !== undefined && !meta.isNewFile && !refactorsOrTests) {
+    if (hasSimpleTaskTag(meta.tags) && meta.fileCount <= MAX_SIMPLE_TASK_FILES) {
+      return { tier: "light", reason: `simple task: ${meta.tags?.join(", ")}` };
+    }
+    if (meta.fileCount <= 1) {
+      return { tier: "light", reason: "single file modification" };
+    }
   }
 
   // Standard by default
@@ -229,12 +238,13 @@ function stripCodeAndPaths(text: string): string {
     .replace(/\b[\w-]+\.[a-z]\w{0,4}\b/gi, " ");
 }
 
-/** Files named on "Files:" lines, for a plan whose row has no file columns. */
+/** Files named on "Files:" lines or in `<files>` elements of a plan. */
 function filesFromPlanText(planText: string): string[] {
-  return planText
-    .split("\n")
-    .filter(line => /^\s*-?\s*files?\s*:/i.test(line))
-    .flatMap(line => line.replace(/^\s*-?\s*files?\s*:\s*/i, "").split(/[,;]/));
+  const lists = [
+    ...planText.matchAll(/^[ \t]*(?:-[ \t]*)?(?:\*\*)?files?(?:\*\*)?[ \t]*:(?:\*\*)?(.*)$/gim),
+    ...planText.matchAll(/<files>([\s\S]*?)<\/files>/gi),
+  ];
+  return lists.flatMap(([, list]) => list!.split(/[,;\n]/));
 }
 
 function countFiles(files: string[]): number | undefined {
@@ -255,13 +265,18 @@ export function extractTaskMetadata(unitId: string): TaskMetadata {
   try {
     const task = getTask(mid, sid, tid);
     if (!task) return meta;
-    // Same precedence as the execute-task prompt: the row, then its artifact.
-    const planText = task.full_plan_md.trim()
+    // Same precedence as the execute-task prompt: the row, then its artifact,
+    // then the section of the task in the slice plan.
+    const savedPlan = task.full_plan_md.trim()
       || getScopedArtifact(mid, sid, tid, "PLAN")?.full_content
-      || task.description;
+      || extractInlineTaskPlan(getScopedArtifact(mid, sid, null, "PLAN")?.full_content ?? "", tid)
+      || "";
+    const planText = `${task.description}\n${splitFrontmatter(savedPlan)[1]}`;
 
-    const plannedFiles = [...task.files, ...task.expected_output];
-    meta.fileCount = countFiles(plannedFiles.length > 0 ? plannedFiles : filesFromPlanText(planText));
+    // The larger count, not the sum: the plan usually names the row's files again.
+    const rowFileCount = countFiles([...task.files, ...task.expected_output]);
+    const planFileCount = countFiles(filesFromPlanText(planText));
+    meta.fileCount = Math.max(rowFileCount ?? 0, planFileCount ?? 0) || undefined;
 
     // The title says what kind of work the task is. A description mentions
     // config, docs or tests in passing, so it does not set a tag.
@@ -274,14 +289,15 @@ export function extractTaskMetadata(unitId: string): TaskMetadata {
     if (/\b(rename|typos?|spelling)\b/i.test(title)) tags.push("rename");
     meta.tags = tags;
 
-    const prose = stripCodeAndPaths(`${task.title}\n${task.description.trim() || planText}`);
+    const prose = stripCodeAndPaths(`${task.title}\n${planText}`);
     meta.isNewFile = /\b(create|new file|scaffold|bootstrap)\b/i.test(prose);
 
-    const estimateMatch = prose.match(/~?\s*(\d+)\s*lines?\b/i);
-    if (estimateMatch) meta.estimatedLines = parseInt(estimateMatch[1], 10);
+    const estimates = [...prose.matchAll(/(\d+)\s*lines?\b/gi)].map(match => parseInt(match[1]!, 10));
+    if (estimates.length > 0) meta.estimatedLines = Math.max(...estimates);
 
-    // More fenced code blocks (```) mean a more complex implementation
-    meta.codeBlockCount = Math.floor((planText.match(/^```/gm)?.length ?? 0) / 2);
+    // More fenced code blocks (```) mean a more complex implementation. A
+    // rendered plan repeats the description, so only one of them is counted.
+    meta.codeBlockCount = Math.floor(((savedPlan || task.description).match(/^```/gm)?.length ?? 0) / 2);
 
     // Detect complexity keywords that suggest harder tasks
     const complexityKeywords: string[] = [];
