@@ -3,64 +3,52 @@
 // is not native-relevant; a relevant change must produce 'success'.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { execFileSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
+import YAML from 'yaml';
 
-const here = dirname(fileURLToPath(import.meta.url));
-const ciYml = readFileSync(resolve(here, '..', '..', '.github', 'workflows', 'ci.yml'), 'utf8');
+const { jobs } = YAML.parse(readFileSync('.github/workflows/ci.yml', 'utf8'));
+const gate = jobs['ci-gate'].steps.find(step => step.name === 'Assert no upstream job failed or was cancelled');
+const results = Object.fromEntries(jobs['ci-gate'].needs.map(job => [job, 'success']));
+const flags = {
+  'heavy-code-changed': 'true',
+  'portability-changed': 'true',
+  'windows-e2e-changed': 'false',
+  'native-attended-changed': 'true',
+  'docker-changed': 'false',
+};
 
-// Extract the ci-gate step that asserts results, run it with given needs results.
-function runGate({ native, nativeRelevant }) {
-  // Slice from the ci-gate assert step's 'run: |' to the first line that is NOT
-  // indented deeper than the 'run:' key (i.e. the next step or job key).
-  const start = ciYml.indexOf('Assert no upstream job failed or was cancelled');
-  assert.ok(start >= 0, 'ci-gate assert step not found in ci.yml');
-  const after = ciYml.slice(start);
-  const lines = after.split('\n');
-  const runIdx = lines.findIndex(l => /^\s+run: \|\s*$/.test(l));
-  assert.ok(runIdx > 0, 'run: | not found in ci-gate assert step');
-  const runIndent = lines[runIdx].match(/^(\s*)/)[1].length;
-  const body = [];
-  for (let i = runIdx + 1; i < lines.length; i++) {
-    const l = lines[i];
-    if (l.trim() === '') { body.push(''); continue; }
-    const ind = l.match(/^(\s*)/)[1].length;
-    if (ind <= runIndent) break;
-    body.push(l);
+// Exercise the real YAML bindings as well as the shell policy.
+function runGate(changes = {}, overrides = {}) {
+  const env = { ...process.env };
+  for (const [key, expression] of Object.entries(gate.env)) {
+    const [, job, flag] = expression.match(/^\$\{\{ needs\.([\w-]+)\.(?:result|outputs\.([\w-]+)) \}\}$/);
+    env[key] = flag ? { ...flags, ...overrides }[flag] : { ...results, ...changes }[job];
   }
-  const base = Math.min(...body.filter(l => l.trim()).map(l => l.match(/^(\s*)/)[1].length));
-  const script = body.map(l => l.slice(base)).join('\n');
-  assert.match(script, /set -euo pipefail/, 'extracted script looks wrong');
-  const env = {
-    FAST_GATES: 'success', BUILD: 'success', WINDOWS: 'skipped', NODE22: 'success',
-    WORKFLOW_LINT: 'success', NATIVE_ATTENDED: native, NATIVE_RELEVANT: nativeRelevant,
-    PATH: process.env.PATH,
-  };
-  try {
-    execFileSync('bash', ['-c', script], { env, stdio: 'pipe' });
-    return 0;
-  } catch (err) {
-    return err.status ?? 1;
-  }
+  const result = spawnSync('bash', ['-c', gate.run], { env, encoding: 'utf8' });
+  assert.ifError(result.error);
+  assert.ok([0, 1].includes(result.status), result.stderr);
+  return result.status;
 }
 
-test('relevant native change with a SKIPPED native job blocks ci-gate', () => {
-  assert.notEqual(runGate({ native: 'skipped', nativeRelevant: 'true' }), 0);
-});
-test('relevant native change with a FAILED native job blocks ci-gate', () => {
-  assert.notEqual(runGate({ native: 'failure', nativeRelevant: 'true' }), 0);
-});
-test('relevant native change with a CANCELLED native job blocks ci-gate', () => {
-  assert.notEqual(runGate({ native: 'cancelled', nativeRelevant: 'true' }), 0);
-});
-test('relevant native change with a SUCCESS native job passes ci-gate', () => {
-  assert.equal(runGate({ native: 'success', nativeRelevant: 'true' }), 0);
-});
-test('non-relevant change with a SKIPPED native job passes ci-gate', () => {
-  assert.equal(runGate({ native: 'skipped', nativeRelevant: 'false' }), 0);
-});
-test('unknown classifier value fails closed even when native is skipped', () => {
-  assert.notEqual(runGate({ native: 'skipped', nativeRelevant: '' }), 0);
+for (const job of Object.keys(results)) {
+  test('required ' + job + ' must succeed', () => {
+    for (const result of ['failure', 'cancelled', 'skipped', '', 'unexpected']) {
+      assert.equal(runGate({ [job]: result }), 1, job + '=' + result);
+    }
+  });
+}
+
+test('only explicit classifier decisions permit skips', () => {
+  assert.equal(runGate(), 0);
+  const irrelevant = { 'native-attended-changed': 'false', 'portability-changed': 'false' };
+  const skipped = { 'native-attended': 'skipped', 'windows-portability': 'skipped' };
+  assert.equal(runGate(skipped, irrelevant), 0);
+  assert.equal(runGate(skipped, { ...irrelevant, 'windows-e2e-changed': 'true' }), 1);
+  assert.equal(runGate({ ...skipped, build: 'skipped', 'node22-smoke': 'skipped' },
+    { ...irrelevant, 'heavy-code-changed': 'false' }), 0);
+  for (const flag of Object.keys(flags)) {
+    assert.equal(runGate({}, { [flag]: '' }), 1, flag);
+    assert.equal(runGate(skipped, { ...irrelevant, [flag]: 'unknown' }), 1, flag);
+  }
 });

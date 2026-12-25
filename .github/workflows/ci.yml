@@ -558,32 +558,39 @@ jobs:
           WORKFLOW_LINT: ${{ needs.workflow-lint.result }}
           NATIVE_ATTENDED: ${{ needs.native-attended.result }}
           NATIVE_RELEVANT: ${{ needs.fast-gates.outputs.native-attended-changed }}
+          HEAVY: ${{ needs.fast-gates.outputs.heavy-code-changed }}
+          PORTABILITY: ${{ needs.fast-gates.outputs.portability-changed }}
+          WINDOWS_E2E: ${{ needs.fast-gates.outputs.windows-e2e-changed }}
+          DOCKER: ${{ needs.fast-gates.outputs.docker-changed }}
         shell: bash
         run: |
           set -euo pipefail
-          echo "fast-gates=$FAST_GATES build=$BUILD windows-portability=$WINDOWS node22-smoke=$NODE22 workflow-lint=$WORKFLOW_LINT native-attended=$NATIVE_ATTENDED native-relevant=$NATIVE_RELEVANT"
-          # 'skipped' is an acceptable result (job legitimately not needed).
-          # Only 'failure' / 'cancelled' must block the merge.
           status=0
-          for result in "$FAST_GATES" "$BUILD" "$WINDOWS" "$NODE22" "$WORKFLOW_LINT"; do
-            case "$result" in
-              success|skipped) ;;
-              *) status=1 ;;
+          for flag in HEAVY PORTABILITY WINDOWS_E2E DOCKER NATIVE_RELEVANT; do
+            case "${!flag}" in
+              true|false) ;;
+              *) echo "::error::Missing or invalid classifier $flag"; status=1 ;;
             esac
           done
-          # Native attended is fail-closed. A skip is acceptable ONLY when the
-          # classifier explicitly said the change is not native-relevant. Any other
-          # classifier value (including empty or unknown) must have a real success.
-          case "$NATIVE_RELEVANT" in
-            true)
-              [ "$NATIVE_ATTENDED" = "success" ] || status=1 ;;
-            false)
-              case "$NATIVE_ATTENDED" in success|skipped) ;; *) status=1 ;; esac ;;
-            *)
-              status=1 ;;
-          esac
-          if [ "$status" -ne 0 ]; then
-            echo "::error title=CI gate failed::One or more required CI jobs failed or were cancelled, or native-attended result was not acceptable (relevant=$NATIVE_RELEVANT result=$NATIVE_ATTENDED)."
-            exit 1
+
+          check_job() {
+            local job=$1 result=$2 required=$3
+            echo "$job=$result required=$required"
+            if [[ "$result" == success || ( "$result" == skipped && "$required" == false ) ]]; then
+              return 0
+            fi
+            echo "::error title=CI gate failed::Unexpected result for $job ($result)"
+            status=1
+          }
+
+          windows=false
+          if [[ "$HEAVY" == true && ( "$PORTABILITY" == true || "$WINDOWS_E2E" == true ) ]]; then
+            windows=true
           fi
-          echo "All required CI jobs passed (or were legitimately skipped)."
+          check_job fast-gates "$FAST_GATES" true
+          check_job workflow-lint "$WORKFLOW_LINT" true
+          check_job build "$BUILD" "$HEAVY"
+          check_job node22-smoke "$NODE22" "$HEAVY"
+          check_job windows-portability "$WINDOWS" "$windows"
+          check_job native-attended "$NATIVE_ATTENDED" "$NATIVE_RELEVANT"
+          exit "$status"
