@@ -1287,6 +1287,20 @@ test("a merged branch whose worktree still exists is left for the merge of the h
   assert.equal(existsSync(worktree), true);
 });
 
+test("direct completion keeps the GitHub close mapped only in the removed worktree", async () => {
+  const { repo, worktree } = await milestoneInWorktree({ githubSync: true });
+  process.chdir(repo);
+  git(["merge", "--ff-only", "milestone/M001"], repo);
+  git(["worktree", "remove", "--force", worktree], repo);
+  assert.equal(existsSync(join(repo, ".gsd", "github-sync.json")), false);
+  const closes = countGitHubCloses();
+  const result = await handleCompleteMilestone(completionParams, repo, invocation("tool/direct-mapping"));
+  assert.ok(!("error" in result), JSON.stringify(result));
+  assert.deepEqual(result.remainingCloseoutEffects, ["github-milestone-close"]);
+  assert.equal(readMilestoneLifecycleStatus("M001"), "completed");
+  assert.equal(closes.calls, 0);
+});
+
 for (const autoPush of [false, true]) {
   test(`direct completion reports outstanding publication (auto_push=${autoPush})`, async () => {
     const { repo, remote } = await mergedOutsideGsd(undefined, { githubSync: true, autoPush });

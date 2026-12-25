@@ -55,16 +55,27 @@ function githubMilestoneCloseEffect(basePath: string, milestoneId: string): Clos
  */
 export function milestoneCloseoutEffects(basePath: string, milestoneId: string): CloseoutEffectInput[] {
   const milestoneBranch = autoWorktreeBranch(milestoneId);
-  if (!nativeBranchExists(basePath, milestoneBranch)) return [];
-  if (getIsolationMode(basePath) === "none" && !isInAutoWorktree(basePath)) return [];
+  const needsMerge = nativeBranchExists(basePath, milestoneBranch) &&
+    (getIsolationMode(basePath) !== "none" || isInAutoWorktree(basePath));
   const git = loadEffectiveGSDPreferences(basePath)?.preferences?.git ?? {};
-  return [
-    { effectKind: MILESTONE_MERGE_EFFECT, required: true, spec: { milestoneBranch } },
-    ...(git.auto_push === true && git.auto_pr !== true
-      ? [{ effectKind: INTEGRATION_PUSH_EFFECT, required: false }]
-      : []),
-    ...githubMilestoneCloseEffect(basePath, milestoneId),
-  ];
+  const effects: CloseoutEffectInput[] = needsMerge
+    ? [{ effectKind: MILESTONE_MERGE_EFFECT, required: true, spec: { milestoneBranch } }]
+    : [];
+  // The removed worktree may have held the only mapping or push preference.
+  // Keep outstanding publication in dependency order, preferring current specs.
+  const plan = readMilestoneCloseoutPlan(milestoneId);
+  const outstanding = plan && plan.lifecycleStatus !== "completed"
+    ? plan.effects.filter((effect) => !effect.required && !effect.receipt)
+    : [];
+  if ((needsMerge && git.auto_push === true && git.auto_pr !== true) ||
+      outstanding.some((effect) => effect.effectKind === INTEGRATION_PUSH_EFFECT)) {
+    effects.push({ effectKind: INTEGRATION_PUSH_EFFECT, required: false });
+  }
+  const [close] = needsMerge ? githubMilestoneCloseEffect(basePath, milestoneId) : [];
+  const previous = outstanding.find((effect) => effect.effectKind === GITHUB_MILESTONE_CLOSE_EFFECT);
+  if (close) effects.push(close);
+  else if (previous) effects.push({ effectKind: previous.effectKind, required: false, spec: previous.spec });
+  return effects;
 }
 
 export interface SettledMilestoneMerge {

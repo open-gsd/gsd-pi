@@ -296,7 +296,7 @@ export async function handleCompleteMilestone(
       });
       // The merge is the only required effect. It is checked on each call, so
       // an old receipt does not cover commits the branch got after it.
-      const nextStep = effects.length > 0
+      const nextStep = effects.some((effect) => effect.effectKind === MILESTONE_MERGE_EFFECT)
         ? recognizeDirectMilestoneMerge(artifactBasePath, params.milestoneId)
         : null;
       if (nextStep) {
