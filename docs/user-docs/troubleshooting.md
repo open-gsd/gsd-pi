@@ -152,7 +152,9 @@ Stop the process through its terminal or service manager when possible. Use `kil
 
 **Cause:** Version 1.23.0 and earlier versions could request a second recovery decision for a failed task instead of the stored one. The database refused the second request.
 
-**Fix:** Update GSD, then run the `/gsd auto --resume-wedge <id>` command from the wedge notice. Auto mode uses the stored decision. If that decision is a retry, the task starts again. You do not need to edit the database. If auto mode then stops with `Task recovery stopped for Attempt <id>`, the key belongs to a different request and there is no stored decision. Auto mode pauses and does not record a new decision. Inspect the stored request with `/gsd forensics`.
+**Fix:** Update GSD, then run the `/gsd auto --resume-wedge <id>` command from the wedge notice. Auto mode uses the stored decision. If that decision is a retry, the task starts again. You do not need to edit the database.
+
+If auto mode then stops with `Task recovery stopped for Attempt <id>`, a different operation holds the key and there is no stored decision that auto mode can use. The message shows the key, and the ID, type and time of that operation. Auto mode did not run the task again. If you start auto mode again, also with `--resume-wedge`, it stops at the same place. Do not reset or undo the task to get past this stop. Open a GSD issue and include the details from the message.
 
 ### Auto mode pauses after a timeout or finalize failure
 

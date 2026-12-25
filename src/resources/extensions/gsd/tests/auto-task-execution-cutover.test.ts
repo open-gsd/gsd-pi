@@ -3404,6 +3404,31 @@ test("the dispatch routes a drifted pass as drift, like host verification does (
   assert.deepEqual(await reenterVerification(basePath), { result: "retry", pause: undefined });
 });
 
+test("a route that another process stores after the first read is used, not reported as absent (#3316)", async () => {
+  const { runWithTaskExecutionAttempt } = await subject();
+  const { dispatchId } = seedCanonicalTaskFixture();
+  const { attemptId } = await runSucceededAttempt(dispatchId);
+  recordVerdict(attemptId, "fail");
+  const deps = canonicalDeps();
+  let writes = 0;
+
+  const result = await runWithTaskExecutionAttempt(input({ dispatchId: insertClaimedDispatch(2) }), async () => NEXT, {
+    ...deps,
+    routeTaskFailure: (request) => {
+      writes += 1;
+      // The other process read no route either, and commits first in other words.
+      deps.routeTaskFailure({ ...request, rationale: "The other process described the failure first." });
+      return deps.routeTaskFailure(request);
+    },
+  });
+
+  assert.equal(writes, 1);
+  assert.deepEqual(result, { action: "retry", reason: "task-recovery-remediate" });
+  assert.equal(storedRoutes().length, 1);
+  const { rationale } = database().prepare("SELECT rationale FROM workflow_recovery_actions").get() as { rationale: string };
+  assert.equal(rationale, "The other process described the failure first.");
+});
+
 for (const boundary of ["dispatch", "verification"] as const) {
   test(`a route key that a different operation holds stops ${boundary} with a clear reason (#3316)`, async () => {
     const { runWithTaskExecutionAttempt } = await subject();
@@ -3414,9 +3439,9 @@ for (const boundary of ["dispatch", "verification"] as const) {
     executeDomainOperation({
       operationType: "test.foreign", idempotencyKey: routeKey(resultId),
       expectedRevision: fence.revision, expectedAuthorityEpoch: fence.authorityEpoch,
-      actorType: "test", sourceTransport: "test", payload: { other: true },
+      actorType: "test", sourceTransport: "test", payload: { note: "user text" },
     }, () => ({
-      events: [{ eventType: "test.foreign", entityType: "task", entityId: "M001/S01/T01", payload: {}, destinations: ["test"] }],
+      events: [{ eventType: "test.foreign", entityType: "task", entityId: "M001/S01/T01", payload: { note: "user text" }, destinations: ["test"] }],
       projections: [{ projectionKey: "test/foreign", projectionKind: "test", rendererVersion: "1" }],
     }));
 
@@ -3440,8 +3465,14 @@ for (const boundary of ["dispatch", "verification"] as const) {
 
     assert.ok(reason?.includes(attemptId), reason);
     assert.ok(reason?.includes(routeKey(resultId)), reason);
-    assert.match(reason ?? "", /different contents/);
-    assert.match(reason ?? "", /\/gsd forensics/);
+    const stored = database().prepare(`
+      SELECT operation_id, created_at FROM workflow_operations WHERE operation_type = 'test.foreign'
+    `).get() as { operation_id: string; created_at: string };
+    assert.ok(reason?.includes(`id ${stored.operation_id}, type test.foreign, stored at ${stored.created_at}`), reason);
+    assert.match(reason ?? "", /did not run the task again/);
+    assert.match(reason ?? "", /Do not reset or undo/);
+    assert.doesNotMatch(reason ?? "", /forensics/);
+    assert.doesNotMatch(reason ?? "", /user text/, "request contents must not reach the message");
     assert.deepEqual(storedRoutes(), [], "a real conflict must not store a route");
     assert.equal(readLatestTaskAttempt(TASK)?.attemptNumber, 1);
   });

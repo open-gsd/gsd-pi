@@ -1,6 +1,7 @@
 // Project/App: gsd-pi
 // File Purpose: The one auto-mode request that routes a failed Task Result to its recovery action.
 
+import { getDb, isDbAvailable } from "./db/engine.js";
 import { GSDError, GSD_IDEMPOTENCY_CONFLICT } from "./errors.js";
 import { internalExecutionInvocation } from "./execution-invocation.js";
 import type { TaskResultRecoveryClassification } from "./task-execution-domain-operation.js";
@@ -103,6 +104,25 @@ function routeRequest(failure: AutoTaskFailure): RouteFailureInput {
   };
 }
 
+function storedAgentRoute(attemptId: string, deps: AutoTaskFailureRouteDeps): TaskRecoveryDecision | null {
+  const stored = deps.readTaskRecoveryRoute(attemptId);
+  if (stored?.recoveryOwner !== "agent") return null;
+  const { recoveryActionId, action, resumeAuthorized } = stored;
+  return { status: "replayed", recoveryActionId, action, resumeAuthorized };
+}
+
+/** Name the operation that holds a request key. Never add its contents: they can hold user text. */
+function describeKeyHolder(idempotencyKey: string): string {
+  const holder = isDbAvailable() ? getDb().prepare(`
+    SELECT operation_id, operation_type, created_at FROM workflow_operations
+    WHERE project_id = (SELECT project_id FROM project_authority WHERE singleton = 1)
+      AND idempotency_key = :idempotency_key
+  `).get({ ":idempotency_key": idempotencyKey }) : undefined;
+  return holder
+    ? `id ${holder["operation_id"]}, type ${holder["operation_type"]}, stored at ${holder["created_at"]}`
+    : "its details could not be read";
+}
+
 /**
  * Route one failed Task Result. An Attempt has exactly one Result, so an
  * agent-owned route that is already stored for the Attempt is the decision for
@@ -114,26 +134,23 @@ export function routeAutoTaskFailure(
   failure: AutoTaskFailure,
   deps: AutoTaskFailureRouteDeps,
 ): TaskRecoveryDecision {
-  const stored = deps.readTaskRecoveryRoute(failure.attemptId);
-  if (stored?.recoveryOwner === "agent") {
-    return {
-      status: "replayed",
-      recoveryActionId: stored.recoveryActionId,
-      action: stored.action,
-      resumeAuthorized: stored.resumeAuthorized,
-    };
-  }
+  const stored = storedAgentRoute(failure.attemptId, deps);
+  if (stored) return stored;
   const request = routeRequest(failure);
   try {
     return deps.routeTaskFailure(request);
   } catch (error) {
     if (!(error instanceof GSDError) || error.code !== GSD_IDEMPOTENCY_CONFLICT) throw error;
+    // Another process can store the route between the read above and this write.
+    const storedMeanwhile = storedAgentRoute(failure.attemptId, deps);
+    if (storedMeanwhile) return storedMeanwhile;
+    const key = request.invocation.idempotencyKey;
     throw new TaskRouteConflictError(
       GSD_IDEMPOTENCY_CONFLICT,
-      `${TASK_ROUTE_CONFLICT_PREFIX}Task recovery stopped for Attempt ${failure.attemptId}: the database already holds the request ` +
-        `${request.invocation.idempotencyKey} with different contents, but no recovery route for this Attempt. ` +
-        "A retry sends the same request, so auto-mode does not retry, and it changed nothing. " +
-        "Inspect the stored request with /gsd forensics before you run /gsd auto again.",
+      `${TASK_ROUTE_CONFLICT_PREFIX}Task recovery stopped for Attempt ${failure.attemptId}: another stored operation ` +
+        `holds the key ${key} (${describeKeyHolder(key)}), and there is no recovery route that auto-mode can use. ` +
+        "Auto-mode did not run the task again. If you start auto-mode again, also with --resume-wedge, it stops at the same place. " +
+        "Do not reset or undo the task to get past this stop. Report it as a GSD issue with the details in this message.",
       { cause: error },
     );
   }
