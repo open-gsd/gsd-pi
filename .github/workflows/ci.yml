@@ -153,9 +153,21 @@ jobs:
           node-version: '24'
           cache: 'pnpm'
 
-      - uses: ./.github/actions/setup-linux-native-build-deps
-
       - name: Install dependencies
+        id: install
+        continue-on-error: true
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+          GSD_SKIP_RTK_INSTALL: '1'
+          GSD_SKIP_DEP_REPAIR: '1'
+        run: pnpm install --frozen-lockfile
+
+      - uses: ./.github/actions/setup-linux-native-build-deps
+        if: steps.install.outcome == 'failure'
+
+      - name: Install dependencies with native headers
+        if: steps.install.outcome == 'failure'
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
