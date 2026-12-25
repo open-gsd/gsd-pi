@@ -5,9 +5,9 @@
  */
 
 import { stripMcpToolPrefix } from "@gsd/pi-ai";
-import { isDeepStrictEqual } from "node:util";
 import type { CurrentUnit } from "./auto/session.js";
 import { describeTurnEpoch } from "./auto/turn-epoch.js";
+import { hashToolCall } from "./bootstrap/tool-call-loop-guard.js";
 import { TOOL_SURFACE_NOT_READY } from "./tool-surface-readiness.js";
 
 interface InFlightTool {
@@ -24,32 +24,30 @@ interface ExternalToolInput {
 
 interface CompletedToolProgress {
   at: number;
-  external?: { input: ExternalToolInput; at: number | undefined };
+  externalFingerprints: Set<string>;
 }
 
 const completedToolProgress = new WeakMap<CurrentUnit, CompletedToolProgress>();
 
-/** Keep completion progress in memory and scoped to the dispatched unit. */
+/**
+ * Keep completion progress in memory and scoped to the dispatched unit.
+ * Claude Code bypasses the native loop guard, so only the first completion
+ * of each distinct external call counts.
+ */
 export function noteCompletedTool(unit: CurrentUnit, externalInput?: ExternalToolInput): void {
   if (describeTurnEpoch().stale) return;
-  const progress = completedToolProgress.get(unit) ?? { at: unit.startedAt };
-  if (!externalInput) {
-    progress.at = Date.now();
-  } else if (progress.external && isDeepStrictEqual(progress.external.input, externalInput)) {
-    // Claude Code pre-executes tools and bypasses the native identical-call
-    // guard. Fall back to the previous progress when a repeated call only
-    // supplies the same input again, so this loop still reaches idle recovery.
-    progress.external.at = undefined;
-  } else {
-    progress.at = Math.max(progress.at, progress.external?.at ?? 0);
-    progress.external = { input: externalInput, at: Date.now() };
+  const progress = completedToolProgress.get(unit) ?? { at: unit.startedAt, externalFingerprints: new Set<string>() };
+  if (externalInput) {
+    const fingerprint = hashToolCall(externalInput.name, externalInput.arguments);
+    if (progress.externalFingerprints.has(fingerprint)) return;
+    progress.externalFingerprints.add(fingerprint);
   }
+  progress.at = Date.now();
   completedToolProgress.set(unit, progress);
 }
 
 export function getCompletedToolProgressAt(unit: CurrentUnit): number {
-  const progress = completedToolProgress.get(unit);
-  return progress ? Math.max(progress.at, progress.external?.at ?? 0) : unit.startedAt;
+  return completedToolProgress.get(unit)?.at ?? unit.startedAt;
 }
 
 /**

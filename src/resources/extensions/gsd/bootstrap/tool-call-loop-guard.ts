@@ -336,7 +336,7 @@ function noteGuardAllowed(): void {
 }
 
 /** Hash tool name + args into a compact signature for comparison. */
-function hashToolCall(toolName: string, args: Record<string, unknown>): string {
+export function hashToolCall(toolName: string, args: Record<string, unknown>): string {
   const h = createHash("sha256");
   h.update(toolName);
   // Sort keys recursively for deterministic hashing regardless of object key order

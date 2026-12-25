@@ -147,7 +147,7 @@ async function nativeRead(h: Harness, paths: string[], execute = async () => ({
   );
 }
 
-async function claudeReads(h: Harness, paths: string[]) {
+async function claudeReads(h: Harness, reads: { after: number; input: Record<string, unknown> }[], silence = 14_000) {
   const completedPaths: unknown[] = [];
   const options = {
     cwd: h.base,
@@ -156,19 +156,19 @@ async function claudeReads(h: Harness, paths: string[]) {
       completedPaths.push(toolCall.arguments.file_path);
     },
     async *_sdkQueryForTest() {
-      for (const [index, file_path] of paths.entries()) {
-        await h.advance(index === 0 ? 1_000 : minute);
+      for (const [index, { after, input }] of reads.entries()) {
+        await h.advance(after);
         const id = `read-${index}`;
         yield {
           type: "assistant", uuid: id, session_id: "fake", parent_tool_use_id: null,
-          message: { content: [{ type: "tool_use", id, name: "Read", input: { file_path } }] },
+          message: { content: [{ type: "tool_use", id, name: "Read", input }] },
         } as SDKMessage;
         yield {
           type: "user", uuid: id, session_id: "fake", parent_tool_use_id: null,
           message: { content: [{ type: "tool_result", tool_use_id: id, content: "fake read result" }] },
         } as SDKMessage;
       }
-      await h.advance(14_000);
+      await h.advance(silence);
     },
   };
   const stream = streamViaClaudeCode({ ...fakeModel, id: "claude-sonnet-4-6" }, {
@@ -177,7 +177,11 @@ async function claudeReads(h: Harness, paths: string[]) {
   for await (const _event of stream) {
     // Drain the fake SDK stream. No vendor CLI or network connection is used.
   }
-  assert.deepEqual(completedPaths, paths);
+  assert.deepEqual(completedPaths, reads.map(({ input }) => input.file_path));
+}
+
+function readsEveryMinute(paths: string[]) {
+  return paths.map((file_path, index) => ({ after: index === 0 ? 1_000 : minute, input: { file_path } }));
 }
 
 test("short Pi reads keep a planning unit alive past ten minutes", async (t) => {
@@ -193,7 +197,7 @@ test("short Pi reads keep a planning unit alive past ten minutes", async (t) => 
 
 test("Claude Code reads count before the SDK turn returns", async (t) => {
   const h = harness(t, "run-uat");
-  await claudeReads(h, Array.from({ length: 11 }, (_, i) => `file-${i}.ts`));
+  await claudeReads(h, readsEveryMinute(Array.from({ length: 11 }, (_, i) => `file-${i}.ts`)));
   assert.deepEqual(h.recoveries, []);
   assert.equal(h.runtime()?.lastProgressAt, start);
 });
@@ -257,6 +261,23 @@ test("the native loop guard still blocks the fifth identical input", async (t) =
 
 test("identical Claude Code calls cannot renew the idle budget indefinitely", async (t) => {
   const h = harness(t);
-  await claudeReads(h, Array(11).fill("same.ts"));
-  assert.equal(h.recoveries[0]?.at, 10 * minute);
+  await claudeReads(h, readsEveryMinute(Array(11).fill("same.ts")));
+  assert.equal(h.recoveries[0]?.at, 10 * minute + 15_000);
+});
+
+test("a repeated Claude Code call keeps the time earned by its first completion", async (t) => {
+  const h = harness(t);
+  await claudeReads(h, [
+    { after: 9 * minute, input: { file_path: "same.ts", limit: 20 } },
+    { after: 1.5 * minute, input: { limit: 20, file_path: "same.ts" } },
+  ], 8.5 * minute - 1);
+  assert.equal(h.recoveries.length, 0);
+  await h.advance(1);
+  assert.equal(h.recoveries[0]?.at, 19 * minute);
+});
+
+test("alternating Claude Code calls earn time only for each first completion", async (t) => {
+  const h = harness(t);
+  await claudeReads(h, readsEveryMinute(Array.from({ length: 12 }, (_, i) => i % 2 ? "b.ts" : "a.ts")));
+  assert.equal(h.recoveries[0]?.at, 11 * minute + 15_000);
 });
