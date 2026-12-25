@@ -33,6 +33,7 @@ import {
   milestoneCloseoutEffects,
 } from "../milestone-closeout-effects.js";
 import { recognizeDirectMilestoneMerge } from "../auto-worktree-merge-already-merged.js";
+import { isAutoActive } from "../auto-runtime-state.js";
 import { closeQualityGatesFromEvidence } from "../quality-gate-closure.js";
 import type { ExecutionInvocation } from "../execution-invocation.js";
 import {
@@ -296,9 +297,14 @@ export async function handleCompleteMilestone(
       });
       // The merge is the only required effect. It is checked on each call, so
       // an old receipt does not cover commits the branch got after it.
-      const nextStep = effects.some((effect) => effect.effectKind === MILESTONE_MERGE_EFFECT)
-        ? recognizeDirectMilestoneMerge(artifactBasePath, params.milestoneId)
-        : null;
+      let nextStep: string | null = null;
+      if (isAutoActive()) {
+        if (hasPendingCloseoutEffect(params.milestoneId)) {
+          nextStep = "Auto-mode will check and merge the milestone branch. Do not merge it yourself.";
+        }
+      } else if (effects.some((effect) => effect.effectKind === MILESTONE_MERGE_EFFECT)) {
+        nextStep = recognizeDirectMilestoneMerge(artifactBasePath, params.milestoneId);
+      }
       if (nextStep) {
         invalidateStateCache();
         return {

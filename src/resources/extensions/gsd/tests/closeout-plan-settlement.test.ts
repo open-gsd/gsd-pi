@@ -65,7 +65,11 @@ import { captureVerificationSourceSnapshot } from "../verification-source-integr
 import { closeUnit } from "../unit-closeout.ts";
 import { findUnmergedCompletedMilestones } from "../unmerged-milestone-guard.ts";
 import { _resetServiceCache } from "../worktree.ts";
-import { mergeMilestoneStandalone } from "../worktree-lifecycle.ts";
+import { mergeMilestoneStandalone, WorktreeLifecycle } from "../worktree-lifecycle.ts";
+import { autoSession } from "../auto-runtime-state.ts";
+import { autoResumeEnterFailureStop } from "../auto/phase-helpers.ts";
+import { getIsolationMode, resolveEffectiveUnitIsolationMode } from "../preferences.ts";
+import { createWorktreeSafetyModule } from "../worktree-safety.ts";
 import { worktreePath } from "../worktree-manager.ts";
 import { WorktreeStateProjection } from "../worktree-state-projection.ts";
 import {
@@ -1435,6 +1439,45 @@ function skipMergeUnderDegradedIsolation(repo: string, worktree: string) {
     },
   );
 }
+
+test("auto resume with degraded isolation leaves an external fast-forward for the exit step", async (t) => {
+  const { repo } = await mergedOutsideGsd((root) => git(["switch", "main"], root));
+  git(["switch", "milestone/M001"], repo);
+  const previous = {
+    active: autoSession.active, isolationDegraded: autoSession.isolationDegraded,
+    basePath: autoSession.basePath, originalBasePath: autoSession.originalBasePath,
+  };
+  t.after(() => { Object.assign(autoSession, previous); });
+  Object.assign(autoSession, { active: true, basePath: repo, originalBasePath: repo, isolationDegraded: false });
+  const deps = {
+    gitServiceFactory: () => { throw new Error("not used"); },
+    worktreeProjection: new WorktreeStateProjection(),
+    mergeMilestone: () => { throw new Error("degraded isolation skips the merge"); },
+    createAutoWorktree: () => { throw new Error("worktree creation failed"); },
+  };
+  const lifecycle = new WorktreeLifecycle(autoSession, deps);
+  const ctx = { notify: () => {} };
+  const entered = lifecycle.enterMilestone("M001", ctx);
+  assert.ok(!entered.ok && entered.reason === "creation-failed");
+  assert.equal(autoResumeEnterFailureStop(entered, "M001"), null);
+  assert.equal(autoSession.isolationDegraded, true);
+  const safety = createWorktreeSafetyModule().validateUnitRoot({
+    unitType: "complete-milestone", unitId: "M001", milestoneId: "M001", writeScope: "source-writing",
+    projectRoot: repo, unitRoot: autoSession.basePath, expectedBranch: "milestone/M001",
+    isolationMode: resolveEffectiveUnitIsolationMode(getIsolationMode(repo), autoSession.isolationDegraded),
+  });
+  assert.equal(safety.ok, true, JSON.stringify(safety));
+
+  // An external deploy changes the checkout after dispatch but before the tool runs.
+  git(["switch", "main"], repo);
+  git(["merge", "--ff-only", "milestone/M001"], repo);
+  await assertPending(repo, "tool/auto-degraded", /Auto-mode will check and merge/);
+  assert.equal(mergeEffectReceipt(), null);
+  const exit = lifecycle.exitMilestone("M001", { merge: true }, ctx);
+  assert.equal(exit.ok, true, JSON.stringify(exit));
+  assert.equal(mergeEffectReceipt()?.outcome, "recognized");
+  assert.equal(readMilestoneLifecycleStatus("M001"), "completed");
+});
 
 test("a skipped merge recognizes the effect when the milestone branch is already merged", async () => {
   const { repo, worktree } = await milestoneInWorktree();
