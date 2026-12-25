@@ -11,9 +11,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
 /** Create a temp project root with a git repo for phase-function tests. */
 function makeTestBase(prefix: string): string {
@@ -50,6 +50,12 @@ import { registerAutoWorker } from "../db/auto-workers.js";
 import { claimMilestoneLease } from "../db/milestone-leases.js";
 import { markCanceled, recordDispatchClaim } from "../db/unit-dispatches.js";
 import { storeUnitRetry } from "../db/unit-dispatch-retries.js";
+import { closeoutUnit } from "../auto-unit-closeout.js";
+import { checkPostUnitHooks, resetHookState } from "../post-unit-hooks.js";
+import { invalidateAllCaches } from "../cache.js";
+import { buildForensicReport } from "../forensics.js";
+import { handleLogs } from "../commands-logs.js";
+import { getUnifiedAuditOverride, restoreUnifiedAuditOverride, setUnifiedAuditEnabled } from "../uok/audit-toggle.js";
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -244,6 +250,87 @@ function makeSession() {
 }
 
 // ─── Tests ───────────────────────────────────────────────────────────────────
+
+test("a configured post-unit hook saves a transcript that the log readers can find", async (t) => {
+  const { resolveAgentEnd, _resetPendingResolve } = await import("../auto/resolve.js");
+  const ic = makeIC(makeMockDeps(createEventCapture(), {
+    closeoutUnit: async (...args) => { await closeoutUnit(...args); },
+  }));
+  const base = ic.s.basePath;
+  const cwd = process.cwd();
+  const auditOverride = getUnifiedAuditOverride();
+  t.after(() => {
+    process.chdir(cwd);
+    resetHookState();
+    _resetPendingResolve();
+    closeDatabase();
+    restoreUnifiedAuditOverride(auditOverride);
+    invalidateAllCaches();
+    rmSync(base, { recursive: true, force: true });
+  });
+  process.chdir(base);
+  closeDatabase();
+  const activityDir = join(base, ".gsd", "activity");
+  mkdirSync(activityDir, { recursive: true });
+  openDatabase(join(base, ".gsd", "gsd.db"));
+  setUnifiedAuditEnabled(true);
+  insertMilestone({ id: "M001", title: "Test", status: "active" });
+  insertSlice({ id: "S01", milestoneId: "M001", title: "Slice" });
+  writeFileSync(join(activityDir, "001-plan-slice-M001-S01.jsonl"), '{"type":"session"}\n');
+  writeFileSync(join(base, ".gsd", "PREFERENCES.md"), [
+    "---",
+    "post_unit_hooks:",
+    "  - name: plan-review",
+    "    after: [plan-slice]",
+    "    prompt: Review the plan.",
+    "---",
+  ].join("\n"));
+  invalidateAllCaches();
+  resetHookState();
+  _resetPendingResolve();
+  const hook = checkPostUnitHooks("plan-slice", "M001/S01", base);
+  assert.ok(hook);
+
+  const message = { role: "assistant", content: [{ type: "text", text: "Plan reviewed." }] };
+  const entry = { type: "message", message };
+  const notifications: string[] = [];
+  Object.assign(ic.ctx, { sessionManager: { getSessionId: () => "test-hook", getEntries: () => [entry] } });
+  ic.ctx.ui.notify = (text) => { notifications.push(text); };
+  ic.pi.sendMessage = async () => { resolveAgentEnd({ messages: [message] } as any); };
+  const hookResult = await runUnitPhase(ic, {
+    unitType: hook.unitType,
+    unitId: hook.unitId,
+    prompt: hook.prompt,
+    finalPrompt: hook.prompt,
+    pauseAfterUatDispatch: false,
+    state: await ic.deps.deriveState(base),
+    mid: "M001",
+    midTitle: "Test",
+    isRetry: false,
+    previousTier: undefined,
+  }, { consecutiveFinalizeTimeouts: 0 });
+  assert.equal(hookResult.action, "next");
+  const hookFile = readdirSync(activityDir).find((file) => file.startsWith("002-"));
+  assert.ok(hookFile, "hook closeout saved an activity log");
+  assert.equal(readFileSync(join(activityDir, hookFile), "utf8"), JSON.stringify(entry) + "\n");
+  const events = readFileSync(join(base, ".gsd", "audit", "events.jsonl"), "utf8")
+    .trim().split("\n").map((line) => JSON.parse(line));
+  const saved = events.find((event) => event.type === "activity-log-saved" && event.payload?.unitType === hook.unitType);
+  assert.ok(saved, "hook closeout emitted the activity audit event");
+  assert.equal(saved.payload.unitId, hook.unitId);
+  assert.equal(basename(saved.payload.filePath), hookFile);
+
+  const report = await buildForensicReport(base);
+  assert.ok(report.unitTraces.some((trace) => trace.file === "001-plan-slice-M001-S01.jsonl"));
+  const hookTrace = report.unitTraces.find((trace) => trace.unitType === "hook/plan-review");
+  assert.ok(hookTrace, "forensics should identify the hook activity log");
+  assert.equal(hookTrace.unitId, "M001/S01");
+  assert.equal(hookTrace.file, hookFile);
+  notifications.length = 0;
+  await handleLogs("", ic.ctx as any);
+  assert.match(notifications.join("\n"), /hook\/plan-review/);
+  assert.match(notifications.join("\n"), /plan-slice/);
+});
 
 test("runUnitPhase emits unit-start and unit-end with causedBy reference", async () => {
   const capture = createEventCapture();

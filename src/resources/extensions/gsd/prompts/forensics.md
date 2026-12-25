@@ -33,7 +33,7 @@ GSD extension source: `{{gsdSourceDir}}`
 .gsd/
 ├── PROJECT.md, REQUIREMENTS.md, DECISIONS.md, KNOWLEDGE.md, QUEUE.md, STATE.md, OVERRIDES.md, RUNTIME.md
 ├── auto.lock, metrics.json, completed-units.json, doctor-history.jsonl
-├── activity/{seq}-{unitType}-{unitId}.jsonl
+├── activity/{seq}-{unit}.jsonl
 ├── journal/YYYY-MM-DD.jsonl
 ├── runtime/paused-session.json, runtime/headless-context.md
 ├── debug/, forensics/, worktrees/{milestoneId}/
@@ -43,7 +43,7 @@ GSD extension source: `{{gsdSourceDir}}`
 
 ### Activity Logs
 
-- Filename: `{3-digit-seq}-{unitType}-{unitId}.jsonl`
+- Filenames start with a sequence number. Use the filenames listed in the forensic report, which shows the original unit type and ID for encoded names such as post-unit hooks.
 - JSONL messages include assistant `content[]` text/tool calls and tool results with `toolCallId`, `toolName`, `isError`, `content`
 - `usage` has input/output/cache/token/cost fields
 - To trace failure: inspect the last activity log, find `isError: true`, and read preceding reasoning

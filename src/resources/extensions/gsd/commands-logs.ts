@@ -23,6 +23,7 @@ import { loadJsonFileOrNull } from "./json-persistence.js";
 import { currentDirectoryRoot } from "./commands/context.js";
 import { listExecHistory, type ExecHistoryEntry } from "./exec-history.js";
 import { sanitizeExecDisplayText } from "./tools/exec-tool-renderer.js";
+import { parseActivityFileName } from "./unit-file-name.js";
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
@@ -58,22 +59,16 @@ function listActivityLogs(basePath: string): LogEntry[] {
   const entries: LogEntry[] = [];
   try {
     for (const f of readdirSync(dir)) {
-      if (!f.endsWith(".jsonl")) continue;
-      // Filename format: {seq}-{unitType}-{unitId}.jsonl
-      // unitType is lowercase-with-hyphens (e.g., "execute-task", "complete-slice")
-      // unitId starts with M followed by digits (e.g., "M001-S01-T01")
-      const match = f.match(/^(\d+)-([\w-]+?)-(M\d[\w-]*)\.jsonl$/);
-      if (!match) continue;
+      const unit = parseActivityFileName(f);
+      if (!unit) continue;
 
       const filePath = join(dir, f);
       let stat;
       try { stat = statSync(filePath); } catch { continue; }
 
       entries.push({
-        seq: parseInt(match[1], 10),
+        ...unit,
         filename: f,
-        unitType: match[2],
-        unitId: match[3].replace(/-/g, "/"),
         size: stat.size,
         mtime: stat.mtime,
       });

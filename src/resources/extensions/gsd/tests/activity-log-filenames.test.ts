@@ -1,0 +1,104 @@
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, join } from "node:path";
+import test from "node:test";
+import type { ExtensionContext } from "@gsd/pi-coding-agent";
+import { saveActivityLog } from "../activity-log.ts";
+import { cleanStaleRuntimeUnits } from "../auto-worktree-runtime-cleanup.ts";
+import { closeDatabase, openDatabase } from "../gsd-db.ts";
+import { findCommitsForUnit } from "../undo.ts";
+import { readUnitRuntimeRecord, unitRuntimeFileName, writeUnitRuntimeRecord } from "../unit-runtime.ts";
+import { setUnifiedAuditSuppressedForBasePath } from "../uok/audit-toggle.ts";
+import { drainLogs } from "../workflow-logger.ts";
+
+const ctx = {
+  sessionManager: { getEntries: () => [{
+    type: "message",
+    message: { content: [{ type: "tool_result", content: "[main abc1234] Hook result" }] },
+  }] },
+} as unknown as ExtensionContext;
+
+test("hook activity stays in one directory and keeps similar names distinct", (t) => {
+  const base = mkdtempSync(join(tmpdir(), "gsd-hook-activity-"));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const activityDir = join(base, ".gsd", "activity");
+  const cases = [
+    ["hook/../../a/b :*?<>|\\\"", "M001/S01"],
+    ["hook/../../a-b :*?<>|\\\"", "M001/S01"],
+    ["hook/Plan", "M001/S01"],
+    ["hook/plan", "M001/S01"],
+    ["hook/plan", "M001-S01"],
+  ] as const;
+  const stems = new Set<string>();
+  for (const [type, id] of cases) {
+    const file = saveActivityLog(ctx, base, type, id);
+    assert.ok(file, `activity saved for ${type} ${id}`);
+    assert.equal(dirname(file), activityDir);
+    assert.doesNotMatch(basename(file), /[<>:"/\\|?*\s]/);
+    const stem = basename(file).replace(/^\d+-/, "").replace(/\.jsonl$/, "");
+    assert.equal(unitRuntimeFileName(type, id), stem + ".json");
+    assert.deepEqual(findCommitsForUnit(activityDir, type, id), ["abc1234"]);
+    stems.add(stem.toLowerCase());
+  }
+  assert.equal(stems.size, cases.length);
+  assert.equal(readdirSync(activityDir).length, cases.length);
+});
+
+test("a failed activity write emits one workflow warning and can be retried", (t) => {
+  const base = mkdtempSync(join(tmpdir(), "gsd-activity-warning-"));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  setUnifiedAuditSuppressedForBasePath(base, true);
+  t.after(() => setUnifiedAuditSuppressedForBasePath(base, false));
+  drainLogs();
+  t.after(() => { drainLogs(); });
+  mkdirSync(join(base, ".gsd"));
+  const activityPath = join(base, ".gsd", "activity");
+  writeFileSync(activityPath, "obstructed");
+
+  assert.equal(saveActivityLog(ctx, base, "plan-slice", "M001/S01"), null);
+  const warnings = drainLogs();
+  assert.equal(warnings.length, 1);
+  assert.equal(warnings[0].severity, "warn");
+  assert.match(warnings[0].message, /activity log.*plan-slice.*M001\/S01/i);
+
+  rmSync(activityPath);
+  assert.ok(saveActivityLog(ctx, base, "plan-slice", "M001/S01"));
+  assert.equal(drainLogs().length, 0);
+});
+
+test("a failure while streaming entries discards the partial activity file", (t) => {
+  const base = mkdtempSync(join(tmpdir(), "gsd-activity-incomplete-"));
+  setUnifiedAuditSuppressedForBasePath(base, true);
+  t.after(() => {
+    setUnifiedAuditSuppressedForBasePath(base, false);
+    drainLogs();
+    rmSync(base, { recursive: true, force: true });
+  });
+  // The snapshot fingerprint reads only the last three entries.
+  const broken = { toJSON() { throw new Error("cannot serialize entry"); } };
+  const interrupted = {
+    sessionManager: { getEntries: () => [{ first: true }, broken, {}, {}, {}] },
+  } as unknown as ExtensionContext;
+  assert.equal(saveActivityLog(interrupted, base, "plan-slice", "M001/S01"), null);
+  assert.deepEqual(readdirSync(join(base, ".gsd", "activity")), []);
+  assert.ok(saveActivityLog(ctx, base, "plan-slice", "M001/S01"));
+});
+
+test("runtime cleanup uses a hook's unit ID to find its milestone", (t) => {
+  const base = mkdtempSync(join(tmpdir(), "gsd-hook-runtime-"));
+  const gsdDir = join(base, ".gsd");
+  mkdirSync(gsdDir);
+  openDatabase(join(gsdDir, "gsd.db"));
+  t.after(() => {
+    closeDatabase();
+    rmSync(base, { recursive: true, force: true });
+  });
+  const type = "hook/M002-review";
+  writeUnitRuntimeRecord(base, type, "M001/S01", Date.now());
+  writeUnitRuntimeRecord(base, type, "M002/S01", Date.now());
+  assert.equal(cleanStaleRuntimeUnits(gsdDir, (mid) => mid === "M002"), 1);
+  assert.ok(readUnitRuntimeRecord(base, type, "M001/S01"));
+  assert.equal(readUnitRuntimeRecord(base, type, "M002/S01"), null);
+  assert.deepEqual(readdirSync(join(gsdDir, "runtime", "units")), [unitRuntimeFileName(type, "M001/S01")]);
+});

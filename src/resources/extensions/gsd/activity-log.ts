@@ -8,7 +8,7 @@
  * Diagnostic extraction is handled by session-forensics.ts.
  */
 
-import { writeFileSync, writeSync, mkdirSync, readdirSync, unlinkSync, statSync, openSync, closeSync, constants } from "node:fs";
+import { writeSync, mkdirSync, readdirSync, unlinkSync, statSync, openSync, closeSync, constants } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { GSDError, GSD_IO_ERROR } from "./errors.js";
@@ -19,6 +19,8 @@ import { gsdRoot } from "./paths.js";
 import { redactSecrets } from "./redact-secrets.js";
 import { buildAuditEnvelope, emitUokAuditEvent } from "./uok/audit.js";
 import { isUnifiedAuditEnabled } from "./uok/audit-toggle.js";
+import { unitFileStem } from "./unit-file-name.js";
+import { logWarning } from "./workflow-logger.js";
 
 interface ActivityLogState {
   nextSeq: number;
@@ -76,20 +78,18 @@ function snapshotKey(unitType: string, unitId: string, entries: unknown[]): stri
   return hash.digest("hex");
 }
 
-function nextActivityFilePath(
+function openNextActivityFile(
   activityDir: string,
   state: ActivityLogState,
-  unitType: string,
-  safeUnitId: string,
-): string {
+  stem: string,
+): { filePath: string; fd: number } {
   // Use O_CREAT | O_EXCL for atomic "create if absent" — no directory scan needed.
   for (let attempts = 0; attempts < 1000; attempts++) {
     const seq = String(state.nextSeq).padStart(3, "0");
-    const filePath = join(activityDir, `${seq}-${unitType}-${safeUnitId}.jsonl`);
+    const filePath = join(activityDir, `${seq}-${stem}.jsonl`);
     try {
       const fd = openSync(filePath, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY);
-      closeSync(fd);
-      return filePath;
+      return { filePath, fd };
     } catch (err: any) {
       if (err?.code === "EEXIST") {
         state.nextSeq++;
@@ -115,28 +115,31 @@ export function saveActivityLog(
     const activityDir = join(gsdRoot(basePath), "activity");
     mkdirSync(activityDir, { recursive: true });
 
-    const safeUnitId = unitId.replace(/\//g, "-");
+    const stem = unitFileStem(unitType, unitId);
     const state = getActivityState(activityDir);
-    const unitKey = `${unitType}\0${safeUnitId}`;
     // Use lightweight fingerprint instead of serializing all entries (#611)
-    const key = snapshotKey(unitType, safeUnitId, entries);
-    if (state.lastSnapshotKeyByUnit.get(unitKey) === key) return null;
+    const key = snapshotKey(unitType, unitId, entries);
+    if (state.lastSnapshotKeyByUnit.get(stem) === key) return null;
 
-    const filePath = nextActivityFilePath(activityDir, state, unitType, safeUnitId);
+    const { filePath, fd } = openNextActivityFile(activityDir, state, stem);
     // Stream entries to disk line-by-line instead of building one massive string (#611).
     // For large sessions, the single-string approach allocated hundreds of MB.
-    const fd = openSync(filePath, "w");
     try {
-      for (const entry of entries) {
-        // Redact secret-shaped substrings before persisting; .gsd/ is skipped by
-        // the secret scanner, so raw LLM/tool content could otherwise leak keys.
-        writeSync(fd, redactSecrets(JSON.stringify(entry)) + "\n");
+      try {
+        for (const entry of entries) {
+          // Redact secret-shaped substrings before persisting; .gsd/ is skipped by
+          // the secret scanner, so raw LLM/tool content could otherwise leak keys.
+          writeSync(fd, redactSecrets(JSON.stringify(entry)) + "\n");
+        }
+      } finally {
+        closeSync(fd);
       }
-    } finally {
-      closeSync(fd);
+    } catch (error) {
+      try { unlinkSync(filePath); } catch { /* keep the original write error */ }
+      throw error;
     }
     state.nextSeq += 1;
-    state.lastSnapshotKeyByUnit.set(unitKey, key);
+    state.lastSnapshotKeyByUnit.set(stem, key);
 
     if (isUnifiedAuditEnabled(basePath)) {
       emitUokAuditEvent(
@@ -158,8 +161,9 @@ export function saveActivityLog(
 
     return filePath;
   } catch (e) {
-    // Don't let logging failures break auto-mode
-    void e;
+    logWarning("fs", redactSecrets(
+      `Could not save activity log for ${unitType} ${unitId}: ${e instanceof Error ? e.message : String(e)}`,
+    ));
     return null;
   }
 }

@@ -51,6 +51,7 @@ import { blockModel, blockModelUntil, isModelBlocked, isModelTemporarilyUnavaila
 import { getProjectGSDPreferencesPath } from "../preferences.js";
 import { resolveProviderErrorGuidance } from "../provider-error-guidance.js";
 import { formatGuidance } from "../guidance.js";
+import { unitFileStem } from "../unit-file-name.js";
 
 const retryState = createRetryState();
 const MAX_NETWORK_RETRIES = 2;
@@ -460,8 +461,7 @@ function writeManualGuidedTerminalErrorActivity(
   const activityDir = join(gsdRoot(basePath), "activity");
   mkdirSync(activityDir, { recursive: true });
   const seq = nextManualActivitySequence(activityDir);
-  const safeUnitType = unitType.replace(/[^a-z0-9_.-]+/gi, "-");
-  const markerPath = join(activityDir, `${seq}-${safeUnitType}-manual-terminal-provider-error.jsonl`);
+  const markerPath = join(activityDir, `${seq}-${unitFileStem(unitType, "manual-terminal-provider-error")}.jsonl`);
   const message = `Manual guided ${unitType} turn ended with provider ${String(stopReason)} on ${model}: ${detail}`;
   writeFileSync(
     markerPath,
