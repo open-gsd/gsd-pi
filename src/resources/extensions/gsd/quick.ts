@@ -441,7 +441,15 @@ function retireRetryVeto(basePath: string, sessionId: string, retry: QuickRetry)
 
 /** A saved session can reopen under another PID before the next agent_end. */
 export function refreshQuickOwner(basePath: string, sessionId: string | undefined): void {
-  if (!sessionId || !existsSync(join(gsdRoot(basePath), "quick"))) return;
+  if (!sessionId) return;
+  let root: string;
+  try {
+    root = gsdRoot(basePath);
+  } catch {
+    // A session may start outside a project, including in the user's home.
+    return;
+  }
+  if (!existsSync(join(root, "quick"))) return;
   const gitDir = runGit(basePath, ["rev-parse", "--absolute-git-dir"], { allowFailure: true });
   if (!gitDir) return;
   const returnPath = quickReturnStatePath(basePath);
