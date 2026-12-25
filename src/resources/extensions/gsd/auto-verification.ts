@@ -188,7 +188,11 @@ function recordDurableVerificationRetry(
   if (!unit) throw new Error("Task verification retry requires a current unit");
   if (session.pendingVerificationRetry?.unitId === unit.id) return "retry";
   const attempt = spendUnitBudget(session.unclaimedUnitBudgets, verificationBudget(unit.type, unit.id));
-  setVerificationRetry(session, unit.type, { unitId: unit.id, failureContext, attempt });
+  setVerificationRetry(session, unit.type, {
+    unitId: unit.id,
+    failureContext,
+    attempt,
+  });
   return "retry";
 }
 
@@ -1481,12 +1485,21 @@ export async function runPostUnitVerification(
       const nextAttempt = attempt + 1;
       const failureContext = postExecFailureSummary || verdict.failureContext || formatFailureContext(result);
       const failureSignature = formatFailureSignature(result);
+      const verifyContract = result.discoverySource === "task-plan"
+        && result.checks.some((check) => check.exitCode !== 0)
+        && !sourceError
+        && !postExecBlockingFailure
+        && !postExecInfrastructureError
+        && !result.runtimeErrors?.some((error) => error.blocking)
+        ? taskPlanVerify
+        : undefined;
       spendUnitBudget(s.unclaimedUnitBudgets, hostVerificationBudget);
       setVerificationRetry(s, s.currentUnit.type, {
         unitId: s.currentUnit.id,
         failureContext,
         ...(failureSignature ? { signature: failureSignature } : {}),
         attempt: nextAttempt,
+        ...(verifyContract ? { verifyContract } : {}),
       });
       const failedCmds = result.checks
         .filter((c) => c.exitCode !== 0)

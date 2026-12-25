@@ -819,10 +819,12 @@ failure_context  TEXT NOT NULL         ← the text the next run of the unit get
 attempt          INTEGER NOT NULL CHECK (attempt >= 1)
 created_at       TEXT NOT NULL
 signature        TEXT                  ← what the duplicate-failure check compares; 'pre-execution:…' and 'git-commit:…' rows are selected by a dispatch rule
+verify_contract  TEXT                  ← the Task Verify field when its commands caused the retry
 FOREIGN KEY dispatch_id → unit_dispatches(id)
 ```
 
 - DDL owner: `db-unit-dispatch-retry-schema.ts`. Access: `db/unit-dispatch-retries.ts`.
+- Rows without a `verify_contract` value keep their retry guidance when the Task Verify field changes.
 - Store, read and release rules: see the second and third 2026-10-04 amendments in [ADR-048](dev/ADR-048-unitrun-dispatch-row.md).
 
 ---

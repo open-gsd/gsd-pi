@@ -44,12 +44,14 @@ interface StoredRetryRow {
   failure_context: string;
   signature: string | null;
   attempt: number;
+  verify_contract: string | null;
 }
 
 const STORED_RETRY = `SELECT dispatch.unit_id AS unit_id,
             retry.failure_context AS failure_context,
             retry.signature AS signature,
-            retry.attempt AS attempt
+            retry.attempt AS attempt,
+            retry.verify_contract AS verify_contract
      FROM unit_dispatch_retries retry
      JOIN unit_dispatches dispatch ON dispatch.id = retry.dispatch_id`;
 
@@ -60,6 +62,7 @@ function toRetry(row: StoredRetryRow | undefined): PendingVerificationRetry | nu
     failureContext: row.failure_context,
     ...(row.signature ? { signature: row.signature } : {}),
     attempt: row.attempt,
+    ...(row.verify_contract ? { verifyContract: row.verify_contract } : {}),
   };
 }
 
@@ -84,6 +87,17 @@ export function readStoredUnitRetry(unitType: string, unitId: string): PendingVe
      ORDER BY dispatch.id DESC
      LIMIT 1`,
   ).get({ ":unit_type": unitType, ":unit_id": unitId }) as StoredRetryRow | undefined);
+}
+
+/** The contract of the retry recorded by this Task Attempt. */
+export function readAttemptVerifyContract(attemptId: string): string | undefined {
+  const row = _getAdapter()?.prepare(
+    `SELECT retry.verify_contract
+     FROM workflow_execution_attempts attempt
+     JOIN unit_dispatch_retries retry ON retry.dispatch_id = attempt.coordination_dispatch_id
+     WHERE attempt.attempt_id = :attempt_id`,
+  ).get({ ":attempt_id": attemptId }) as Pick<StoredRetryRow, "verify_contract"> | undefined;
+  return row?.verify_contract ?? undefined;
 }
 
 /**
@@ -153,6 +167,20 @@ export function releaseUnitRetry(unitType: string, unitId: string): void {
  */
 export function releaseVerificationRetry(unitType: string, unitId: string): void {
   if (isDbAvailable()) deleteUnitVerificationRetries(unitType, unitId);
+}
+
+/**
+ * Return the current Verify field when it supersedes a stored contract.
+ * Legacy rows without a contract keep their retry guidance. The diagnostic
+ * text can name individual checks, repository labels, or host-owned checks.
+ */
+export function getSupersedingVerifyContract(
+  storedVerifyContract: string | null | undefined,
+  currentVerify: string | null | undefined,
+): string | null {
+  const stored = storedVerifyContract?.trim();
+  const current = currentVerify?.trim();
+  return stored && current && stored !== current ? current : null;
 }
 
 /**

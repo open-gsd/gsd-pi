@@ -41,8 +41,10 @@ import {
   getRoadmapAssessmentForSlice,
   getScopedArtifact,
   getSlice,
+  getTask,
   isDbAvailable,
 } from "./gsd-db.js";
+import { getSupersedingVerifyContract, readAttemptVerifyContract } from "./db/unit-dispatch-retries.js";
 import { readListedMilestoneIds, readMilestoneSlices, readSliceTasks, type TaskRead } from "./db/lifecycle-read.js";
 import {
   readMilestoneCloseoutAuthorization,
@@ -190,8 +192,10 @@ function renderBlockingReworkFindingsBlock(mid: string, sid: string, tid: string
 
 export function renderTaskRecoveryDispatchContext(
   recovery: PendingTaskRecoveryContext,
+  opts?: { storedVerifyContract?: string; currentVerify?: string | null },
 ): string {
   const isAuthorizedContinuation = recovery.resumeAuthorized === true;
+  const replacementVerify = getSupersedingVerifyContract(opts?.storedVerifyContract, opts?.currentVerify);
   let executionContract: string;
   switch (recovery.action) {
     case "retry":
@@ -201,7 +205,9 @@ export function renderTaskRecoveryDispatchContext(
       executionContract = "First repair the deterministic execution fault before continuing the Task.";
       break;
     case "remediate":
-      executionContract = "Fix the failed verification evidence and rerun verification before completing the Task.";
+      executionContract = replacementVerify
+        ? "Run the current Verify contract and use its result before completing the Task."
+        : "Fix the failed verification evidence and rerun verification before completing the Task.";
       break;
     case "replan":
       executionContract = recovery.replanCompleted
@@ -227,6 +233,14 @@ export function renderTaskRecoveryDispatchContext(
       : `**Confirmed context:** ${recovery.checkpoint.confirmedContext}`,
     `**Unresolved:** ${recovery.checkpoint.unresolvedSummary}`,
     `**Suggested next action:** ${recovery.checkpoint.suggestedNextAction}`,
+    ...(replacementVerify
+      ? [
+          "",
+          `**Verification contract status:** superseded. The Task Verify field changed after this failure. ` +
+            `The current Verify contract is \`${replacementVerify}\`. Treat the recorded check as historical evidence, ` +
+            "not as the current gate result, and do not report it as defective.",
+        ]
+      : []),
     "",
     "### Durable Evidence",
     "",
@@ -3011,7 +3025,13 @@ export async function buildExecuteTaskPrompt(
     ? readPendingTaskRecoveryContext({ milestoneId: mid, sliceId: sid, taskId: tid })
     : null;
   if (recoveryContext) {
-    const recoveryBlock = renderTaskRecoveryDispatchContext(recoveryContext);
+    const storedVerifyContract = recoveryContext.failureKind === "verification-failed"
+      ? readAttemptVerifyContract(recoveryContext.attemptId)
+      : undefined;
+    const recoveryBlock = renderTaskRecoveryDispatchContext(recoveryContext, {
+      storedVerifyContract,
+      currentVerify: storedVerifyContract ? getTask(mid, sid, tid)?.verify : undefined,
+    });
     phaseAnchorSection = phaseAnchorSection
       ? `${recoveryBlock}\n\n---\n\n${phaseAnchorSection}`
       : recoveryBlock;
