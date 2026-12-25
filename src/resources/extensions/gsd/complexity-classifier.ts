@@ -211,7 +211,7 @@ function listedFileCount(files: string[], expectedOutput: string[]): number | un
     .map(entry => entry.replace(/`/g, "").trim().replace(/\\/g, "/"))
     .filter(path => path && !/^(none|n\/a|-|tbd|\{\{.*\}\})$/i.test(path));
   const count = new Set(paths.map(path => path.replace(/^(\.\/)+/, ""))).size;
-  if (count === 0 || (count < 6 && paths.some(path => /\/$|[*?]/.test(path)))) return undefined;
+  if (count === 0 || (count < 6 && paths.some(path => /\/$|[*?{]/.test(path)))) return undefined;
   return count;
 }
 
