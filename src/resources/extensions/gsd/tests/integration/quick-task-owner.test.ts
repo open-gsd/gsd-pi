@@ -248,27 +248,25 @@ describe("quick task owner (#3307)", { concurrency: 1 }, () => {
 		assert.deepEqual(project.snapshot(), before);
 	});
 
-	test("a removed task directory does not cause a new task to reuse an old claim", async (t) => {
-		const project = createProject(t);
-		writeFileSync(join(project.dir, ".gsd", "PREFERENCES.md"), "---\ngit:\n  isolation: none\n---\n");
-		const first = await startSession(t, project.dir, "first");
-		await first.run("headless", "add one");
-		await first.kill();
-		const marker = join(project.dir, ".git", "gsd-quick-1.json");
-		const original = readFileSync(marker, "utf8");
-		rmSync(join(project.dir, ".gsd", "quick"), { recursive: true });
-		const second = await startSession(t, project.dir, "second");
-		writeFileSync(marker, "{");
-		assert.match((await second.run("headless", "add one"))![0], /did not start:/);
-		assert.equal(existsSync(join(project.dir, ".gsd", "quick")), false);
-		assert.equal(readFileSync(marker, "utf8"), "{");
-		writeFileSync(marker, original);
-		assert.match((await second.run("headless", "add one"))![0], /^Quick task 2:/);
-		await second.kill();
-		const retry = await startSession(t, project.dir, "retry");
-		assert.match((await retry.run("headless", "--resume-task 2 add one"))![0], /^Quick task 2:/);
-		assert.equal(readFileSync(marker, "utf8"), original);
-	});
+	for (const kind of ["malformed", "foreign"]) {
+		test(`a missing directory does not free a number with a ${kind} claim`, async (t) => {
+			const project = createProject(t);
+			writeFileSync(join(project.dir, ".gsd", "PREFERENCES.md"), "---\ngit:\n  isolation: none\n---\n");
+			const first = await startSession(t, project.dir, "first");
+			await first.run("headless", "add one");
+			await first.kill();
+			const marker = join(project.dir, ".git", "gsd-quick-1.json");
+			const original = kind === "malformed" ? "{" : JSON.stringify({ ...JSON.parse(readFileSync(marker, "utf8")), host: "foreign.invalid" });
+			rmSync(join(project.dir, ".gsd", "quick"), { recursive: true });
+			const second = await startSession(t, project.dir, "second");
+			writeFileSync(marker, original);
+			assert.match((await second.run("headless", "add one"))![0], /^Quick task 2:/);
+			await second.kill();
+			const retry = await startSession(t, project.dir, "retry");
+			assert.match((await retry.run("headless", "--resume-task 2 add one"))![0], /^Quick task 2:/);
+			assert.equal(readFileSync(marker, "utf8"), original);
+		});
+	}
 
 	test("owner closeout waits for a brief retry lock", async (t) => {
 		const project = createProject(t);

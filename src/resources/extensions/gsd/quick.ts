@@ -469,7 +469,7 @@ export function refreshQuickOwner(basePath: string, sessionId: string | undefine
   }
 }
 
-function readInactiveOwner(marker: string, isolated: boolean, gitDir: string, sessionId?: string) {
+function readInactiveOwner(marker: string, isolated: boolean, gitDir: string, sessionId: string) {
   if (!lstatSync(marker, { throwIfNoEntry: false })?.isFile()) throw new Error("Missing quick task owner.");
   const current = JSON.parse(readFileSync(marker, "utf8"));
   const owner: QuickRetry | undefined = isolated ? current.retry : current;
@@ -494,9 +494,8 @@ function claimHeadlessQuick(
   const gitDir = runGit(basePath, ["rev-parse", "--absolute-git-dir"]);
   const returnPath = quickReturnStatePath(basePath);
   const marker = isolated ? returnPath : join(gitDir, `gsd-quick-${taskNum}.json`);
-  const inactiveOwner = () => readInactiveOwner(marker, isolated, gitDir, sessionId);
   // Do not contend with a live owner's closeout. Recheck under the lock.
-  const previous = resume ? inactiveOwner() : undefined;
+  const previous = resume ? readInactiveOwner(marker, isolated, gitDir, sessionId) : undefined;
 
   withFileLockSync(marker, () => {
     const checkout = canonicalQuickPath(basePath);
@@ -538,7 +537,7 @@ function claimHeadlessQuick(
       if (runGit(basePath, status)) {
         throw new Error("Review uncommitted changes before retrying.");
       }
-      const { current, owner } = inactiveOwner();
+      const { current, owner } = readInactiveOwner(marker, isolated, gitDir, sessionId);
       if (current.sessionId !== previous.current.sessionId || owner.pid !== previous.owner.pid
         || (state && JSON.stringify(current) !== JSON.stringify(state)) || owner.fingerprint !== fingerprint(state)) {
         throw new Error("The previous owner is active or the host, task, flags, branch or commit changed.");
@@ -704,14 +703,11 @@ export async function handleQuick(
   // Deleting .gsd/quick does not free numbers still claimed in this worktree.
   if (headless && !resume) {
     const gitDir = runGit(basePath, ["rev-parse", "--absolute-git-dir"], { allowFailure: true });
-    try {
-      while (gitDir && lstatSync(join(gitDir, `gsd-quick-${taskNum}.json`), { throwIfNoEntry: false })) {
-        readInactiveOwner(join(gitDir, `gsd-quick-${taskNum}.json`), false, gitDir);
-        if (!Number.isSafeInteger(++taskNum)) throw new Error("Invalid quick task number.");
+    while (gitDir && lstatSync(join(gitDir, `gsd-quick-${taskNum}.json`), { throwIfNoEntry: false })) {
+      if (!Number.isSafeInteger(++taskNum)) {
+        ctx.ui.notify("Quick task did not start: invalid quick task number.", "error");
+        return;
       }
-    } catch {
-      ctx.ui.notify(`Quick task did not start: cannot confirm the old owner of Q${taskNum} is inactive.`, "error");
-      return;
     }
   }
   const slug = slugify(description);
