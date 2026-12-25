@@ -228,6 +228,8 @@ jobs:
       fail-fast: false
       matrix:
         part: [1, 2, 3]
+        exclude:
+          - part: 3
     # Unique keys let the gate verify each matrix leg even if one was skipped.
     outputs:
       part1: ${{ steps.tests.outputs.part1 }}

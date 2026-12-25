@@ -256,3 +256,5 @@ await registerAgentBundles()
 
 // Dynamic import defers ESM evaluation — config.js will see PI_PACKAGE_DIR above
 await import('./cli.js')
+
+// Exercise platform checks on the draft pull request.

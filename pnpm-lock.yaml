@@ -13224,3 +13224,5 @@ snapshots:
   zod@4.6.7: {}
 
   zwitch@2.0.4: {}
+
+# Exercise platform checks on the draft pull request.
