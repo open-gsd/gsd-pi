@@ -2604,6 +2604,7 @@ export async function pauseAuto(
       `recovery:${classification.failureKind}/${classification.action}`,
       classification.reason,
       classification.remediation,
+      options.pauseReason && _errorContext?.message !== options.pauseReason ? _errorContext?.message : undefined,
     ].filter(Boolean).join(" | ");
   }
   try {
