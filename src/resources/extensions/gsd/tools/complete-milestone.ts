@@ -33,8 +33,10 @@ import {
   hasPendingCloseoutEffect,
   MILESTONE_MERGE_EFFECT,
   milestoneCloseoutEffects,
+  readSettledMilestoneMerge,
 } from "../milestone-closeout-effects.js";
 import { recognizeDirectMilestoneMerge } from "../auto-worktree-merge-already-merged.js";
+import { autoWorktreeBranch } from "../auto-worktree-branch-lifecycle.js";
 import { isAutoActive } from "../auto-runtime-state.js";
 import { hasLiveAutoWorkerForProject } from "../db/auto-workers.js";
 import { resolveWorktreeProjectRoot } from "../worktree-root.js";
@@ -100,6 +102,7 @@ export interface CompleteMilestoneResult {
   pendingNextStep?: string;
   /** Set when the Milestone is completed and effects of its Closeout Plan are still open. */
   openEffectsNote?: string;
+  recognizedBranch?: string;
   stale?: boolean;
   alreadyComplete?: boolean;
   operationId?: string;
@@ -263,6 +266,7 @@ export async function handleCompleteMilestone(
   // ── Guards + canonical write inside one Domain Operation ────────────────
   let completedAt = new Date().toISOString();
   let alreadyComplete = false;
+  let recognizedBranch: string | undefined;
   let canonicalReceipt: MilestoneCompletionReceipt;
 
   try {
@@ -314,6 +318,9 @@ export async function handleCompleteMilestone(
         }
       } else if (needsMerge) {
         nextStep = recognizeDirectMilestoneMerge(artifactBasePath, params.milestoneId);
+        if (!nextStep && readSettledMilestoneMerge(params.milestoneId)?.recognized) {
+          recognizedBranch = autoWorktreeBranch(params.milestoneId);
+        }
       }
       if (nextStep) {
         invalidateStateCache();
@@ -450,11 +457,12 @@ export async function handleCompleteMilestone(
     }
   }
 
-  const openEffectsNote = superseded ? null : describeOpenCloseoutEffects(params.milestoneId, githubEnabled);
+  const openEffectsNote = superseded ? null : describeOpenCloseoutEffects(artifactBasePath, params.milestoneId, githubEnabled);
   return {
     milestoneId: params.milestoneId,
     summaryPath,
     ...(openEffectsNote ? { openEffectsNote } : {}),
+    ...(recognizedBranch && !superseded ? { recognizedBranch } : {}),
     ...(projectionStale ? { stale: true } : {}),
     ...(alreadyComplete ? { alreadyComplete: true } : {}),
     operationId: canonicalReceipt.operationId,

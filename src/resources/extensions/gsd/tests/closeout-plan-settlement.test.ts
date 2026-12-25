@@ -1449,8 +1449,8 @@ test("direct completion respects disabled GitHub sync even with a prepared close
   assert.equal(githubCloseReceipt(), null);
 });
 
-function mapGitHubMilestone(repo: string): void {
-  const mapping = createEmptyMapping("owner/repo");
+function mapGitHubMilestone(repo: string, target = "owner/repo"): void {
+  const mapping = createEmptyMapping(target);
   setMilestoneRecord(mapping, "M001", {
     issueNumber: 10, ghMilestoneNumber: 3, lastSyncedAt: "2025-01-01T00:00:00Z", state: "open",
   });
@@ -1463,6 +1463,40 @@ async function completionText(repo: string, key: string): Promise<string> {
   assert.equal(readMilestoneLifecycleStatus("M001"), "completed");
   return String((result.content[0] as { text?: string }).text);
 }
+
+test("direct completion reports a copied GitHub mapping and keeps the recognized branch", async () => {
+  const { repo } = await mergedOutsideGsd(undefined, { githubSync: true });
+  mapGitHubMilestone(repo, "other/project");
+  const original = loadSyncMapping(repo);
+  const closes = countGitHubCloses();
+  const text = await completionText(repo, "tool/direct-copied");
+  assert.equal(closes.calls, 0);
+  assert.deepEqual(loadSyncMapping(repo), original);
+  assert.equal(githubCloseReceipt(), null);
+  assert.match(text, /recognized.*Git.*kept milestone\/M001/i);
+  assert.match(text, /other\/project/);
+  assert.match(text, /owner\/repo/);
+  assert.match(text, /verify.*mapping/i);
+});
+
+test("auto can settle a skipped GitHub close after the project mapping is corrected", async () => {
+  const { repo, worktree } = await milestoneInWorktree({ githubSync: true });
+  mapGitHubMilestone(repo, "other/project");
+  const closes = countGitHubCloses();
+  _setPreTeardownSafetyDepsForTests({
+    existsSync: () => { throw new Error("process stopped before cleanup"); },
+  });
+  assert.throws(() => mergeMilestoneToMain(repo, "M001", ROADMAP), /process stopped before cleanup/);
+  _resetPreTeardownSafetyDepsForTests();
+  assert.equal(readMilestoneLifecycleStatus("M001"), "completed");
+  assert.equal(closes.calls, 0);
+  assert.equal(githubCloseReceipt(), null);
+  mapGitHubMilestone(repo);
+  process.chdir(worktree);
+  mergeMilestoneToMain(repo, "M001", ROADMAP);
+  assert.equal(closes.calls, 2);
+  assert.equal(githubCloseReceipt()?.outcome, "performed");
+});
 
 test("with auto_push the tool does not push and names the effects that are still open", async () => {
   const { repo, remote } = await mergedOutsideGsd(undefined, { autoPush: true, githubSync: true });

@@ -20,7 +20,7 @@ import { nativeBranchExists, nativeIsAncestor } from "./native-git-bridge.js";
 import { getIsolationMode, loadEffectiveGSDPreferences } from "./preferences.js";
 import { logWarning } from "./workflow-logger.js";
 import { getMilestoneRecord, loadSyncMapping } from "../github-sync/mapping.js";
-import { closeMilestoneFromRecord } from "../github-sync/sync.js";
+import { closeMilestoneFromRecord, milestoneCloseRepositoryWarning } from "../github-sync/sync.js";
 
 export const MILESTONE_MERGE_EFFECT = "milestone-merge";
 export const GITHUB_MILESTONE_CLOSE_EFFECT = "github-milestone-close";
@@ -277,13 +277,18 @@ function settleGitHubMilestoneClose(projectRoot: string, milestoneId: string): v
  * null when nothing is open. A push of the integration branch settles the push
  * effect and then runs the GitHub close; a close that failed has no retry.
  */
-export function describeOpenCloseoutEffects(milestoneId: string, githubEnabled: boolean): string | null {
+export function describeOpenCloseoutEffects(basePath: string, milestoneId: string, githubEnabled: boolean): string | null {
   const plan = readMilestoneCloseoutPlan(milestoneId);
   if (plan?.lifecycleStatus !== "completed") return null;
   const open = plan.effects
     .filter((effect) => !effect.receipt && (githubEnabled || effect.effectKind !== GITHUB_MILESTONE_CLOSE_EFFECT))
     .map((effect) => effect.effectKind);
   if (open.length === 0) return null;
+  if (open.includes(GITHUB_MILESTONE_CLOSE_EFFECT)) {
+    const close = plan.effects.find((effect) => effect.effectKind === GITHUB_MILESTONE_CLOSE_EFFECT);
+    const warning = milestoneCloseRepositoryWarning(basePath, String(close?.spec["repo"] ?? ""));
+    if (warning) return `${open.join(", ")} still open. ${warning}`;
+  }
   const next = open.includes(INTEGRATION_PUSH_EFFECT)
     ? `The next GSD push of ${readSettledMilestoneMerge(milestoneId)?.integrationBranch} settles publication`
     : "Close the milestone on GitHub by hand";

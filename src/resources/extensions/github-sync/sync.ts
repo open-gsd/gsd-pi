@@ -822,6 +822,21 @@ export async function finalizeMilestoneGitHubSync(basePath: string, mid: string)
   }
 }
 
+/** A copied mapping or a prepared close can refer to a former project. */
+export function milestoneCloseRepositoryWarning(
+  basePath: string,
+  recordRepo: string,
+  mapping = loadSyncMapping(basePath),
+): string | null {
+  const config = loadEffectiveGSDPreferences(basePath)?.preferences?.github;
+  const current = config?.repo ?? resolveRepo(basePath);
+  if (typeof current === "string" && current && recordRepo.toLowerCase() === current.toLowerCase() &&
+      (!mapping || (typeof mapping.repo === "string" && mapping.repo.toLowerCase() === current.toLowerCase()))) return null;
+  return `GitHub close skipped. The project repository is ${current || "unknown"}, ` +
+    `the close record names ${recordRepo || "no repository"}, and the mapping names ${mapping?.repo || "no repository"}. ` +
+    "Verify github.repo and the issue and milestone numbers in the sync mapping before closing them on GitHub.";
+}
+
 /**
  * Close a milestone on GitHub from a record carried outside the mapping file,
  * and store the result in the mapping under `basePath`. Returns true when the
@@ -833,8 +848,13 @@ export function closeMilestoneFromRecord(
   mid: string,
   numbers: { issueNumber: number; ghMilestoneNumber: number },
 ): boolean {
-  if (!ghIsAvailable() || !ghHasRateLimit(basePath)) return false;
   const mapping = loadSyncMapping(basePath) ?? createEmptyMapping(repo);
+  const warning = milestoneCloseRepositoryWarning(basePath, repo, mapping);
+  if (warning) {
+    debugLog("github-sync", { skip: warning, mid });
+    return false;
+  }
+  if (!ghIsAvailable() || !ghHasRateLimit(basePath)) return false;
   if (!getMilestoneRecord(mapping, mid)) {
     setMilestoneRecord(mapping, mid, { ...numbers, lastSyncedAt: new Date().toISOString(), state: "open" });
   }

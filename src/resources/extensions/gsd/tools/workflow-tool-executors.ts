@@ -2048,6 +2048,9 @@ export async function executeCompleteMilestone(
       };
     }
     const historical = result.superseded || result.current === false;
+    const recognition = result.recognizedBranch
+      ? `Recognized the merge from Git history and kept ${result.recognizedBranch}. `
+      : "";
     const message = historical
       ? `Milestone completion receipt for ${result.milestoneId} has been superseded; current state was not changed.`
       : result.stale
@@ -2058,7 +2061,7 @@ export async function executeCompleteMilestone(
     return {
       content: [{
         type: "text",
-        text: result.openEffectsNote && !historical ? `${message.replace(/\.$/, "")}. ${result.openEffectsNote}` : message,
+        text: recognition + (result.openEffectsNote && !historical ? `${message.replace(/\.$/, "")}. ${result.openEffectsNote}` : message),
       }],
       details: {
         operation: "complete_milestone",
