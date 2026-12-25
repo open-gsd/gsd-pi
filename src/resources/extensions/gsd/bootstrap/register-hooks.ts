@@ -41,6 +41,7 @@ import {
   isToolSchemaValidationError,
   isToolInvocationError,
   isToolUnavailableError,
+  noteCompletedTool,
 } from "../auto-tool-tracking.js";
 import { TurnStatusTracker, type TurnStatusUi } from "../turn-status.js";
 import { applyProviderPayloadPolicy } from "../provider-payload-policy.js";
@@ -2129,7 +2130,8 @@ export function registerHooks(
   // engines do reach.
   pi.on("tool_result", async (event, ctx) => {
     if (isAutoActive() && typeof event.toolCallId === "string") {
-      markToolEnd(event.toolCallId);
+      const wasInFlight = markToolEnd(event.toolCallId);
+      if (wasInFlight && autoSession.currentUnit) noteCompletedTool(autoSession.currentUnit, { name: event.toolName, arguments: event.input });
     }
     const toolName = canonicalToolName(event.toolName);
     if (isAutoActive() && toolName === "read" && !event.isError) {

@@ -56,6 +56,7 @@ import {
 	markInteractiveElicitationStart,
 	markInteractiveElicitationEnd,
 	isInteractiveElicitationInFlight,
+	noteCompletedTool,
 } from "../gsd/auto-tool-tracking.js";
 import {
 	discoverBrowserMcpServerName,
@@ -2810,6 +2811,7 @@ async function pumpSdkMessages(
 	stream: AssistantMessageEventStream,
 ): Promise<void> {
 	const modelId = model.id;
+	const autoUnit = isAutoActive() ? autoSession.currentUnit : null;
 	/** Track the last text content seen across all assistant turns for the final message. */
 	let lastTextContent = "";
 	let lastThinkingContent = "";
@@ -3553,6 +3555,12 @@ async function pumpSdkMessages(
 									block,
 									target.partial.content,
 								);
+								if (!suppressDuplicateUnavailable && autoUnit && isAutoActive() && autoSession.currentUnit === autoUnit) {
+									// The SDK has executed the tool. Pi's tool lifecycle events
+									// will only replay this result once the whole SDK turn ends.
+									const { name, arguments: args } = block.type === "toolCall" ? block : serverToolUseToToolCallLike(block);
+									noteCompletedTool(autoUnit, { name, arguments: args });
+								}
 								// Push synthetic completion events with result attached so the
 								// chat-controller can update pending ToolExecutionComponents.
 								if (block.type === "toolCall") {
