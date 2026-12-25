@@ -202,7 +202,7 @@ for (const scenario of ["branch", "none", "none with untracked MCP files", "link
 			assert.ifError(stopped.error);
 			if (stopped.status !== 0) await quick.kill();
 		} else {
-			process.kill(-quick.child.pid!, "SIGKILL");
+			quick.killGroup();
 		}
 		assert.notEqual((await quick.done()).code, 0);
 		if (recovery) {
@@ -275,8 +275,8 @@ for (const isolation of ["branch", "worktree"]) {
 		});
 		await quick.waitFor(() => existsSync(started), 90_000);
 		assert.equal(git("-C", checkout, "branch", "--show-current"), branch);
-		process.kill(-quick.child.pid!, "SIGKILL");
-		await quick.done();
+		quick.killGroup();
+		assert.equal((await quick.done()).signal, "SIGKILL");
 
 		const marker = join(project.dir, ".gsd", "runtime", "quick-return.json");
 		const killedPid = JSON.parse(readFileSync(marker, "utf8")).retry.pid;
