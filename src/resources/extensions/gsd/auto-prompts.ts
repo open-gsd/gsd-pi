@@ -40,6 +40,8 @@ import {
   getPendingGatesForTurn,
   getRoadmapAssessmentForSlice,
   getScopedArtifact,
+  getSliceRunUatAssessment,
+  isUatSignOffRemoved,
   getSlice,
   getTask,
   isDbAvailable,
@@ -1149,10 +1151,7 @@ export async function buildSliceSummaryExcerpt(
   }
 }
 
-export async function buildSliceAssessmentExcerpt(
-  absPath: string | null, relPath: string, sid: string,
-): Promise<string | null> {
-  const content = absPath ? await loadFile(absPath) : null;
+export function buildSliceAssessmentExcerpt(content: string | null, relPath: string, sid: string): string | null {
   if (!content) return null;
 
   const verdict = extractVerdict(content);
@@ -3620,16 +3619,18 @@ export async function buildValidateMilestonePrompt(
     onDemandValidationPaths.push(summaryRel);
     trackPromptContext(contextTelemetry, "slice-summary", "excerpt", summaryExcerpt);
 
-    const assessmentPath = resolveSliceFile(base, mid, sid, "ASSESSMENT");
+    const removed = isUatSignOffRemoved(mid, sid);
+    const assessmentPath = removed ? null : resolveSliceFile(base, mid, sid, "ASSESSMENT");
+    const assessment = getSliceRunUatAssessment(mid, sid)?.fullContent || (assessmentPath ? await loadFile(assessmentPath) : null);
     const assessmentRel = relSliceFile(base, mid, sid, "ASSESSMENT");
-    const assessmentExcerpt = await buildSliceAssessmentExcerpt(assessmentPath, assessmentRel, sid);
+    const assessmentExcerpt = buildSliceAssessmentExcerpt(assessment, assessmentRel, sid);
     if (assessmentExcerpt) {
       inlined.push(assessmentExcerpt);
       trackPromptContext(contextTelemetry, "slice-assessment", "excerpt", assessmentExcerpt);
     } else {
       trackPromptContext(contextTelemetry, "slice-assessment", "skipped", null, "missing");
     }
-    onDemandValidationPaths.push(assessmentRel);
+    if (assessmentExcerpt || !removed) onDemandValidationPaths.push(assessmentRel);
   }
   if (onDemandValidationPaths.length > 0) {
     const pathList = onDemandValidationPaths.map(p => `- \`${p}\``).join("\n");
@@ -4593,9 +4594,9 @@ export async function buildRewriteDocsPrompt(
   if (existsSync(requirementsPath)) docList.push(`- Requirements: \`${relGsdRootFile("REQUIREMENTS")}\``);
   const projectPath = resolveGsdRootFile(base, "PROJECT");
   if (existsSync(projectPath)) docList.push(`- Project: \`${relGsdRootFile("PROJECT")}\``);
-  const contextPath = resolveMilestoneFile(base, mid, "CONTEXT");
-  const contextRel = relMilestoneFile(base, mid, "CONTEXT");
-  if (contextPath) docList.push(`- Milestone context (reference only): \`${contextRel}\``);
+  // The saved row, not the file: a file with the milestone's name can be an old slice copy (#3237).
+  const context = milestoneNarrative(base, mid, "CONTEXT");
+  if (context.saved) docList.push(`- Milestone context (reference only): \`${context.relPath}\``);
   const roadmapPath = resolveMilestoneFile(base, mid, "ROADMAP");
   const roadmapRel = relMilestoneFile(base, mid, "ROADMAP");
   if (roadmapPath) docList.push(`- Roadmap: \`${roadmapRel}\``);

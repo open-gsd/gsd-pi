@@ -486,15 +486,15 @@ test("legacy corpus manifest seals exact structure and aggregate accounting", ()
   assert.deepEqual(manifest.cases.map((entry) => entry.name), caseNames);
   assert.deepEqual(manifest.totals, {
     cases: 26,
-    sources: 185,
+    sources: 186,
     changes: 209,
-    diagnoses: 102,
-    resolutions: 102,
+    diagnoses: 103,
+    resolutions: 103,
     create: 107,
     update: 3,
     delete: 1,
     preserve: 98,
-    mapped: 75,
+    mapped: 76,
     preserved: 71,
     unparsed: 31,
     ignored_with_reason: 8,
@@ -768,7 +768,7 @@ test("workflow_import_applications rejects an incomplete Preview envelope", () =
 });
 
 test("legacy import surface registry pins the deterministic Preview envelope contract", () => {
-  assert.equal(SCHEMA_VERSION, 51, "legacy import contract targets the accepted v51 schema");
+  assert.equal(SCHEMA_VERSION, 52, "legacy import contract targets the accepted v52 schema");
   assert.equal(LEGACY_IMPORT_BASE_DATABASE_SCHEMA_VERSION, SCHEMA_VERSION);
   assert.equal(LEGACY_IMPORT_PREVIEW_SCHEMA_VERSION, 1);
   assert.deepEqual(LEGACY_IMPORT_CHANGE_ACTIONS, ["create", "update", "delete", "preserve"]);
@@ -2480,8 +2480,8 @@ test("legacy corpus capstone classifies database targets and changes without app
 
   assert.deepEqual(sourceRows("db-target-matrix"), [
     ["corrupt/.gsd/gsd.db", "gsd-sqlite-target", "unparsed"],
-    ["current-v51/.gsd/gsd.db", "gsd-sqlite-target", "mapped"],
-    ["future-v52/.gsd/gsd.db", "gsd-sqlite-target", "unparsed"],
+    ["current-v52/.gsd/gsd.db", "gsd-sqlite-target", "mapped"],
+    ["future-v53/.gsd/gsd.db", "gsd-sqlite-target", "unparsed"],
     ["historical-v30/.gsd/gsd.db", "gsd-sqlite-target", "mapped"],
     ["historical-v34/.gsd/gsd.db", "gsd-sqlite-target", "mapped"],
     ["historical-v43/.gsd/gsd.db", "gsd-sqlite-target", "mapped"],
@@ -2491,6 +2491,7 @@ test("legacy corpus capstone classifies database targets and changes without app
     ["historical-v48/.gsd/gsd.db", "gsd-sqlite-target", "mapped"],
     ["historical-v49/.gsd/gsd.db", "gsd-sqlite-target", "mapped"],
     ["historical-v50/.gsd/gsd.db", "gsd-sqlite-target", "mapped"],
+    ["historical-v51/.gsd/gsd.db", "gsd-sqlite-target", "mapped"],
     ["unversioned-populated/.gsd/gsd.db", "gsd-sqlite-target", "mapped"],
     ["wal-present/.gsd/gsd.db", "gsd-sqlite-target", "mapped"],
     ["wal-present/.gsd/gsd.db-shm", "gsd-sqlite-target", "preserved"],
@@ -2499,7 +2500,7 @@ test("legacy corpus capstone classifies database targets and changes without app
   assert.deepEqual(changeRows("db-target-matrix"), []);
   assert.deepEqual(diagnosisRows("db-target-matrix"), [
     ["diagnosis-corrupt-database", "corrupt-database", "blocker", "database-corrupt"],
-    ["diagnosis-future-v52", "future-schema-version", "blocker", "database-future-v52"],
+    ["diagnosis-future-v53", "future-schema-version", "blocker", "database-future-v53"],
     ["diagnosis-historical-v30", "historical-schema-version", "info", "database-historical-v30"],
     ["diagnosis-historical-v34", "historical-schema-version", "info", "database-historical-v34"],
     ["diagnosis-historical-v43", "historical-schema-version", "info", "database-historical-v43"],
@@ -2509,12 +2510,13 @@ test("legacy corpus capstone classifies database targets and changes without app
     ["diagnosis-historical-v48", "historical-schema-version", "info", "database-historical-v48"],
     ["diagnosis-historical-v49", "historical-schema-version", "info", "database-historical-v49"],
     ["diagnosis-historical-v50", "historical-schema-version", "info", "database-historical-v50"],
+    ["diagnosis-historical-v51", "historical-schema-version", "info", "database-historical-v51"],
     ["diagnosis-unversioned-populated", "unversioned-populated-database", "warning", "database-unversioned-populated"],
     ["diagnosis-wal-sidecars", "wal-sidecars-present", "warning", "database-wal-main"],
   ]);
   assert.deepEqual(oracle("db-target-matrix").resolutions, [
     { diagnosis_id: "diagnosis-corrupt-database", disposition: "unsupported" },
-    { diagnosis_id: "diagnosis-future-v52", disposition: "unsupported" },
+    { diagnosis_id: "diagnosis-future-v53", disposition: "unsupported" },
     {
       diagnosis_id: "diagnosis-historical-v30",
       disposition: "mapped",
@@ -2561,6 +2563,11 @@ test("legacy corpus capstone classifies database targets and changes without app
       target: { kind: "database-target", key: "historical-v50/.gsd/gsd.db" },
     },
     {
+      diagnosis_id: "diagnosis-historical-v51",
+      disposition: "mapped",
+      target: { kind: "database-target", key: "historical-v51/.gsd/gsd.db" },
+    },
+    {
       diagnosis_id: "diagnosis-unversioned-populated",
       disposition: "mapped",
       target: { kind: "database-target", key: "unversioned-populated/.gsd/gsd.db" },
@@ -2586,8 +2593,8 @@ test("legacy corpus capstone classifies database targets and changes without app
     database.prepare("SELECT count(*) AS count FROM sqlite_master WHERE type = ? AND name = ?")
       .get(type, name)?.count === 1;
   const validTargetScenarios = [
-    "current-v51",
-    "future-v52",
+    "current-v52",
+    "future-v53",
     "historical-v30",
     "historical-v34",
     "historical-v43",
@@ -2597,6 +2604,7 @@ test("legacy corpus capstone classifies database targets and changes without app
     "historical-v48",
     "historical-v49",
     "historical-v50",
+    "historical-v51",
     "unversioned-populated",
   ];
   for (const scenario of validTargetScenarios) {
@@ -2608,8 +2616,8 @@ test("legacy corpus capstone classifies database targets and changes without app
       (database) => database.prepare("SELECT max(version) AS version FROM schema_version").get()?.version ?? 0,
     )])),
     {
-      "current-v51": 51,
-      "future-v52": 52,
+      "current-v52": 52,
+      "future-v53": 53,
       "historical-v30": 30,
       "historical-v34": 34,
       "historical-v43": 43,
@@ -2619,13 +2627,14 @@ test("legacy corpus capstone classifies database targets and changes without app
       "historical-v48": 48,
       "historical-v49": 49,
       "historical-v50": 50,
+      "historical-v51": 51,
       "unversioned-populated": 0,
     },
   );
   assert.equal(inspectTarget("historical-v30", (database) => objectExists(database, "table", "project_authority")), false);
   assert.equal(inspectTarget("historical-v34", (database) => objectExists(database, "table", "workflow_import_applications")), false);
   assert.equal(inspectTarget("historical-v43", (database) => objectExists(database, "trigger", "trg_workflow_lifecycle_reopen_authorization")), false);
-  assert.deepEqual(inspectTarget("current-v51", (database) => ({
+  assert.deepEqual(inspectTarget("current-v52", (database) => ({
     authority: objectExists(database, "table", "project_authority"),
     imports: objectExists(database, "table", "workflow_import_applications"),
     reopen: objectExists(database, "trigger", "trg_workflow_lifecycle_reopen_authorization"),
@@ -2846,13 +2855,13 @@ test("legacy corpus capstone classifies database targets and changes without app
     ]),
     [
       [
-        "sha256:9dd98a8c644f27d2adc0ec2a608e87c6f51bb3364c74c846b8365082dfaffeba",
+        "sha256:2bec863aaf28f765b39a4bddddedb9c1976b18f69850ff8b9f37b7a390c48da5",
         "sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
-        "sha256:b7d30d9dfee7e655e11e2d7bcce0e0128f55242ab13cb412a8da0a9865a2020e",
-        "sha256:7a44235fa4aa979f7e7d89cee5540c2f931837284b66e5e604b4e3eb19f71709",
+        "sha256:0388a7a3b68ea72ac29a6946e1421170cafe5d866f961b97e04d083ae498020e",
+        "sha256:2c45b033ed4c1dc34c97c0dcc1112ff1fac1b11733da3d714207d693a73eb145",
       ],
       [
-        "sha256:723185252192c6afcc80ddc634e98d92e80900dc9c624b92345bb05cef96b515",
+        "sha256:1d3b91f65963c7a1ef44ac60cfecef7e0324a142a77241614f0d4c6c5a1d8701",
         "sha256:5ee816447ea03a7c8d1ffb391c2b49e7dc3e3cc6ec348c06c777a166c9f51099",
         "sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
         "sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",

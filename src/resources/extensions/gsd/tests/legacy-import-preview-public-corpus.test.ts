@@ -40,7 +40,7 @@ const DEVIATIONS = {
   "action-matrix": {
     reason: "state-narrative-preservation",
     counts: [1, 1, 1, 1, 0, 0],
-    semantic_hash: "sha256:e4c8b6b030474c9b5f761b8ec170b70424b6d939c2076c40206713d0132fe1d2",
+    semantic_hash: "sha256:4ae6e9cdd3e7bb025a1f6b4be94445c157778644c9e1619f1c3dd452f6bc86b5",
   },
   "assessment-matrix": {
     reason: "empty-base-create",
@@ -55,7 +55,7 @@ const DEVIATIONS = {
   "db-target-matrix": {
     reason: "multi-target-ambiguity",
     counts: [0, 0, 0, 0, 2, 3],
-    semantic_hash: "sha256:b81183fd3fa7a27bd1420b72eddc1c69756d3892a8bb0544c5033ab7dd578e00",
+    semantic_hash: "sha256:15287ff7da96a40937bdd800afb712c759d70395ad9d942ec4bf5bcf513c726f",
   },
   "gsd-flat": {
     reason: "empty-base-create-instead-of-update",
@@ -65,7 +65,7 @@ const DEVIATIONS = {
   "lifecycle-truth-matrix": {
     reason: "t06-conflicting-completeness",
     counts: [7, 0, 0, 7, 2, 11],
-    semantic_hash: "sha256:9bdea97eef1aca1b7d273912ed67b99c12ad0a5e155f0c59cf371e544ceca910",
+    semantic_hash: "sha256:88d6a01f1f4007f1747034053b060e841feec4d046febf8b31bb2209de742bb3",
   },
   "planning-flat-complete": {
     reason: "empty-base-create-instead-of-update",

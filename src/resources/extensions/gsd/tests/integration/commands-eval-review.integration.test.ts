@@ -121,7 +121,7 @@ describe("integration: /gsd eval-review helper chain on a real on-disk slice", (
     );
     assert.equal(ctx.truncated, false);
     assert.equal(ctx.sliceId, "S07");
-    assert.equal(ctx.outputPath, evalReviewWritePath(realpathSync(layout.sliceDir), "S07"));
+    assert.equal(ctx.outputPath, evalReviewWritePath(realpathSync(layout.basePath), layout.milestoneId, "S07"));
 
     const prompt = buildEvalReviewPrompt(ctx);
 
@@ -139,10 +139,9 @@ describe("integration: /gsd eval-review helper chain on a real on-disk slice", (
     assert.ok(prompt.includes("src/llm/budget.ts:42"));
     assert.ok(prompt.includes("langfuse"));
 
-    // Output path is the canonical slice file path — buildSliceFileName("S07", ...)
-    // produces "07-EVAL-REVIEW.md" (flat-phase MM-SUFFIX.md format).
+    // This fixture has the older layout: slices/S07/S07-EVAL-REVIEW.md.
     assert.ok(
-      prompt.includes("07-EVAL-REVIEW.md") || prompt.includes(`${layout.sliceId}-EVAL-REVIEW.md`),
+      prompt.includes(`${layout.sliceId}-EVAL-REVIEW.md`),
       `prompt should include eval-review output filename (got: ${ctx.outputPath})`,
     );
   });

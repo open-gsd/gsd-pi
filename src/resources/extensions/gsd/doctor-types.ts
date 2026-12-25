@@ -88,6 +88,7 @@ export type DoctorIssueCode =
   | "db_orphaned_task"
   | "db_orphaned_slice"
   | "artifact_file_missing"
+  | "slice_copy_under_milestone_name"
   | "artifact_user_content_missing"
   | "artifact_db_status_divergence"
   | "checkbox_db_status_divergence"
