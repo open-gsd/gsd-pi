@@ -5,6 +5,9 @@
  */
 
 import { stripMcpToolPrefix } from "@gsd/pi-ai";
+import { isDeepStrictEqual } from "node:util";
+import type { CurrentUnit } from "./auto/session.js";
+import { describeTurnEpoch } from "./auto/turn-epoch.js";
 import { TOOL_SURFACE_NOT_READY } from "./tool-surface-readiness.js";
 
 interface InFlightTool {
@@ -13,6 +16,41 @@ interface InFlightTool {
 }
 
 const inFlightTools = new Map<string, InFlightTool>();
+
+interface ExternalToolInput {
+  name: string;
+  arguments: Record<string, unknown>;
+}
+
+interface CompletedToolProgress {
+  at: number;
+  external?: { input: ExternalToolInput; at: number | undefined };
+}
+
+const completedToolProgress = new WeakMap<CurrentUnit, CompletedToolProgress>();
+
+/** Keep completion progress in memory and scoped to the dispatched unit. */
+export function noteCompletedTool(unit: CurrentUnit, externalInput?: ExternalToolInput): void {
+  if (describeTurnEpoch().stale) return;
+  const progress = completedToolProgress.get(unit) ?? { at: unit.startedAt };
+  if (!externalInput) {
+    progress.at = Date.now();
+  } else if (progress.external && isDeepStrictEqual(progress.external.input, externalInput)) {
+    // Claude Code pre-executes tools and bypasses the native identical-call
+    // guard. Fall back to the previous progress when a repeated call only
+    // supplies the same input again, so this loop still reaches idle recovery.
+    progress.external.at = undefined;
+  } else {
+    progress.at = Math.max(progress.at, progress.external?.at ?? 0);
+    progress.external = { input: externalInput, at: Date.now() };
+  }
+  completedToolProgress.set(unit, progress);
+}
+
+export function getCompletedToolProgressAt(unit: CurrentUnit): number {
+  const progress = completedToolProgress.get(unit);
+  return progress ? Math.max(progress.at, progress.external?.at ?? 0) : unit.startedAt;
+}
 
 /**
  * Tools that block waiting for human input by design.
@@ -62,8 +100,8 @@ export function markToolStart(toolCallId: string, isActive: boolean, toolName?: 
 /**
  * Mark a tool execution as completed.
  */
-export function markToolEnd(toolCallId: string): void {
-  inFlightTools.delete(toolCallId);
+export function markToolEnd(toolCallId: string): boolean {
+  return inFlightTools.delete(toolCallId);
 }
 
 /**
