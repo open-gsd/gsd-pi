@@ -568,8 +568,15 @@ export function _recoverManagedProjectionMutationsForTest(
   }, open);
 }
 
+function isProjectRelativePath(value: unknown): value is string {
+  if (typeof value !== "string" || value.includes("\\") || value.includes("\0")) return false;
+  // Unix allows colons in names. Never interpret a leading drive prefix as a project path.
+  if (process.platform === "win32" ? value.includes(":") : /^[a-z]:/iu.test(value)) return false;
+  return value.split("/").every(part => part !== "" && part !== "." && part !== "..");
+}
+
 function parseManagedProjectionPaths(value: unknown): string[] {
-  if (!Array.isArray(value) || value.some((entry) => typeof entry !== "string")) {
+  if (!Array.isArray(value) || !value.every(isProjectRelativePath)) {
     throw new Error("managed projection history is invalid");
   }
   return [...new Set(value)].sort();
@@ -674,6 +681,20 @@ function fallbackProjectionContentDigest(path: string, scope: "file" | "tree"): 
   return `sha256:${hash.digest("hex")}`;
 }
 
+function checkEvidencePaths(value: unknown): asserts value is unknown[] {
+  if (!Array.isArray(value)) throw new Error("unbound projection evidence is invalid");
+  for (const entry of value) {
+    const r = entry?.resolution;
+    if (!isProjectRelativePath(entry?.evidencePath) || !isProjectRelativePath(entry.logicalPath)
+      || (entry.origin === "native-control" && (entry.scope !== "file" || entry.kind !== "quarantine"))
+      || (r !== undefined && (r === null || typeof r !== "object"
+        || [r.guardPath, r.exchangePath, r.stagingPath, r.destinationPath]
+          .some(path => path != null && !isProjectRelativePath(path))))) {
+      throw new Error("unbound projection evidence is invalid");
+    }
+  }
+}
+
 function readFallbackUnboundProjectionEvidence(targetRoot: string): UnboundProjectionEvidence[] {
   const path = join(gsdProjectionRoot(targetRoot), UNBOUND_EVIDENCE_LOGICAL_PATH);
   if (!existsSync(path)) return [];
@@ -685,7 +706,7 @@ function readFallbackUnboundProjectionEvidence(targetRoot: string): UnboundProje
     );
   }
   const value = JSON.parse(readFileSync(path, "utf8")) as unknown;
-  if (!Array.isArray(value)) throw new Error("unbound projection evidence is invalid");
+  checkEvidencePaths(value);
   return value.map((entry): UnboundProjectionEvidence => {
     if (entry === null || typeof entry !== "object") throw new Error("unbound projection evidence is invalid");
     const evidence = entry as Record<string, unknown>;
@@ -706,9 +727,15 @@ function readFallbackUnboundProjectionEvidence(targetRoot: string): UnboundProje
       || (evidence.transition !== "retained" && evidence.transition !== "resolving")
       || classifyGsdLogicalPath(logicalPath) !== "managed"
       || (kind === "canonical" && evidencePath !== logicalPath)
-      || evidence.evidenceId !== evidenceId(evidencePath, kind, logicalPath, scope)
-      || (evidence.resolution !== undefined && !validResolutionArtifacts(evidence.resolution, evidencePath))) {
+      || evidence.evidenceId !== evidenceId(evidencePath, kind, logicalPath, scope)) {
       throw new Error("unbound projection evidence is invalid");
+    }
+    if (evidence.resolution !== undefined) {
+      const r = evidence.resolution as Record<string, unknown>;
+      const defaults = evidenceResolutionPaths(evidence.evidenceId, evidencePath, null);
+      r.guardPath ??= defaults.guardPath;
+      r.exchangePath ??= defaults.exchangePath;
+      if (!validResolutionArtifacts(r, evidencePath)) throw new Error("unbound projection evidence is invalid");
     }
     fallbackProjectionPath(targetRoot, evidencePath);
     return evidence as unknown as UnboundProjectionEvidence;
@@ -986,7 +1013,9 @@ function parseNativeEvidenceDescriptor(name: string, value: unknown): NativeProj
   if (name !== `${token}.json` || descriptor.token !== token || descriptor.checksum !== checksum) {
     throw new Error("native projection evidence is invalid");
   }
-  if (basename(base.evidencePath as string) !== `.gsd-projection-remove-${token}`
+  if (![base.evidencePath, base.sourcePath, base.logicalPath].every(isProjectRelativePath)
+    || !["control", "managed"].includes(classifyGsdLogicalPath(base.logicalPath))
+    || basename(base.evidencePath as string) !== `.gsd-projection-remove-${token}`
     || evidenceDirectory !== sourceDirectory
     || evidenceDirectory !== logicalDirectory
     || nativeControlLogicalPath(base.sourcePath as string, base.reason as string) !== base.logicalPath) {
@@ -1071,8 +1100,8 @@ function readUnboundProjectionEvidence(handle: ProjectionRootIdentityLock): Unbo
   const value = handle.pathExists(UNBOUND_EVIDENCE_LOGICAL_PATH)
     ? JSON.parse(readProjectionControlFile(handle, UNBOUND_EVIDENCE_LOGICAL_PATH).toString("utf8")) as unknown
     : [];
-  if (!Array.isArray(value)) throw new Error("unbound projection evidence is invalid");
-  const nativeEvidencePaths = new Set<string>();
+  checkEvidencePaths(value);
+  const nativeEvidencePaths = new Map<string, string>();
   if (handle.pathExists(NATIVE_EVIDENCE_LOGICAL_ROOT)) {
     for (const name of handle.listDirectory(NATIVE_EVIDENCE_LOGICAL_ROOT)) {
       if (!/^[0-9a-f-]{36}\.json$/u.test(name)) throw new Error("native projection evidence is invalid");
@@ -1116,7 +1145,7 @@ function readUnboundProjectionEvidence(handle: ProjectionRootIdentityLock): Unbo
           transition: "retained",
         });
       }
-      nativeEvidencePaths.add(descriptor.evidencePath);
+      nativeEvidencePaths.set(descriptor.evidencePath, descriptor.logicalPath);
     }
   }
   const parseEntries = (): UnboundProjectionEvidence[] => value.map((entry): UnboundProjectionEvidence => {
@@ -1167,8 +1196,9 @@ function readUnboundProjectionEvidence(handle: ProjectionRootIdentityLock): Unbo
       || typeof logicalPath !== "string"
       || (evidenceIdentity !== null && typeof evidenceIdentity !== "string")
       || (kind !== "temporary" && kind !== "quarantine" && kind !== "canonical")
-      || (classifyGsdLogicalPath(logicalPath) !== "managed"
-        && (origin !== "native-control" || !nativeEvidencePaths.has(evidencePath)))
+      || (origin === "native-control"
+        ? nativeEvidencePaths.get(evidencePath) !== logicalPath
+        : classifyGsdLogicalPath(logicalPath) !== "managed")
       || (origin !== undefined && origin !== "native-control")
       || (origin !== "native-control"
         && (kind === "canonical" ? evidencePath !== logicalPath : evidenceDirectory !== logicalDirectory))
@@ -1336,7 +1366,7 @@ function removeNativeEvidenceDescriptor(
   for (const name of handle.listDirectory(NATIVE_EVIDENCE_LOGICAL_ROOT)) {
     if (!name.endsWith(".json")) continue;
     const path = `${NATIVE_EVIDENCE_LOGICAL_ROOT}/${name}`;
-    const descriptor = JSON.parse(readProjectionControlFile(handle, path).toString("utf8")) as Record<string, unknown>;
+    const descriptor = parseNativeEvidenceDescriptor(name, JSON.parse(readProjectionControlFile(handle, path).toString("utf8")));
     if (descriptor.evidencePath === evidencePath) {
       handle.removeFileViaGuardExact(
         path,
@@ -1438,11 +1468,10 @@ function validateMutation(value: unknown, targetRoot: string, path: string): Per
   const quarantineDirectory = typeof quarantinePath === "string"
     ? dirname(quarantinePath).replaceAll("\\", "/")
     : "";
-  if (typeof logicalPath !== "string"
-    || logicalPath.length === 0
-    || logicalPath.startsWith("../")
-    || logicalPath.includes("\0")
-    || logicalPath.split("/").some((part) => part.length === 0 || part === "." || part === "..")
+  if (!isProjectRelativePath(logicalPath)
+    || [temporaryPath, replacementPath, quarantinePath, exchangeGuardPath,
+      parsedExchange?.leftPath, parsedExchange?.rightPath, parsedExchange?.guardPath]
+      .some(saved => saved != null && !isProjectRelativePath(saved))
     || classifyGsdLogicalPath(logicalPath) !== "managed"
     || (operation !== "write" && operation !== "remove" && operation !== "remove-tree")
     || typeof legacyCleanup !== "boolean"
@@ -1581,6 +1610,7 @@ function rotatedGuardIdentity(
   } else if (projectedIdentity(handle, placeholderEvidencePath(rightPath, identity)) !== identity) {
     return null;
   } else if (actual !== ABSENT_PROJECTION_IDENTITY) {
+    retainMovedPlaceholder(handle, rightPath, identity, logicalPath);
     return preparedArtifactStateUnderLock(handle, rightPath).state === "empty" ? actual : null;
   }
   removePlaceholder(handle, rightPath, identity, logicalPath, directory);
@@ -2399,8 +2429,7 @@ export function scanProjectionRootStructure(targetRoot: string): ProjectionRootS
   // Paths recorded in journal entries and the evidence index are data: only
   // a well-formed path below the root is followed.
   const inspectReferenced = (value: unknown): void => {
-    if (typeof value !== "string"
-      || value.split("/").some((part) => part.length === 0 || part === "." || part === "..")
+    if (!isProjectRelativePath(value)
       || relative(root, resolve(root, value)).replaceAll("\\", "/") !== value) return;
     if (inspect(value, null) === "directory") walk(value);
   };
@@ -3402,6 +3431,7 @@ function removePlainFsNativeEvidenceDescriptors(targetRoot: string, evidencePath
       throw error;
     }
     if (descriptor?.evidencePath !== evidencePath) continue;
+    parseNativeEvidenceDescriptor(name, descriptor);
     unlinkSync(descriptorPath);
   }
 }

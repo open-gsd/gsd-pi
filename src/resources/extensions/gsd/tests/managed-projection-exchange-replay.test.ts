@@ -870,3 +870,16 @@ test("write replay lists a moved exchange placeholder after its name is reused",
     assert.equal(readFileSync(guard, "utf8"), "new");
   }
 });
+
+test("journal replay checks saved exchange paths before resuming", (t) => {
+  const f = prepareExchangeFixture("gsd-journal-path-");
+  t.after(() => cleanupFixture(f.base));
+  writeExchangeJournal(f);
+  const journal = JSON.parse(readFileSync(f.journalPath, "utf8"));
+  journal.temporaryPath = journal.temporaryPath.replace("/", "\\");
+  journal.replacementPath = `${journal.temporaryPath}.replaced`;
+  journal.exchangeState.rightPath = journal.temporaryPath;
+  writeFileSync(f.journalPath, JSON.stringify(journal));
+  assert.throws(() => loadManagedProjectionPaths(f.base), /managed projection mutation is invalid/);
+  assert.equal(readFileSync(join(f.rootPath, f.temporaryPath), "utf8"), "replacement\n");
+});
