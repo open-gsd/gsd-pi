@@ -9,18 +9,18 @@ import { describe, test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { fileURLToPath } from "node:url";
 
 const BRANCH = "gsd/quick/1-add-one";
-const resolver = fileURLToPath(new URL("../resolve-ts.mjs", import.meta.url));
+const resolver = new URL("../resolve-ts.mjs", import.meta.url).href;
 const gsdUrl = new URL("../../", import.meta.url).href;
 
 const SESSION_SOURCE = `
 import { createInterface } from "node:readline";
+import { join } from "node:path";
 const { registerHooks } = await import(${JSON.stringify(gsdUrl)} + "bootstrap/register-hooks.ts");
 const { handleQuick } = await import(${JSON.stringify(gsdUrl)} + "quick.ts");
 const { handleCloseoutChoice, loadCloseoutContext } = await import(${JSON.stringify(gsdUrl)} + "closeout-wizard.ts");
@@ -30,20 +30,51 @@ const { _resetHasChangesCache } = await import(${JSON.stringify(gsdUrl)} + "nati
 let notes = [];
 // One process can hold more than one session. Each has its own hooks and context.
 const sessions = new Map();
+function captureHooks(register) {
+  const hooks = [];
+  const starts = [];
+  register({ on: (event, handler) => {
+    if (event === "agent_end") hooks.push(handler);
+    if (event === "session_start") starts.push(handler);
+  } }, []);
+  return { hooks, starts };
+}
 function session(id) {
   if (!sessions.has(id)) {
-    const hooks = [];
-    registerHooks({ on: (event, handler) => { if (event === "agent_end") hooks.push(handler); } }, []);
-    sessions.set(id, { hooks, ctx: {
+    sessions.set(id, { ...captureHooks(registerHooks), ctx: {
       cwd: process.cwd(),
-      hasUI: false,
-      sessionManager: { getSessionId: () => id, getSessionFile: () => process.cwd() + "/.gsd/" + id + ".jsonl" },
-      ui: { notify: (message) => notes.push(message), setStatus() {}, setWidget() {} },
+      hasUI: false, model: null, setCompactionThresholdOverride() {},
+      sessionManager: { getSessionId: () => id, getSessionFile: () => join(process.cwd(), ".gsd", id + ".jsonl") },
+      ui: { notify: (message) => notes.push(message), setStatus() {}, setWidget() {}, setWorkingMessage() {}, onTerminalInput: () => () => {} },
     } });
   }
   return sessions.get(id);
 }
 const commands = {
+  start: async ({ starts, ctx }) => {
+    if (!starts.length) throw new Error("session_start was not registered");
+    for (const hook of starts) await hook({ type: "session_start", reason: "startup" }, ctx);
+  },
+  deletedCwd: async (session) => {
+    // The working directory disappears only after the session enters the worktree.
+    const cwd = process.cwd;
+    process.cwd = () => {
+      if (cwd() === session.ctx.cwd) return session.ctx.cwd;
+      throw Object.assign(new Error("uv_cwd"), { code: "ENOENT" });
+    };
+    await commands.start(session);
+    process.cwd = cwd;
+  },
+  // Dispatch from a distinct module so reloaded hooks cannot see its localClaims.
+  beforeReload: async ({ ctx }, description) => {
+    process.env.GSD_HEADLESS = "1";
+    const old = await import(${JSON.stringify(gsdUrl)} + "quick.ts?beforeReload");
+    await old.handleQuick(description, ctx, { sendMessage() {} });
+  },
+  headless: async (session, description) => {
+    process.env.GSD_HEADLESS = "1";
+    await commands.quick(session, description);
+  },
   quick: async ({ ctx }, description) => {
     await handleQuick(description, ctx, { sendMessage() {} });
     // A real task outlasts the 10 s cache of the working tree status.
@@ -54,9 +85,7 @@ const commands = {
   // A reloaded session loads the extension again: its module state is gone.
   reload: async ({ ctx }) => {
     const { registerHooks } = await import(${JSON.stringify(gsdUrl)} + "bootstrap/register-hooks.ts?reload");
-    const hooks = [];
-    registerHooks({ on: (event, handler) => { if (event === "agent_end") hooks.push(handler); } }, []);
-    sessions.set(ctx.sessionManager.getSessionId(), { hooks, ctx });
+    sessions.set(ctx.sessionManager.getSessionId(), { ...captureHooks(registerHooks), ctx });
   },
   menu: async ({ ctx }) => {
     await handleCloseoutChoice(ctx, projectRoot(), "finish_quick", await loadCloseoutContext(projectRoot()));
@@ -72,7 +101,7 @@ for await (const line of createInterface({ input: process.stdin })) {
 }
 `;
 
-type Command = "quick" | "end" | "reload" | "menu" | "cleanup";
+type Command = "deletedCwd" | "beforeReload" | "start" | "headless" | "quick" | "end" | "reload" | "menu" | "cleanup";
 
 interface Session {
 	pid: number;
@@ -82,6 +111,9 @@ interface Session {
 	sibling(id: string): Pick<Session, "run">;
 	kill(): Promise<void>;
 }
+
+// Windows keeps the checkout open until every child using it has exited.
+const sessionStops = new WeakMap<TestContext, Array<() => Promise<void>>>();
 
 async function startSession(t: TestContext, cwd: string, sessionId: string): Promise<Session> {
 	const child = spawn(
@@ -103,7 +135,7 @@ async function startSession(t: TestContext, cwd: string, sessionId: string): Pro
 		child.kill("SIGKILL");
 		await exited;
 	};
-	t.after(kill);
+	sessionStops.get(t)!.push(kill);
 	assert.equal(await answer(), "ready");
 	const sibling = (id: string): Pick<Session, "run"> => ({
 		run(name, arg) {
@@ -116,7 +148,12 @@ async function startSession(t: TestContext, cwd: string, sessionId: string): Pro
 
 function createProject(t: TestContext) {
 	const dir = realpathSync(mkdtempSync(join(tmpdir(), "gsd-quick-owner-")));
-	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	if (!sessionStops.has(t)) {
+		const stops: Array<() => Promise<void>> = [];
+		sessionStops.set(t, stops);
+		t.after(async () => { await Promise.all(stops.map(stop => stop())); });
+	}
+	t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 3 }));
 	const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "utf-8" }).trim();
 	const commit = (file: string) => {
 		writeFileSync(join(dir, file), `${file}\n`);
@@ -179,6 +216,127 @@ function installHook(project: ReturnType<typeof createProject>, name: string, bo
 }
 
 describe("quick task owner (#3307)", { concurrency: 1 }, () => {
+	for (const isolation of ["branch", "none"]) {
+		for (const first of ["session", "retry", "failed refresh"]) {
+			test(`interrupted headless task: ${first} first (${isolation})`, async (t) => {
+				const project = createProject(t);
+				writeFileSync(join(project.dir, ".gsd", "PREFERENCES.md"), `---\ngit:\n  isolation: ${isolation}\n---\n`);
+				const isolated = isolation === "branch";
+				const marker = isolated ? project.statePath : join(project.dir, ".git", "gsd-quick-1.json");
+				const original = await startSession(t, project.dir, "original");
+				await original.run("headless", "add one");
+				await original.kill();
+				const resumed = await startSession(t, project.dir, "original");
+				const retry = await startSession(t, project.dir, "replacement");
+				const request = "--resume-task 1 add one";
+				if (first === "retry") {
+					assert.match((await retry.run("headless", request))![0], /^Quick task 1:/);
+					const transferred = readFileSync(marker, "utf8");
+					await resumed.run("start");
+					project.commit("one.txt");
+					const before = project.snapshot();
+					const messages = await resumed.run("end");
+					if (isolated) assert.match(messages![0], UNFINISHED);
+					assert.deepEqual(project.snapshot(), before);
+					assert.equal(readFileSync(marker, "utf8"), transferred);
+					await retry.run("end");
+					if (isolated) project.assertClosedOut(["one.txt"]);
+					assert.equal(existsSync(marker), false);
+					return;
+				}
+				if (first === "failed refresh") mkdirSync(marker + ".lock");
+				await resumed.run("start");
+				if (first === "failed refresh") rmSync(marker + ".lock", { recursive: true });
+				const before = readFileSync(marker, "utf8");
+				const record = JSON.parse(before);
+				assert.equal((isolated ? record.retry : record).pid, first === "session" ? resumed.pid : original.pid);
+				assert.match((await retry.run("headless", request))![0], /did not start:/);
+				assert.equal(readFileSync(marker, "utf8"), before);
+				if (first === "failed refresh") {
+					const vetoes = () => readdirSync(join(project.dir, ".git")).filter(name => name.startsWith("gsd-quick-disabled-"));
+					assert.equal(vetoes().length, 1);
+					project.commit("finished.txt");
+					await resumed.run("end");
+					assert.equal(existsSync(marker), false);
+					assert.deepEqual(vetoes(), []);
+				}
+			});
+		}
+	}
+
+	test("a deleted working directory does not abort session startup", async (t) => {
+		const project = createProject(t);
+		writeFileSync(join(project.dir, ".gsd", "PREFERENCES.md"), "---\ngit:\n  isolation: worktree\n---\n");
+		project.git("worktree", "add", "-q", "-b", "milestone/M001", join(project.dir, ".gsd-worktrees", "M001"));
+		const session = await startSession(t, project.dir, "owner");
+		const messages = await session.run("deletedCwd");
+		assert.ok(messages, "the registered session_start hook completed");
+		assert.ok(messages.some(message => /Cannot refresh quick task ownership: .*uv_cwd/.test(message)));
+	});
+
+	test("a reloaded owner retires its local claim after agent_end", async (t) => {
+		const project = createProject(t);
+		writeFileSync(join(project.dir, ".gsd", "PREFERENCES.md"), "---\ngit:\n  isolation: none\n---\n");
+		const owner = await startSession(t, project.dir, "owner");
+		const marker = join(project.dir, ".git", "gsd-quick-1.json");
+		await owner.run("beforeReload", "add one");
+		assert.ok(existsSync(marker));
+		await owner.run("reload");
+		await owner.run("start");
+		await owner.run("end");
+		assert.equal(existsSync(marker), false);
+	});
+
+	test("a session resumed at the root still owns its subfolder quick task", async (t) => {
+		const project = createProject(t);
+		const sub = join(project.dir, "sub");
+		mkdirSync(sub);
+		const original = await startSession(t, sub, "original");
+		await original.run("headless", "add one");
+		await original.kill();
+		const resumed = await startSession(t, project.dir, "original");
+		await resumed.run("start");
+		const before = project.snapshot();
+		assert.equal(JSON.parse(before.state!).retry.pid, resumed.pid);
+		const retry = await startSession(t, sub, "other");
+		assert.match((await retry.run("headless", "--resume-task 1 add one"))![0], /did not start:/);
+		assert.deepEqual(project.snapshot(), before);
+	});
+
+	for (const kind of ["malformed", "foreign"]) {
+		test(`a missing directory does not free a number with a ${kind} claim`, async (t) => {
+			const project = createProject(t);
+			writeFileSync(join(project.dir, ".gsd", "PREFERENCES.md"), "---\ngit:\n  isolation: none\n---\n");
+			const first = await startSession(t, project.dir, "first");
+			await first.run("headless", "add one");
+			await first.kill();
+			const marker = join(project.dir, ".git", "gsd-quick-1.json");
+			const original = kind === "malformed" ? "{" : JSON.stringify({ ...JSON.parse(readFileSync(marker, "utf8")), host: "foreign.invalid" });
+			rmSync(join(project.dir, ".gsd", "quick"), { recursive: true });
+			const second = await startSession(t, project.dir, "second");
+			writeFileSync(marker, original);
+			assert.match((await second.run("headless", "add one"))![0], /^Quick task 2:/);
+			await second.kill();
+			const retry = await startSession(t, project.dir, "retry");
+			assert.match((await retry.run("headless", "--resume-task 2 add one"))![0], /^Quick task 2:/);
+			assert.equal(readFileSync(marker, "utf8"), original);
+		});
+	}
+
+	test("owner closeout waits for a brief retry lock", async (t) => {
+		const project = createProject(t);
+		const owner = await startSession(t, project.dir, "owner");
+		await owner.run("headless", "add one");
+		project.commit("one.txt");
+		const lock = project.statePath + ".lock";
+		mkdirSync(lock);
+		const closing = owner.run("end");
+		await new Promise(resolve => setTimeout(resolve, 300));
+		rmSync(lock, { recursive: true });
+		assert.deepEqual(await closing, []);
+		project.assertClosedOut(["one.txt"]);
+	});
+
 	test("no other session changes anything while the owner works", async (t) => {
 		const project = createProject(t);
 		const worktree = join(project.dir, ".gsd-worktrees", "M001");

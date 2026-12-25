@@ -2,6 +2,10 @@ name: Restore CI build artifacts
 description: Download ci-build-artifacts from the workflow run and unpack into the workspace.
 
 inputs:
+  linux-tests:
+    description: Install Linux test dependencies with scripts and restore the web host.
+    required: false
+    default: 'false'
   artifact-name:
     description: Artifact name to download
     required: false
@@ -10,11 +14,57 @@ inputs:
 runs:
   using: composite
   steps:
+    - name: Setup pnpm
+      if: inputs.linux-tests == 'true'
+      uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5.0.0
+      with:
+        version: 10.12.1
+
+    - name: Setup Node.js
+      if: inputs.linux-tests == 'true'
+      uses: actions/setup-node@v7
+      with:
+        node-version: '24'
+        cache: 'pnpm'
+
+    - name: Install dependencies
+      if: inputs.linux-tests == 'true'
+      id: install
+      continue-on-error: true
+      env:
+        ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+        PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+        GSD_SKIP_RTK_INSTALL: '1'
+        GSD_SKIP_DEP_REPAIR: '1'
+      shell: bash
+      run: pnpm install --frozen-lockfile
+
+    - uses: ./.github/actions/setup-linux-native-build-deps
+      if: inputs.linux-tests == 'true' && steps.install.outcome == 'failure'
+
+    - name: Install dependencies with native headers
+      if: inputs.linux-tests == 'true' && steps.install.outcome == 'failure'
+      env:
+        ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+        PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+        GSD_SKIP_RTK_INSTALL: '1'
+        GSD_SKIP_DEP_REPAIR: '1'
+      shell: bash
+      run: pnpm install --frozen-lockfile
+
     - name: Download build artifacts
       uses: actions/download-artifact@v5
       with:
         name: ${{ inputs.artifact-name }}
 
+    - name: Download Linux web host
+      if: inputs.linux-tests == 'true'
+      uses: actions/download-artifact@v5
+      with:
+        name: ci-web
+
     - name: Restore build artifacts
       shell: bash
+      env:
+        RESTORE_WEB: ${{ inputs.linux-tests }}
       run: bash scripts/ci-unpack-build-artifacts.sh

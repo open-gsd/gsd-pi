@@ -109,12 +109,12 @@ The classifier aggregates over all changed files, so one matching file is enough
 #### Which events are covered
 
 - `pull_request` and `push`: the classifier diffs against the PR base SHA or the pushed `before` SHA.
-- `merge_group`: `ci.yml` declares it bare. The classifier has no PR base and no push `before`, so it diffs against `CI_DIFF_REF` (default `origin/main`). If that diff command fails, the classifier silently falls back to `git diff HEAD~1`, so relevance is then judged against the previous commit rather than `main`.
+- `merge_group` compares against `CI_DIFF_REF` (default `origin/main`). For all three events, the classifier checks both paths of a rename and selects all checks if the base is missing, Git fails, or the comparison is empty.
 - `workflow_dispatch`: `native-attended.yml` can be run directly with an explicit full 40-character `source_sha`.
 
 #### Where logs and provenance are
 
-The native job uploads an artifact named `native-attended-<sha>` containing `native-attended.tap.log` and `native-attended.provenance.txt`. The provenance file records the tested SHA, runner OS and architecture, and Node version. The `ci-gate` job log prints `native-attended=<result> native-relevant=<value>`.
+The native job uploads an artifact named `native-attended-<sha>` containing `native-attended.tap.log` and `native-attended.provenance.txt`. The provenance file records the tested SHA, runner OS and architecture, and Node version. The `ci-gate` job log prints `native-attended=<result> required=<true-or-false>`.
 
 #### What is and is not proven
 
