@@ -1353,7 +1353,7 @@ export async function executeTaskComplete(
               stagedText,
               `Escalation decision required: ${escalation.question}`,
               `Recommendation: ${escalation.recommendation}${recommended ? ` (${recommended.label})` : ""} — ${escalation.recommendationRationale}`,
-              `Resolve with: /gsd escalate resolve ${params.taskId} <${escalation.options.map((option) => option.id).join("|")}|accept|reject-blocker> [rationale...]`,
+              `Resolve with: /gsd escalate resolve ${params.sliceId}/${params.taskId} <${escalation.options.map((option) => option.id).join("|")}|accept|reject-blocker> [rationale...]`,
             ].join("\n")
             : stagedText,
         }],

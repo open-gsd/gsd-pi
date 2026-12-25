@@ -25,7 +25,7 @@ function helpMessage(): string {
     "Subcommands:",
     "  list [--all]           show pending escalations (use --all to include resolved)",
     "  show <taskId>          print the escalation artifact",
-    "  resolve <taskId> <choice> [rationale...]",
+    "  resolve <Sxx/Tyy> <choice> [rationale...]",
     "                         resolve an escalation — choice is an option id,",
     "                         `accept` (use recommendation), or `reject-blocker`",
     "                         (convert to a blocker and trigger slice replan)",
