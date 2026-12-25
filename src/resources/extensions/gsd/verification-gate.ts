@@ -20,7 +20,6 @@ import {
 } from "node:fs";
 import { join, basename, delimiter, dirname } from "node:path";
 import { tmpdir } from "node:os";
-import { killProcessTree } from "@gsd/pi-coding-agent/utils/shell.js";
 import type { AuditWarning, RuntimeError, VerificationCheck, VerificationResult } from "./types.js";
 import { DEFAULT_COMMAND_TIMEOUT_MS } from "./constants.js";
 import { redactSecrets } from "./redact-secrets.js";
@@ -1773,7 +1772,7 @@ interface VerificationSpawnResult {
  * `spawnSync` the TUI could not paint, take input or honor Escape for that
  * whole time, and session heartbeats stopped.
  */
-function spawnVerificationCommand(
+async function spawnVerificationCommand(
   bin: string,
   args: string[],
   options: {
@@ -1784,6 +1783,8 @@ function spawnVerificationCommand(
     windowsVerbatimArguments: boolean;
   },
 ): Promise<VerificationSpawnResult> {
+  // Import at execution time so planning and legacy import do not load MCP stdio.
+  const { killProcessTree } = await import("@gsd/pi-coding-agent");
   return new Promise((resolve) => {
     const { timeout, ...spawnOptions } = options;
     let child: ReturnType<typeof spawn>;
