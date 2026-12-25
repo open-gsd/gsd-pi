@@ -3040,6 +3040,34 @@ test("native control recovery evidence enters the public resolution ledger", () 
   }
 });
 
+for (const variant of ["directory", "unmanaged", "scope", "target"]) {
+  test(`native control evidence checks the saved ${variant} before resuming`, (t) => {
+    const base = makeBase("gsd-control-reader-");
+    t.after(() => cleanup(base));
+    const root = join(base, ".gsd");
+    const parent = variant === "directory" ? "notes/." : variant === "unmanaged" ? "other" : "notes";
+    const source = `${parent}/.gsd-control-result.md.temporary`;
+    const logicalPath = `${parent}/result.md`;
+    write(join(root, source), "reviewed");
+    const stat = lstatSync(join(root, source), { bigint: true });
+    const descriptor = nativeEvidenceDescriptor(source, logicalPath,
+      `${stat.dev}:${stat.ino}`, "reviewed", "interrupted-control-temporary");
+    const path = join(root, descriptor.evidencePath);
+    renameSync(join(root, source), path);
+    write(join(root, "migration", "native-projection-evidence", descriptor.name), JSON.stringify(descriptor.value));
+    if (variant === "scope" || variant === "target") {
+      write(join(root, "migration", "unbound-projection-evidence.json"), JSON.stringify([{
+        evidencePath: descriptor.evidencePath, evidenceIdentity: descriptor.value.evidenceIdentity,
+        logicalPath: variant === "target" ? "notes/other.md" : logicalPath,
+        contentDigest: descriptor.value.contentDigest, kind: "quarantine", origin: "native-control",
+        scope: variant === "scope" ? "tree" : "file", transition: "retained",
+      }]));
+    }
+    assert.throws(() => loadUnboundProjectionEvidence(base), /projection evidence (?:path )?is invalid/);
+    assert.equal(readFileSync(path, "utf8"), "reviewed");
+  });
+}
+
 test("native control evidence rejects an unbound descriptor", () => {
   const base = makeBase("gsd-migrate-native-evidence-binding-");
   try {

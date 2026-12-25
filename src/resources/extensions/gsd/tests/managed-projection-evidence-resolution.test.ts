@@ -2323,3 +2323,42 @@ test("saved recovery paths remain relative after a project rename", { skip: !nat
   assert.deepEqual(loadUnboundProjectionEvidence(base), []);
   assert.equal(readFileSync(join(base, ".gsd", preview.destinationPath!), "utf8"), REVIEWED);
 });
+
+test("both readers check saved evidence names before resuming", (t) => {
+  const f = seedEvidenceFixture("gsd-saved-index-");
+  t.after(() => cleanupFixture(f.base));
+  const [entry] = readIndex(f.base);
+  for (const name of ["notes/bad\0name", "notes/sub\\name", "notes//item", "notes/./item", "notes/../item", "D:notes/item", "/notes/item"]) {
+    const evidenceId = `evidence:sha256:${createHash("sha256").update(JSON.stringify({
+      evidencePath: name, kind: "canonical", logicalPath: name, scope: "file",
+    })).digest("hex")}`;
+    writeFileSync(f.indexPath, JSON.stringify([{
+      ...entry, evidenceId, logicalPath: name, evidencePath: name, kind: "canonical",
+    }]));
+    for (const load of [loadUnboundProjectionEvidenceLockFree, loadUnboundProjectionEvidence]) {
+      assert.throws(() => load(f.base), /unbound projection evidence is invalid/);
+    }
+  }
+  assert.equal(readFileSync(join(f.rootPath, f.evidencePath), "utf8"), REVIEWED);
+});
+
+test("plain evidence reads supply old recovery defaults and check all saved destinations", (t) => {
+  const f = seedEvidenceFixture("gsd-default-path-");
+  t.after(() => cleanupFixture(f.base));
+  const [entry] = readIndex(f.base);
+  const resolution = {
+    action: "discard", currentIdentity: entry!.evidenceIdentity, contentDigest: f.contentDigest,
+    destinationPath: null, phase: "prepared",
+  };
+  const save = (fields: Record<string, unknown>) => writeFileSync(f.indexPath, JSON.stringify([{
+    ...entry, transition: "resolving", resolution: { ...resolution, ...fields },
+  }]));
+  save({});
+  const saved = loadUnboundProjectionEvidenceLockFree(f.base)[0]!.resolution!;
+  assert.match(saved.guardPath, /^notes\/\.gsd-projection-remove-/);
+  for (const field of ["destinationPath", "stagingPath", "guardPath", "exchangePath"]) {
+    save({ [field]: "notes/../other" });
+    assert.throws(() => loadUnboundProjectionEvidenceLockFree(f.base), /unbound projection evidence is invalid/);
+  }
+  assert.equal(readFileSync(join(f.rootPath, f.evidencePath), "utf8"), REVIEWED);
+});
