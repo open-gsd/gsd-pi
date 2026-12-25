@@ -17,11 +17,11 @@ import {
   getRequiredWorkflowToolsForAutoUnit,
   getRequiredWorkflowToolsForGuidedUnit,
   resolveWorkflowMcpProjectRoot,
-  stableNodeExecPath,
   isWorkflowMcpSurfaceTool,
   supportsStructuredQuestions,
   usesWorkflowMcpTransport,
 } from "../workflow-mcp.ts";
+import { stableNodeExecPath } from "../../shared/stable-node-exec-path.ts";
 import { DB_WORKFLOW_TOOL_NAMES } from "../workflow-tool-surface.ts";
 import { UNIT_TOOL_CONTRACTS } from "../unit-tool-contracts.ts";
 

@@ -1,6 +1,7 @@
 // gsd-pi - Claude Code stream adapter regression tests
 import { describe, beforeEach, afterEach, mock, test } from "node:test";
 import { clearGuidedUnitContext, setGuidedUnitContext } from "../../gsd/guided-unit-context.ts";
+import { stableNodeExecPath } from "../../shared/stable-node-exec-path.ts";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -3580,7 +3581,7 @@ describe("stream-adapter — session persistence (#2859)", () => {
 			assert.ok(mcpServers?.["gsd-workflow"], "expected gsd-workflow server config");
 			assert.ok(mcpServers?.["gsd-browser"], "expected gsd-browser server config");
 			const srv = mcpServers["gsd-workflow"];
-			assert.equal(srv.command, process.execPath);
+			assert.equal(srv.command, stableNodeExecPath());
 			assert.deepEqual(srv.args, [realpathSync(resolve(repoDir, "packages", "mcp-server", "dist", "cli.js"))]);
 			assert.equal(srv.cwd, resolvedRepoDir);
 			assert.equal(srv.env.GSD_CLI_PATH, "/tmp/gsd");
