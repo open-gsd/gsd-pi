@@ -22,8 +22,11 @@ export default class CompactReporter extends Transform {
   #skip = 0;
   #failures = [];
 
-  constructor() {
+  #shard;
+
+  constructor(shard) {
     super({ objectMode: true });
+    this.#shard = shard;
   }
 
   _transform(event, _enc, cb) {
@@ -63,11 +66,9 @@ export default class CompactReporter extends Transform {
     }
     const status = this.#fail === 0 ? '✔' : '✖';
     this.push(`\n${status} ${this.#pass} passed, ${this.#fail} failed, ${this.#skip} skipped\n`);
-    const part = process.env.GSD_UNIT_PART;
-    if (part) {
-      // The shard runner passes explicit filenames, never globs.
-      checkResults(process.argv.slice(1).map(file => relative(process.cwd(), file)),
-        this.#files.map(({ file }) => file));
+    if (this.#shard) {
+      const { files, part } = this.#shard;
+      checkResults(files, this.#files.map(({ file }) => file));
       if (process.env.GITHUB_OUTPUT) {
         appendFileSync(process.env.GITHUB_OUTPUT, 'part' + part + '=' + this.#pass + ',' + this.#skip + '\n');
       }

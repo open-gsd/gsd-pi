@@ -79,3 +79,32 @@ test('real shard propagates test failure and rejects a lost file completion', t 
   assert.equal(lost.status, 1);
   assert.match(lost.stderr, /Unit result mismatch.*b\.test\.mjs/);
 });
+
+test('a slow file starts before an unknown file without changing its part', t => {
+  const cwd = mkdtempSync(join(tmpdir(), 'unit-order-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  mkdirSync(join(cwd, 'scripts'));
+  const reporter = new URL('../test-reporter-compact.mjs', import.meta.url);
+  writeFileSync(join(cwd, 'scripts/test-reporter-compact.mjs'),
+    'export { default } from ' + JSON.stringify(reporter.href));
+  writeFileSync(join(cwd, 'hook.mjs'), "process.env.LOADED = 'yes';");
+  const command = 'node --import ./hook.mjs --experimental-test-isolation=process --test-concurrency=1 ' +
+    '--test-reporter=./scripts/test-reporter-compact.mjs --test "*.test.js"';
+  writeFileSync(join(cwd, 'package.json'), JSON.stringify({ scripts: { 'test:unit:compiled': command } }));
+  const slow = 'legacy-import-live-restore-fault.test.js';
+  for (const file of ['a.test.js', 'b.test.js', slow]) {
+    writeFileSync(join(cwd, file), `
+      require('node:test')('record', () => {
+        require('node:assert/strict').equal(process.env.LOADED, 'yes');
+        require('node:fs').appendFileSync('order', '${file} ');
+      });
+    `);
+  }
+  const env = { ...process.env };
+  delete env.NODE_TEST_CONTEXT;
+  delete env.GITHUB_OUTPUT;
+  const result = spawnSync(process.execPath, [resolve('scripts/run-unit-shard.mjs'), '1', '2'],
+    { cwd, env, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(readFileSync(join(cwd, 'order'), 'utf8'), slow + ' a.test.js ');
+});
