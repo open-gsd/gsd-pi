@@ -55,6 +55,13 @@ const commands = {
     if (!starts.length) throw new Error("session_start was not registered");
     for (const hook of starts) await hook({ type: "session_start", reason: "startup" }, ctx);
   },
+  deletedCwd: async (session) => {
+    // The session remembers its checkout even if the process cwd disappears.
+    const cwd = process.cwd;
+    process.cwd = () => { throw Object.assign(new Error("uv_cwd"), { code: "ENOENT" }); };
+    await commands.start(session);
+    process.cwd = cwd;
+  },
   // Dispatch from a distinct module so reloaded hooks cannot see its localClaims.
   beforeReload: async ({ ctx }, description) => {
     process.env.GSD_HEADLESS = "1";
@@ -91,7 +98,7 @@ for await (const line of createInterface({ input: process.stdin })) {
 }
 `;
 
-type Command = "beforeReload" | "start" | "headless" | "quick" | "end" | "reload" | "menu" | "cleanup";
+type Command = "deletedCwd" | "beforeReload" | "start" | "headless" | "quick" | "end" | "reload" | "menu" | "cleanup";
 
 interface Session {
 	pid: number;
@@ -245,6 +252,14 @@ describe("quick task owner (#3307)", { concurrency: 1 }, () => {
 			});
 		}
 	}
+
+	test("a deleted working directory does not abort session startup", async (t) => {
+		const project = createProject(t);
+		const session = await startSession(t, project.dir, "owner");
+		const messages = await session.run("deletedCwd");
+		assert.ok(messages, "the registered session_start hook completed");
+		assert.ok(messages.some(message => /Cannot refresh quick task ownership: .*uv_cwd/.test(message)));
+	});
 
 	test("a reloaded owner retires its local claim after agent_end", async (t) => {
 		const project = createProject(t);

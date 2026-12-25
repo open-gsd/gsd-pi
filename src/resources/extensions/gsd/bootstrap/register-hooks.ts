@@ -1278,10 +1278,12 @@ export function registerHooks(
 
   registerPlanMilestoneSchemaRecovery(pi);
 
-  const refreshQuickOwner = async (ctx: ExtensionContext, path: string) => {
+  const refreshQuickOwner = async (ctx: ExtensionContext, basePath: string, afterReentry = false) => {
     const sessionId = ctx.sessionManager?.getSessionId?.();
     if (!sessionId) return;
     try {
+      const path = afterReentry ? process.cwd() : basePath;
+      if (afterReentry && path === basePath) return;
       (await import("../quick.js")).refreshQuickOwner(path, sessionId);
     } catch (error) {
       ctx.ui.notify(`Cannot refresh quick task ownership: ${String(error)}. Do not retry while this session runs.`, "warning");
@@ -1384,7 +1386,7 @@ export function registerHooks(
       } catch { /* non-fatal */ }
     }
     // A worktree has its own Git directory for non-isolated claims.
-    if (process.cwd() !== basePath) await refreshQuickOwner(ctx, process.cwd());
+    await refreshQuickOwner(ctx, basePath, true);
   });
 
   pi.on("session_switch", async (event, ctx) => {
