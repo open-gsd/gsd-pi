@@ -1312,6 +1312,19 @@ test("a detached milestone worktree still belongs to the host when called from m
   assert.equal(mergeEffectReceipt(), null);
 });
 
+test("interactive closeout after a recognized merge does not warn that isolation was bypassed", async () => {
+  const { repo } = await mergedOutsideGsd();
+  await assertCompletes(repo, "tool/direct-interactive");
+  const result = runInteractiveUnitCloseout({
+    basePath: repo,
+    canonicalToolName: "gsd_complete_milestone",
+    input: { milestoneId: "M001" },
+  });
+  assert.ok(result);
+  assert.notEqual(result.gitVerdict, "isolation-bypassed");
+  assert.equal(result.notice, undefined);
+});
+
 test("a merged branch whose worktree still exists is left for the merge of the host", async () => {
   const { repo, worktree } = await milestoneInWorktree();
   process.chdir(repo);
