@@ -644,7 +644,10 @@ export async function handleQuick(
   // Parse description and optional right-sizing flags from args
   const headless = process.env.GSD_HEADLESS === "1";
   const resume = /^--resume-task\s+([1-9]\d*)\s+(.+)$/s.exec(args);
-  if (/(?:^|\s)--resume-task(?:\s|=|$)/.test(args) && (!headless || !resume || !Number.isSafeInteger(Number(resume[1])))) {
+  // Headless serializes a single multi-word argument with JSON quotes. An
+  // option swallowed by those quotes must not silently start a fresh task.
+  const hasRetryOption = /^"?(?:--(?:discuss|research|validate|full)\s+)*--resume-task(?=\s|=|"|$)/.test(args);
+  if (hasRetryOption && (!headless || !resume || !Number.isSafeInteger(Number(resume[1])))) {
     ctx.ui.notify("Quick task did not start: use gsd headless quick --resume-task N [original flags] <original task>.", "error");
     return;
   }

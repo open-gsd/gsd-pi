@@ -156,5 +156,14 @@ for (const isolation of ["none", "branch"]) {
     await run(request);
     assert.equal(sent.length, 3);
     assert.ok(existsSync(".gsd/quick/2-fix-login"));
+    cleanupQuickBranch(repo, { sessionId });
+    await run('"--resume-task 3 fix login"');
+    assert.equal(sent.length, 3, "a quoted retry cannot silently start task 3");
+    await run('"document the --resume-task option"');
+    assert.equal(sent.length, 4, "quoted headless description");
+    cleanupQuickBranch(repo, { sessionId });
+    delete process.env.GSD_HEADLESS;
+    await run("document the --resume-task option");
+    assert.equal(sent.length, 5, "interactive description");
   });
 }
