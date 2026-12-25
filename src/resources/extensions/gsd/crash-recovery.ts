@@ -367,7 +367,7 @@ export function readCrashLock(basePath: string): LockData | null {
  *
  * Unchanged from the file-based era — pure stateless OS check.
  */
-export function isLockProcessAlive(lock: Pick<LockData, "pid"> & Partial<LockData>): boolean {
+export function isLockProcessAlive(lock: LockData): boolean {
   const pid = lock.pid;
   if (!Number.isInteger(pid) || pid <= 0) return false;
   if (pid === process.pid) return true;

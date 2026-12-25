@@ -35,7 +35,7 @@
 | `/gsd usage` | Show current LLM context-window usage and session token totals |
 | `/gsd session-report` | Show session cost, tokens, and work summary (`--json`, `--save`) |
 | `/gsd forensics` | Full-access GSD debugger — structured anomaly detection, unit traces, and LLM-guided root-cause analysis for auto-mode failures |
-| `/gsd cleanup` | Clean up GSD state files and stale worktrees |
+| `/gsd cleanup` | Clean up GSD state files and stale worktrees; `/gsd cleanup quick` merges the quick task of a session that no longer runs |
 | `/gsd closeout` | Recover failed git closeout actions (`status`, `retry`, `resolve`) |
 | `/gsd worktree` (`/gsd wt`) | Manage GSD worktrees from the TUI |
 | `/gsd visualize` | Open workflow visualizer (progress, timeline, deps, metrics, health, agent, changes, knowledge, memories, captures, export) |
@@ -60,7 +60,14 @@
 
 Quick-task right-sizing flags are composable. Use `--discuss` to surface design choices before planning, `--research` to investigate approaches first, and `--validate` to add plan checking and independent post-execution verification. Passing all three is equivalent to `--full`; passing none preserves the lightweight quick-task flow.
 
-With `git.isolation` set to `branch` or `worktree`, a quick task runs on its own `gsd/quick/*` branch, and the session that started it merges that branch when the task ends. Other sessions of the project leave the branch, the checkout and the task state alone while that session lives, and cannot start a second quick task. If that session is gone, the next session that ends a turn merges the committed work once and leaves uncommitted changes in the checkout. If gsd cannot finish the merge, it says why and keeps the branch. After a merge conflict, solve the conflict, commit the result, and then delete the quick branch; until you do, gsd leaves the merge to you and no new quick task can start. A task started by 1.23.0 or older has no recorded owner: gsd changes nothing until you run `/gsd` and select **Merge quick task**.
+With `git.isolation` set to `branch` or `worktree`, a quick task runs on its own `gsd/quick/*` branch. Only the session that started it merges that branch by itself, at the end of the turn, also after you reload or resume that session. Every other session changes nothing: it tells you once which quick task is open, and it cannot start a second one (`gsd headless quick` exits with code 10).
+
+After a crash gsd does not merge the task by itself. You have two ways on:
+
+- Resume the session that started the task. It merges at the end of its next turn.
+- When that session no longer runs, run `/gsd` and select **Merge quick task**. Without a screen, use `gsd headless cleanup quick` (exit code 10 when the merge is blocked). gsd then merges the committed work and leaves uncommitted changes in the checkout. It cannot check that the session is really gone, so do not use this while the task still runs.
+
+If gsd cannot finish a merge, it says why and keeps the branch. After a merge conflict, solve the conflict, commit the result, and then delete the quick branch; until you do, no new quick task can start. A task that was started by 1.23.0 or older also waits for you to merge it. Sessions that still run 1.23.0 or older do not know this rule and can merge an open quick task: update and restart all sessions of a project.
 
 ## Visual Briefs
 

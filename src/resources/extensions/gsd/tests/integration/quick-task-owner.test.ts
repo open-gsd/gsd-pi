@@ -23,48 +23,62 @@ const SESSION_SOURCE = `
 import { createInterface } from "node:readline";
 const { registerHooks } = await import(${JSON.stringify(gsdUrl)} + "bootstrap/register-hooks.ts");
 const { handleQuick } = await import(${JSON.stringify(gsdUrl)} + "quick.ts");
-const { loadCloseoutContext, runMergeQuickTask } = await import(${JSON.stringify(gsdUrl)} + "closeout-wizard.ts");
+const { handleCloseoutChoice, loadCloseoutContext } = await import(${JSON.stringify(gsdUrl)} + "closeout-wizard.ts");
+const { handleOpsCommand } = await import(${JSON.stringify(gsdUrl)} + "commands/handlers/ops.ts");
 const { _resetHasChangesCache } = await import(${JSON.stringify(gsdUrl)} + "native-git-bridge.ts");
-const hooks = [];
-registerHooks({ on: (event, handler) => { if (event === "agent_end") hooks.push(handler); } }, []);
 let notes = [];
-const ctx = {
-  cwd: process.cwd(),
-  hasUI: false,
-  sessionManager: { getSessionId: () => process.env.TEST_SESSION_ID },
-  ui: { notify: (message) => notes.push(message), setStatus() {}, setWidget() {} },
-};
+// One process can hold more than one session. Each has its own hooks and context.
+const sessions = new Map();
+function session(id) {
+  if (!sessions.has(id)) {
+    const hooks = [];
+    registerHooks({ on: (event, handler) => { if (event === "agent_end") hooks.push(handler); } }, []);
+    sessions.set(id, { hooks, ctx: {
+      cwd: process.cwd(),
+      hasUI: false,
+      sessionManager: { getSessionId: () => id },
+      ui: { notify: (message) => notes.push(message), setStatus() {}, setWidget() {} },
+    } });
+  }
+  return sessions.get(id);
+}
 const commands = {
-  quick: async (description) => {
+  quick: async ({ ctx }, description) => {
     await handleQuick(description, ctx, { sendMessage() {} });
     // A real task outlasts the 10 s cache of the working tree status.
     _resetHasChangesCache();
   },
   // The other agent_end hooks can want more context than this session has.
-  end: async () => { for (const hook of hooks) { try { await hook({ type: "agent_end", messages: [] }, ctx); } catch {} } },
+  end: async ({ hooks, ctx }) => { for (const hook of hooks) { try { await hook({ type: "agent_end", messages: [] }, ctx); } catch {} } },
   // A reloaded session loads the extension again: its module state is gone.
-  reloadAndEnd: async () => {
-    const { cleanupQuickBranch } = await import(${JSON.stringify(gsdUrl)} + "quick.ts?reload");
-    cleanupQuickBranch(process.cwd(), { sessionId: process.env.TEST_SESSION_ID });
+  reload: async ({ ctx }) => {
+    const { registerHooks } = await import(${JSON.stringify(gsdUrl)} + "bootstrap/register-hooks.ts?reload");
+    const hooks = [];
+    registerHooks({ on: (event, handler) => { if (event === "agent_end") hooks.push(handler); } }, []);
+    sessions.set(ctx.sessionManager.getSessionId(), { hooks, ctx });
   },
-  merge: async () => {
-    const { strandedQuick } = await loadCloseoutContext(process.cwd());
-    if (strandedQuick) await runMergeQuickTask(ctx, process.cwd(), strandedQuick);
+  menu: async ({ ctx }) => {
+    await handleCloseoutChoice(ctx, process.cwd(), "finish_quick", await loadCloseoutContext(process.cwd()));
   },
+  cleanup: async ({ ctx }) => { await handleOpsCommand("cleanup quick", ctx, {}); },
 };
 console.log(JSON.stringify("ready"));
 for await (const line of createInterface({ input: process.stdin })) {
-  const [name, arg] = JSON.parse(line);
+  const [name, arg, id] = JSON.parse(line);
   notes = [];
-  await commands[name](arg);
+  await commands[name](session(id), arg);
   console.log(JSON.stringify(notes));
 }
 `;
 
+type Command = "quick" | "end" | "reload" | "menu" | "cleanup";
+
 interface Session {
 	pid: number;
 	/** Run one command. Returns its notifications, or null when the process died. */
-	run(name: "quick" | "end" | "reloadAndEnd" | "merge", arg?: string): Promise<string[] | null>;
+	run(name: Command, arg?: string): Promise<string[] | null>;
+	/** Another session in the same process. */
+	sibling(id: string): Pick<Session, "run">;
 	kill(): Promise<void>;
 }
 
@@ -72,7 +86,7 @@ async function startSession(t: TestContext, cwd: string, sessionId: string): Pro
 	const child = spawn(
 		process.execPath,
 		["--import", resolver, "--experimental-strip-types", "--no-warnings", "--input-type=module", "-e", SESSION_SOURCE],
-		{ cwd, stdio: ["pipe", "pipe", "inherit"], env: { ...process.env, HOME: join(cwd, ".gsd", "home"), TEST_SESSION_ID: sessionId } },
+		{ cwd, stdio: ["pipe", "pipe", "inherit"], env: { ...process.env, HOME: join(cwd, ".gsd", "home") } },
 	);
 	const exited = once(child, "exit");
 	child.stdin.on("error", () => {});
@@ -90,14 +104,13 @@ async function startSession(t: TestContext, cwd: string, sessionId: string): Pro
 	};
 	t.after(kill);
 	assert.equal(await answer(), "ready");
-	return {
-		pid: child.pid!,
+	const sibling = (id: string): Pick<Session, "run"> => ({
 		run(name, arg) {
-			child.stdin.write(JSON.stringify([name, arg]) + "\n");
+			child.stdin.write(JSON.stringify([name, arg ?? null, id]) + "\n");
 			return answer();
 		},
-		kill,
-	};
+	});
+	return { pid: child.pid!, ...sibling(sessionId), sibling, kill };
 }
 
 function createProject(t: TestContext) {
@@ -142,8 +155,30 @@ function createProject(t: TestContext) {
 	};
 }
 
+const UNFINISHED = /^Quick task Q1 on gsd\/quick\/1-add-one is not finished\. Nothing was changed\. Resume (session owner|the session that started it), or, when it no longer runs, merge the task: \/gsd and "Merge quick task", or without a screen: gsd headless cleanup quick\./;
+
+/** Look and tell once; a new quick task is refused with the same words. */
+async function assertOnlyLooks(project: ReturnType<typeof createProject>, session: Pick<Session, "run">) {
+	const before = project.snapshot();
+	const told = (await session.run("end"))!;
+	assert.equal(told.length, 1);
+	assert.match(told[0], UNFINISHED);
+	assert.deepEqual(await session.run("end"), [], "told once, not on every turn");
+	assert.deepEqual(await session.run("quick", "another task"), [`Quick task did not start: ${told[0]}`]);
+	assert.deepEqual(project.snapshot(), before);
+	return told[0];
+}
+
+function installHook(project: ReturnType<typeof createProject>, name: string, body: string): () => void {
+	const hookPath = join(project.dir, ".git", "hooks", name);
+	mkdirSync(join(project.dir, ".git", "hooks"), { recursive: true });
+	writeFileSync(hookPath, `#!/bin/sh\n${body}\n`);
+	chmodSync(hookPath, 0o755);
+	return () => rmSync(hookPath);
+}
+
 describe("quick task owner (#3307)", { concurrency: 1 }, () => {
-	test("while the owner lives, no other session changes anything", async (t) => {
+	test("no other session changes anything while the owner works", async (t) => {
 		const project = createProject(t);
 		const worktree = join(project.dir, ".gsd-worktrees", "M001");
 		project.git("worktree", "add", "-q", "-b", "milestone/M001", worktree);
@@ -155,19 +190,59 @@ describe("quick task owner (#3307)", { concurrency: 1 }, () => {
 		await owner.run("quick", "add one");
 		project.commit("one.txt");
 		writeFileSync(join(project.dir, "two.txt"), "not committed yet\n");
-		const before = project.snapshot();
-		assert.equal(before.branch, BRANCH);
+		assert.equal(project.snapshot().branch, BRANCH);
 
-		await chat.run("end");
-		await inWorktree.run("end");
-		assert.deepEqual(project.snapshot(), before);
+		await assertOnlyLooks(project, chat);
+		assert.ok((await assertOnlyLooks(project, inWorktree)).includes(`Do that in ${project.dir}.`));
 
-		const notes = await chat.run("quick", "another task");
-		assert.match(notes!.join("\n"), new RegExp(`did not start: quick task Q1 still runs .* process ${owner.pid}`));
-		assert.deepEqual(project.snapshot(), before);
-
-		await owner.run("end");
+		assert.deepEqual(await owner.run("end"), []);
 		project.assertClosedOut(["one.txt", "two.txt"]);
+	});
+
+	test("two sessions in one process: only the owner closes out", async (t) => {
+		const project = createProject(t);
+		const owner = await startSession(t, project.dir, "owner");
+		await owner.run("quick", "add one");
+		project.commit("one.txt");
+		await assertOnlyLooks(project, owner.sibling("other"));
+		await owner.run("end");
+		project.assertClosedOut(["one.txt"]);
+	});
+
+	test("an owner that this machine cannot see keeps its task", async (t) => {
+		// Another host or container: the state is there, the process is not.
+		const project = createProject(t);
+		const owner = await startSession(t, project.dir, "owner");
+		await owner.run("quick", "add one");
+		project.commit("one.txt");
+		await owner.kill();
+		await assertOnlyLooks(project, await startSession(t, project.dir, "next"));
+	});
+
+	test("a copied state file moves nothing in the copy, also not for the user or the same session", async (t) => {
+		const [original, copy] = [createProject(t), createProject(t)];
+		const owner = await startSession(t, original.dir, "owner");
+		await owner.run("quick", "add one");
+		original.commit("one.txt");
+		copy.git("checkout", "-q", "-b", BRANCH);
+		copy.commit("one.txt");
+		mkdirSync(join(copy.dir, ".gsd", "runtime"), { recursive: true });
+		writeFileSync(copy.statePath, readFileSync(original.statePath));
+		const before = original.snapshot();
+
+		const resumed = await startSession(t, copy.dir, "owner");
+		const message = await assertOnlyLooks(copy, resumed);
+		assert.ok(message.endsWith(`Do that in ${original.dir}. If that is not a checkout of this project, delete ${copy.statePath}.`));
+		const copied = copy.snapshot();
+		assert.deepEqual(await resumed.run("menu"), [`Quick task merge blocked: ${message}`]);
+		assert.deepEqual(copy.snapshot(), copied);
+		assert.deepEqual(original.snapshot(), before);
+
+		// The way out that the message names.
+		rmSync(copy.statePath);
+		assert.deepEqual(await resumed.run("cleanup"), ["Merged quick task Q1 into main."]);
+		copy.assertClosedOut(["one.txt"]);
+		assert.deepEqual(original.snapshot(), before);
 	});
 
 	test("of two sessions that start a quick task at the same time, one gets the checkout", async (t) => {
@@ -176,10 +251,12 @@ describe("quick task owner (#3307)", { concurrency: 1 }, () => {
 		const notes = await Promise.all(sessions.map((session) => session.run("quick", "add one")));
 		assert.equal(notes.filter((n) => /did not start: /.test(n!.join("\n"))).length, 1);
 		assert.equal(project.snapshot().branch, BRANCH);
+		const winner = notes.findIndex((n) => !/did not start: /.test(n!.join("\n")));
+		assert.equal(JSON.parse(readFileSync(project.statePath, "utf-8")).sessionId, ["a", "b"][winner]);
 	});
 
-	test("the owner closes out after its session is reloaded or resumed", async (t) => {
-		for (const how of ["reloaded", "resumed"]) {
+	for (const how of ["reloaded", "resumed"]) {
+		test(`the owner closes out after its session is ${how}`, async (t) => {
 			const project = createProject(t);
 			const [owner, other] = await Promise.all([
 				startSession(t, project.dir, "owner"),
@@ -188,45 +265,47 @@ describe("quick task owner (#3307)", { concurrency: 1 }, () => {
 			await owner.run("quick", "add one");
 			project.commit("one.txt");
 			writeFileSync(join(project.dir, "two.txt"), "own work\n");
-			await other.run("end");
-			project.commit("three.txt");
+			await assertOnlyLooks(project, other);
 			if (how === "reloaded") {
-				await owner.run("reloadAndEnd");
+				await owner.run("reload");
+				assert.deepEqual(await owner.run("end"), []);
 			} else {
 				await owner.kill();
-				await (await startSession(t, project.dir, "owner")).run("end");
+				assert.deepEqual(await (await startSession(t, project.dir, "owner")).run("end"), []);
 			}
-			project.assertClosedOut(["one.txt", "three.txt", "two.txt"]);
-		}
-	});
+			project.assertClosedOut(["one.txt", "two.txt"]);
+			assert.deepEqual(await other.run("end"), []);
+		});
+	}
 
-	test("two sessions recover a dead owner's task once, without uncommitted work", async (t) => {
-		// After a restart the pid can belong to any program, also one of another user.
-		for (const reusedPid of [undefined, process.pid, 1]) {
+	for (const way of ["menu", "cleanup"] as const) {
+		test(`the user merges the task of a lost session (${way}), without uncommitted work`, async (t) => {
 			const project = createProject(t);
-			const [owner, first, second] = await Promise.all([
+			const [owner, next] = await Promise.all([
 				startSession(t, project.dir, "owner"),
-				startSession(t, project.dir, "first"),
-				startSession(t, project.dir, "second"),
+				startSession(t, project.dir, "next"),
 			]);
 			await owner.run("quick", "add one");
 			project.commit("one.txt");
 			await owner.kill();
-			if (reusedPid) {
-				const state = JSON.parse(readFileSync(project.statePath, "utf-8"));
-				state.owner = { ...state.owner, pid: reusedPid, claimedAt: 0 };
-				writeFileSync(project.statePath, JSON.stringify(state));
-			}
 			writeFileSync(join(project.dir, "notes.md"), "edited by the user after the crash\n");
+			await assertOnlyLooks(project, next);
 
-			await Promise.all([first.run("end"), second.run("end")]);
+			assert.deepEqual(await next.run(way), ["Merged quick task Q1 into main."]);
 			project.assertClosedOut(["one.txt"]);
 			assert.equal(project.git("status", "--porcelain"), "M notes.md");
 			assert.equal(readFileSync(join(project.dir, "notes.md"), "utf-8"), "edited by the user after the crash\n");
-		}
+		});
+	}
+
+	test("cleanup without an open quick task changes nothing", async (t) => {
+		const project = createProject(t);
+		const before = project.snapshot();
+		assert.deepEqual(await (await startSession(t, project.dir, "next")).run("cleanup"), ["No quick task is left to merge."]);
+		assert.deepEqual(project.snapshot(), before);
 	});
 
-	test("staged work of the user stops the recovery until it is committed", async (t) => {
+	test("staged work of the user stops the takeover; the same session tries again at its next turn end", async (t) => {
 		const project = createProject(t);
 		const [owner, next] = await Promise.all([
 			startSession(t, project.dir, "owner"),
@@ -237,59 +316,58 @@ describe("quick task owner (#3307)", { concurrency: 1 }, () => {
 		await owner.kill();
 		writeFileSync(join(project.dir, "notes.md"), "staged by the user\n");
 		project.git("add", "notes.md");
-		const refs = project.git("for-each-ref", "refs/heads");
+		const { state: _, ...before } = project.snapshot();
 
-		assert.match((await next.run("end"))!.join("\n"), /Quick task Q1 did not finish.*staged changes/);
+		assert.match((await next.run("cleanup"))!.join("\n"), /^Quick task merge blocked: Quick task Q1 is not closed out into main: .*staged changes.*end of the next turn of this session/);
+		assert.match((await next.run("end"))!.join("\n"), /staged changes/);
 		assert.deepEqual(await next.run("end"), [], "told once, not on every turn");
-		assert.equal(project.git("for-each-ref", "refs/heads"), refs);
-		assert.equal(project.git("branch", "--show-current"), BRANCH);
+		const { state, ...after } = project.snapshot();
+		assert.deepEqual(after, before);
+		assert.equal(JSON.parse(state!).sessionId, "next");
 
 		project.git("commit", "-qm", "docs: notes");
-		await next.run("end");
+		writeFileSync(join(project.dir, "two.txt"), "not committed by anyone\n");
+		assert.deepEqual(await next.run("end"), []);
 		project.assertClosedOut(["notes.md", "one.txt"]);
+		assert.equal(project.git("status", "--porcelain"), "?? two.txt");
 	});
 
-	test("a recovery that fails leaves the task to its resumed owner", async (t) => {
+	test("the owner does not sweep staged work into its merge when the checkout left the quick branch", async (t) => {
 		const project = createProject(t);
-		const [owner, chat] = await Promise.all([
-			startSession(t, project.dir, "owner"),
-			startSession(t, project.dir, "chat"),
-		]);
+		const owner = await startSession(t, project.dir, "owner");
 		await owner.run("quick", "add one");
 		project.commit("one.txt");
-		await owner.kill();
-		writeFileSync(join(project.dir, "two.txt"), "own work\n");
-		project.git("add", "two.txt");
-		assert.match((await chat.run("end"))!.join("\n"), /staged changes/);
-
-		const resumed = await startSession(t, project.dir, "owner");
-		await resumed.run("end");
-		project.assertClosedOut(["one.txt", "two.txt"]);
-		assert.deepEqual(await chat.run("end"), []);
-		project.assertClosedOut(["one.txt", "two.txt"]);
+		project.git("checkout", "-q", "main");
+		writeFileSync(join(project.dir, "notes.md"), "staged by the user\n");
+		project.git("add", "notes.md");
+		const before = project.snapshot();
+		assert.match((await owner.run("end"))!.join("\n"), /staged changes/);
+		assert.deepEqual(project.snapshot(), before);
 	});
 
-	test("the same failure of a later task is reported again", async (t) => {
+	test("a branch that cannot be deleted keeps the state until it can", { skip: process.platform === "win32" }, async (t) => {
 		const project = createProject(t);
-		const chat = await startSession(t, project.dir, "chat");
-		const reports: string[][] = [];
-		for (const task of ["one", "two"]) {
-			const owner = await startSession(t, project.dir, `owner-${task}`);
-			await owner.run("quick", `add ${task}`);
-			writeFileSync(join(project.dir, "notes.md"), `${task}\n`);
-			project.git("commit", "-qam", `feat: ${task}`);
-			await owner.kill();
-			writeFileSync(join(project.dir, "notes.md"), "local edit\n");
-			reports.push((await chat.run("end"))!);
-			project.git("checkout", "-q", "--", "notes.md");
-			assert.deepEqual(await chat.run("end"), []);
-			assert.equal(project.git("show", "main:notes.md"), task);
-		}
-		assert.match(reports[0].join("\n"), /git checkout main failed/);
-		assert.deepEqual(reports[1], reports[0]);
+		const owner = await startSession(t, project.dir, "owner");
+		await owner.run("quick", "add one");
+		project.commit("one.txt");
+		const unhook = installHook(project, "reference-transaction", `[ "$1" = prepared ] && grep -q "0000000 refs/heads/${BRANCH}" && exit 1\nexit 0`);
+		assert.match((await owner.run("end"))!.join("\n"), /Q1 is not closed out into main: .*branch -D/);
+		assert.ok(existsSync(project.statePath));
+		unhook();
+		assert.deepEqual(await owner.run("end"), []);
+		project.assertClosedOut(["one.txt"]);
 	});
 
-	for (const who of ["owner", "foreign session"]) {
+	test("a quick task needs a branch to return to", async (t) => {
+		const project = createProject(t);
+		project.git("checkout", "-q", "--detach");
+		const before = project.snapshot();
+		const owner = await startSession(t, project.dir, "owner");
+		assert.match((await owner.run("quick", "add one"))!.join("\n"), /did not start: the checkout is not on a branch/);
+		assert.deepEqual(project.snapshot(), before);
+	});
+
+	for (const who of ["owner", "user's takeover"]) {
 		test(`a merge conflict of the ${who} is left to the user`, async (t) => {
 			const project = createProject(t);
 			const [owner, foreign] = await Promise.all([
@@ -306,14 +384,16 @@ describe("quick task owner (#3307)", { concurrency: 1 }, () => {
 			if (who !== "owner") await owner.kill();
 			const session = who === "owner" ? owner : foreign;
 
-			const message = (await session.run("end"))!.join("\n");
+			const message = (await session.run(who === "owner" ? "end" : "cleanup"))!.join("\n");
 			assert.match(message, /quick task Q1 into main has a conflict.*commit the result.*git branch -D gsd\/quick\/1-add-one/);
 			assert.ok(message.includes(project.dir));
 			const conflicted = project.snapshot();
 			assert.equal(conflicted.branch, "main");
 			assert.equal(conflicted.status, "UU notes.md");
+			await session.run("end");
 			assert.deepEqual(await session.run("end"), [], "told once, not on every turn");
 			assert.match((await session.run("quick", "another task"))!.join("\n"), /did not start: .*has a conflict/);
+			assert.match((await foreign.run("quick", "another task"))!.join("\n"), /did not start: .*has a conflict/);
 			assert.deepEqual(project.snapshot(), conflicted);
 
 			writeFileSync(join(project.dir, "notes.md"), "solved\n");
@@ -333,85 +413,64 @@ describe("quick task owner (#3307)", { concurrency: 1 }, () => {
 		});
 	}
 
-	test("a state file without an owner waits for the user", async (t) => {
-		const project = createProject(t);
-		const next = await startSession(t, project.dir, "next");
-		project.git("checkout", "-q", "-b", BRANCH);
-		project.commit("one.txt");
-		mkdirSync(join(project.dir, ".gsd", "runtime"), { recursive: true });
-		writeFileSync(project.statePath, JSON.stringify({
-			basePath: project.dir,
-			originalBranch: "main",
-			quickBranch: BRANCH,
-			taskNum: 1,
-			slug: "add-one",
-			description: "add one",
-		}));
-		const before = project.snapshot();
+	for (const kind of ["written by 1.23.0", "guessed from the branch name"]) {
+		test(`a state ${kind} waits for the user`, async (t) => {
+			const project = createProject(t);
+			const next = await startSession(t, project.dir, "next");
+			project.git("checkout", "-q", "-b", BRANCH);
+			project.commit("one.txt");
+			if (kind === "written by 1.23.0") {
+				mkdirSync(join(project.dir, ".gsd", "runtime"), { recursive: true });
+				writeFileSync(project.statePath, JSON.stringify({
+					basePath: project.dir,
+					originalBranch: "main",
+					quickBranch: BRANCH,
+					taskNum: 1,
+					slug: "add-one",
+					description: "add one",
+				}));
+			}
+			await assertOnlyLooks(project, next);
+			await next.run("menu");
+			project.assertClosedOut(["one.txt"]);
+		});
+	}
 
-		assert.match((await next.run("end"))!.join("\n"), /no recorded owner.*Nothing was changed.*"Merge quick task"/);
-		assert.match((await next.run("quick", "another task"))!.join("\n"), /did not start: .*no recorded owner/);
-		assert.deepEqual(project.snapshot(), before);
-
-		await next.run("merge");
-		project.assertClosedOut(["one.txt"]);
-	});
-
-	test("a third session finishes the recovery of a killed one", { skip: process.platform === "win32" }, async (t) => {
-		const project = createProject(t);
-		const [owner, second, third] = await Promise.all([
-			startSession(t, project.dir, "owner"),
-			startSession(t, project.dir, "second"),
-			startSession(t, project.dir, "third"),
-		]);
-		await owner.run("quick", "add one");
-		project.commit("one.txt");
-		await owner.kill();
-		const hookPath = join(project.dir, ".git", "hooks", "post-merge");
-		mkdirSync(join(project.dir, ".git", "hooks"), { recursive: true });
-		writeFileSync(hookPath, `#!/bin/sh\nkill -9 ${second.pid}\n`);
-		chmodSync(hookPath, 0o755);
-
-		assert.equal(await second.run("end"), null, "the second session died in its recovery");
-		await second.kill();
-		rmSync(hookPath);
-		assert.ok(existsSync(project.statePath));
-
-		assert.deepEqual(await third.run("end"), []);
-		project.assertClosedOut(["one.txt"]);
-	});
-
-	// Each git hook kills the owner's process while its closeout runs.
+	// Each git hook kills the process while its closeout runs.
 	for (const [stage, hook, guard] of [
 		["checkout and merge", "post-checkout", ""],
 		["merge and commit", "post-merge", ""],
 		["commit and branch delete", "post-commit", ""],
 		["branch delete and state removal", "reference-transaction", `[ "$1" = committed ] && grep -q "0000000 ${"refs/heads/" + BRANCH}" || exit 0`],
 	]) {
-		test(`a kill between ${stage} is finished by the next session`, { skip: process.platform === "win32" }, async (t) => {
-			const project = createProject(t);
-			const [owner, next] = await Promise.all([
-				startSession(t, project.dir, "owner"),
-				startSession(t, project.dir, "next"),
-			]);
-			await owner.run("quick", "add one");
-			project.commit("one.txt");
-			// main moved on, so the squash is a real merge and not a fast-forward.
-			const moved = project.git("commit-tree", "main^{tree}", "-p", "main", "-m", "chore: moved");
-			project.git("update-ref", "refs/heads/main", moved);
-			const hookPath = join(project.dir, ".git", "hooks", hook);
-			mkdirSync(join(project.dir, ".git", "hooks"), { recursive: true });
-			writeFileSync(hookPath, `#!/bin/sh\n${guard}\nkill -9 ${owner.pid}\n`);
-			chmodSync(hookPath, 0o755);
+		for (const finisher of ["resumed owner", "user"]) {
+			test(`a kill between ${stage} is finished by the ${finisher}`, { skip: process.platform === "win32" }, async (t) => {
+				const project = createProject(t);
+				const [owner, next] = await Promise.all([
+					startSession(t, project.dir, "owner"),
+					startSession(t, project.dir, finisher === "user" ? "next" : "owner"),
+				]);
+				await owner.run("quick", "add one");
+				project.commit("one.txt");
+				// main moved on, so the squash is a real merge and not a fast-forward.
+				const moved = project.git("commit-tree", "main^{tree}", "-p", "main", "-m", "chore: moved");
+				project.git("update-ref", "refs/heads/main", moved);
+				const unhook = installHook(project, hook, `${guard}\nkill -9 ${owner.pid}`);
 
-			assert.equal(await owner.run("end"), null, "the owner died in its closeout");
-			await owner.kill();
-			rmSync(hookPath);
-			assert.ok(existsSync(project.statePath));
+				assert.equal(await owner.run("end"), null, "the owner died in its closeout");
+				await owner.kill();
+				unhook();
+				assert.ok(existsSync(project.statePath));
 
-			assert.deepEqual(await next.run("end"), []);
-			project.assertClosedOut(["one.txt"]);
-			assert.equal(project.git("status", "--porcelain"), "");
-		});
+				if (finisher === "user") {
+					await assertOnlyLooks(project, next);
+					assert.doesNotMatch((await next.run("cleanup"))!.join("\n"), /blocked/);
+				} else {
+					assert.deepEqual(await next.run("end"), []);
+				}
+				project.assertClosedOut(["one.txt"]);
+				assert.equal(project.git("status", "--porcelain"), "");
+			});
+		}
 	}
 });

@@ -61,7 +61,7 @@ function makeQuickTaskRepo(t: After): string {
 		taskNum: 1,
 		slug: "test",
 		description: "test",
-		owner: { pid: process.pid, identity: null, claimedAt: 0 },
+		sessionId: "owner",
 	}) + "\n");
 	return repo;
 }
@@ -80,7 +80,7 @@ async function fire(repo: string, event: string): Promise<void> {
 	for (const { handler } of event === "agent_end" ? agentEndHandlers : turnEndHandlers) {
 		try {
 			if (event === "agent_end") {
-				await handler(AGENT_END_EVENT, { cwd: repo });
+				await handler(AGENT_END_EVENT, { cwd: repo, sessionManager: { getSessionId: () => "owner" } });
 			} else {
 				await handler();
 			}

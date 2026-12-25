@@ -18,9 +18,6 @@ import { captureIntegrationBranch, getCurrentBranch } from "../../worktree.ts";
 import { readIntegrationBranch, QUICK_BRANCH_RE } from "../../git-service.ts";
 import { disableDebug, enableDebug, getDebugCounters } from "../../debug-logger.ts";
 
-/** The session that started the task is gone, so any session may close it out (#3307). */
-const DEAD_OWNER = { pid: 999_999_999, identity: null, claimedAt: 0 };
-
 function run(command: string, cwd: string): string {
   return execSync(command, { cwd, stdio: ["ignore", "pipe", "pipe"], encoding: "utf-8" }).trim();
 }
@@ -112,7 +109,7 @@ test('captureIntegrationBranch: correct after quick branch round-trip', () => {
 });
 
   // ═══════════════════════════════════════════════════════════════════════
-  // cleanupQuickBranch: in-memory path (same session)
+  // cleanupQuickBranch: the session that owns the state
   // ═══════════════════════════════════════════════════════════════════════
 test('cleanupQuickBranch: merges back and cleans up (same session)', async () => {
     const repo = createTestRepo();
@@ -132,7 +129,7 @@ test('cleanupQuickBranch: merges back and cleans up (same session)', async () =>
       taskNum: 1,
       slug: "fix-typo",
       description: "fix typo",
-      owner: DEAD_OWNER,
+      sessionId: "owner",
     };
     const runtimeDir = join(repo, ".gsd", "runtime");
     mkdirSync(runtimeDir, { recursive: true });
@@ -141,11 +138,8 @@ test('cleanupQuickBranch: merges back and cleans up (same session)', async () =>
     // Switch cwd to repo so cleanupQuickBranch finds the disk state
     process.chdir(repo);
 
-    // Import and call cleanupQuickBranch
-    // Use dynamic import to get a fresh module scope — the in-memory state
-    // won't be set, so it will fall through to disk recovery
     const { cleanupQuickBranch } = await import("../../quick.ts");
-    const result = cleanupQuickBranch();
+    const result = cleanupQuickBranch(repo, { sessionId: "owner" });
 
     assert.ok(result, "cleanupQuickBranch returns true");
     assert.deepStrictEqual(getCurrentBranch(repo), "main", "back on main after cleanup");
@@ -165,14 +159,13 @@ test('cleanupQuickBranch: merges back and cleans up (same session)', async () =>
 });
 
   // ═══════════════════════════════════════════════════════════════════════
-  // cleanupQuickBranch: cross-session recovery from disk
+  // cleanupQuickBranch: the owner after a resume
   // ═══════════════════════════════════════════════════════════════════════
-test('cleanupQuickBranch: recovers from disk state (cross-session)', async () => {
+test('cleanupQuickBranch: closes out from disk state in a new process of the same session', async () => {
     const repo = createTestRepo();
     const origCwd = process.cwd();
 
-    // Simulate a crashed session: branch exists with work, disk state persisted,
-    // but in-memory state is gone (new process)
+    // Simulate a crashed session: branch exists with work, disk state persisted
     run("git checkout -b gsd/quick/2-add-docs", repo);
     writeFileSync(join(repo, "docs.md"), "# Docs\n");
     run("git add -A", repo);
@@ -188,16 +181,16 @@ test('cleanupQuickBranch: recovers from disk state (cross-session)', async () =>
       taskNum: 2,
       slug: "add-docs",
       description: "add docs",
-      owner: DEAD_OWNER,
+      sessionId: "owner",
     }) + "\n");
 
     process.chdir(repo);
 
     const { cleanupQuickBranch } = await import("../../quick.ts");
-    const result = cleanupQuickBranch();
+    const result = cleanupQuickBranch(repo, { sessionId: "owner" });
 
-    assert.ok(result, "cross-session recovery returns true");
-    assert.deepStrictEqual(getCurrentBranch(repo), "main", "back on main after cross-session recovery");
+    assert.ok(result, "a resumed session closes out");
+    assert.deepStrictEqual(getCurrentBranch(repo), "main", "back on main after the resume");
     assert.ok(existsSync(join(repo, "docs.md")), "docs.md merged to main");
     assert.ok(!existsSync(join(runtimeDir, "quick-return.json")), "disk state cleaned up");
 
@@ -232,7 +225,7 @@ test('cleanupQuickBranch: no-op without pending state', async () => {
     }
 });
 
-test('cleanupQuickBranch: infers return state from current gsd/quick branch', async () => {
+test('cleanupQuickBranch: leaves an inferred gsd/quick branch to the user', async () => {
     const repo = createTestRepo();
     const origCwd = process.cwd();
     try {
@@ -243,9 +236,11 @@ test('cleanupQuickBranch: infers return state from current gsd/quick branch', as
 
       process.chdir(repo);
       const { cleanupQuickBranch } = await import("../../quick.ts");
-      const result = cleanupQuickBranch();
+      assert.throws(() => cleanupQuickBranch(repo, { sessionId: "any" }), /Q1 .* is not finished\. Nothing was changed/);
+      assert.deepStrictEqual(getCurrentBranch(repo), "gsd/quick/1-fix-typo", "a guessed state belongs to no session");
 
-      assert.ok(result, "returns true when quick branch can be inferred");
+      const result = cleanupQuickBranch(repo, { sessionId: "any", adopt: true });
+      assert.ok(result, "the user can merge an inferred quick branch");
       assert.deepStrictEqual(getCurrentBranch(repo), "main", "returns to main");
       assert.throws(() => run("git rev-parse --verify gsd/quick/1-fix-typo", repo));
       assert.match(run("git log -1 --oneline", repo), /quick\(Q1\): fix-typo/);
@@ -281,11 +276,8 @@ test('cleanupQuickBranch: clears stale miss when branch switches to gsd/quick mi
       run("git checkout gsd/quick/3-stale-miss", repo);
 
       // Second call: branch changed from the recorded miss, so cache is invalidated
-      // and inferQuickReturnFromBranch runs — cleanup must succeed
-      const result2 = cleanupQuickBranch();
-      assert.ok(result2, "second call returns true after mid-session switch to quick branch");
-      assert.deepStrictEqual(getCurrentBranch(repo), "main",
-        "cleanup merged back to main after stale-miss invalidation");
+      // and inferQuickReturnFromBranch runs — the task is seen again
+      assert.throws(() => cleanupQuickBranch(), /Q3 .* is not finished/);
     } finally {
       process.chdir(origCwd);
       rmSync(repo, { recursive: true, force: true });

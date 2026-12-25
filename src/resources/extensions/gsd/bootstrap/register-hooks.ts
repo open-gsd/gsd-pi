@@ -1607,13 +1607,14 @@ export function registerHooks(
   // branch mid-task for providers that execute tools in the agent loop
   // (e.g. openai-codex). agent_end brackets the whole run for every
   // provider; headless quick tasks already resolve on the same signal.
-  // Only the owner closes out; another session does it when the owner is gone
-  // (#3307). A closeout that cannot finish is reported once, not on every turn.
+  // Only the session that owns the task closes it out; every other session only
+  // tells the user (#3307). The same message is shown once, not on every turn.
   let lastQuickCloseoutError = "";
   pi.on("agent_end", async (_event, ctx: ExtensionContext) => {
     try {
+      const sessionId = ctx?.sessionManager?.getSessionId?.();
       const { cleanupQuickBranch } = await import("../quick.js");
-      cleanupQuickBranch(process.cwd(), { sessionId: ctx?.sessionManager?.getSessionId?.() });
+      cleanupQuickBranch(process.cwd(), { sessionId });
       lastQuickCloseoutError = "";
     } catch (err) {
       // Best-effort: don't break the turn lifecycle if cleanup fails.

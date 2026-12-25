@@ -236,6 +236,12 @@ export async function handleOpsCommand(trimmed: string, ctx: ExtensionCommandCon
     await handleCleanupSnapshots(ctx, projectRoot());
     return true;
   }
+  if (trimmed === "cleanup quick") {
+    const { detectStrandedQuickBranch } = await import("../../quick.js");
+    const { runMergeQuickTask } = await import("../../closeout-wizard.js");
+    await runMergeQuickTask(ctx, projectRoot(), detectStrandedQuickBranch(projectRoot()));
+    return true;
+  }
   if (trimmed.startsWith("capture ") || trimmed === "capture") {
     await handleCapture(trimmed.replace(/^capture\s*/, "").trim(), ctx);
     return true;
