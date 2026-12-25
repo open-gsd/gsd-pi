@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Fixture automation only: emit this checkout into tmpdir, never an installed package.
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
@@ -110,6 +110,50 @@ function copyWorkspaceNative(target, sourceRoot) {
   }
 }
 
+// Workspace packages that the GSD database code imports at load time. Their built
+// output is copied, never linked, so the fixture does not execute checkout code.
+const builtWorkspacePackages = {
+  contracts: '@opengsd/contracts',
+  'pi-ai': '@gsd/pi-ai',
+  'pi-schema': '@gsd/pi-schema',
+  'pi-telemetry': '@gsd/pi-telemetry',
+};
+
+function copyBuiltWorkspacePackages(target, sourceRoot) {
+  for (const [folder, name] of Object.entries(builtWorkspacePackages)) {
+    const source = join(sourceRoot, 'packages', folder);
+    if (!existsSync(join(source, 'package.json'))) continue; // stub roots (tests) have no workspace package
+    if (!existsSync(join(source, 'dist', 'index.js'))) {
+      throw new Error(`${name} is not built; run \`pnpm run build:core\` before building the native fixture`);
+    }
+    const dest = join(target, name);
+    mkdirSync(dest, { recursive: true });
+    copyFileSync(join(source, 'package.json'), join(dest, 'package.json'));
+    cpSync(join(source, 'dist'), join(dest, 'dist'), {
+      recursive: true,
+      filter: from => {
+        if (lstatSync(from).isSymbolicLink()) throw new Error(`${name} build output must not contain symlinks: ${from}`);
+        return true;
+      },
+    });
+  }
+}
+
+// Load the kernel once, so that an import of a workspace package that was not copied
+// stops here with its name, not as a failure inside every fixture.
+function assertKernelLoads(root) {
+  const entry = './dist/resources/extensions/gsd/coordination-maintenance.js';
+  if (!existsSync(join(root, entry))) return; // stub roots (tests) have no kernel
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', `await import(${JSON.stringify(entry)});`], {
+    cwd: root, encoding: 'utf8', timeout: 60_000, maxBuffer: 4 * 1024 * 1024,
+  });
+  if (result.status === 0) return;
+  const missing = /Cannot find package '([^']+)'/.exec(result.stderr ?? '')?.[1];
+  throw new Error(missing
+    ? `The kernel imports ${missing}, which is not in the native fixture; if it is a workspace package, add it to builtWorkspacePackages`
+    : `The kernel does not load in the native fixture (${result.status ?? 'no status'}): ${result.error?.message ?? ''}${result.stderr}`);
+}
+
 export function buildNativeFixturePackage(sourceRoot = checkout, { engineAddon = true } = {}) {
   const require = createRequire(join(sourceRoot, 'package.json'));
   const compiler = realpathSync(require.resolve('typescript/bin/tsc'));
@@ -128,6 +172,7 @@ export function buildNativeFixturePackage(sourceRoot = checkout, { engineAddon =
     // @gsd/native TypeScript (file-identity, ps, ...) is imported by the copied engine.
     // Emit it into a fixture-owned @gsd/native package so its imports resolve in-fixture.
     copyWorkspaceNative(join(root, 'node_modules'), sourceRoot);
+    copyBuiltWorkspacePackages(join(root, 'node_modules'), sourceRoot);
     const files = [];
     function copySources(dir) {
       for (const entry of readdirSync(join(sourceRoot, dir), { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name, 'en'))) {
@@ -171,6 +216,7 @@ export function buildNativeFixturePackage(sourceRoot = checkout, { engineAddon =
       throw new Error(`Fixture emit failed (${result.status}): ${result.error?.message ?? ''}\n${result.stdout}${result.stderr}`);
     }
     if (!existsSync(join(root, 'dist', 'bootstrap.js'))) throw new Error('Fixture emit did not produce dist/bootstrap.js');
+    assertKernelLoads(root);
     return root;
   } catch (error) {
     rmSync(root, { recursive: true, force: true });
