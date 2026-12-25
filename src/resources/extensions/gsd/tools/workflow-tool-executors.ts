@@ -2058,7 +2058,11 @@ export async function executeCompleteMilestone(
     const remaining = result.remainingCloseoutEffects;
     const followUp = remaining?.map((effect) => {
       if (effect === "integration-push") return "The integration branch still needs to be pushed.";
-      if (effect === "github-milestone-close") return "The GitHub milestone still needs to be closed.";
+      if (effect === "github-milestone-close") {
+        return remaining?.includes("integration-push")
+          ? "GSD will close the GitHub milestone after it pushes the integration branch. You can also close it on GitHub by hand."
+          : "The next /gsd auto run will close the GitHub milestone. You can also close it on GitHub by hand.";
+      }
       return `The ${effect} effect is still pending.`;
     });
     return {

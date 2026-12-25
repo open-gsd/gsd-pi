@@ -1389,13 +1389,20 @@ for (const autoPush of [false, true]) {
       assert.deepEqual(result.details?.remainingCloseoutEffects, remaining, attempt);
       assert.equal(result.details?.pendingCloseoutEffects, undefined);
       const text = String((result.content[0] as { text?: string }).text);
-      assert.match(text, /GitHub milestone still needs to be closed/);
+      assert.match(text, /close it on GitHub by hand/);
+      if (!autoPush) assert.match(text, /next \/gsd auto run will close the GitHub milestone/);
       assert.equal(text.includes("integration branch still needs to be pushed"), autoPush);
     }
     assert.equal(readMilestoneLifecycleStatus("M001"), "completed");
     assert.equal(git(["rev-parse", "main"], remote), remoteHead);
     assert.equal(closes.calls, 0);
     assert.equal(githubCloseReceipt(), null);
+    await runMilestoneCloseoutGitHub(repo, "M001");
+    const receipt = githubCloseReceipt();
+    assert.equal(receipt?.outcome, autoPush ? undefined : "performed");
+    await runMilestoneCloseoutGitHub(repo, "M001");
+    assert.deepEqual(githubCloseReceipt(), receipt);
+    assert.equal(closes.calls, autoPush ? 0 : 2, "one issue and one milestone close only after earlier effects settle");
   });
 }
 

@@ -21,7 +21,7 @@ import {
   readMilestoneLifecycleStatus,
 } from "./db/milestone-closeout-readiness.js";
 import { runSafely } from "./auto-utils.js";
-import { closeoutPlanClosesGitHubMilestone } from "./milestone-closeout-effects.js";
+import { closeoutPlanClosesGitHubMilestone, completeSettledCloseout } from "./milestone-closeout-effects.js";
 import { isAcceptableUatVerdict } from "./verdict-parser.js";
 import { uatSignoffBlockerGuidance } from "./guidance.js";
 import { logWarning } from "./workflow-logger.js";
@@ -144,8 +144,11 @@ export async function runMilestoneCloseoutGitHub(basePath: string, mid: string):
   // only after the settle transaction completed it in the database. A plan
   // that carries the GitHub close runs it at settlement.
   if (isDbAvailable() && !readMilestone(mid)?.closed) return;
-  if (closeoutPlanClosesGitHubMilestone(mid)) return;
   await runSafely("postUnit", "github-sync", async () => {
+    if (closeoutPlanClosesGitHubMilestone(mid)) {
+      completeSettledCloseout(basePath, mid);
+      return;
+    }
     const { finalizeMilestoneGitHubSync } = await import("../github-sync/sync.js");
     await finalizeMilestoneGitHubSync(basePath, mid);
   });

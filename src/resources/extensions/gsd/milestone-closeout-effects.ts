@@ -274,7 +274,6 @@ function settleGitHubMilestoneClose(projectRoot: string, milestoneId: string): v
   }
 }
 
-
 /**
  * Complete the Milestone when its required effects have receipts, then run the
  * follow-on effects that wait for completion. No-op without a Closeout Plan.

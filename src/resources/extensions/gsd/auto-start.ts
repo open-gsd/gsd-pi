@@ -81,6 +81,9 @@ import {
   hasSavedArtifact,
 } from "./gsd-db.js";
 import { readListedMilestoneIds, readMilestone, readMilestones, type MilestoneRead } from "./db/lifecycle-read.js";
+import { readMilestoneCloseoutPlan } from "./closeout-domain-operation.js";
+import { GITHUB_MILESTONE_CLOSE_EFFECT } from "./milestone-closeout-effects.js";
+import { runMilestoneCloseoutGitHub } from "./milestone-closeout.js";
 import {
   closeAllWorkflowDatabases,
   getWorkflowDatabaseStatus,
@@ -1223,6 +1226,21 @@ export async function bootstrapAutoSession(
     await openProjectDbIfPresent(base);
     if (!isCurrent()) return releaseLockAndReturn();
     registerAutoWorkerForSession(base);
+    // A direct completion has no post-unit step. Resume only GitHub closes
+    // owned by completed plans, leaving any earlier push to publication.
+    if (isDbAvailable()) {
+      try {
+        for (const milestone of readMilestones()) {
+          if (!milestone.done) continue;
+          const plan = readMilestoneCloseoutPlan(milestone.id);
+          if (plan?.effects.some((effect) => effect.effectKind === GITHUB_MILESTONE_CLOSE_EFFECT && !effect.receipt)) {
+            await runMilestoneCloseoutGitHub(base, milestone.id);
+          }
+        }
+      } catch (err) {
+        logWarning("bootstrap", `Could not resume GitHub milestone closes: ${String(err)}`);
+      }
+    }
     // Clean stale runtime unit files for completed milestones (#887).
     // DB-authoritative: when DB is available, require DB status to be closed
     // before clearing runtime units. A SUMMARY file alone is no longer
