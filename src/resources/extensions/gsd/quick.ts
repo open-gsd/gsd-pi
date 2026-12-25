@@ -46,6 +46,10 @@ interface QuickReturnState {
   owner?: QuickOwner;
   /** A session other than the one that started the task owns the closeout. */
   recovered?: boolean;
+  /** The state that this claim replaced. Absent when it was inferred from the branch. */
+  before?: QuickReturnState;
+  /** The squash merge conflicted: the user finishes it by hand. */
+  conflict?: boolean;
 }
 
 export interface QuickOptions {
@@ -357,6 +361,15 @@ function assertOwnerKnown(basePath: string, state: QuickReturnState): void {
   );
 }
 
+/** While the branch of a conflicted merge exists, gsd leaves the checkout to the user. */
+function assertNoConflict(state: QuickReturnState): void {
+  if (!state.conflict || !nativeBranchExists(state.basePath, state.quickBranch)) return;
+  throw new Error(
+    `The merge of quick task Q${state.taskNum} into ${state.originalBranch} has a conflict in ${state.basePath}. First solve `
+    + `the conflict and commit the result. After that, delete the quick branch: git branch -D ${state.quickBranch}`,
+  );
+}
+
 /**
  * Take the project's quick-task slot before the checkout moves. Throws when
  * another session has it. Returns the unfinished task that it replaces.
@@ -366,6 +379,7 @@ function reservePendingReturn(state: QuickReturnState, sessionId?: string): Quic
   return withQuickStateLock(basePath, () => {
     const statePath = quickReturnStatePath(basePath);
     const other = existsSync(statePath) ? readPendingReturn(basePath) : null;
+    if (other) assertNoConflict(other);
     if (other && !isOwnedHere(other)) {
       assertOwnerKnown(basePath, other);
       if (isQuickOwnerAlive(other.owner)) {
@@ -392,9 +406,11 @@ function claimPendingReturn(basePath: string, { sessionId, adopt }: QuickCleanup
   return withQuickStateLock(basePath, () => {
     const state = readPendingReturn(basePath);
     if (!state || isQuickOwnerAlive(state.owner)) return null;
+    assertNoConflict(state);
     if (!adopt) assertOwnerKnown(basePath, state);
     const resumed = !!sessionId && sessionId === state.owner?.sessionId;
-    return writePendingReturn(basePath, { ...state, recovered: state.recovered || !resumed }, sessionId);
+    const before = existsSync(quickReturnStatePath(basePath)) ? state : undefined;
+    return writePendingReturn(basePath, { ...state, recovered: state.recovered || !resumed, before }, sessionId);
   });
 }
 
@@ -471,20 +487,37 @@ type QuickCleanupOptions = { sessionId?: string; adopt?: boolean };
 export function cleanupQuickBranch(basePath = process.cwd(), options: QuickCleanupOptions = {}): boolean {
   const state = claimPendingReturn(basePath, options);
   if (!state) return false;
+  const unmerged = () => runGit(state.basePath, ["ls-files", "-u", ":/"], { allowFailure: true }) !== "";
+  const unmergedBefore = unmerged();
+  try {
+    return closeOutQuickBranch(state);
+  } catch (err) {
+    // Unmerged paths from before the closeout are not this task's conflict.
+    state.conflict ||= !unmergedBefore && unmerged();
+    // A recovery that failed does not own the task: put the replaced state back.
+    withQuickStateLock(basePath, () => {
+      pendingQuickReturn = null;
+      const owner = readPendingReturn(basePath)?.owner;
+      if (owner?.pid !== state.owner?.pid || owner?.claimedAt !== state.owner?.claimedAt) return;
+      const kept = state.recovered ? state.before : state;
+      if (!kept) return rmSync(quickReturnStatePath(basePath), { force: true });
+      atomicWriteSync(quickReturnStatePath(basePath), JSON.stringify({ ...kept, conflict: state.conflict }) + "\n");
+    });
+    assertNoConflict(state);
+    throw err;
+  }
+}
 
+function closeOutQuickBranch(state: QuickReturnState): boolean {
   const repoPath = state.basePath;
   const gitPrefs = loadEffectiveGSDPreferences()?.preferences?.git ?? {};
   const git = new GitServiceImpl(repoPath, gitPrefs);
-  if (!isGitOpsEnabled()) {
+  // No branch: killed after the branch delete, or before the branch was made.
+  if (!isGitOpsEnabled() || !nativeBranchExists(repoPath, state.quickBranch)) {
     clearPendingReturn(repoPath);
     return false;
   }
-
-  // Killed after the branch delete, or before the branch was made.
-  if (!nativeBranchExists(repoPath, state.quickBranch)) {
-    clearPendingReturn(repoPath);
-    return false;
-  }
+  assertNoConflict(state);
 
   // Killed between merge and commit: the index already holds the squash.
   const staged = hasStagedChanges(repoPath);
@@ -496,8 +529,7 @@ export function cleanupQuickBranch(basePath = process.cwd(), options: QuickClean
   if (state.recovered && staged && !squashed) {
     throw new Error(
       `Quick task Q${state.taskNum} did not finish. Its work is on ${state.quickBranch}. `
-      + `Commit or unstage the staged changes in ${repoPath}, and gsd then merges it into ${state.originalBranch}. `
-      + "If they come from a conflict of that merge, commit the result and delete the branch.",
+      + `Commit or unstage the staged changes in ${repoPath}, and gsd then merges it into ${state.originalBranch}.`,
     );
   }
 

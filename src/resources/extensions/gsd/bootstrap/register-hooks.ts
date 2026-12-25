@@ -1614,6 +1614,7 @@ export function registerHooks(
     try {
       const { cleanupQuickBranch } = await import("../quick.js");
       cleanupQuickBranch(process.cwd(), { sessionId: ctx?.sessionManager?.getSessionId?.() });
+      lastQuickCloseoutError = "";
     } catch (err) {
       // Best-effort: don't break the turn lifecycle if cleanup fails.
       const message = err instanceof Error ? err.message : String(err);
