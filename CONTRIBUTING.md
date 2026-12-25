@@ -114,7 +114,7 @@ The classifier aggregates over all changed files, so one matching file is enough
 
 #### Where logs and provenance are
 
-The native job uploads an artifact named `native-attended-<sha>` containing `native-attended.tap.log` and `native-attended.provenance.txt`. The provenance file records the tested SHA, runner OS and architecture, and Node version. The `ci-gate` job log prints `native-attended=<result> native-relevant=<value>`.
+The native job uploads an artifact named `native-attended-<sha>` containing `native-attended.tap.log` and `native-attended.provenance.txt`. The provenance file records the tested SHA, runner OS and architecture, and Node version. The `ci-gate` job log prints `native-attended=<result> required=<true-or-false>`.
 
 #### What is and is not proven
 
