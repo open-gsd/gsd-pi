@@ -9,7 +9,7 @@ import { describe, test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -234,6 +234,14 @@ describe("quick task owner (#3307)", { concurrency: 1 }, () => {
 				assert.equal((isolated ? record.retry : record).pid, first === "session" ? resumed.pid : original.pid);
 				assert.match((await retry.run("headless", request))![0], /did not start:/);
 				assert.equal(readFileSync(marker, "utf8"), before);
+				if (first === "failed refresh") {
+					const vetoes = () => readdirSync(join(project.dir, ".git")).filter(name => name.startsWith("gsd-quick-disabled-"));
+					assert.equal(vetoes().length, 1);
+					project.commit("finished.txt");
+					await resumed.run("end");
+					assert.equal(existsSync(marker), false);
+					assert.deepEqual(vetoes(), []);
+				}
 			});
 		}
 	}

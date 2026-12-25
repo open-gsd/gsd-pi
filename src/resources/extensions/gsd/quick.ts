@@ -315,7 +315,9 @@ function holdsReturnState(state: QuickReturnState): boolean {
 }
 
 function clearReturnState(state: QuickReturnState): void {
-  if (holdsReturnState(state)) rmSync(quickReturnStatePath(state.basePath), { force: true });
+  if (!holdsReturnState(state)) return;
+  rmSync(quickReturnStatePath(state.basePath), { force: true });
+  if (state.retry && state.sessionId) retireRetryVeto(state.basePath, state.sessionId, state.retry);
 }
 
 function isInCheckout(state: QuickReturnState, basePath: string): boolean {
@@ -423,8 +425,18 @@ function canonicalQuickPath(path: string): string {
   return process.platform === "win32" ? resolved.replace(/^[a-z]:/, drive => drive.toUpperCase()) : resolved;
 }
 
-function retryVeto(gitDir: string, sessionId: string): string {
-  return join(gitDir, "gsd-quick-disabled-" + createHash("sha256").update(sessionId).digest("hex"));
+function retryVeto(gitDir: string, sessionId: string, retry: QuickRetry): string {
+  const key = createHash("sha256").update(JSON.stringify([sessionId, retry.fingerprint])).digest("hex");
+  return join(gitDir, "gsd-quick-disabled-" + key);
+}
+
+function retireRetryVeto(basePath: string, sessionId: string, retry: QuickRetry): void {
+  const gitDir = runGit(basePath, ["rev-parse", "--absolute-git-dir"], { allowFailure: true });
+  if (!gitDir) return;
+  const veto = retryVeto(gitDir, sessionId, retry);
+  if (lstatSync(veto, { throwIfNoEntry: false })?.isFile() && readFileSync(veto, "utf8") === retry.fingerprint) {
+    rmSync(veto);
+  }
 }
 
 /** A saved session can reopen under another PID before the next agent_end. */
@@ -470,8 +482,9 @@ export function refreshQuickOwner(basePath: string, sessionId: string | undefine
       // A failed refresh must never leave a dead PID as permission to retry.
       // Keep the branch return record intact, even if it cannot be replaced.
       const ownerDir = isolated ? runGit(saved.record.basePath, ["rev-parse", "--absolute-git-dir"]) : gitDir;
-      const veto = retryVeto(ownerDir, sessionId);
-      if (!existsSync(veto)) writeFileSync(veto, "", { flag: "wx" });
+      const veto = retryVeto(ownerDir, sessionId, saved.retry);
+      if (!existsSync(veto)) writeFileSync(veto, saved.retry.fingerprint, { flag: "wx" });
+      if (!isolated) localClaims.set(sessionId, { basePath, marker, contents: saved.contents });
     }
   }
 }
@@ -482,7 +495,7 @@ function readInactiveOwner(marker: string, isolated: boolean, gitDir: string, se
   const owner: QuickRetry | undefined = isolated ? current.retry : current;
   if (typeof current.sessionId !== "string" || !current.sessionId || current.sessionId === sessionId
     || !owner || !/^[a-f0-9]{64}$/.test(owner.fingerprint) || owner.host !== hostname()
-    || isProcessAlive(owner.pid) || existsSync(retryVeto(gitDir, current.sessionId))) {
+    || isProcessAlive(owner.pid) || existsSync(retryVeto(gitDir, current.sessionId, owner))) {
     throw new Error("The previous owner is active or its status is unknown.");
   }
   return { current, owner };
@@ -582,7 +595,10 @@ export function cleanupQuickBranch(
   if (sessionId && claim && canonicalQuickPath(claim.basePath) === canonicalQuickPath(basePath)) {
     localClaims.delete(sessionId);
     if (lstatSync(claim.marker, { throwIfNoEntry: false })?.isFile()
-      && readFileSync(claim.marker, "utf8") === claim.contents) rmSync(claim.marker);
+      && readFileSync(claim.marker, "utf8") === claim.contents) {
+      rmSync(claim.marker);
+      retireRetryVeto(basePath, sessionId, JSON.parse(claim.contents));
+    }
   }
   // Serialize a manual merge or an old session's closeout with a retry.
   const close = () => finishPendingQuick(basePath, sessionId, adopt);
@@ -597,9 +613,11 @@ function finishPendingQuick(basePath: string, sessionId?: string, adopt?: boolea
   const here = isInCheckout(state, basePath);
   if (!here || !sessionId || state.sessionId !== sessionId) {
     if (!here || !adopt) throw new Error(openTaskMessage(state, basePath));
+    const previous = state;
     state = { ...state, sessionId, sessionFile: undefined, starting: undefined, retry: undefined, adopted: true };
     mkdirSync(join(gsdRoot(state.basePath), "runtime"), { recursive: true });
     writeReturnState(state);
+    if (previous.retry && previous.sessionId) retireRetryVeto(previous.basePath, previous.sessionId, previous.retry);
   }
 
   const { basePath: repoPath, taskNum, quickBranch, originalBranch } = state;
