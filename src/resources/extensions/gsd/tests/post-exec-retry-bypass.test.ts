@@ -47,6 +47,7 @@ import {
   recordTaskTechnicalVerdict,
 } from "../task-verification-domain-operation.ts";
 import { recordFailureAndSelectRecovery } from "../task-recovery-domain-operation.ts";
+import { classifyFailure } from "../recovery-classification.ts";
 import { GSDError, GSD_IDEMPOTENCY_CONFLICT } from "../errors.ts";
 import { internalExecutionInvocation } from "../execution-invocation.ts";
 
@@ -820,9 +821,10 @@ describe("Post-execution blocking failure retry bypass", () => {
   for (const verdictStored of [false, true]) {
     test(`a route conflict after a gate error pauses with its reason (verdict stored before the error: ${verdictStored}) (#3316)`, async () => {
       createBasicTask();
+      const attemptId = "0a500b1c-0000-4000-8000-00000000000a";
       const s = makeMockSession(tempDir, { type: "execute-task", id: "M001/S01/T01" });
       const vctx = makeVerificationContext(s, makeMockCtx(), makeMockPi());
-      const pauses: Array<{ kind: string; message: string | undefined }> = [];
+      const pauses: Array<{ kind: string; message: string | undefined; action: string }> = [];
       let gateFailed = false;
       vctx.runVerificationGate = () => {
         gateFailed = true;
@@ -830,9 +832,16 @@ describe("Post-execution blocking failure retry bypass", () => {
       };
       vctx.taskAuthority = {
         ...vctx.taskAuthority!,
+        readLatestTaskAttempt: () => ({
+          attemptId,
+          resultId: "0b429c1d-0000-4000-8000-00000000000b",
+          state: "settled",
+          outcome: "succeeded",
+          nextStage: "verify",
+        }),
         readTaskTechnicalVerdict: () => verdictStored && gateFailed
           ? {
-            attemptId: "attempt-test",
+            attemptId,
             verdictId: "verdict-1",
             evidenceId: "evidence-1",
             verdict: "fail",
@@ -847,15 +856,17 @@ describe("Post-execution blocking failure retry bypass", () => {
         },
       };
 
-      const result = await runPostUnitVerification(vctx, async (_ctx, _pi, kind, errorContext) => {
-        pauses.push({ kind, message: errorContext?.message });
+      const result = await runPostUnitVerification(vctx, async (_ctx, _pi, kind, errorContext, options) => {
+        const { action } = classifyFailure({ error: options?.pauseReason ?? errorContext?.message });
+        pauses.push({ kind, message: errorContext?.message, action });
       });
 
       assert.equal(gateFailed, true);
       assert.equal(result, "pause");
       assert.equal(pauses.length, 1);
       assert.equal(pauses[0]?.kind, "machine_fixable");
-      assert.match(pauses[0]?.message ?? "", /Task recovery stopped for Attempt attempt-test/);
+      assert.equal(pauses[0]?.action, "escalate", "digits in the ids must not make the conflict retryable");
+      assert.ok(pauses[0]?.message?.includes(`Task recovery stopped for Attempt ${attemptId}`));
       assert.equal(s.pendingVerificationRetry, null);
     });
   }

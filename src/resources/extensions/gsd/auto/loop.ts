@@ -137,7 +137,7 @@ import {
   readTaskAttempt,
   settleTaskAttempt,
 } from "../task-execution-domain-operation.js";
-import { TASK_ROUTE_CONFLICT_PREFIX } from "../auto-task-failure-route.js";
+import { TASK_RECOVERY_STOP_PAUSE, TASK_ROUTE_CONFLICT_PREFIX } from "../auto-task-failure-route.js";
 import { publishVerifiedTaskCompletion } from "../task-completion-compatibility-adapter.js";
 import { readTaskTechnicalVerdict } from "../task-verification-domain-operation.js";
 import {
@@ -518,7 +518,7 @@ export async function autoLoop(
     await deps.pauseAuto(ctx, pi, "machine_fixable", {
       message: reason,
       category: "unknown",
-    });
+    }, TASK_RECOVERY_STOP_PAUSE);
   };
 
   while (s.active) {

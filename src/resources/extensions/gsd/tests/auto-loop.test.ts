@@ -54,6 +54,7 @@ import {
   readLatestTaskAttempt,
 } from "../task-execution-domain-operation.js";
 import { stageTaskCompletion } from "../task-completion-compatibility-adapter.js";
+import { classifyFailure } from "../recovery-classification.js";
 import { GSDError, GSD_IDEMPOTENCY_CONFLICT } from "../errors.js";
 import {
   publishVerifiedTaskExecution,
@@ -4422,6 +4423,7 @@ test("autoLoop pauses a predecessor task-recovery abort before any agent turn", 
 
 test("autoLoop pauses once with the reason on an attempt.route conflict (#3316)", async () => {
   _resetPendingResolve();
+  const attemptId = "0a500b1c-0000-4000-8000-00000000000a";
 
   const ctx = makeMockCtx();
   ctx.ui.setStatus = () => {};
@@ -4429,7 +4431,7 @@ test("autoLoop pauses once with the reason on an attempt.route conflict (#3316)"
   ctx.ui.notify = (message: string) => notifications.push(message);
   const pi = makeMockPi();
   const s = makeLoopSession();
-  const pauses: Array<{ kind: string; message: string | undefined }> = [];
+  const pauses: Array<{ kind: string; message: string | undefined; action: string }> = [];
   let dispatches = 0;
 
   const deps = makeMockDeps({
@@ -4444,8 +4446,8 @@ test("autoLoop pauses once with the reason on an attempt.route conflict (#3316)"
       }, run, {
         ...cutoverDeps,
         readLatestTaskAttempt: () => ({
-          attemptId: "attempt-1",
-          resultId: "result-1",
+          attemptId,
+          resultId: "0b429c1d-0000-4000-8000-00000000000b",
           attemptNumber: 1,
           state: "settled",
           outcome: "failed",
@@ -4462,8 +4464,9 @@ test("autoLoop pauses once with the reason on an attempt.route conflict (#3316)"
       });
     },
     // The real pauseAuto shows the message of its error context to the user.
-    pauseAuto: async (pauseCtx, _pi, kind, errorContext) => {
-      pauses.push({ kind, message: errorContext?.message });
+    pauseAuto: async (pauseCtx, _pi, kind, errorContext, options) => {
+      const { action } = classifyFailure({ error: options?.pauseReason ?? errorContext?.message });
+      pauses.push({ kind, message: errorContext?.message, action });
       pauseCtx?.ui.notify(`Auto-mode paused: ${errorContext?.message}`, "info");
       s.active = false;
     },
@@ -4475,9 +4478,10 @@ test("autoLoop pauses once with the reason on an attempt.route conflict (#3316)"
   assert.equal(pi.calls.length, 0, "a conflict must stop before an agent turn");
   assert.equal(pauses.length, 1);
   assert.equal(pauses[0]?.kind, "machine_fixable");
-  assert.match(pauses[0]?.message ?? "", /Task recovery stopped for Attempt attempt-1/);
+  assert.equal(pauses[0]?.action, "escalate", "digits in the ids must not make the conflict retryable");
+  assert.ok(pauses[0]?.message?.includes(`Task recovery stopped for Attempt ${attemptId}`));
   assert.equal(
-    notifications.filter((message) => message.includes("Task recovery stopped for Attempt attempt-1")).length,
+    notifications.filter((message) => message.includes(`Task recovery stopped for Attempt ${attemptId}`)).length,
     1,
     "the user must see the reason exactly once",
   );

@@ -46,6 +46,13 @@ export interface AutoTaskFailureRouteDeps {
 /** Starts the reason of every route conflict, so the auto loop can recognize it. */
 export const TASK_ROUTE_CONFLICT_PREFIX = "task-recovery-conflict: ";
 
+/**
+ * Pause options of every task recovery stop. The pause is classified from this
+ * text, because random digits in the ids of the full reason can look like a
+ * provider status code and start an automatic retry.
+ */
+export const TASK_RECOVERY_STOP_PAUSE = { pauseReason: "Task recovery stopped" } as const;
+
 /** The route request key holds different contents and no route is stored to use instead. */
 export class TaskRouteConflictError extends GSDError {}
 

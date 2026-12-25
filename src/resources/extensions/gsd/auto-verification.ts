@@ -73,6 +73,7 @@ import {
 } from "./task-execution-domain-operation.js";
 import {
   routeAutoTaskFailure,
+  TASK_RECOVERY_STOP_PAUSE,
   TaskRouteConflictError,
   type FailedTaskVerdict,
 } from "./auto-task-failure-route.js";
@@ -766,7 +767,13 @@ export async function runPostUnitVerification(
     if (!(err instanceof TaskRouteConflictError)) throw err;
     // The verdict is stored; only its route is refused, on every retry.
     logWarning("engine", `verification-gate error: ${err.message}`);
-    await pauseAuto(vctx.ctx, vctx.pi, "machine_fixable", { message: err.message, category: "unknown" });
+    await pauseAuto(
+      vctx.ctx,
+      vctx.pi,
+      "machine_fixable",
+      { message: err.message, category: "unknown" },
+      TASK_RECOVERY_STOP_PAUSE,
+    );
     return "pause";
   }
 }
