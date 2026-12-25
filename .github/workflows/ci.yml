@@ -311,9 +311,6 @@ jobs:
         with:
           linux-tests: 'true'
 
-      - name: Draft trial for failed jobs
-        run: node --test src/tests/ci-draft-probe.test.ts
-
       - name: Install Playwright Chromium
         run: pnpm exec playwright install chromium
 
@@ -348,9 +345,6 @@ jobs:
       - uses: ./.github/actions/restore-ci-build-artifacts
         with:
           linux-tests: 'true'
-
-      - name: Draft trial for failed jobs
-        run: node --test src/tests/ci-draft-probe.test.ts
 
       - name: Typecheck extensions
         run: pnpm run typecheck:extensions
