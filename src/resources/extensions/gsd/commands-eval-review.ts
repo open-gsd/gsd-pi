@@ -26,15 +26,15 @@
 
 import type { ExtensionAPI, ExtensionCommandContext } from "@gsd/pi-coding-agent";
 
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { open, readFile } from "node:fs/promises";
 import { join, relative } from "node:path";
 
 import {
-  buildSliceFileName,
   resolveMilestonePath,
   resolveSliceFile,
   resolveSlicePath,
+  targetSliceFile,
 } from "./paths.js";
 import { projectRoot } from "./commands/context.js";
 import { deriveState } from "./state.js";
@@ -304,8 +304,8 @@ export async function buildEvalReviewContext(
   }
 
   const truncated = summaryRead.truncated || specTruncated;
-  const outputPath = evalReviewWritePath(realpathSync(state.sliceDir), state.sliceId);
   const basePath = projectRoot();
+  const outputPath = evalReviewWritePath(basePath, milestoneId, state.sliceId);
   const relativeOutputPath = relative(basePath, outputPath);
 
   return {
@@ -370,18 +370,16 @@ async function readCapped(filePath: string, maxBytes: number): Promise<CappedRea
 // ─── Path helpers ─────────────────────────────────────────────────────────────
 
 /**
- * Compute the canonical write path for a slice's EVAL-REVIEW.md.
+ * The write path for a slice's EVAL-REVIEW.md: the same full name as every
+ * other slice file (`02-02-EVAL-REVIEW.md` for S02 of M002).
  *
- * Pure path math — does not touch the filesystem. Used both for finding an
- * existing file and for determining where the auditor agent will write its
- * output.
- *
- * @param sliceDir - absolute slice directory.
+ * @param basePath - project root.
+ * @param milestoneId - active milestone ID.
  * @param sliceId - validated slice ID.
- * @returns absolute path to `<sliceDir>/<sliceId>-EVAL-REVIEW.md`.
+ * @returns absolute path.
  */
-export function evalReviewWritePath(sliceDir: string, sliceId: string): string {
-  return join(sliceDir, buildSliceFileName(sliceId, "EVAL-REVIEW"));
+export function evalReviewWritePath(basePath: string, milestoneId: string, sliceId: string): string {
+  return targetSliceFile(basePath, milestoneId, sliceId, "EVAL-REVIEW");
 }
 
 /**

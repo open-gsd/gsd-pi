@@ -438,6 +438,24 @@ In these states GSD does not auto-stash and does not auto-fix; it stops so you c
 
 **Fix:** Re-run the workflow that authors the missing file in that milestone or slice. Use `/gsd discuss` for missing `CONTEXT` artifacts and `/gsd auto` for missing `RESEARCH` artifacts, then rerun `/gsd doctor`.
 
+### GSD says that it moved slice artifacts after an update
+
+**Symptoms:** The first start after an update shows `Moved 3 slice artifact(s) that an older release stored under a milestone file name: 02-RESEARCH.md → 02-02-RESEARCH.md, ... Backup: gsd.db.backup-v51.`
+
+**What it means:** An older release saved a slice under the file name of its milestone when both had the same number (`S02` of `M002`). GSD now stores the text under the name of the slice. This happens once for each database. If the milestone had its own file of that type, the older release overwrote it. GSD cannot bring that text back.
+
+A file such as `02-02-RESEARCH-PRE3237-1A2B3C4D.md` appears when the slice had two different texts of one type. The file with the normal name is the current one. The `PRE3237` file is the other text. GSD keeps it, does not use it, and never removes it. If you delete the file, the next render writes it again from the database.
+
+**Fix:** Run `/gsd rebuild markdown` to write the files now. If the milestone had its own text, restore it from Git history and save it again for the milestone. It is not enough to put the file back, because the database is the authority.
+
+### `/gsd doctor` reports `slice_copy_under_milestone_name`
+
+**Symptoms:** `/gsd doctor` says that a milestone file, such as `phases/02-m002/02-RESEARCH.md`, is a copy of a slice artifact.
+
+**What it means:** This is the old file of the move above. The database has the same text under the name of the slice and has no text of that type for the milestone. The report stops when the file is gone or when the milestone has its own text in the database.
+
+**Fix:** Run `/gsd doctor fix`. It moves the copy to `.gsd/quarantine/artifacts`. If the milestone had its own text, restore it from Git history and save it again for the milestone.
+
 ### Startup warns that memory consolidation is incomplete
 
 **Symptoms:** On startup, GSD shows a warning like `Memory consolidation: ... not yet in memories table. Run /doctor for details.`

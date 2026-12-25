@@ -979,9 +979,10 @@ export function resolveSliceFile(
   const planPrefix = `${String(phaseNum).padStart(2, "0")}-${planSegment}-`;
   try {
     for (const entry of readdirSync(phaseDir, { withFileTypes: true })) {
-      if (entry.isFile() && entry.name.startsWith(planPrefix) && entry.name.endsWith(`-${suffix}.md`)) {
-        return join(phaseDir, entry.name);
-      }
+      if (!entry.isFile() || !entry.name.startsWith(planPrefix) || !entry.name.endsWith(`-${suffix}.md`)) continue;
+      // 02-02-AI-SPEC.md ends with -SPEC.md, but it is a file of another type.
+      if (PLANNING_ARTIFACT_SUFFIXES.includes(entry.name.slice(planPrefix.length, -".md".length))) continue;
+      return join(phaseDir, entry.name);
     }
   } catch {
     // unreadable

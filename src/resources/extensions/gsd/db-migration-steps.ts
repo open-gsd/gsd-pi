@@ -19,6 +19,7 @@ import { createLifecycleFoundationSchemaV32 } from "./db-lifecycle-foundation-sc
 import { createProjectionImportKernelCloseoutFoundationSchemaV35 } from "./db-projection-import-kernel-closeout-foundation-schema.js";
 import { createRecoveryEvidenceFoundationSchemaV34 } from "./db-recovery-evidence-foundation-schema.js";
 import { columnExists, ensureColumn } from "./db-schema-metadata.js";
+import { normalizeSliceArtifactNames } from "./db/writers/slice-artifact-names.js";
 
 export function applyMigrationV2Artifacts(db: DbAdapter): void {
   db.exec(`
@@ -599,4 +600,9 @@ export function applyMigrationV51OutboxAuditLink(db: DbAdapter): void {
       db.exec(`ALTER TABLE workflow_outbox DROP COLUMN ${column}`);
     }
   }
+}
+
+/** Returns the moved names, for the message to the user. */
+export function applyMigrationV52SliceArtifactNames(db: DbAdapter): string[] {
+  return normalizeSliceArtifactNames(db, { artifacts: "artifacts", assessments: "assessments" });
 }

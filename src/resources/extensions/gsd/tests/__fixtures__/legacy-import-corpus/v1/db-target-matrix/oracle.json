@@ -5,8 +5,8 @@
   "importer_version": "v1-test",
   "base_project_revision": 0,
   "base_authority_epoch": 0,
-  "base_database_schema_version": 51,
-  "source_set_hash": "sha256:9dd98a8c644f27d2adc0ec2a608e87c6f51bb3364c74c846b8365082dfaffeba",
+  "base_database_schema_version": 52,
+  "source_set_hash": "sha256:2bec863aaf28f765b39a4bddddedb9c1976b18f69850ff8b9f37b7a390c48da5",
   "change_set_hash": "sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
   "counts": {
     "create": 0,
@@ -29,23 +29,23 @@
       "encoding": "binary"
     },
     {
-      "source_id": "database-current-v51",
-      "path": "current-v51/.gsd/gsd.db",
+      "source_id": "database-current-v52",
+      "path": "current-v52/.gsd/gsd.db",
       "kind": "sqlite-database",
       "outcome": "mapped",
       "byte_size": 9728,
-      "sha256": "sha256:2f29493341a88b9fcf1da906eb78ba289f6b3a9c51fb5de2164e1809e3d92b76",
+      "sha256": "sha256:88fe120035a02e7c3191452dc7a194a882717c88bca7c3e8028357b064e580bd",
       "parser_id": "gsd-sqlite-target",
       "parser_version": "1",
       "encoding": "binary"
     },
     {
-      "source_id": "database-future-v52",
-      "path": "future-v52/.gsd/gsd.db",
+      "source_id": "database-future-v53",
+      "path": "future-v53/.gsd/gsd.db",
       "kind": "sqlite-database",
       "outcome": "unparsed",
       "byte_size": 9728,
-      "sha256": "sha256:88fe120035a02e7c3191452dc7a194a882717c88bca7c3e8028357b064e580bd",
+      "sha256": "sha256:81d85b63779157f754a26c6774dccd7a6f662eaf4df4b5fdb2db94d997968630",
       "parser_id": "gsd-sqlite-target",
       "parser_version": "1",
       "encoding": "binary"
@@ -150,6 +150,17 @@
       "encoding": "binary"
     },
     {
+      "source_id": "database-historical-v51",
+      "path": "historical-v51/.gsd/gsd.db",
+      "kind": "sqlite-database",
+      "outcome": "mapped",
+      "byte_size": 9728,
+      "sha256": "sha256:2f29493341a88b9fcf1da906eb78ba289f6b3a9c51fb5de2164e1809e3d92b76",
+      "parser_id": "gsd-sqlite-target",
+      "parser_version": "1",
+      "encoding": "binary"
+    },
+    {
       "source_id": "database-unversioned-populated",
       "path": "unversioned-populated/.gsd/gsd.db",
       "kind": "sqlite-database",
@@ -212,10 +223,10 @@
       "message": "The target is not an openable SQLite database and cannot be classified safely."
     },
     {
-      "diagnosis_id": "diagnosis-future-v52",
+      "diagnosis_id": "diagnosis-future-v53",
       "code": "future-schema-version",
       "severity": "blocker",
-      "source_id": "database-future-v52",
+      "source_id": "database-future-v53",
       "locator": {
         "start_byte": 0,
         "end_byte": 16
@@ -224,7 +235,7 @@
         "redacted": true,
         "sha256": "sha256:3f8434aff012ffcb594ad7527d6042841ce94f499887f86ab828f84a9a275f91"
       },
-      "message": "Schema v52 is newer than the accepted v51 target and must remain untouched."
+      "message": "Schema v53 is newer than the accepted v52 target and must remain untouched."
     },
     {
       "diagnosis_id": "diagnosis-historical-v30",
@@ -362,6 +373,21 @@
       "message": "Schema v50 is a supported historical database target."
     },
     {
+      "diagnosis_id": "diagnosis-historical-v51",
+      "code": "historical-schema-version",
+      "severity": "info",
+      "source_id": "database-historical-v51",
+      "locator": {
+        "start_byte": 0,
+        "end_byte": 16
+      },
+      "raw_value": {
+        "redacted": true,
+        "sha256": "sha256:3f8434aff012ffcb594ad7527d6042841ce94f499887f86ab828f84a9a275f91"
+      },
+      "message": "Schema v51 is a supported historical database target."
+    },
+    {
       "diagnosis_id": "diagnosis-unversioned-populated",
       "code": "unversioned-populated-database",
       "severity": "warning",
@@ -398,7 +424,7 @@
       "disposition": "unsupported"
     },
     {
-      "diagnosis_id": "diagnosis-future-v52",
+      "diagnosis_id": "diagnosis-future-v53",
       "disposition": "unsupported"
     },
     {
@@ -471,6 +497,14 @@
       "target": {
         "kind": "database-target",
         "key": "historical-v50/.gsd/gsd.db"
+      }
+    },
+    {
+      "diagnosis_id": "diagnosis-historical-v51",
+      "disposition": "mapped",
+      "target": {
+        "kind": "database-target",
+        "key": "historical-v51/.gsd/gsd.db"
       }
     },
     {

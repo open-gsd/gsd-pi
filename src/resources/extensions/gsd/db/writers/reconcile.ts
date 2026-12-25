@@ -12,6 +12,7 @@ import { GSDError, GSD_STALE_STATE } from "../../errors.js";
 import { logError, logWarning } from "../../workflow-logger.js";
 import { getDbOrNull, openDatabase, transaction } from "../engine.js";
 import { TERMINAL_STATUS_SQL } from "../sql-constants.js";
+import { normalizeSliceArtifactNames } from "./slice-artifact-names.js";
 import { LifecycleCoverageRefusedError } from "../../db-lifecycle-coverage-schema.js";
 import {
   LifecycleBackfillRefusedError,
@@ -426,13 +427,23 @@ export function reconcileWorktreeDb(
           `).run());
         }
 
+        // A worktree database of an older release can hold slice rows under the
+        // milestone's file name (#3237). Rename them in a copy: the worktree
+        // file stays unchanged, and no slice row replaces a milestone row here.
+        if (hasWtArtifacts) adapter.exec("CREATE TEMP TABLE import_artifacts AS SELECT * FROM wt.artifacts");
+        if (hasWtAssessments) adapter.exec("CREATE TEMP TABLE import_assessments AS SELECT * FROM wt.assessments");
+        normalizeSliceArtifactNames(adapter, {
+          ...(hasWtArtifacts ? { artifacts: "temp.import_artifacts" } : {}),
+          ...(hasWtAssessments ? { assessments: "temp.import_assessments" } : {}),
+        });
+
         // Always recompute artifact hashes from the content being merged. Older
         // worktree DBs may not have content_hash at all, and migrated old DBs can
         // carry stale default/null hashes after their content changed.
         if (hasWtArtifacts) {
           const artifactRows = adapter.prepare(`
             SELECT path, artifact_type, milestone_id, slice_id, task_id, full_content, imported_at
-            FROM wt.artifacts
+            FROM temp.import_artifacts
           `).all() as Array<Record<string, unknown>>;
           const artifactStmt = adapter.prepare(`
             INSERT OR REPLACE INTO artifacts (
@@ -697,7 +708,7 @@ export function reconcileWorktreeDb(
               path, milestone_id, slice_id, task_id, status, scope, full_content, created_at
             )
             SELECT w.path, w.milestone_id, w.slice_id, w.task_id, w.status, w.scope, w.full_content, w.created_at
-            FROM wt.assessments w
+            FROM temp.import_assessments w
             WHERE EXISTS (SELECT 1 FROM milestones m WHERE m.id = w.milestone_id)
           `).run());
         }
@@ -788,6 +799,7 @@ export function reconcileWorktreeDb(
       }
       return { ...merged, conflicts, adoptionStatusChanges, statusChanges };
     } finally {
+      adapter.exec("DROP TABLE IF EXISTS temp.import_artifacts; DROP TABLE IF EXISTS temp.import_assessments");
       try { adapter.exec("DETACH DATABASE wt"); } catch (e) { logWarning("db", `detach worktree DB failed: ${(e as Error).message}`); }
     }
   } catch (err) {

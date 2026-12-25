@@ -41,7 +41,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, isAbsolute, resolve } from "node:path";
+import { basename, dirname, isAbsolute, resolve } from "node:path";
 
 import { syncDirectoryEntry } from "@gsd/native/directory-sync";
 
@@ -109,6 +109,7 @@ import {
   applyMigrationV49MilestoneVerdictScope,
   applyMigrationV50BlockerAcceptedCloseout,
   applyMigrationV51OutboxAuditLink,
+  applyMigrationV52SliceArtifactNames,
 } from "../db-migration-steps.js";
 import {
   createCanonicalFoundationSchemaV31,
@@ -185,7 +186,7 @@ const providerLoader = createSqliteProviderLoader({
   nodeVersion: process.versions.node,
   writeStderr: (message: string) => process.stderr.write(message),
 });
-export const SCHEMA_VERSION = 51;
+export const SCHEMA_VERSION = 52;
 
 /**
  * PRAGMA application_id stamped on every gsd.db at V46 so binaries and
@@ -577,6 +578,7 @@ function migrateSchema(
     rebuildWorkflowItemLifecyclesForBlockerAccepted(db);
   }
 
+  let movedSliceArtifacts: string[] = [];
   db.exec(startupTransactionOpen ? "SAVEPOINT schema_migration" : "BEGIN");
   try {
     if (currentVersion < 2) {
@@ -871,6 +873,13 @@ function migrateSchema(
       recordSchemaVersion(db, 51);
     }
 
+    if (currentVersion < 52) {
+      // V52 — no slice row has the file name of its milestone (#3237).
+      movedSliceArtifacts = applyMigrationV52SliceArtifactNames(db);
+      stampStateCutoverPragmas(db, 52);
+      recordSchemaVersion(db, 52);
+    }
+
     if (_migrationFaultForTest) throw new Error("migration fault injected for test");
 
     db.exec(startupTransactionOpen ? "RELEASE SAVEPOINT schema_migration" : "COMMIT");
@@ -879,6 +888,16 @@ function migrateSchema(
       ? "ROLLBACK TO SAVEPOINT schema_migration; RELEASE SAVEPOINT schema_migration"
       : "ROLLBACK");
     throw err;
+  }
+
+  if (movedSliceArtifacts.length > 0) {
+    logWarning(
+      "db",
+      `Moved ${movedSliceArtifacts.length} slice artifact(s) that an older release stored under a milestone file name: ` +
+        `${movedSliceArtifacts.join(", ")}.` +
+        (dbPath && dbPath !== ":memory:" ? ` Backup: ${basename(dbPath)}.backup-v${currentVersion}.` : "") +
+        " Run /gsd rebuild markdown to write the files now.",
+    );
   }
 }
 let currentDb: DbAdapter | null = null;
