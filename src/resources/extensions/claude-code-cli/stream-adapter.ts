@@ -28,6 +28,7 @@ import { homedir } from "node:os";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { PartialMessageBuilder, ZERO_USAGE, mapUsage } from "./partial-builder.js";
+import type { ClaudeCodeModelMetadata } from "./models.js";
 import { createLegacySkillGuardHook, isLegacySkillGuardDisabled } from "./legacy-skill-guard.js";
 import { createTreeTerminatingClaudeCodeSpawn } from "./windows-process-spawn.js";
 import { PROJECTION_WRITE_GUARD_MATCHER, projectionWriteGuardHook } from "./projection-write-guard.js";
@@ -2136,22 +2137,6 @@ function mapThinkingLevelToAnthropicEffort(level: ThinkingLevel | undefined, mod
 
 const ANTHROPIC_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 
-/**
- * Model metadata the adapter consults in addition to id heuristics (#2437).
- * Mirrors the pi-ai `Model` fields needed for adaptive-thinking decisions so
- * this extension stays typecheck-stable even when the published @gsd/pi-ai
- * barrel lags behind monorepo source exports.
- */
-export interface ClaudeCodeModelMetadata {
-	compat?: {
-		forceAdaptiveThinking?: boolean;
-		strictRequestParams?: boolean;
-		thinkingOffMode?: "between_tools";
-		rejectsTemperature?: boolean;
-	} | undefined;
-	thinkingLevelMap?: Partial<Record<string, string | null>> | undefined;
-}
-
 /** Return the catalog effort for a thinking level when it is a valid Anthropic effort value. */
 function resolveCatalogEffort(
 	thinkingLevelMap: ClaudeCodeModelMetadata["thinkingLevelMap"],
@@ -2619,8 +2604,13 @@ export function buildSdkOptions(
 	// thinkingLevelMap entry wins over the legacy id-based effort map.
 	const supportsAdaptive = modelMetadata?.compat?.forceAdaptiveThinking === true
 		|| modelSupportsAdaptiveThinking(modelId);
-	const effort =
-		reasoning && supportsAdaptive
+	// Always-on models reject both off modes. Use the lowest supported effort
+	// when a caller omits reasoning or carries an older off setting.
+	const useLowestEffort = modelMetadata?.compat?.thinkingOffMode === "low_effort"
+		&& !reasoning;
+	const effort = useLowestEffort
+		? "low"
+		: reasoning && supportsAdaptive
 			? (resolveCatalogEffort(modelMetadata?.thinkingLevelMap, reasoning)
 				?? mapThinkingLevelToAnthropicEffort(reasoning, modelId))
 			: undefined;

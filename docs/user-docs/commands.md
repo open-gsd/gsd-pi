@@ -782,7 +782,7 @@ There is no separate `autonomous` alias: `/gsd auto` is the autonomous entry poi
 | `gsd --session <path\|id>` | Resume a specific session file or session ID |
 | `gsd --session-dir <dir>` | Store and look up sessions in a custom directory |
 | `gsd --model <id>` | Override the default model for this session |
-| `gsd --thinking <level>` | Override the thinking level for this session. Valid levels: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. |
+| `gsd --thinking <level>` | Override the thinking level for this session. Valid levels: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. On the `claude-code` provider, Claude Opus 5.6 and Sonnet 5.6 always think, so `off` runs them at `low`. |
 | `gsd --print "msg"` (`-p`) | Single-shot prompt mode (no TUI) |
 | `gsd --mode <text\|json\|rpc\|mcp>` | Output mode for non-interactive use |
 | `gsd --list-models [search]` | List available models and exit |

@@ -11,6 +11,7 @@ import { getModels, type Api, type Model } from "@gsd/pi-ai";
 
 import type { ClassificationResult } from "../complexity-classifier.js";
 import { getLegacyTelemetry, resetLegacyTelemetry } from "../legacy-telemetry.js";
+import { lookupModelCost } from "../model-cost-table.js";
 import {
   canonicalizeModelId,
   computeTaskRequirements,
@@ -39,6 +40,24 @@ const AVAILABLE_MODELS = [
   "claude-haiku-4-5",
   "gpt-4o-mini",
 ];
+
+for (const [id, tier, inputPer1k, outputPer1k] of [
+  ["claude-opus-5-6", "heavy", 0.004, 0.02],
+  ["claude-sonnet-5-6", "standard", 0.002, 0.01],
+] as const) {
+  test(`routes ${id} with a known profile and published API cost`, () => {
+    const model = `claude-code/${id}`;
+    const predecessor = model.replace(/-5-6$/, "-5-5");
+    const config = { ...defaultRoutingConfig(), enabled: true };
+    assert.equal(getModelProfileConfidence(model), "curated");
+    assert.deepEqual(getEligibleModels(tier, [model, predecessor], config), [model, predecessor]);
+    const cost = lookupModelCost(model);
+    assert.ok(cost);
+    assert.equal(cost.id, id);
+    assert.equal(cost.inputPer1k, inputPer1k);
+    assert.equal(cost.outputPer1k, outputPer1k);
+  });
+}
 
 test("routes MAI Code 1.1 Flash as a light-tier model", () => {
   const result = resolveModelForComplexity(
