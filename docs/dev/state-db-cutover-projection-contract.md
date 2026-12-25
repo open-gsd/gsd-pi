@@ -340,7 +340,7 @@ them. The format freeze (§2) does not apply to them.
 |---|---|---|
 | Notifications | `.gsd/notifications.jsonl` | `notification-store.ts` (append, mark-all-read/clear rewrite, own lock file); unread counts feed stop notices |
 | Doctor history | `.gsd/doctor-history.jsonl` | `doctor-history.ts`, appended on every `/gsd doctor` run |
-| Activity log | `.gsd/activity/<seq>-<unit>-<id>.jsonl` | `activity-log.ts`; input for `undo.ts` and the forensics views |
+| Activity log | `.gsd/activity/<seq>-<stem>.jsonl` | `activity-log.ts` (`<stem>` comes from `unitFileStem` in `unit-file-name.ts`); input for `undo.ts` and the forensics views |
 | Execution history | `.gsd/exec/*.meta.json` | `exec-history.ts`; read by `tools/exec-search-tool.ts` and compaction snapshots |
 | Exports and reports | `.gsd/export-*.json` / `.md`, `.gsd/reports/` | `export.ts` (`writeReportSnapshot`), `src/web/export-service.ts` |
 | Metrics ledger | `.gsd/metrics.json` | `export.ts` reads it from disk (`loadLedgerFromDisk`) |
