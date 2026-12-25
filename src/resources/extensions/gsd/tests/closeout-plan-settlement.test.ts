@@ -1176,6 +1176,29 @@ for (const validation of ["passed", "none"] as const) {
   });
 }
 
+test("a detached project root cannot prove the checked-out integration branch", async () => {
+  const { repo } = await mergedOutsideGsd();
+  git(["checkout", "--detach"], repo);
+  await assertPending(repo, "tool/direct-detached", /Check out main in the project root/);
+  assert.equal(mergeEffectReceipt(), null);
+});
+
+test("a retry after interruption reuses the recognized receipt when neither branch moved", async () => {
+  const { repo, worktree } = await milestoneInWorktree();
+  process.chdir(repo);
+  git(["merge", "--ff-only", "milestone/M001"], repo);
+  git(["worktree", "remove", "--force", worktree], repo);
+  writeFileSync(join(repo, ".gsd", "PREFERENCES.md"), "---\nversion: 1\ngit:\n  isolation: worktree\n---\n");
+  const head = git(["rev-parse", "main"], repo);
+  const receipt = recordSettlementReceipt({
+    milestoneId: "M001", effectKind: "milestone-merge", outcome: "recognized", externalRef: head,
+    proof: { commitSha: head, integrationBranch: "main", milestoneBranchSha: head, codeFilesChanged: true },
+  });
+  assert.equal(readMilestoneLifecycleStatus("M001"), "ready");
+  await assertCompletes(repo, "tool/direct-restart");
+  assert.deepEqual(mergeEffectReceipt(), receipt);
+});
+
 test("a performed receipt on another integration branch cannot settle the current target", async () => {
   const { repo, worktree } = await milestoneInWorktree();
   process.chdir(repo);
