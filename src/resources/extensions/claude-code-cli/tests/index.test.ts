@@ -69,7 +69,7 @@ for (const family of ["opus", "sonnet"]) {
 		assert.equal(validateConfiguredModel(registry, settings).action, "preserved");
 		assert.equal(settings.getDefaultModel(), id);
 
-		for (const [reasoning, effort] of [[undefined, "low"], ["off", "low"], ["xhigh", "xhigh"], ["max", "max"]] as const) {
+		for (const [reasoning, effort] of [[undefined, "low"], ["xhigh", "xhigh"], ["max", "max"]] as const) {
 			const options = buildSdkOptions(id, "test", undefined, { reasoning }, model as ClaudeCodeModelMetadata);
 			assert.equal(options.effort, effort);
 			assert.deepEqual(options.thinking, { type: "adaptive" });

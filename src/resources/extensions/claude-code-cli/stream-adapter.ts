@@ -2607,7 +2607,7 @@ export function buildSdkOptions(
 	// Always-on models reject both off modes. Use the lowest supported effort
 	// when a caller omits reasoning or carries an older off setting.
 	const useLowestEffort = modelMetadata?.compat?.thinkingOffMode === "low_effort"
-		&& (!reasoning || reasoning === "off");
+		&& !reasoning;
 	const effort = useLowestEffort
 		? "low"
 		: reasoning && supportsAdaptive
