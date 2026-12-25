@@ -190,6 +190,7 @@ test("aborting a Claude Code turn leaves no tool process holding the worktree (#
 			rmSync(worktree, { recursive: true, force: true });
 			return true;
 		} catch (error) {
+			if (!["EPERM", "EBUSY", "ENOTEMPTY"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
 			firstError ??= error;
 			lastError = error;
 			return false;
