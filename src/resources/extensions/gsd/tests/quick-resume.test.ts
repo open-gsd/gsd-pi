@@ -136,6 +136,9 @@ for (const isolation of ["none", "branch"]) {
     assert.equal(readFileSync(marker, "utf8"), stale);
     rmSync(join(task, "1-SUMMARY.md"));
 
+    if (process.platform === "win32") {
+      process.chdir(repo.replace(/^[A-Z]:/, drive => drive.toLowerCase()));
+    }
     await run(resume);
     assert.equal(sent.length, 2);
     assert.equal(readFileSync(join(task, "1-PLAN.md"), "utf8"), "preserve the plan");

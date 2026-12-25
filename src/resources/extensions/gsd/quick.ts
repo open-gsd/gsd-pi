@@ -418,6 +418,11 @@ export function quickDirectoryIdentity({ dev, ino }: { dev: bigint; ino: bigint 
   return `${dev}:${ino}`;
 }
 
+function canonicalQuickPath(path: string): string {
+  const resolved = realpathSync.native(path);
+  return process.platform === "win32" ? resolved.replace(/^[a-z]:/, drive => drive.toUpperCase()) : resolved;
+}
+
 function retryVeto(gitDir: string, sessionId: string): string {
   return join(gitDir, "gsd-quick-disabled-" + createHash("sha256").update(sessionId).digest("hex"));
 }
@@ -435,7 +440,7 @@ export function refreshQuickOwner(basePath: string, sessionId: string | undefine
       try {
         if (!lstatSync(marker).isFile()) return;
         const record = JSON.parse(readFileSync(marker, "utf8"));
-        if (record.sessionId !== sessionId || (isolated && record.basePath !== basePath)) return;
+        if (record.sessionId !== sessionId || (isolated && canonicalQuickPath(record.basePath) !== canonicalQuickPath(basePath))) return;
         const retry = isolated ? record.retry : record;
         if (retry?.host === hostname() && retry.pid !== process.pid) return { record, retry };
       } catch { /* missing or unreadable records cannot authorize a retry */ }
@@ -488,6 +493,7 @@ function claimHeadlessQuick(
   const previous = resume ? inactiveOwner() : undefined;
 
   withFileLockSync(marker, () => {
+    const checkout = canonicalQuickPath(basePath);
     const repo = lstatSync(gitDir, { bigint: true });
     const dir = lstatSync(taskDir, { bigint: true });
     if (!dir.isDirectory() || runGit(basePath, ["symbolic-ref", "--short", "HEAD"]) !== branch) {
@@ -495,7 +501,7 @@ function claimHeadlessQuick(
     }
     const state = isolated ? readReturnState(basePath) : null;
     if (isolated) {
-      if (!state || !state.sessionId || (resume && state.sessionId === sessionId) || state.starting || state.conflict || state.basePath !== basePath
+      if (!state || !state.sessionId || (resume && state.sessionId === sessionId) || state.starting || state.conflict || canonicalQuickPath(state.basePath) !== checkout
         || state.taskNum !== taskNum || state.slug !== pending.slug || state.description !== request.description
         || state.quickBranch !== branch || branch !== pending.quickBranch || state.originalBranch === branch
         || (!resume && (state.sessionId !== sessionId || state.retry))) {
@@ -508,8 +514,9 @@ function claimHeadlessQuick(
     const head = runGit(basePath, ["rev-parse", "HEAD"]);
     const target = state && runGit(basePath, ["rev-parse", "--verify", `refs/heads/${state.originalBranch}`]);
     const fingerprint = (record: QuickReturnState | null) => createHash("sha256").update(JSON.stringify([
-      basePath, gitDir, quickDirectoryIdentity(repo), realpathSync(taskDir), quickDirectoryIdentity(dir), taskNum, branch, head, request, target,
-      record && { ...record, retry: undefined },
+      checkout, canonicalQuickPath(gitDir), quickDirectoryIdentity(repo), canonicalQuickPath(taskDir), quickDirectoryIdentity(dir),
+      taskNum, branch, head, request, target,
+      record && { ...record, basePath: checkout, retry: undefined },
     ])).digest("hex");
 
     if (previous) {
@@ -560,7 +567,7 @@ export function cleanupQuickBranch(
   { sessionId, adopt }: { sessionId?: string; adopt?: boolean } = {},
 ): boolean {
   const claim = sessionId && localClaims.get(sessionId);
-  if (sessionId && claim && claim.basePath === basePath) {
+  if (sessionId && claim && canonicalQuickPath(claim.basePath) === canonicalQuickPath(basePath)) {
     localClaims.delete(sessionId);
     if (lstatSync(claim.marker, { throwIfNoEntry: false })?.isFile()
       && readFileSync(claim.marker, "utf8") === claim.contents) rmSync(claim.marker);
