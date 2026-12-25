@@ -76,6 +76,27 @@ test('real shard propagates test failure and rejects a lost file completion', t 
   const good = run('pass');
   assert.equal(good.status, 0, good.stderr);
   assert.match(good.stdout, /2 passed, 0 failed/);
+  // Both helpers forward all Node arguments and expect exactly one JSON value.
+  writeFileSync(join(cwd, 'leaf.mjs'), 'console.log(JSON.stringify({ ok: true }));');
+  const readChild = `
+    import { execFileSync } from 'node:child_process';
+    function read(file, env = process.env) {
+      return JSON.parse(execFileSync(process.execPath, [...process.execArgv, file], { env }));
+    }
+  `;
+  writeFileSync(join(cwd, 'child.mjs'), readChild + "console.log(JSON.stringify(read('leaf.mjs')));");
+  const hook = new URL('../unit-test-summary.mjs', import.meta.url);
+  writeFileSync(join(cwd, 'a.test.mjs'), readChild + `
+    import test from 'node:test';
+    import assert from 'node:assert/strict';
+    test('helper stdout', () => {
+      assert.deepEqual(read('child.mjs'), { ok: true });
+      assert.deepEqual(read('child.mjs', { ...process.env, NODE_OPTIONS: '--import=${hook.href}' }), { ok: true });
+    });
+  `);
+  const helpers = run('helpers');
+  assert.equal(helpers.status, 0, helpers.stdout + helpers.stderr);
+  writeFileSync(join(cwd, 'a.test.mjs'), "import test from 'node:test'; test('a', () => {});");
   const failed = run('fail');
   assert.match(failed.stdout, /fixture failure/);
   assert.equal(failed.status, 1);
