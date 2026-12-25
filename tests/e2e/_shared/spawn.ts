@@ -97,6 +97,7 @@ export function buildE2eEnv(extra: Record<string, string> = {}): NodeJS.ProcessE
 	// (~/.gsd/agent/extensions) cannot race against the runner's real
 	// home. Caller can override via `extra.HOME` if needed.
 	base.HOME = isolatedHome();
+	base.USERPROFILE = base.HOME;
 	return { ...base, ...extra };
 }
 

@@ -116,10 +116,13 @@ interface Session {
 const sessionStops = new WeakMap<TestContext, Array<() => Promise<void>>>();
 
 async function startSession(t: TestContext, cwd: string, sessionId: string): Promise<Session> {
+	const home = join(cwd, ".gsd", "home");
+	const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home };
+	delete env.GSD_HOME;
 	const child = spawn(
 		process.execPath,
 		["--import", resolver, "--experimental-strip-types", "--no-warnings", "--input-type=module", "-e", SESSION_SOURCE],
-		{ cwd, stdio: ["pipe", "pipe", "inherit"], env: { ...process.env, HOME: join(cwd, ".gsd", "home") } },
+		{ cwd, stdio: ["pipe", "pipe", "inherit"], env },
 	);
 	const exited = once(child, "exit");
 	child.stdin.on("error", () => {});
@@ -215,7 +218,8 @@ function installHook(project: ReturnType<typeof createProject>, name: string, bo
 	return () => rmSync(hookPath);
 }
 
-describe("quick task owner (#3307)", { concurrency: 1 }, () => {
+// Each test owns a temporary repository, child sessions and cleanup callbacks.
+describe("quick task owner (#3307)", { concurrency: 3 }, () => {
 	for (const isolation of ["branch", "none"]) {
 		for (const first of ["session", "retry", "failed refresh"]) {
 			test(`interrupted headless task: ${first} first (${isolation})`, async (t) => {

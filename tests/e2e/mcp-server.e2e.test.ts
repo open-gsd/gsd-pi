@@ -27,7 +27,7 @@ import { existsSync, mkdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join, resolve } from "node:path";
 
-import { canonicalTmpdir, createTmpProject } from "./_shared/index.ts";
+import { buildE2eEnv, canonicalTmpdir, createTmpProject } from "./_shared/index.ts";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 // tests/e2e/<file>.ts → up two = repo root
@@ -92,6 +92,7 @@ describe("mcp server e2e (real-process stdio)", () => {
 		t.after(project.cleanup);
 		mkdirSync(join(project.dir, ".gsd", "milestones"), { recursive: true });
 
+		const home = buildE2eEnv().HOME!;
 		const transport = new sdk.TransportCtor({
 			command: process.execPath,
 			args: [orchestrationCli],
@@ -99,7 +100,8 @@ describe("mcp server e2e (real-process stdio)", () => {
 			env: {
 				// Stripped/minimal env so a developer's local config can't leak in.
 				PATH: process.env.PATH ?? "",
-				HOME: process.env.HOME ?? "",
+				HOME: home,
+				USERPROFILE: home,
 				TMPDIR: canonicalTmpdir(),
 				GSD_NON_INTERACTIVE: "1",
 			},
