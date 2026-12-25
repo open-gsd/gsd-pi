@@ -212,8 +212,8 @@ export function gsdAsync(args: string[], env: E2eEnv, opts: SpawnOptions = {}): 
 		async waitFor(predicate, timeoutMs = 30_000) {
 			const start = Date.now();
 			while (Date.now() - start < timeoutMs) {
-				runningPid();
 				if (predicate({ stdout: stdoutBuf, stderr: stderrBuf })) return;
+				runningPid();
 				await new Promise((r) => setTimeout(r, 50));
 			}
 			throw new Error(
