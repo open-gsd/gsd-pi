@@ -20,6 +20,7 @@ const gsdUrl = new URL("../../", import.meta.url).href;
 
 const SESSION_SOURCE = `
 import { createInterface } from "node:readline";
+import { join } from "node:path";
 const { registerHooks } = await import(${JSON.stringify(gsdUrl)} + "bootstrap/register-hooks.ts");
 const { handleQuick } = await import(${JSON.stringify(gsdUrl)} + "quick.ts");
 const { handleCloseoutChoice, loadCloseoutContext } = await import(${JSON.stringify(gsdUrl)} + "closeout-wizard.ts");
@@ -43,7 +44,7 @@ function session(id) {
     sessions.set(id, { ...captureHooks(registerHooks), ctx: {
       cwd: process.cwd(),
       hasUI: false, model: null, setCompactionThresholdOverride() {},
-      sessionManager: { getSessionId: () => id, getSessionFile: () => process.cwd() + "/.gsd/" + id + ".jsonl" },
+      sessionManager: { getSessionId: () => id, getSessionFile: () => join(process.cwd(), ".gsd", id + ".jsonl") },
       ui: { notify: (message) => notes.push(message), setStatus() {}, setWidget() {}, setWorkingMessage() {}, onTerminalInput: () => () => {} },
     } });
   }
