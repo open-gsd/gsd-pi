@@ -207,7 +207,7 @@ describe("plan-time verify validation (issue #1628)", () => {
       internalPlanningInvocation(),
     );
     assert.ok("error" in result);
-    assert.match(result.error, /verify must be a shell-checkable command: does not look like a runnable command/);
+    assert.match(result.error, /Task T01 Verify: does not look like a runnable command/);
     assert.equal(getTask("M001", "S01", "T01"), null, "prose verify must not persist");
   });
 

@@ -901,7 +901,7 @@ test("after the Cutover rogue file detection, the roadmap repair, task durabilit
   // The pre-execution checks skip a Task that needs no further work.
   assert.deepEqual(
     checkVerificationCommands(
-      readSliceTasks("M002", "S01").map((row) => ({ ...row, verify: "gsd_task_complete" })),
+      readSliceTasks("M002", "S01").map((row) => ({ ...row, verify: "npm test 2>&1" })),
     ).map((check) => check.target),
     ["T01 Verify"],
   );

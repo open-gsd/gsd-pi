@@ -70,6 +70,7 @@ import {
   writeProjectionFile,
   writeProjectionFileSync,
 } from "./compat/compat-marker.js";
+import { comparableProjectionContent, stripProjectionStamp } from "./projection-content-hash.js";
 import type { RiskLevel } from "./types.js";
 import {
   phaseDirName,
@@ -89,8 +90,9 @@ import {
 // against the current DB render intent, so a stamp-only difference is never
 // content drift.
 
+export { comparableProjectionContent, stripProjectionStamp };
+
 const STATE_VERSION_STAMP_RE = /<!-- gsd:state-version=(\d+):(\d+) -->/;
-const TRAILING_STATE_VERSION_STAMP_RE = /<!-- gsd:state-version=\d+:\d+ -->[ \t]*(?:\r\n|\n)?$/;
 
 export interface ProjectStateVersion {
   revision: number;
@@ -137,22 +139,6 @@ export function readProjectionStateVersion(content: string): ProjectStateVersion
   const match = content.match(STATE_VERSION_STAMP_RE);
   if (!match) return null;
   return { revision: Number(match[1]), authorityEpoch: Number(match[2]) };
-}
-
-/** Remove a trailing state-version stamp line; unstamped content is unchanged. */
-export function stripProjectionStamp(content: string): string {
-  return content.replace(TRAILING_STATE_VERSION_STAMP_RE, "");
-}
-
-/**
- * Comparable form of projection content for drift judgment: stamp-insensitive
- * and trailing-newline-insensitive. The stamp separator adds a newline to
- * newline-less render intent — indistinguishable from the content's own
- * trailing newline at strip time — and trailing newline runs carry no semantic
- * content, so neither can constitute drift (issue #2427).
- */
-export function comparableProjectionContent(content: string): string {
-  return stripProjectionStamp(content).replace(/(?:\r\n|\r|\n)+$/u, "");
 }
 
 /**

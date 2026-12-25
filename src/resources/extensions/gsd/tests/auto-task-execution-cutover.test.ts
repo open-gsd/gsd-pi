@@ -288,7 +288,10 @@ function fakeDomain() {
     },
     readTaskRecoveryRoute(attemptId) {
       calls.push({ name: "read-recovery", value: attemptId });
-      return { recoveryActionId: "recovery-action-1", recoveryOwner: "agent", action: "retry" };
+      // Like the canonical reader: no route exists before one is recorded.
+      return routes.some((route) => route.attemptId === attemptId)
+        ? { recoveryActionId: "recovery-action-1", recoveryOwner: "agent", action: "retry" }
+        : null;
     },
     readTaskTechnicalVerdict() {
       return null;
@@ -1558,7 +1561,7 @@ test("a newly routed failed predecessor redispatches before its lineage-linked r
   assert.deepEqual(routed, { action: "retry", reason: "task-recovery-repair" });
   assert.equal(runs, 0);
   assert.equal(domain.claims.length, 0);
-  assert.deepEqual(domain.calls.map((call) => call.name), ["read-latest", "read-recovery", "route"]);
+  assert.deepEqual(domain.calls.map((call) => call.name), ["read-latest", "read-recovery", "read-recovery", "route"]);
 
   routeStatus = "replayed";
   const resumed = await runWithTaskExecutionAttempt(input({ dispatchId: 42 }), async () => {
@@ -1788,8 +1791,6 @@ test("a failed stored verdict with no route is routed before replacement executi
   assert.equal(domain.claims.length, 0);
   assert.equal(domain.routes.length, 1);
   assert.deepEqual(domain.routes[0].evidence, {
-    unitType: "execute-task",
-    unitId: "M001/S01/T01",
     verdictId: "verdict-1",
     evidenceId: "evidence-1",
     verdict: "fail",
@@ -2318,9 +2319,10 @@ test("a replacement lease routes a stale running Attempt and redispatches before
   assert.deepEqual(routed, { action: "retry", reason: "task-recovery-repair" });
   assert.equal(runs, 0);
   assert.equal(domain.claims.length, 0);
-  assert.deepEqual(domain.calls.slice(0, 3).map((call) => call.name), [
+  assert.deepEqual(domain.calls.slice(0, 4).map((call) => call.name), [
     "read-latest",
     "settle",
+    "read-recovery",
     "route",
   ]);
   assert.deepEqual(domain.settlements[0], {
@@ -2386,6 +2388,8 @@ test("a user-paused running Attempt settles as the budgeted user-pause retry, no
   let routeCalls = 0;
   const deps = {
     ...domain.deps,
+    // The process ended before the route was stored, so the next pass routes.
+    readTaskRecoveryRoute: () => null,
     readLatestUserPauseForUnit(unitType: string, unitId: string) {
       assert.equal(unitType, "execute-task");
       assert.equal(unitId, "M001/S01/T01");
@@ -3198,5 +3202,278 @@ for (const saved of ["{not json", "null", "{}"]) {
 
     assertStopsForPerson(await nextAutoStep(2), attemptId, "The saved report of the blocker cannot be read.");
     assert.equal(countReplans(), 0);
+  });
+}
+
+// ── A stored recovery route is used, never requested again (#3316) ──────────
+
+/** Every request that a build ever sent for one Result shares this key. */
+const routeKey = (resultId: string): string => `internal:auto:attempt.route:${resultId}`;
+
+function storedRoutes(): Array<{ action: string; failure_kind: string }> {
+  return database().prepare(`
+    SELECT action.action, observation.failure_kind
+    FROM workflow_recovery_actions action
+    JOIN workflow_failure_observations observation
+      ON observation.failure_observation_id = action.failure_observation_id
+    ORDER BY action.project_revision
+  `).all() as Array<{ action: string; failure_kind: string }>;
+}
+
+/** Claim one Attempt and end it with a succeeded Result that waits for host verification. */
+async function runSucceededAttempt(dispatchId: number): Promise<{ attemptId: string; resultId: string }> {
+  const { runWithTaskExecutionAttempt } = await subject();
+  await runWithTaskExecutionAttempt(input({ dispatchId }), async () => {
+    settleTaskAttempt({
+      invocation: { idempotencyKey: `test:settle:${dispatchId}`, sourceTransport: "internal", actorType: "agent" },
+      attemptId: readLatestTaskAttempt(TASK)!.attemptId,
+      outcome: "succeeded", failureClass: "none", summary: "Ready for host verification.", output: {},
+    });
+    return { action: "next", data: {} };
+  }, canonicalDeps());
+  const attempt = readLatestTaskAttempt(TASK)!;
+  return { attemptId: attempt.attemptId, resultId: attempt.resultId! };
+}
+
+function hostEvidence(attemptId: string, observation: "passed" | "failed" | "inconclusive") {
+  return {
+    evidenceClass: "command" as const, commandOrTool: "pnpm test", workingDirectory: "/tmp/project",
+    startedAt: "2026-07-12T00:02:00.000Z", endedAt: "2026-07-12T00:02:01.000Z",
+    exitCode: observation === "passed" ? 0 : 1, observation,
+    durableOutputRef: `db://host-verification/${attemptId}/${observation}`,
+    environment: { runner: "node-test" },
+  };
+}
+
+function recordVerdict(attemptId: string, verdict: "pass" | "fail") {
+  return recordTaskTechnicalVerdict({
+    invocation: { idempotencyKey: `test:verdict:${attemptId}`, sourceTransport: "internal", actorType: "agent" },
+    attemptId, testedSourceRevision: "sha256:tested", verdict,
+    rationale: `The host test result is ${verdict}.`,
+    evidence: hostEvidence(attemptId, verdict === "pass" ? "passed" : "failed"),
+  });
+}
+
+/** Re-enter host verification of the Task, as a resumed auto loop does. */
+async function reenterVerification(basePath: string): Promise<{ result: string; pause: string | undefined }> {
+  const { runPostUnitVerification } = await import("../auto-verification.js");
+  let pause: string | undefined;
+  const result = await runPostUnitVerification({
+    s: {
+      basePath, canonicalProjectRoot: basePath,
+      currentUnit: { type: "execute-task", id: "M001/S01/T01" },
+      lastTaskRecoveryAbortId: null, pendingVerificationRetry: null,
+      unclaimedUnitBudgets: new Map<string, number>(),
+    },
+    ctx: { ui: { notify() {} } },
+    pi: {},
+  } as never, async (_ctx, _pi, _kind, context) => {
+    pause = context?.message;
+  });
+  return { result, pause };
+}
+
+test("a retry stored for an Attempt that another writer settled is used by the next dispatch (#3316)", async () => {
+  const { runWithTaskExecutionAttempt } = await subject();
+  const { settleRunningAttemptsForWorker } = await import("../task-execution-domain-operation.js");
+  const firstDispatchId = seedCanonicalTask();
+
+  // The unit is cancelled while worker cleanup settles its Attempt, so the
+  // stored Result and the unit phase describe the same failure differently.
+  const first = await runWithTaskExecutionAttempt(input({ dispatchId: firstDispatchId }), async () => {
+    assert.equal(settleRunningAttemptsForWorker("worker-1").length, 1);
+    return ABORTED_PAUSE;
+  }, canonicalDeps());
+  assert.deepEqual(first, { action: "retry", reason: "task-recovery-retry" });
+  const predecessor = readLatestTaskAttempt(TASK)!;
+
+  let runs = 0;
+  const second = await runWithTaskExecutionAttempt(input({ dispatchId: insertClaimedDispatch(2) }), async () => {
+    runs += 1;
+    return ABORTED_PAUSE;
+  }, canonicalDeps());
+
+  assert.equal(runs, 1, "the stored retry must start the Task again");
+  assert.deepEqual(second, { action: "retry", reason: "task-recovery-retry" });
+  assert.equal(readLatestTaskAttempt(TASK)?.retryOfAttemptId, predecessor.attemptId);
+  assert.deepEqual(storedRoutes(), [
+    { action: "retry", failure_kind: "transient-execution" },
+    { action: "retry", failure_kind: "transient-execution" },
+  ], "each Result keeps exactly one route");
+});
+
+for (const stuck of [
+  { action: "retry", failureKind: "transient-execution", classified: "retry" },
+  { action: "repair", failureKind: "stale-worker", classified: "escalate" },
+  { action: "remediate", failureKind: "verification-failed", classified: "escalate" },
+] as const) {
+  test(`a database already stuck behind a stored ${stuck.action} runs again after --resume-wedge (#3316)`, async () => {
+    const { runWithTaskExecutionAttempt } = await subject();
+    const { acknowledgeWedge, getOpenWedge, recordNonAdvancingOutcome } = await import("../auto-liveness-backstop.js");
+    const { basePath, dispatchId } = seedCanonicalTaskFixture();
+
+    // The rows that 1.23.0 left: a settled Attempt, a route whose contents the
+    // re-entry cannot rebuild, and the open wedge of the repeated conflict.
+    const claimed = claimTaskAttempt({
+      invocation: { idempotencyKey: `internal:auto:attempt.claim:${dispatchId}`, sourceTransport: "internal", actorType: "agent" },
+      task: TASK, workerId: "worker-1", milestoneLeaseToken: 7, coordinationDispatchId: dispatchId,
+    });
+    const settled = settleTaskAttempt({
+      invocation: { idempotencyKey: `internal:auto:attempt.settle:${claimed.attemptId}`, sourceTransport: "internal", actorType: "agent" },
+      attemptId: claimed.attemptId, outcome: "failed", failureClass: "runtime-unknown",
+      summary: "Operation aborted", output: { unitType: "execute-task", unitId: "M001/S01/T01" },
+    });
+    recordFailureAndSelectRecovery({
+      invocation: { idempotencyKey: routeKey(settled.resultId), sourceTransport: "internal", actorType: "agent" },
+      attemptId: claimed.attemptId, resultId: settled.resultId, owner: "agent",
+      classification: { failureKind: stuck.failureKind, action: stuck.classified },
+      summary: "unit-aborted-pause",
+      evidence: { unitType: "execute-task", unitId: "M001/S01/T01", resultId: settled.resultId },
+      rationale: "The text that the older build stored.",
+    });
+    const conflict = `domain operation idempotency conflict for key ${routeKey(settled.resultId)}`;
+    for (let i = 0; i < 5; i += 1) {
+      recordNonAdvancingOutcome({
+        scopeId: basePath, guardId: "iteration-error", unitType: "execute-task", unitId: "M001/S01/T01",
+        inputPayload: conflict,
+      });
+    }
+    const open = getOpenWedge(basePath);
+    assert.ok(open.ok && open.wedge);
+    const ack = await acknowledgeWedge(basePath, open.wedge.wedgeId, async () => ({ blocking: false }));
+    assert.ok(ack.ok, JSON.stringify(ack));
+
+    let runs = 0;
+    await runWithTaskExecutionAttempt(input({ dispatchId: insertClaimedDispatch(2) }), async () => {
+      runs += 1;
+      return ABORTED_PAUSE;
+    }, canonicalDeps());
+
+    assert.equal(runs, 1, "the stored route must start the Task again without a database edit");
+    const successor = readLatestTaskAttempt(TASK);
+    assert.equal(successor?.attemptNumber, 2);
+    assert.equal(successor?.retryOfAttemptId, claimed.attemptId);
+    assert.deepEqual(storedRoutes()[0], { action: stuck.action, failure_kind: stuck.failureKind });
+  });
+}
+
+test("host verification uses the route that the dispatch stored for the same verdict (#3316)", async () => {
+  const { runWithTaskExecutionAttempt } = await subject();
+  const { basePath, dispatchId } = seedCanonicalTaskFixture();
+  const { attemptId } = await runSucceededAttempt(dispatchId);
+  recordVerdict(attemptId, "fail");
+  // The process ended between the verdict and its route: the dispatch stores it.
+  assert.deepEqual(
+    await runWithTaskExecutionAttempt(input({ dispatchId: insertClaimedDispatch(2) }), async () => NEXT, canonicalDeps()),
+    { action: "retry", reason: "task-recovery-remediate" },
+  );
+
+  assert.deepEqual(await reenterVerification(basePath), { result: "retry", pause: undefined });
+  assert.deepEqual(storedRoutes(), [{ action: "remediate", failure_kind: "verification-failed" }]);
+});
+
+test("host verification uses the route that the evidence check stored (#3316)", async () => {
+  const { routeEvidenceCrossReferenceBlock } = await import("../auto-verification.js");
+  const { basePath, dispatchId } = seedCanonicalTaskFixture();
+  const { attemptId } = await runSucceededAttempt(dispatchId);
+  const blocked = routeEvidenceCrossReferenceBlock({
+    attempt: readTaskAttempt(attemptId)!, basePath,
+    mismatch: { command: "pnpm test", claimedExitCode: 0, actualExitCode: 1, reason: "claimed pass, recorded exit 1" },
+  });
+  assert.equal(blocked.action, "remediate");
+
+  assert.deepEqual(await reenterVerification(basePath), { result: "retry", pause: undefined });
+  assert.equal(readTaskRecoveryRoute(attemptId)?.recoveryActionId, blocked.recoveryActionId);
+  assert.equal(storedRoutes().length, 1);
+});
+
+test("the dispatch routes a drifted pass as drift, like host verification does (#3316)", async () => {
+  const { runWithTaskExecutionAttempt } = await subject();
+  const { invalidateTaskTechnicalPass } = await import("../task-verification-domain-operation.js");
+  const { basePath, dispatchId } = seedCanonicalTaskFixture();
+  const { attemptId } = await runSucceededAttempt(dispatchId);
+  invalidateTaskTechnicalPass({
+    invocation: { idempotencyKey: "test:drift", sourceTransport: "internal", actorType: "agent" },
+    attemptId, supersedesVerdictId: recordVerdict(attemptId, "pass").verdictId,
+    rationale: "The source changed after the pass.", evidence: hostEvidence(attemptId, "inconclusive"),
+  } as never);
+
+  await runWithTaskExecutionAttempt(input({ dispatchId: insertClaimedDispatch(2) }), async () => NEXT, canonicalDeps());
+
+  assert.deepEqual(storedRoutes(), [{ action: "remediate", failure_kind: "verification-drift" }]);
+  assert.deepEqual(await reenterVerification(basePath), { result: "retry", pause: undefined });
+});
+
+test("a route that another process stores after the first read is used, not reported as absent (#3316)", async () => {
+  const { runWithTaskExecutionAttempt } = await subject();
+  const { dispatchId } = seedCanonicalTaskFixture();
+  const { attemptId } = await runSucceededAttempt(dispatchId);
+  recordVerdict(attemptId, "fail");
+  const deps = canonicalDeps();
+  let writes = 0;
+
+  const result = await runWithTaskExecutionAttempt(input({ dispatchId: insertClaimedDispatch(2) }), async () => NEXT, {
+    ...deps,
+    routeTaskFailure: (request) => {
+      writes += 1;
+      // The other process read no route either, and commits first in other words.
+      deps.routeTaskFailure({ ...request, rationale: "The other process described the failure first." });
+      return deps.routeTaskFailure(request);
+    },
+  });
+
+  assert.equal(writes, 1);
+  assert.deepEqual(result, { action: "retry", reason: "task-recovery-remediate" });
+  assert.equal(storedRoutes().length, 1);
+  const { rationale } = database().prepare("SELECT rationale FROM workflow_recovery_actions").get() as { rationale: string };
+  assert.equal(rationale, "The other process described the failure first.");
+});
+
+for (const boundary of ["dispatch", "verification"] as const) {
+  test(`a route key that a different operation holds stops ${boundary} with a clear reason (#3316)`, async () => {
+    const { runWithTaskExecutionAttempt } = await subject();
+    const { basePath, dispatchId } = seedCanonicalTaskFixture();
+    const { attemptId, resultId } = await runSucceededAttempt(dispatchId);
+    recordVerdict(attemptId, "fail");
+    const fence = readDomainOperationFence();
+    executeDomainOperation({
+      operationType: "test.foreign", idempotencyKey: routeKey(resultId),
+      expectedRevision: fence.revision, expectedAuthorityEpoch: fence.authorityEpoch,
+      actorType: "test", sourceTransport: "test", payload: { note: "user text" },
+    }, () => ({
+      events: [{ eventType: "test.foreign", entityType: "task", entityId: "M001/S01/T01", payload: { note: "user text" }, destinations: ["test"] }],
+      projections: [{ projectionKey: "test/foreign", projectionKind: "test", rendererVersion: "1" }],
+    }));
+
+    let reason: string | undefined;
+    if (boundary === "dispatch") {
+      let ran = false;
+      const result = await runWithTaskExecutionAttempt(input({
+        dispatchId: insertClaimedDispatch(2),
+      }), async (): Promise<UnitPhaseResult> => {
+        ran = true;
+        return NEXT;
+      }, canonicalDeps());
+      assert.equal(ran, false, "the Task must not run without a recovery route");
+      assert.equal(result.action, "break", "the first conflict stops the loop; a retry sends the same request");
+      reason = result.action === "break" ? result.reason : undefined;
+    } else {
+      const { result, pause } = await reenterVerification(basePath);
+      assert.equal(result, "pause");
+      reason = pause;
+    }
+
+    assert.ok(reason?.includes(attemptId), reason);
+    assert.ok(reason?.includes(routeKey(resultId)), reason);
+    const stored = database().prepare(`
+      SELECT operation_id, created_at FROM workflow_operations WHERE operation_type = 'test.foreign'
+    `).get() as { operation_id: string; created_at: string };
+    assert.ok(reason?.includes(`id ${stored.operation_id}, type test.foreign, stored at ${stored.created_at}`), reason);
+    assert.match(reason ?? "", /did not run the task again/);
+    assert.match(reason ?? "", /Do not reset or undo/);
+    assert.doesNotMatch(reason ?? "", /forensics/);
+    assert.doesNotMatch(reason ?? "", /user text/, "request contents must not reach the message");
+    assert.deepEqual(storedRoutes(), [], "a real conflict must not store a route");
+    assert.equal(readLatestTaskAttempt(TASK)?.attemptNumber, 1);
   });
 }

@@ -126,6 +126,7 @@ history below explains each migration without duplicating that live value.
 | V47 | **Same-lease Attempt settlement** (#1740): extends the Attempt dispatch-scope transition trigger so a worker holding its own milestone lease can settle its own running Attempt after its coordination dispatch is gone; adds no tables |
 | V48 | **Task execution-tool requirements**: adds `tasks.required_workflow_tools` as a non-null JSON-array column defaulting to `[]`; planning and replanning persist the workflow tools each Task expects its execution unit to expose |
 | V51 | **Outbox as audit link**: drops `workflow_outbox` delivery columns (`attempt_count`, `claimed_by`, `claim_expires_at`, `delivered_at`, `last_error`) and `idx_workflow_outbox_pending`; `workflow_projection_work` is the only delivery queue |
+| V52 | **Slice artifact names** (#3237): `artifacts` rows of a slice that have the file name of their milestone (`02-RESEARCH.md` for `S02` of `M002`) move to the slice's own name (`02-02-RESEARCH.md`); when the slice has another text of the type, also in its `slices` column, the old text is kept as `02-02-RESEARCH-PRE3237-<hash>.md`. A `run-uat` row in `assessments` stays only as the one verdict of its slice, beside the one ASSESSMENT text and with one UAT text; otherwise the UAT sign-off is removed (run-uat assessments, the UAT gate, uat_retry_counters, `attempt_ref` of its `uat_exec` exec_runs), its text is kept as a `PRE3237` artifact, one `gate_runs` row with `gate_type` `uat-removed` records the removal, and the check runs again. The record never ends: for a slice with this record the milestone validation counts only a saved `run-uat` row, not the ASSESSMENT file or artifact; adds no tables |
 
 ---
 
@@ -2651,7 +2652,10 @@ no merge, teardown, or projection path calls it. Its `preview` option returns
 the row counts, the conflicts and every hierarchy status change (also the
 changes of the lifecycle adoption) and changes no row. Its `confirmed` option
 commits the merge only when the result equals that preview. The command takes a
-snapshot of the project database before the merge. It merges the legacy
+snapshot of the project database before the merge. Worktree `artifacts` rows
+with an old slice name or a `PRE3237` name are placed last, by the V52 rule
+against the merged rows; `conflicts` names each slice whose UAT check runs
+again. It merges the legacy
 correctness rows of a worktree-local `gsd.db` into the main DB, including hierarchy, requirements, artifacts, memories, replan history,
 assessments, quality gates, slice dependencies, verification evidence, gate
 runs, and milestone commit attributions. Runtime-only/audit substrates such as
