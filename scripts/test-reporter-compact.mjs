@@ -17,6 +17,7 @@ export function checkResults(expected, reported) {
 
 export default class CompactReporter extends Transform {
   #files = [];
+  #summaries = new Set();
   #pass = 0;
   #fail = 0;
   #skip = 0;
@@ -31,6 +32,9 @@ export default class CompactReporter extends Transform {
 
   _transform(event, _enc, cb) {
     switch (event.type) {
+      case 'test:summary':
+        if (event.data.file) this.#summaries.add(relative(process.cwd(), event.data.file));
+        break;
       case 'test:complete': {
         // The parent runner measures the whole file, including process startup.
         const { file, name, nesting, details, entryFile } = event.data;
@@ -69,6 +73,10 @@ export default class CompactReporter extends Transform {
     if (this.#shard) {
       const { files, part } = this.#shard;
       checkResults(files, this.#files.map(({ file }) => file));
+      // A child that calls process.exit(0) still gets a successful file
+      // completion from the parent, but never finishes its own test run.
+      const missing = files.filter(file => !this.#summaries.has(file));
+      if (missing.length) return cb(new Error('Missing test summary: ' + missing.join(', ')));
       if (process.env.GITHUB_OUTPUT) {
         appendFileSync(process.env.GITHUB_OUTPUT, 'part' + part + '=' + this.#pass + ',' + this.#skip + '\n');
       }

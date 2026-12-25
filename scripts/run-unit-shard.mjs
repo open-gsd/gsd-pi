@@ -57,7 +57,7 @@ if (import.meta.main) {
   const files = shardFiles(patterns, part, total);
   console.log('Unit shard %d/%d: %d files', part, total, files.length);
   // The CLI re-sorts explicit filenames. run() honors the supplied order.
-  const execArgv = [];
+  const execArgv = ['--import', new URL('./unit-test-summary.mjs', import.meta.url).href];
   let concurrency = true; // Node's default parallelism for isolated test files.
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];

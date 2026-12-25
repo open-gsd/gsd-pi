@@ -58,7 +58,11 @@ test('real shard propagates test failure and rejects a lost file completion', t 
   writeFileSync(join(cwd, 'a.test.mjs'), "import test from 'node:test'; test('a', () => {});");
   writeFileSync(join(cwd, 'b.test.mjs'), `
     import test from 'node:test';
-    test('b', () => { if (process.env.SCENARIO === 'fail') throw Error('fixture failure'); });
+    if (process.env.SCENARIO === 'early') process.exit(0);
+    test('b', () => {
+      if (process.env.SCENARIO === 'fail') throw Error('fixture failure');
+      if (process.env.SCENARIO === 'partial') process.exit(0);
+    });
   `);
   function run(scenario) {
     const env = { ...process.env, SCENARIO: scenario };
@@ -75,6 +79,15 @@ test('real shard propagates test failure and rejects a lost file completion', t 
   const failed = run('fail');
   assert.match(failed.stdout, /fixture failure/);
   assert.equal(failed.status, 1);
+  for (const scenario of ['early', 'partial']) {
+    const interrupted = run(scenario);
+    assert.equal(interrupted.status, 1, scenario);
+    assert.match(interrupted.stderr, /Missing test summary.*b\.test\.mjs/);
+  }
+  writeFileSync(join(cwd, 'a.test.mjs'), "import assert from 'node:assert/strict'; assert.ok(true);");
+  const standalone = run('pass');
+  assert.equal(standalone.status, 0, standalone.stderr);
+  assert.match(standalone.stdout, /2 passed, 0 failed/);
   const lost = run('lost');
   assert.equal(lost.status, 1);
   assert.match(lost.stderr, /Unit result mismatch.*b\.test\.mjs/);
