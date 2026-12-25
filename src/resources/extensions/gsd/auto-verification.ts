@@ -27,6 +27,7 @@ import {
 } from "./gsd-db.js";
 import type { TaskRow } from "./db-task-slice-rows.js";
 import { formatEscalationForDisplay, readTaskEscalation } from "./escalation.js";
+import { blockerStopReason } from "./out-of-surface-blocker.js";
 import { loadEffectiveGSDPreferences } from "./preferences.js";
 import type { GSDPreferences } from "./preferences-types.js";
 import { readMilestoneSlices, readSliceTasks } from "./db/lifecycle-read.js";
@@ -70,7 +71,7 @@ import {
   readLatestTaskAttempt,
   type TaskExecutionAttemptSnapshot,
 } from "./task-execution-domain-operation.js";
-import { recordFailureAndSelectRecovery, type TaskRecoveryReceipt } from "./task-recovery-domain-operation.js";
+import { readTaskRecoveryRoute, recordFailureAndSelectRecovery, type TaskRecoveryReceipt } from "./task-recovery-domain-operation.js";
 import {
   invalidateTaskTechnicalPass,
   readTaskTechnicalVerdict,
@@ -728,11 +729,11 @@ function isBlockerDiscoveredAttempt(
 }
 
 /**
- * Pause message for a staged blocker (#2148): surface the blocker description
- * and, when the Task has an unresolved ADR-011 escalation in the database, its
- * question/options/recommendation. The escalation is opt-in
- * (phases.mid_execution_escalation), so the attempt's staged summary is the
- * always-available fallback.
+ * Pause message for a staged blocker (#2148): the blocker description, why it
+ * needs a person, and the commands that continue the Task. The reason and the
+ * commands come from the Attempt's stored recovery route, the same route that
+ * the next `/gsd auto` obeys. An unresolved ADR-011 escalation adds its
+ * question, options and recommendation.
  */
 function describeBlockerPause(
   milestoneId: string,
@@ -740,19 +741,33 @@ function describeBlockerPause(
   taskId: string,
   attempt: VerificationAttemptSnapshot,
 ): string {
-  const lines = [
-    `Task ${milestoneId}/${sliceId}/${taskId} reported a discovered blocker; host verification cannot run without a succeeded canonical Attempt (attempt ${attempt.attemptId}).`,
-  ];
-  if (attempt.resultSummary) {
-    lines.push(`Blocker: ${attempt.resultSummary}`);
+  const route = isDbAvailable() ? readTaskRecoveryRoute(attempt.attemptId) : null;
+  const escalation = isDbAvailable() ? readTaskEscalation(milestoneId, sliceId, taskId) : null;
+  const openEscalation = escalation && !escalation.respondedAt ? escalation : null;
+  const aborted = route?.action === "abort";
+
+  const lines = [`Task ${milestoneId}/${sliceId}/${taskId} reported a discovered blocker.`];
+  if (attempt.resultSummary) lines.push(`Blocker: ${attempt.resultSummary}`);
+  if (aborted) {
+    lines.push(blockerStopReason(route));
   }
-  if (isDbAvailable()) {
-    const artifact = readTaskEscalation(milestoneId, sliceId, taskId);
-    if (artifact && !artifact.respondedAt) {
-      lines.push("", formatEscalationForDisplay(artifact));
-    }
+  if (openEscalation) lines.push("", formatEscalationForDisplay(openEscalation), "");
+
+  const steps: string[] = [];
+  if (openEscalation) steps.push("Answer the question with the /gsd escalate resolve command above.");
+  else if (route) steps.push("Resolve the blocker.");
+  if (aborted && !route.resumeAuthorized) {
+    // The abort refuses a new Attempt until it is resumed, and the resume is
+    // refused while this pause is open. The next /gsd auto closes the pause.
+    steps.push(
+      "Run /gsd auto. It closes this pause and stops again.",
+      `Run /gsd recover ${route.recoveryActionId} and describe what you repaired.`,
+    );
   }
-  lines.push("Auto-mode is paused. Resolve the blocker (see /gsd escalate list), then resume with /gsd auto.");
+  steps.push(route
+    ? "Run /gsd auto to continue."
+    : "Run /gsd auto. It replans the task once, or it stops again and gives the reason and the next command.");
+  lines.push("What to do:", ...steps.map((step, index) => `${index + 1}. ${step}`));
   return lines.join("\n");
 }
 

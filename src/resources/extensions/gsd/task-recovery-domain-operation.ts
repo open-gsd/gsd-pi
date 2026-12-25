@@ -198,6 +198,7 @@ export interface TaskRecoveryRouteSnapshot {
   action: RecoveryDecision["action"];
   recoveryOwner: "agent" | "user" | "external";
   failureKind: string;
+  rationale: string;
   blocker: TaskRecoveryBlockerSnapshot | null;
   resumeAuthorized: boolean;
   resumeEligibility?: TaskRecoveryResumeEligibility;
@@ -844,7 +845,7 @@ export function resumeTaskRecovery(input: {
 
 export function readTaskRecoveryRoute(attemptId: string): TaskRecoveryRouteSnapshot | null {
   const stored = getDb().prepare(`
-    SELECT action.recovery_action_id, action.action,
+    SELECT action.recovery_action_id, action.action, action.rationale,
            observation.recovery_owner, observation.failure_kind,
            blocker.blocker_id, blocker.blocker_kind, blocker.blocker_status,
            blocker.resolution_owner, blocker.resolution,
@@ -873,6 +874,7 @@ export function readTaskRecoveryRoute(attemptId: string): TaskRecoveryRouteSnaps
     action: String(stored["action"]) as RecoveryDecision["action"],
     recoveryOwner: String(stored["recovery_owner"]) as TaskRecoveryRouteSnapshot["recoveryOwner"],
     failureKind: String(stored["failure_kind"]),
+    rationale: String(stored["rationale"]),
     blocker,
     resumeAuthorized: resumableAction && isTaskRecoveryResumeAuthorized(attemptId),
     ...(resumeEligibility ? { resumeEligibility } : {}),

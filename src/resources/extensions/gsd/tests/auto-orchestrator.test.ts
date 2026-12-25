@@ -47,6 +47,7 @@ import {
   insertTask,
   openDatabase,
 } from "../gsd-db.js";
+import { settleIterationRun } from "../auto/iteration-run.js";
 import { AutoSession } from "../auto/session.js";
 import { markWorkerCrashed, registerAutoWorker } from "../db/auto-workers.js";
 import { claimMilestoneLease, forceReleaseLeasesForWorker, getMilestoneLease, releaseMilestoneLease } from "../db/milestone-leases.js";
@@ -1188,6 +1189,106 @@ test("retryActiveUnit pauses with the finalize cause when finalize-retry trips t
   assert.equal(notifications[1][0], pause[0]);
   assert.deepEqual(getOpenWedge(normalizeRealPath(f.base)), { ok: true, wedge: null });
   t.diagnostic(JSON.stringify({ scenario: "finalize-retry then plain resume", notifications, wedge: getOpenWedge(normalizeRealPath(f.base)), resumedUnit: resumed.unit }));
+});
+
+/** One failed Attempt with its stored recovery route, closed the way the auto loop closes a retry. */
+async function closeRetriedAttempt(
+  f: Fixture,
+  key: string,
+  failureKind: "transient-execution" | "plan-invalid",
+  retryOfAttemptId?: string,
+): Promise<string> {
+  const next = await f.orchestrator.advance();
+  assert.equal(next.kind, "advanced", JSON.stringify(next));
+  if (next.kind !== "advanced") throw new Error("expected an advance");
+  const attempt = claimTaskAttempt({
+    invocation: internalExecutionInvocation(`test:retry-guard:${key}:claim`),
+    task: { milestoneId: "M001", sliceId: "S01", taskId: "T01" },
+    workerId: f.session.workerId!,
+    milestoneLeaseToken: f.session.milestoneLeaseToken!,
+    coordinationDispatchId: next.dispatchId,
+    ...(retryOfAttemptId ? { retryOfAttemptId } : {}),
+  });
+  const settled = settleTaskAttempt({
+    invocation: internalExecutionInvocation(`test:retry-guard:${key}:settle`),
+    attemptId: attempt.attemptId,
+    outcome: "failed",
+    failureClass: failureKind,
+    summary: key,
+    output: {},
+  });
+  const recovery = recordFailureAndSelectRecovery({
+    invocation: internalExecutionInvocation(`test:retry-guard:${key}:route`),
+    attemptId: attempt.attemptId,
+    resultId: settled.resultId,
+    owner: "agent",
+    classification: { failureKind },
+    summary: key,
+    evidence: { source: "test" },
+    rationale: key,
+  });
+  await closeRetry(f, next.dispatchId, `task-recovery-${recovery.action}`);
+  return attempt.attemptId;
+}
+
+/** The auto loop's retry closeout. The Attempt settlement already ended the dispatch row. */
+async function closeRetry(f: Fixture, dispatchId: number | null, reason: string): Promise<void> {
+  await settleIterationRun(
+    { dispatchId, unitType: "execute-task", unitId: "M001/S01/T01" },
+    "retry",
+    reason,
+    true,
+    {
+      markFailed: () => { throw new Error("the dispatch row is already settled"); },
+      markCompleted: () => { throw new Error("a retry must not complete the dispatch row"); },
+      logWriteFailure: (err) => { throw err; },
+      retryActiveUnit: f.orchestrator.retryActiveUnit.bind(f.orchestrator),
+    },
+  );
+}
+
+test("#3249: the stored one-time replan after an earlier retry does not stop auto-mode, but its repeat does", async (t) => {
+  const f = makeFixture();
+  t.after(() => f.cleanup());
+
+  const retried = await closeRetriedAttempt(f, "earlier-retry", "transient-execution");
+  assert.notEqual(f.orchestrator.getStatus().phase, "stopped");
+  await closeRetriedAttempt(f, "blocker", "plan-invalid", retried);
+  assert.notEqual(f.orchestrator.getStatus().phase, "stopped", "the allowed replan is not a repeat of the earlier retry");
+
+  await closeRetry(f, null, "task-recovery-replan");
+  assert.equal(f.orchestrator.getStatus().phase, "stopped", "the same stored replan again is an endless loop");
+});
+
+test("#3249: a replan retry without a stored replan still counts as a repeat", async (t) => {
+  const f = makeFixture();
+  t.after(() => f.cleanup());
+
+  await closeRetriedAttempt(f, "earlier-retry", "transient-execution");
+  await closeRetry(f, null, "task-recovery-replan");
+
+  assert.equal(f.orchestrator.getStatus().phase, "stopped");
+});
+
+test("#3249: the stored replan does not reset the count of an earlier retry", async (t) => {
+  const f = makeFixture();
+  t.after(() => f.cleanup());
+
+  const retried = await closeRetriedAttempt(f, "earlier-retry", "transient-execution");
+  await closeRetriedAttempt(f, "blocker", "plan-invalid", retried);
+  await closeRetry(f, null, "task-recovery-retry");
+
+  assert.equal(f.orchestrator.getStatus().phase, "stopped");
+});
+
+test("#3249: a second plain retry of the same unit still stops", async (t) => {
+  const f = makeFixture();
+  t.after(() => f.cleanup());
+
+  const retried = await closeRetriedAttempt(f, "first-retry", "transient-execution");
+  await closeRetriedAttempt(f, "second-retry", "transient-execution", retried);
+
+  assert.equal(f.orchestrator.getStatus().phase, "stopped");
 });
 
 test("settle canceled clears a deferred dispatch claim without finalizing the unit", async (t) => {

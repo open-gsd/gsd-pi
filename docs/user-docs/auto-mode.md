@@ -130,9 +130,21 @@ Auto mode consumes the scheduled wakeup only for the same `basePath + unitType +
 
 ### Discovered Blockers at Verification
 
-When a task completion records a settled, failed `blocker-discovered` Attempt awaiting failure routing, the host verification gate pauses auto mode. The pause names the task and Attempt and includes the staged blocker summary when present. If the task has an unresolved escalation, the pause also displays its question, options, and recommendation from the database. Use `/gsd escalate list` to inspect pending escalations. An escalation from before escalations were stored in the database still pauses auto mode. `/gsd escalate show <taskId>` prints its question and all its options from the legacy `T##-ESCALATION.json` file, and `/gsd escalate resolve <taskId> <choice>` records the response in the database and carries it into the next task. If the file is missing or not readable, only `accept` and `reject-blocker` are valid and the response is not carried into the next task. A legacy escalation that was resolved but not applied to the next task shows as `resolved, NOT applied` in `/gsd escalate list --all`; `/gsd doctor` reports it as a warning and `/gsd doctor --fix` stores the response in the database.
+When a task reports a blocker because its plan cannot run as written, for example because of a wrong Verify command, auto mode replans that task once by itself and then runs it again. The count is stored in the database, so a restart does not give the task another automatic replan.
 
-This pause surfaces the blocker; it does not authorize a retry or change failure routing. Although the message suggests `/gsd auto` after resolving the blocker, the failed Attempt still awaits routing and the task remains `in_progress`. Resuming can route that historical failure to an abort, so resolving an escalation alone does not guarantee continuation. A later successful Attempt can pass verification normally. Other failed Attempts still fail the verification gate's succeeded-Attempt requirement.
+Auto mode still stops for a person when:
+
+- the task reports a blocker again after its automatic replan;
+- the blocker carries an escalation, which is a question for you;
+- the blocker names the category `out-of-surface-tool`, which means that the task needs a tool outside its contract.
+
+A pause that you ask for also stops auto mode, even when the task has just reported a blocker. The next `/gsd auto` then replans the task.
+
+When a blocker stops auto mode, the pause names the task, the blocker summary, the reason for the stop, and the commands that continue the task. If the task has an unresolved escalation, the pause also displays its question, options, and recommendation from the database. Use `/gsd escalate list` to inspect pending escalations. An escalation from before escalations were stored in the database still pauses auto mode. `/gsd escalate show <taskId>` prints its question and all its options from the legacy `T##-ESCALATION.json` file, and `/gsd escalate resolve <taskId> <choice>` records the response in the database and carries it into the next task. If the file is missing or not readable, only `accept` and `reject-blocker` are valid and the response is not carried into the next task. A legacy escalation that was resolved but not applied to the next task shows as `resolved, NOT applied` in `/gsd escalate list --all`; `/gsd doctor` reports it as a warning and `/gsd doctor --fix` stores the response in the database.
+
+This pause does not authorize a retry. Neither `/gsd auto` alone nor a resolved escalation continues the task. After you repair the cause, run `/gsd auto` once to close the pause (it stops again), then `/gsd recover <recoveryActionId>` with the id from the pause message, then `/gsd auto`.
+
+If auto mode could not save its decision for a blocker, for example because the process ended, the pause message gives only `/gsd auto`. The next `/gsd auto` makes the decision from the saved report: it replans the task once, or it stops with the reason and the `/gsd recover` command. It also stops when it cannot read the saved report.
 
 ### Pre-Dispatch Runtime Blocks
 

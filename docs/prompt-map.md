@@ -355,11 +355,12 @@ gsd.db (derived GSDState)
 execute-task  ──[interrupted]──► guided-resume-task
                                     gets the Work Checkpoint row as {{resumeState}}
 
-execute-task  ──[blocker]──────► replan-slice
+closed task   ──[blocker]──────► replan-slice
                                     rewrites incomplete tasks only
 
 execute-task  ──[replan recovery action]──► replan-task
-                                               rewrites one pending task before replacement execution
+                                               rewrites one pending task before replacement execution;
+                                               a first plain task blocker takes this route
 
 plan-milestone ──[any]─────────► rethink
                                     reorders / parks / discards milestones
