@@ -134,7 +134,8 @@ export function normalizeSliceArtifactNames(db: DbAdapter, held: Row[] = []): { 
     for (const [table, where] of UAT_SIGN_OFF_ROWS) db.prepare(`DELETE FROM ${table} WHERE ${where}`).run(sliceOf(row));
     db.prepare(UNLINK_UAT_EXEC_RUNS).run(sliceOf(row));
     db.prepare(`INSERT INTO gate_runs (trace_id, turn_id, gate_id, gate_type, milestone_id, slice_id, outcome, attempt, evaluated_at)
-      VALUES ('uat:' || :milestone_id || ':' || :slice_id, 'v52', 'UAT', '${UAT_REMOVED}', :milestone_id, :slice_id, 'manual-attention', 0, :at)`)
+      SELECT 'uat:' || :milestone_id || ':' || :slice_id, 'v52', 'UAT', '${UAT_REMOVED}', :milestone_id, :slice_id, 'manual-attention', 0, :at
+      WHERE NOT EXISTS (SELECT 1 FROM gate_runs WHERE gate_type = '${UAT_REMOVED}' AND ${OF_SLICE})`)
       .run({ ...sliceOf(row), ":at": new Date().toISOString() });
     reruns.push(`${key} had more than one UAT text or verdict from an older release. ` +
       "Its UAT check runs again. The old texts are kept as *-PRE3237-*.md.");

@@ -209,12 +209,12 @@ test(`${PROJECTS} random projects: upgrade and import lose no text and keep only
       upgradeReruns = normalizeSliceArtifactNames(_getAdapter()!).reruns.length;
     }
     checkS02(`${label}, upgrade`, [input], input, upgradeReruns);
-    // The record of a removed sign-off, whatever text it had: a verdict was there, and now there is none.
+    // The record of a removed sign-off never ends, whatever text it had: a verdict was there, and then there was none.
     let removed = false;
     const checkRemoved = (action: string, before: State[]) => {
       const live = ofSlice(readOpen(), "S02").verdicts.length > 0;
       removed ||= !live && before.some((state) => ofSlice(state, "S02").verdicts.length > 0);
-      assert.equal(isUatSignOffRemoved("M002", "S02"), removed && !live, `${label}, ${action}: the record of a removed sign-off`);
+      assert.equal(isUatSignOffRemoved("M002", "S02"), removed, `${label}, ${action}: the record of a removed sign-off`);
       assert.equal(isUatSignOffRemoved("M002", "S03"), false, label);
     };
     checkRemoved("upgrade", [input]);
@@ -232,8 +232,10 @@ test(`${PROJECTS} random projects: upgrade and import lose no text and keep only
     if (realUpgrade && rand() < 0.5) {
       closeDatabase();
       openDatabase(worktree);
+      const recorded = isUatSignOffRemoved("M002", "S02");
       closeDatabase();
       openDatabase(main);
+      removed ||= recorded; // the import brings the record
     }
     const incoming = readFile(worktree);
     // Every slice, on main too: a worktree row replaces the project row of the same path.

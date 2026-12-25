@@ -123,11 +123,10 @@ async function loadSliceEvidencePairs(
     const runUatAssessment = getSliceRunUatAssessment(params.milestoneId, slice.id);
     if (runUatAssessment?.fullContent) chunks.push(runUatAssessment.fullContent);
     const artifactPath = `milestones/${params.milestoneId}/slices/${slice.id}/${slice.id}-ASSESSMENT.md`;
-    const artifact = getArtifact(artifactPath);
+    const removed = isUatSignOffRemoved(params.milestoneId, slice.id);
+    const artifact = removed ? null : getArtifact(artifactPath);
     if (artifact?.full_content) chunks.push(artifact.full_content);
-    const assessmentPath = isUatSignOffRemoved(params.milestoneId, slice.id)
-      ? null
-      : resolveSliceFile(basePath, params.milestoneId, slice.id, "ASSESSMENT");
+    const assessmentPath = removed ? null : resolveSliceFile(basePath, params.milestoneId, slice.id, "ASSESSMENT");
     const assessmentContent = assessmentPath ? await loadFile(assessmentPath) : null;
     if (assessmentContent) chunks.push(assessmentContent);
     sliceEvidencePairs.push({

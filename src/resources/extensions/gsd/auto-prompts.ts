@@ -3610,7 +3610,7 @@ export async function buildValidateMilestonePrompt(
     } else {
       trackPromptContext(contextTelemetry, "slice-assessment", "skipped", null, "missing");
     }
-    if (!removed) onDemandValidationPaths.push(assessmentRel);
+    if (assessmentExcerpt || !removed) onDemandValidationPaths.push(assessmentRel);
   }
   if (onDemandValidationPaths.length > 0) {
     const pathList = onDemandValidationPaths.map(p => `- \`${p}\``).join("\n");
