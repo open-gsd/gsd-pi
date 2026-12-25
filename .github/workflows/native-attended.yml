@@ -111,7 +111,7 @@ jobs:
           set -euo pipefail
           file=scripts/__tests__/build-native-fixture-package.test.mjs
           node --test --test-reporter=tap "$file" 2>&1 | tee native-builder.tap.log
-          node scripts/assert-test-run.mjs native-builder.tap.log "$file"
+          node scripts/assert-test-run.mjs native-builder.tap.log "$file" 11
 
       - name: Build native attended fixture package
         id: fixture
@@ -142,7 +142,7 @@ jobs:
             echo "::error::native attended fixtures failed (exit $rc)"
             exit "$rc"
           fi
-          node scripts/assert-test-run.mjs native-attended.tap.log "$file"
+          node scripts/assert-test-run.mjs native-attended.tap.log "$file" 50
 
       - name: Record provenance
         if: always()
