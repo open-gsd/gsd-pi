@@ -8,7 +8,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -136,7 +136,7 @@ test("headless cleanup quick works in the GSD worktree that the root names", { s
 	writeFileSync(join(project.dir, ".gsd", "PREFERENCES.md"), "---\ngit:\n  isolation: worktree\n---\n");
 	const worktree = join(project.dir, ".gsd-worktrees", "M001");
 	git("worktree", "add", "-q", "-b", "milestone/M001", worktree);
-	symlinkSync(join(project.dir, ".gsd"), join(worktree, ".gsd"));
+	symlinkSync(join(project.dir, ".gsd"), join(worktree, ".gsd"), process.platform === "win32" ? "junction" : "dir");
 	const inWorktree = (...args: string[]) => git("-C", worktree, ...args);
 	inWorktree("checkout", "-q", "-b", branch);
 	writeFileSync(join(worktree, "one.txt"), "one\n");
@@ -164,6 +164,9 @@ for (const isolation of ["branch", "none"]) {
 	test(`headless quick retries a killed run in place (${isolation})`, { skip }, async (t) => {
 		const { project, git } = createProject();
 		writeFileSync(join(project.dir, ".gsd", "PREFERENCES.md"), `---\ngit:\n  isolation: ${isolation}\n---\n`);
+		// Startup prepares local MCP config. Keep this checkout clean outside
+		// the partial plan, including when no branch-start commit runs.
+		writeFileSync(join(project.dir, ".git", "info", "exclude"), ".mcp.json\n.claude/settings.local.json\n", { flag: "a" });
 		const args = ["headless", "--timeout", "120000", "--model", "gsd-fake-model", "quick"];
 		const task = ".gsd/quick/1-add-one";
 		const quick = gsdAsync([...args, "add one"], {
@@ -183,11 +186,16 @@ for (const isolation of ["branch", "none"]) {
 		await quick.waitFor(() => existsSync(plan), 90_000);
 		assert.equal(git("branch", "--show-current"), isolation === "branch" ? branch : "main");
 		if (process.platform === "win32") {
-			execFileSync("taskkill", ["/PID", String(quick.child.pid), "/T", "/F"]);
+			// A short-lived descendant may already be gone when taskkill reaches it.
+			// Verify the headless process actually exits below and the retry succeeds.
+			const stopped = spawnSync("taskkill", ["/PID", String(quick.child.pid), "/T", "/F"]);
+			assert.ifError(stopped.error);
+			if (stopped.status !== 0) await quick.kill();
 		} else {
 			process.kill(-quick.child.pid!, "SIGKILL");
 		}
 		assert.notEqual((await quick.done()).code, 0);
+		assert.equal(git("status", "--porcelain"), "");
 
 		const retry = gsdSync([...args, "--resume-task", "1", "add one"], {
 			cwd: project.dir,
