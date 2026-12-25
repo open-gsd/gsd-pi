@@ -346,3 +346,29 @@ test("latch state is resettable for tests", () => {
   assert.equal(output.latched, false);
   assert.equal(output.reset, true);
 });
+
+test("a waiting root acquisition counts as one health event", () => {
+  const result = runLatchScenario(`${patchHelper}
+    let calls = 0;
+    native.ProjectionRootIdentityLock = class {
+      constructor() {
+        calls++;
+        throw new Error("projection root is busy");
+      }
+    };
+    const retry = open => {
+      for (let i = 0; i < 4; i++) {
+        try { return open(); } catch {}
+      }
+      return open();
+    };
+    const health = [];
+    for (let i = 0; i < 3; i++) {
+      try { acquireProjectionRootIdentityLock("root", "0", "0", retry); } catch {}
+      health.push(isProjectionRootIdentityLockAvailable());
+    }
+    process.stdout.write(JSON.stringify({ calls, health }));
+  `);
+  assert.equal(result.calls, 15);
+  assert.deepEqual(result.health, [true, true, false]);
+});

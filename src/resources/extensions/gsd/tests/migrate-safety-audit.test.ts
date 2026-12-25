@@ -19,7 +19,8 @@ import {
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import test from "node:test";
 
 import { generatePreview } from "../migrate/preview.ts";
@@ -65,6 +66,7 @@ import {
   _setUnboundEvidenceResolutionFaultForTest,
   _setUnboundEvidenceExchangeFaultForTest,
   loadUnboundProjectionEvidence,
+  loadUnboundProjectionEvidenceLockFree,
   loadManagedProjectionPaths,
   previewUnboundProjectionEvidenceResolution,
   resolveUnboundProjectionEvidence,
@@ -97,7 +99,9 @@ import { classifyGsdLogicalPath } from "../projection-path-policy.ts";
 import { _removeContextDraftProjectionForTest } from "../tools/workflow-tool-executors.ts";
 import { parkMilestone } from "../milestone-actions.ts";
 import { renderMilestoneParkedMarker } from "../milestone-park-projection.ts";
-import { acquireProjectionRootIdentityLock } from "@gsd/native/file-identity";
+import { acquireProjectionRootIdentityLock, isProjectionRootIdentityLockAvailable, _resetProjectionRootIdentityLockHealthForTest } from "@gsd/native/file-identity";
+
+test.afterEach(() => _resetProjectionRootIdentityLockHealthForTest());
 
 function makeBase(prefix: string): string {
   return mkdtempSync(join(tmpdir(), prefix));
@@ -1605,7 +1609,7 @@ test("native exact tree publication proves staging before live exposure", () => 
       setNativeMutationBoundaryFault(handle, "publish-tree-content");
       assert.throws(
         () => handle.restoreQuarantinedTreeExact(source, destination, identity, digest),
-        /private snapshot content changed at publication boundary/i,
+        process.platform === "win32" ? /content changed/i : /private snapshot content changed at publication boundary/i,
       );
       assert.equal(existsSync(join(base, ".gsd", destination)), false);
       assert.equal(existsSync(join(base, ".gsd", source)), true);
@@ -2264,7 +2268,7 @@ test("tree publication rechecks its private claim at the final rename boundary",
       setNativeMutationBoundaryFault(handle, "publish-tree-final-content");
       assert.throws(
         () => handle.restoreQuarantinedTreeExact(source, destination, identity, `sha256:${hash.digest("hex")}`),
-        /private snapshot content changed at publication boundary/i,
+        process.platform === "win32" ? /content changed/i : /private snapshot content changed at publication boundary/i,
       );
       assert.equal(existsSync(join(base, ".gsd", destination)), false);
     } finally {
@@ -2397,7 +2401,7 @@ test("tree publication rejects content changed in its private snapshot", () => {
       setNativeMutationBoundaryFault(handle, "publish-tree-final-source-content");
       assert.throws(
         () => handle.restoreQuarantinedTreeExact(source, destination, identity, `sha256:${hash.digest("hex")}`),
-        /private snapshot content changed at publication boundary/i,
+        process.platform === "win32" ? /content changed/i : /private snapshot content changed at publication boundary/i,
       );
       assert.equal(existsSync(join(base, ".gsd", destination)), false);
       const claim = readdirSync(join(base, ".gsd", "migration", "recovery-evidence"))
@@ -2485,7 +2489,7 @@ test("tree publication replay never removes an unbound placeholder", () => {
   }
 });
 
-test("Windows tree publication fences new descendants through its root rename", { skip: process.platform !== "win32" }, () => {
+test("Windows tree publication returns a changed folder to staging", { skip: process.platform !== "win32" }, () => {
   const base = makeBase("gsd-migrate-native-publish-descendant-fence-");
   try {
     const source = "notes/.gsd-projection-tmp-00000000-0000-0000-0000-000000000001";
@@ -2500,9 +2504,13 @@ test("Windows tree publication fences new descendants through its root rename", 
     hash.update("reviewed\n\0");
     try {
       setNativeMutationBoundaryFault(handle, "publish-tree-new-descendant");
-      handle.restoreQuarantinedTreeExact(source, destination, identity, `sha256:${hash.digest("hex")}`);
-      assert.equal(existsSync(join(base, ".gsd", destination, ".gsd-racing-descendant")), false);
-      assert.equal(readFileSync(join(base, ".gsd", destination, "reviewed.md"), "utf8"), "reviewed\n");
+      assert.throws(
+        () => handle.restoreQuarantinedTreeExact(source, destination, identity, `sha256:${hash.digest("hex")}`),
+        /content changed/i,
+      );
+      assert.equal(existsSync(join(base, ".gsd", destination)), false);
+      assert.equal(readFileSync(join(base, ".gsd", source, "reviewed.md"), "utf8"), "reviewed\n");
+      assert.equal(readFileSync(join(base, ".gsd", source, ".gsd-racing-descendant"), "utf8"), "unreviewed\n");
     } finally {
       setNativeMutationBoundaryFault(handle, null);
       handle.close();
@@ -4867,3 +4875,154 @@ test("managed projection scan rejects unsupported filesystem nodes", { skip: pro
     cleanup(base);
   }
 });
+
+async function holdPublicationPath(t: import("node:test").TestContext, folder: string, file: boolean, name = "file") {
+  const child = file
+    ? spawn(process.execPath, ["-e", "require('fs').openSync(process.argv[1], 'r'); process.stdin.resume(); console.log('ready')", join(folder, name)])
+    : spawn(process.execPath, ["-e", "process.stdin.resume(); console.log('ready')"], { cwd: folder });
+  const closed = once(child, "close");
+  const release = async () => {
+    if (!child.stdin.writableEnded) child.stdin.end();
+    await closed;
+  };
+  t.after(release);
+  const ready = await Promise.race([once(child.stdout, "data"), closed]);
+  assert.match(String(ready[0]), /ready/);
+  return release;
+}
+
+for (const action of ["preserve", "restore"] as const) {
+  for (const hold of ["folder", "file", "none"]) {
+    test(`folder publication resumes ${action} with ${hold} held`, {
+      skip: hold !== "none" && process.platform !== "win32",
+    }, async (t) => {
+      const base = makeBase("gsd-folder-publish-");
+      t.after(() => {
+        _setUnboundEvidenceCopyFaultForTest(null);
+        _resetProjectionRootIdentityLockHealthForTest();
+        cleanup(base);
+      });
+      const root = join(base, ".gsd");
+      const index = join(root, "migration", "unbound-projection-evidence.json");
+      const evidencePath = "notes/.gsd-projection-remove-00000000-0000-0000-0000-000000000001";
+      const bytes = Buffer.from([0, 128, 255, 9]);
+      mkdirSync(join(root, evidencePath), { recursive: true });
+      writeFileSync(join(root, evidencePath, "file"), bytes);
+      write(index, JSON.stringify([{
+        evidencePath, logicalPath: "notes/result", evidenceIdentity: null,
+        scope: "tree", kind: "quarantine", transition: "retained",
+      }]));
+      const preview = previewUnboundProjectionEvidenceResolution(base, evidencePath, action);
+      _setUnboundEvidenceCopyFaultForTest(() => { throw new Error("paused publication"); });
+      assert.throws(() => resolveUnboundProjectionEvidence(base, evidencePath, action, preview.consent), /paused publication/);
+      _setUnboundEvidenceCopyFaultForTest(null);
+      const { stagingPath, guardPath } = JSON.parse(readFileSync(index, "utf8"))[0].resolution;
+      const staging = join(root, stagingPath);
+      const destination = join(root, preview.destinationPath!);
+      assert.deepEqual(readFileSync(join(staging, "file")), bytes);
+      if (hold !== "none") {
+        const release = await holdPublicationPath(t, staging, hold === "file");
+        assert.throws(() => loadUnboundProjectionEvidence(base), /another program/i);
+        assert.ok(isProjectionRootIdentityLockAvailable());
+        assert.deepEqual(readFileSync(join(root, guardPath, "file")), bytes);
+        assert.deepEqual(readFileSync(join(staging, "file")), bytes);
+        assert.ok(!existsSync(destination));
+        await release();
+      }
+      for (let pass = 0; pass < 2; pass++) {
+        assert.deepEqual(loadUnboundProjectionEvidence(base), []);
+        assert.deepEqual(readFileSync(join(destination, "file")), bytes);
+        assert.ok(!existsSync(staging));
+      }
+    });
+  }
+}
+
+for (const hold of ["folder", "file", "none", "database"]) {
+  test(`legacy folder publication resumes with ${hold} held`, {
+    skip: (hold === "folder" || hold === "file") && process.platform !== "win32",
+  }, async (t) => {
+    const base = makeBase("gsd-folder-legacy-");
+    t.after(() => {
+      _setLegacyProjectionCleanupBoundaryForTest(null);
+      _resetProjectionRootIdentityLockHealthForTest();
+      cleanup(base);
+    });
+    const parent = join(base, ".gsd", "milestones");
+    const orphan = join(parent, "M003");
+    mkdirSync(orphan, { recursive: true });
+    const bytes = Buffer.from([255, 0, 7]);
+    let quarantine = "";
+    _setLegacyProjectionCleanupBoundaryForTest(() => {
+      quarantine = join(parent, readdirSync(parent).find(name => name.startsWith(".gsd-projection-remove-"))!);
+      writeFileSync(join(quarantine, "file"), bytes);
+      if (hold === "database") write(join(base, ".gsd", "gsd.db"), "authority");
+      throw new Error("paused cleanup");
+    });
+    assert.throws(() => removeLegacyProjectionTreeSync(base, orphan), /paused cleanup/);
+    _setLegacyProjectionCleanupBoundaryForTest(null);
+    if (hold === "folder" || hold === "file") {
+      const release = await holdPublicationPath(t, quarantine, hold === "file");
+      assert.throws(() => loadManagedProjectionPaths(base), /another program/i);
+      assert.deepEqual(readFileSync(join(quarantine, "file")), bytes);
+      assert.equal(existsSync(orphan), false);
+      await release();
+    }
+    assert.throws(() => loadManagedProjectionPaths(base), /later authority appeared/i);
+    for (let pass = 0; pass < 2; pass++) {
+      assert.deepEqual(loadUnboundProjectionEvidence(base), []);
+      assert.deepEqual(readFileSync(join(orphan, "file")), bytes);
+    }
+  });
+}
+
+for (const slot of ["exchange", "placeholder"]) {
+  test(`native control recovery lists the moved ${slot} after restart`, async (t) => {
+    const base = makeBase("gsd-folder-native-");
+    t.after(() => {
+      _setUnboundEvidenceExchangeFaultForTest(null);
+      _resetProjectionRootIdentityLockHealthForTest();
+      cleanup(base);
+    });
+    const root = join(base, ".gsd");
+    const source = "migration/.gsd-control-managed-outputs.json.temporary";
+    write(join(root, source), "reviewed");
+    const stat = lstatSync(join(root, source), { bigint: true });
+    const descriptor = nativeEvidenceDescriptor(source, "migration/managed-outputs.json",
+      `${stat.dev}:${stat.ino}`, "reviewed", "interrupted-control-temporary");
+    const path = join(root, descriptor.evidencePath);
+    renameSync(join(root, source), path);
+    write(join(root, "migration", "native-projection-evidence", descriptor.name), JSON.stringify(descriptor.value));
+    const preview = previewUnboundProjectionEvidenceResolution(base, descriptor.evidencePath, "preserve");
+    _setUnboundEvidenceExchangeFaultForTest(exchange => {
+      if (slot === "placeholder") exchange();
+      throw new Error("paused control");
+    });
+    assert.throws(() => resolveUnboundProjectionEvidence(base, descriptor.evidencePath, "preserve", preview.consent), /paused control/);
+    _setUnboundEvidenceExchangeFaultForTest(null);
+    const index = join(root, "migration", "unbound-projection-evidence.json");
+    const pivot = JSON.parse(readFileSync(index, "utf8"))[0].resolution.exchangePath;
+    const bytes = Buffer.from([255, 0, 1]);
+    const occupied = slot === "exchange" ? join(root, pivot) : path;
+    writeFileSync(occupied, bytes);
+    const release = await holdPublicationPath(t, dirname(occupied), slot === "placeholder", basename(occupied));
+    for (let pass = 0; pass < 2; pass++) {
+      if (pass === 1) await release();
+      const rows = loadUnboundProjectionEvidence(base);
+      assert.equal(rows.length, 1);
+      const row = rows[0]!;
+      assert.deepEqual(readFileSync(join(root, row.evidencePath)), bytes);
+      assert.equal(readFileSync(join(root, preview.destinationPath!), "utf8"), "reviewed");
+      assert.equal(loadUnboundProjectionEvidenceLockFree(base)[0]!.evidenceId, row.evidenceId);
+      for (const action of ["discard", "preserve", "restore"] as const) {
+        previewUnboundProjectionEvidenceResolution(base, row.evidenceId, action);
+      }
+      if (pass === 1) {
+        const next = previewUnboundProjectionEvidenceResolution(base, row.evidenceId, "preserve");
+        resolveUnboundProjectionEvidence(base, row.evidenceId, "preserve", next.consent);
+        assert.deepEqual(readFileSync(join(root, next.destinationPath!)), bytes);
+        assert.deepEqual(loadUnboundProjectionEvidence(base), []);
+      }
+    }
+  });
+}

@@ -7012,6 +7012,88 @@ mod tests {
     }
 
     #[test]
+    fn projection_colons_follow_platform_path_rules() {
+        for path in ["D:relative", "dir/c:other", "Q:/name", "name:stream", "x::$DATA"] {
+            assert_eq!(projection_parts(path).is_ok(), cfg!(unix), "{path}");
+        }
+        #[cfg(unix)]
+        {
+            let root = TestRoot::new("colon");
+            let identity = root.write("notes:one", b"review");
+            assert_eq!(open_lock(&root).path_identity("notes:one".into()).unwrap(), identity);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_folder_publication_retries_and_replays_across_parents() {
+        let root = TestRoot::new("publish");
+        let source = root.path().join("in/tree");
+        let target = root.path().join("out/tree");
+        let nested = "x".repeat(190);
+        fs::create_dir_all(source.join(&nested)).unwrap();
+        fs::create_dir(target.parent().unwrap()).unwrap();
+        let name = Path::new(&nested).join("child");
+        fs::write(source.join(&name), b"reviewed").unwrap();
+        let shared = open_windows_node(&source, false).unwrap();
+        let identity = windows_identity_string(&shared).unwrap();
+        let digest = windows_projection_content_digest_open(&source, &shared, true).unwrap();
+        let lock = open_lock(&root);
+        let publish = || lock.restore_quarantined_tree_exact(
+            "in/tree".into(), "out/tree".into(), identity.clone(), digest.clone(),
+        );
+        let held = File::open(source.join(&name)).unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            drop(held);
+        });
+        publish().unwrap();
+        release.join().unwrap();
+        publish().unwrap();
+        assert!(!source.exists());
+        assert_eq!(node_identity(&target), identity);
+        assert_eq!(fs::read(target.join(&name)).unwrap(), b"reviewed");
+        fs::write(target.join(&name), b"later").unwrap();
+        assert!(publish().is_err());
+        assert_eq!(fs::read(target.join(&name)).unwrap(), b"later");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_folder_publication_refusals_leave_both_names_intact() {
+        let root = TestRoot::new("refusal");
+        let source = root.path().join("source");
+        let target = root.path().join("target");
+        fs::create_dir(&source).unwrap();
+        root.write("source/file", b"review");
+        let id = node_identity(&source);
+        let digest = windows_projection_content_digest_open(
+            &source, &open_windows_node(&source, false).unwrap(), true,
+        ).unwrap();
+        let lock = open_lock(&root);
+        let publish = |identity: &str, content: &str| lock.restore_quarantined_tree_exact(
+            "source".into(), "target".into(), identity.into(), content.into(),
+        );
+        assert!(publish("0:0", &digest).is_err());
+        assert!(publish(&id, "wrong").is_err());
+        let held = File::open(source.join("file")).unwrap();
+        let message = publish(&id, &digest).unwrap_err().to_string();
+        assert!(message.contains("source") && message.contains("another program"), "{message}");
+        drop(held);
+        assert!(!target.exists());
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+        fs::create_dir(&target).unwrap();
+        let other = node_identity(&target);
+        assert!(publish(&id, &digest).is_err());
+        assert_eq!(node_identity(&target), other);
+        root.write("target/file", b"other");
+        assert!(publish(&id, &digest).is_err());
+        assert_eq!(fs::read(target.join("file")).unwrap(), b"other");
+        assert_eq!(fs::read(source.join("file")).unwrap(), b"review");
+        assert_eq!(node_identity(&source), id);
+    }
+
+    #[test]
     fn projection_parts_rejects_non_canonical_paths() {
         for path in [
             "", ".", "..", "a/../b", "../a", "a//b", "/a", "a/", "a/./b", "a\\b", "..\\a",
