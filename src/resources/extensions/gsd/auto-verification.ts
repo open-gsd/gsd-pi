@@ -71,6 +71,11 @@ import {
   readLatestTaskAttempt,
   type TaskExecutionAttemptSnapshot,
 } from "./task-execution-domain-operation.js";
+import {
+  routeAutoTaskFailure,
+  TaskRouteConflictError,
+  type FailedTaskVerdict,
+} from "./auto-task-failure-route.js";
 import { readTaskRecoveryRoute, recordFailureAndSelectRecovery, type TaskRecoveryReceipt } from "./task-recovery-domain-operation.js";
 import {
   invalidateTaskTechnicalPass,
@@ -259,13 +264,6 @@ function recordHostTechnicalVerdict(input: {
   });
 }
 
-interface FailedVerdictIdentity {
-  verdictId: string;
-  evidenceId: string;
-  verdict: "fail" | "inconclusive";
-  rationale?: string;
-}
-
 function resolveVerificationTimeoutMs(prefs: GSDPreferences | undefined): number {
   const raw = prefs?.verification_timeout_ms;
   if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) return Math.floor(raw);
@@ -274,24 +272,10 @@ function resolveVerificationTimeoutMs(prefs: GSDPreferences | undefined): number
 
 export const _resolveVerificationTimeoutMsForTest = resolveVerificationTimeoutMs;
 
-function hostRecoveryRationale(
-  verdict: FailedVerdictIdentity,
-  extras?: { checkName?: string; observed?: string; expected?: string; nextAction?: string },
-): string {
-  return verdict.rationale ?? describeHostVerificationRationale({
-    verdict: verdict.verdict,
-    checkName: extras?.checkName ?? "host-verification",
-    observed: extras?.observed ?? verdict.verdict,
-    expected: extras?.expected ?? "pass",
-    evidenceRef: `${verdict.evidenceId} (verdict ${verdict.verdictId})`,
-    ...(extras?.nextAction ? { nextAction: extras.nextAction } : {}),
-  });
-}
-
 function routeHostTechnicalFailure(
   authority: TaskVerificationAuthority,
   attempt: VerificationAttemptSnapshot,
-  verdict: FailedVerdictIdentity,
+  verdict: FailedTaskVerdict,
   failureKind: "verification-failed" | "verification-drift" = "verification-failed",
   // A terminal abort is resumable by design via `gsd_task_recovery_resume`, but that
   // tool needs the exact recoveryActionId. Hand it back so the caller can surface it
@@ -303,31 +287,20 @@ function routeHostTechnicalFailure(
   onRouted?: (recoveryActionId: string, action: TaskRecoveryReceipt["action"]) => void,
 ): "retry" | "abort" {
   if (!attempt.resultId) throw new Error("Host verification Attempt Result is missing");
-  const routeInput = {
-    invocation: internalExecutionInvocation(`internal:auto:attempt.route:${attempt.resultId}`),
-    attemptId: attempt.attemptId,
-    resultId: attempt.resultId,
-    owner: "agent",
-    classification: { failureKind },
-    summary: failureKind === "verification-drift"
-      ? "Stored host verification pass no longer matches the current source"
-      : `Host verification ${verdict.verdict} for ${verdict.verdictId}`,
-    evidence: {
-      verdictId: verdict.verdictId,
-      evidenceId: verdict.evidenceId,
-      verdict: verdict.verdict,
-    },
-    rationale: hostRecoveryRationale(verdict),
-  } as const;
+  const failure = { attemptId: attempt.attemptId, resultId: attempt.resultId, verdict, failureKind };
+  const deps = {
+    readTaskRecoveryRoute: (attemptId: string) => isDbAvailable() ? readTaskRecoveryRoute(attemptId) : null,
+    routeTaskFailure: authority.routeTaskFailure,
+  };
   // A response can be lost after its Domain Operation already committed (a
-  // dropped connection, a fault injected between commit and return). Retrying
-  // the identical idempotency key is safe: it either replays the committed
-  // receipt or reproduces the same deterministic error.
+  // dropped connection, a fault injected between commit and return). A second
+  // call is safe: it either uses the committed route or reproduces the same
+  // deterministic error.
   let recovery;
   try {
-    recovery = authority.routeTaskFailure(routeInput);
+    recovery = routeAutoTaskFailure(failure, deps);
   } catch {
-    recovery = authority.routeTaskFailure(routeInput);
+    recovery = routeAutoTaskFailure(failure, deps);
   }
   onRouted?.(recovery.recoveryActionId, recovery.action);
   switch (recovery.action) {
@@ -846,16 +819,6 @@ export async function runPostUnitVerification(
         verdictId: replayedVerdict.verdictId,
         evidenceId: replayedVerdict.evidenceId,
         verdict: replayedVerdict.verdict,
-        rationale: describeHostVerificationRationale({
-          verdict: replayedVerdict.verdict,
-          checkName: "stored-host-verdict",
-          observed: replayedVerdict.verdict,
-          expected: "pass",
-          evidenceRef: `${replayedVerdict.evidenceId} (verdict ${replayedVerdict.verdictId})`,
-          nextAction: replayedVerdict.verdict === "inconclusive"
-            ? "To become conclusive, inspect that evidence and resume with matching verification."
-            : undefined,
-        }),
       }, replayedVerdict.supersedesVerdictId ? "verification-drift" : "verification-failed", recordAbort)
       : null;
     if (!replayedRecovery && !isTaskAttemptAwaitingVerification(latestAttempt)) {
@@ -1516,6 +1479,11 @@ export async function runPostUnitVerification(
   } catch (err) {
     const message = (err as Error).message;
     logWarning("engine", `verification-gate error: ${message}`);
+    if (err instanceof TaskRouteConflictError) {
+      // The verdict is stored; only its route is refused, on every retry.
+      await pauseAuto(ctx, pi, "machine_fixable", { message, category: "unknown" });
+      return "pause";
+    }
     ctx.ui.notify(
       `Verification gate errored before producing an authoritative verdict: ${message}`,
       "error",

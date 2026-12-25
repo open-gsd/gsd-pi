@@ -1046,7 +1046,7 @@ describe("Post-execution blocking failure retry bypass", () => {
     assert.equal(readTaskTechnicalVerdict(attemptId)?.verdict, "fail");
     assert.equal(readLatestTaskAttempt({ milestoneId: "M001", sliceId: "S01", taskId: "T01" })?.nextStage, "route");
     assert.equal(pauseAutoMock.mock.callCount(), 0);
-    assert.equal(routeCalls, 2);
+    assert.equal(routeCalls, 1, "the committed route is read back, not requested again");
     const adapter = _getAdapter();
     assert.ok(adapter);
     assert.equal(

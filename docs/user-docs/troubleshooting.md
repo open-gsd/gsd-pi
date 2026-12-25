@@ -146,6 +146,14 @@ Stop the process through its terminal or service manager when possible. Use `kil
 
 **Fix:** Apply the sanctioned recovery printed in the wedge notice. For an `already-active` claim, resolve the underlying active-claim or worker state, usually with `/gsd doctor` or `/gsd doctor fix`. Then run the exact `/gsd auto --resume-wedge <id>` command from the notice; the ID must name the currently open wedge. GSD rechecks the originating guard and resumes only after its blocker clears. If the recovery is incomplete, the wedge and counter are preserved and auto mode remains stopped; if the re-entry probe still reads the unchanged blocker, the same wedge reopens immediately.
 
+### Auto mode reports an idempotency conflict for `attempt.route`
+
+**Symptoms:** Auto mode stops with `domain operation idempotency conflict for key internal:auto:attempt.route:<id>`, and each new `/gsd auto` ends in the same liveness wedge. The task does not start.
+
+**Cause:** Version 1.23.0 and earlier versions could request a second recovery decision for a failed task instead of the stored one. The database refused the second request.
+
+**Fix:** Update GSD, then run the `/gsd auto --resume-wedge <id>` command from the wedge notice. Auto mode uses the stored decision and starts the task again. You do not need to edit the database. If auto mode then stops with `Task recovery stopped for Attempt <id>`, the key belongs to a different request and there is no stored decision. Auto mode changed nothing. Inspect the stored request with `/gsd forensics`.
+
 ### Auto mode pauses after a timeout or finalize failure
 
 **Symptoms:** Auto mode reports a unit hard timeout, a finalize timeout, or a post-unit closeout failure. For `failed finalize twice with identical inputs`, follow [Repeated Finalize Failures](auto-mode.md#repeated-finalize-failures).
