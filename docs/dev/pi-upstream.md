@@ -155,6 +155,7 @@ Every row must have a matching entry in `scripts/pi-upstream.json` → `patchAll
 | `cacheRetention` passthrough | `packages/pi-agent-core/src/agent.ts` (`AgentOptions.cacheRetention`, `Agent.cacheRetention`, `createLoopConfig`) | Threads a settable prompt-cache TTL preference into `AgentLoopConfig`/`StreamOptions` — previously the field existed on `StreamOptions` but nothing populated it for the `Agent` class (only the separate, unused `AgentHarness` had it) |
 | `cacheRetention` passthrough test | `packages/pi-agent-core/test/agent.test.ts` | Regression coverage for `cacheRetention` reaching `streamFn` options, pattern-matched off the existing `sessionId` passthrough test |
 | `cacheRetention` setting test | `packages/pi-coding-agent/test/settings-manager.test.ts` | Regression coverage for `getCacheRetention`/`setCacheRetention` persistence, pattern-matched off `httpIdleTimeoutMs` |
+| Pi install lock | `packages/pi-coding-agent/install-lock/package-lock.json` | Security update for `ws` only (8.21.0 to 8.23.4). GSD does not install from this file. Remove at Pi v1.11.0 or newer |
 | Theme path | `packages/pi-coding-agent/src/theme/` | Shared theme (not under `modes/`) |
 | Copy assets | `packages/pi-coding-agent/scripts/copy-assets.cjs` | Theme + LSP assets |
 | Root staging | `scripts/copy-themes.cjs`, `scripts/copy-export-html.cjs` | Bun binary / pkg layout |
