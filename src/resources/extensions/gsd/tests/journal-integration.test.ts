@@ -55,7 +55,9 @@ import { checkPostUnitHooks, resetHookState } from "../post-unit-hooks.js";
 import { invalidateAllCaches } from "../cache.js";
 import { buildForensicReport } from "../forensics.js";
 import { handleLogs } from "../commands-logs.js";
-import { getUnifiedAuditOverride, restoreUnifiedAuditOverride, setUnifiedAuditEnabled } from "../uok/audit-toggle.js";
+import { saveActivityLog } from "../activity-log.js";
+import { getDeepDiagnostic } from "../session-forensics.js";
+import { getUnifiedAuditOverride, restoreUnifiedAuditOverride, setUnifiedAuditEnabled, setUnifiedAuditSuppressedForBasePath } from "../uok/audit-toggle.js";
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -1096,13 +1098,25 @@ test("runUnitPhase gives a re-planned unit a prompt with no failure context from
   assert.ok(sentPrompts[0].includes("complete the slice"), "the prompt must keep the unit prompt");
 });
 
-test("runUnitPhase increments unitDispatchCount for repeated artifact-missing retries", async () => {
+test("runUnitPhase retries a task with its previous trace after a hook ran", async (t) => {
   const capture = createEventCapture();
   const { resolveAgentEnd, _resetPendingResolve } = await import("../auto/resolve.js");
   _resetPendingResolve();
 
-  const deps = makeMockDeps(capture);
+  const deps = makeMockDeps(capture, { getDeepDiagnostic });
   const ic = makeIC(deps);
+  const base = ic.s.basePath;
+  setUnifiedAuditSuppressedForBasePath(base, true);
+  t.after(() => {
+    _resetPendingResolve();
+    setUnifiedAuditSuppressedForBasePath(base, false);
+    rmSync(base, { recursive: true, force: true });
+  });
+  const sent: string[] = [];
+  ic.pi.sendMessage = async (message) => {
+    sent.push(String(message.content));
+    resolveAgentEnd({ messages: [{ role: "assistant" }] });
+  };
   const iterData: IterationData = {
     unitType: "execute-task",
     unitId: "M001/S01/T01",
@@ -1117,18 +1131,32 @@ test("runUnitPhase increments unitDispatchCount for repeated artifact-missing re
   };
   const loopState: LoopState = { consecutiveFinalizeTimeouts: 0 };
 
-  const firstRun = runUnitPhase(ic, iterData, loopState);
-  await new Promise(r => setTimeout(r, 50));
-  resolveAgentEnd({ messages: [{ role: "assistant" }] });
-  await firstRun;
+  await runUnitPhase(ic, iterData, loopState);
   assert.equal(ic.s.unitDispatchCount.get("execute-task/M001/S01/T01"), 1);
 
+  const activityDir = join(base, ".gsd", "activity");
+  mkdirSync(activityDir, { recursive: true });
+  const traceEntry = (command: string) => ({
+    type: "message",
+    message: {
+      role: "assistant",
+      content: [{ type: "toolCall", id: "call-1", name: "bash", arguments: { command } }],
+    },
+  });
+  writeFileSync(join(activityDir, "999-execute-task-M001-S01-T01.jsonl"),
+    JSON.stringify(traceEntry("older-task-command")) + "\n");
+  for (const [unitType, command] of [["execute-task", "task-attempt-command"], ["hook/after-task", "hook-only-command"]]) {
+    const session = {
+      sessionManager: { getEntries: () => [traceEntry(command)] },
+    } as unknown as typeof ic.ctx;
+    assert.ok(saveActivityLog(session, base, unitType, iterData.unitId));
+  }
+
   _resetPendingResolve();
-  const secondRun = runUnitPhase(ic, iterData, loopState);
-  await new Promise(r => setTimeout(r, 50));
-  resolveAgentEnd({ messages: [{ role: "assistant" }] });
-  await secondRun;
+  await runUnitPhase(ic, iterData, loopState);
   assert.equal(ic.s.unitDispatchCount.get("execute-task/M001/S01/T01"), 2);
+  assert.match(sent[1], /Diagnostic from previous attempt:[\s\S]*task-attempt-command/);
+  assert.doesNotMatch(sent[1], /hook-only-command|older-task-command/);
 });
 
 test("runUnitPhase completes a rewrite-docs unit before the host resolves its override", async (t) => {

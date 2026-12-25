@@ -121,8 +121,9 @@ function shouldRemoveRuntimeUnit(
     if (!unit) return false;
     if (LEGACY_DEEP_SETUP_RUNTIME_UNIT_FILES.has(`${unit.unitType}-${unit.unitId}.json`)) return true;
     const mid = unit.unitId.split("/", 1)[0]!;
-    if (unit.unitType === "discuss-milestone" && !MILESTONE_ID_RE.test(mid)) return true;
-    return MILESTONE_ID_RE.test(mid) && hasMilestoneSummary(mid);
+    const validMilestone = /^M\d+(?:-[a-z0-9]{6})?$/.test(mid);
+    if (unit.unitType === "discuss-milestone" && !validMilestone) return true;
+    return validMilestone && hasMilestoneSummary(mid);
   }
 
   const staleDiscussMatch = file.match(/^discuss-milestone-(.+)\.json$/);

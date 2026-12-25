@@ -5,6 +5,7 @@ import { basename, dirname, join } from "node:path";
 import test from "node:test";
 import type { ExtensionContext } from "@gsd/pi-coding-agent";
 import { saveActivityLog } from "../activity-log.ts";
+import { handleLogs } from "../commands-logs.ts";
 import { cleanStaleRuntimeUnits } from "../auto-worktree-runtime-cleanup.ts";
 import { _getAdapter, closeDatabase, openDatabase } from "../gsd-db.ts";
 import { findCommitsForUnit } from "../undo.ts";
@@ -48,6 +49,46 @@ test("hook activity stays in one directory and keeps similar names distinct", (t
   }
   assert.equal(stems.size, cases.length);
   assert.equal(readdirSync(activityDir).length, cases.length);
+});
+
+test("long custom-step logs can be saved, listed, and matched to their commits", async (t) => {
+  const base = mkdtempSync(join(tmpdir(), "gsd-long-activity-"));
+  const cwd = process.cwd();
+  setUnifiedAuditSuppressedForBasePath(base, true);
+  t.after(() => {
+    process.chdir(cwd);
+    setUnifiedAuditSuppressedForBasePath(base, false);
+    rmSync(base, { recursive: true, force: true });
+  });
+  process.chdir(base);
+  const prefix = "release/2026-12-25T10-11-12/";
+  const ids = [prefix + "é".repeat(40), prefix + "é".repeat(39) + "ê",
+    prefix + "BUILD AND VERIFY THE WHOLE RELEASE PACKAGE"];
+  const stems = new Set<string>();
+  for (const [index, id] of ids.entries()) {
+    const sha = `abc123${index}`;
+    const session = {
+      sessionManager: { getEntries: () => [{
+        type: "message",
+        message: { content: [{ type: "tool_result", content: `[main ${sha}] Step result` }] },
+      }] },
+    } as unknown as ExtensionContext;
+    const file = saveActivityLog(session, base, "custom-step", id);
+    assert.ok(file, `saved activity for step ${index + 1}`);
+    const stem = basename(file).replace(/^\d+-/, "").replace(/\.jsonl$/, "");
+    assert.ok(Buffer.byteLength(stem) <= 200);
+    stems.add(stem);
+    assert.deepEqual(findCommitsForUnit(dirname(file), "custom-step", id), [sha]);
+  }
+  assert.equal(stems.size, ids.length);
+
+  const notices: string[] = [];
+  await handleLogs("", { ui: { notify: (text: string) => { notices.push(text); } } } as Parameters<typeof handleLogs>[1]);
+  const text = notices.join("\n");
+  assert.match(text, /\b1 custom-step\s+release\/2026-12-25T10-11-12\/é+/);
+  assert.match(text, /\b2 custom-step\s+release\/2026-12-25T10-11-12\/é+/);
+  assert.match(text, /\b3 custom-step\s+release\/2026-12-25T10-11-12\/BUILD AND VERIFY/);
+  assert.doesNotMatch(text, /%[a-f0-9]{1,4}/);
 });
 
 test("repeated failed saves of one transcript emit one workflow warning and can be retried", (t) => {
@@ -148,11 +189,11 @@ test("runtime cleanup uses a hook's unit ID to find its milestone", (t) => {
     closeDatabase();
     rmSync(base, { recursive: true, force: true });
   });
-  const type = "hook/M002-review";
+  const type = "hook/M1000-review";
   writeUnitRuntimeRecord(base, type, "M001/S01", Date.now());
-  writeUnitRuntimeRecord(base, type, "M002/S01", Date.now());
-  assert.equal(cleanStaleRuntimeUnits(gsdDir, (mid) => mid === "M002"), 1);
+  writeUnitRuntimeRecord(base, type, "M1000/S01", Date.now());
+  assert.equal(cleanStaleRuntimeUnits(gsdDir, (mid) => mid === "M1000"), 1);
   assert.ok(readUnitRuntimeRecord(base, type, "M001/S01"));
-  assert.equal(readUnitRuntimeRecord(base, type, "M002/S01"), null);
+  assert.equal(readUnitRuntimeRecord(base, type, "M1000/S01"), null);
   assert.deepEqual(readdirSync(join(gsdDir, "runtime", "units")), [unitRuntimeFileName(type, "M001/S01")]);
 });

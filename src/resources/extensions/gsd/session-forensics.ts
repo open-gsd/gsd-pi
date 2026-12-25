@@ -25,6 +25,7 @@ import { truncateWithEllipsis } from "../shared/format-utils.js";
 import { nativeParseJsonlTail } from "./native-parser-bridge.js";
 import { MAX_JSONL_BYTES, parseJSONL } from "./jsonl-utils.js";
 import { nativeWorkingTreeStatus, nativeDiffStat } from "./native-git-bridge.js";
+import { unitFileStem } from "./unit-file-name.js";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -339,10 +340,14 @@ export function synthesizeCrashRecovery(
  * Deep diagnostic from any JSONL source (activity log or session file).
  * Replaces the old shallow getLastActivityDiagnostic().
  */
-export function getDeepDiagnostic(basePath: string): string | null {
+export function getDeepDiagnostic(basePath: string, unit?: { type: string; id: string }): string | null {
   // gsdRoot resolves a milestone worktree to the project's .gsd, so this one
   // read covers the project root and every worktree.
-  const trace = readLastActivityLog(join(gsdRoot(basePath), "activity"));
+  const names = unit && new Set([
+    `${unitFileStem(unit.type, unit.id)}.jsonl`,
+    `${unit.type}-${unit.id.replaceAll("/", "-")}.jsonl`,
+  ]);
+  const trace = readLastActivityLog(join(gsdRoot(basePath), "activity"), names);
   if (!trace || trace.toolCallCount === 0) return null;
   return formatTraceSummary(trace);
 }
@@ -501,12 +506,15 @@ function formatTraceSummary(trace: ExecutionTrace): string {
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
-function readLastActivityLog(activityDir?: string): ExecutionTrace | null {
+function readLastActivityLog(activityDir?: string, names?: ReadonlySet<string>): ExecutionTrace | null {
   if (!activityDir) return null;
   try {
     if (!existsSync(activityDir)) return null;
-    const files = readdirSync(activityDir).filter(f => f.endsWith(".jsonl")).sort();
+    const files = readdirSync(activityDir).filter(f => f.endsWith(".jsonl") &&
+      (!names || names.has(f.replace(/^\d+-/, ""))));
     if (files.length === 0) return null;
+    if (names) files.sort((a, b) => parseInt(a, 10) - parseInt(b, 10));
+    else files.sort();
 
     const lastFile = files[files.length - 1]!;
     const filePath = join(activityDir, lastFile);
