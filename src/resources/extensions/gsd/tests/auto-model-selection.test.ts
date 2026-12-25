@@ -8,8 +8,8 @@ import { fileURLToPath } from "node:url";
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
 import { ModelPolicyDispatchBlockedError, resolvePreferredModelConfig, resolveModelId, selectAndApplyModel, floorThinkingLevelForUnit } from "../auto-model-selection.js";
+import { closeDatabase, insertMilestone, insertSlice, insertTask, openDatabase, type TaskPlanningRecord } from "../gsd-db.js";
 import { blockModelUntil, clearTemporaryModelBlocksForTest } from "../blocked-models.ts";
-import { closeDatabase, insertMilestone, insertSlice, insertTask, openDatabase } from "../gsd-db.js";
 
 function makeTempDir(prefix: string): string {
   return mkdtempSync(join(tmpdir(), prefix));
@@ -716,12 +716,11 @@ test("selectAndApplyModel escalates dynamic routing tier when retry metadata is 
   );
 });
 
-test("selectAndApplyModel routes execute-task by the plan saved in the database (#3310)", async (t) => {
+test("selectAndApplyModel sizes execute-task from the task's saved file lists (#3310)", async (t) => {
   const originalCwd = process.cwd();
   const originalGsdHome = process.env.GSD_HOME;
-  const tempProject = makeTempDir("gsd-routing-plan-project-");
-  const tempGsdHome = makeTempDir("gsd-routing-plan-home-");
-
+  const tempProject = makeTempDir("gsd-routing-task-project-");
+  const tempGsdHome = makeTempDir("gsd-routing-task-home-");
   t.after(() => {
     closeDatabase();
     process.chdir(originalCwd);
@@ -731,49 +730,50 @@ test("selectAndApplyModel routes execute-task by the plan saved in the database 
     rmSync(tempGsdHome, { recursive: true, force: true });
   });
 
+  const [light, standard, heavy] = ["claude-haiku-4-5", "claude-sonnet-4-6", "claude-opus-4-6"];
   mkdirSync(join(tempProject, ".gsd"), { recursive: true });
-  writeFileSync(
-    join(tempProject, ".gsd", "PREFERENCES.md"),
-    [
-      "---",
-      "token_profile: burn-max",
-      "dynamic_routing:",
-      "  enabled: true",
-      "  hooks: false",
-      "  budget_pressure: false",
-      "  tier_models:",
-      "    light: claude-haiku-4-5",
-      "    standard: claude-sonnet-4-6",
-      "    heavy: claude-opus-4-6",
-      "---",
-    ].join("\n"),
-    "utf-8",
-  );
+  writeFileSync(join(tempProject, ".gsd", "PREFERENCES.md"), [
+    "---",
+    "token_profile: burn-max",
+    "dynamic_routing:",
+    "  enabled: true",
+    "  hooks: false",
+    "  budget_pressure: false",
+    `  tier_models: { light: ${light}, standard: ${standard}, heavy: ${heavy} }`,
+    "---",
+  ].join("\n"), "utf-8");
   process.env.GSD_HOME = tempGsdHome;
   process.chdir(tempProject);
-
   openDatabase(":memory:");
   insertMilestone({ id: "M001", title: "Milestone", status: "active" });
   insertSlice({ milestoneId: "M001", id: "S01", title: "Slice", status: "active" });
-  const plan = (id: string, title: string, files: string[], extra: { expectedOutput?: string[]; fullPlanMd?: string } = {}) => insertTask({
-    milestoneId: "M001", sliceId: "S01", id, title, status: "pending", planning: { description: "Do it.", files, ...extra },
-  });
-  plan("T01", "Fix README typo", ["README.md"]);
-  plan("T02", "Wire the module", ["src/a.ts", "src/b.ts"]);
-  plan("T03", "Wire every module", ["a", "b", "c", "d", "e", "f", "g"].map((name) => `src/${name}.ts`));
-  // Paths with spaces, and file names in a code example (from the task's lists, then from the plan alone).
-  const spaced = ["README.md", ...["a", "b", "c", "d", "e"].map((name) => `src/My App/${name}.ts`)];
-  const spacedPlan = ["## Expected Output", ...spaced.map((path) => `- \`${path}\``)].join("\n");
-  plan("T04", "Implement handler", spaced, { expectedOutput: spaced, fullPlanMd: spacedPlan });
-  plan("T05", "Implement handler", [], { fullPlanMd: spacedPlan });
-  const examplePlan = "Fix README.md\nFiles: README.md\n```md\nFiles: a.ts, b.ts, c.ts, d.ts, e.ts, f.ts\n```";
-  plan("T06", "Update docs", ["README.md"], { fullPlanMd: examplePlan });
-  plan("T07", "Update docs", [], { fullPlanMd: examplePlan });
 
-  const availableModels = ["claude-haiku-4-5", "claude-sonnet-4-6", "claude-opus-4-6"]
-    .map((id) => ({ id, provider: "anthropic", api: "anthropic-messages" }));
-  const routed: Array<[string | undefined, string | undefined]> = [];
-  for (const taskId of ["T01", "T02", "T03", "T04", "T05", "T06", "T07", "T99"]) {
+  const example = (text: string) => `Fix the typo.\n\`\`\`\`md\n${text}\n\`\`\`\``;
+  const cases: Array<[name: string, title: string, planning: Partial<TaskPlanningRecord>, model: string]> = [
+    ["one listed file", "Fix README typo", { description: "Fix the typo.", files: ["README.md"] }, light],
+    ["six outputs, five with spaces", "Implement handler", {
+      files: [], expectedOutput: ["README.md", ...["a", "b", "c", "d", "e"].map((name) => `src/My App/${name}`)],
+    }, heavy],
+    ["no list, a file only in the text", "Update docs", { description: "Files: README.md", files: [], expectedOutput: [] }, standard],
+    ["file names in an example", "Fix README typo", {
+      description: example("Files: a.ts, b.ts, c.ts, d.ts, e.ts, f.ts"), files: ["README.md"],
+    }, light],
+    // Accepted cost: text is read as it is, so heavy words in an example count.
+    ["heavy words in an example", "Fix README typo", {
+      description: example("Migration with concurrency, in parallel"), files: ["README.md"],
+    }, heavy],
+    ["a directory", "Adjust layout", { description: "Adjust it.", files: ["src/components/"] }, standard],
+    ["heavy words only in the full plan", "Adjust handler", {
+      description: "Adjust it.", files: ["src/a.ts"], fullPlanMd: "Migration of the store behind a mutex.",
+    }, heavy],
+    ["a small estimate before a large one", "Adjust handler", {
+      description: "About 20 lines of glue.", files: ["src/a.ts"], fullPlanMd: "The handler has 600 lines.",
+    }, heavy],
+  ];
+  const availableModels = [light, standard, heavy].map((id) => ({ id, provider: "anthropic", api: "anthropic-messages" }));
+  for (const [index, [name, title, planning, model]] of cases.entries()) {
+    const id = `T0${index + 1}`;
+    insertTask({ milestoneId: "M001", sliceId: "S01", id, title, status: "pending", planning });
     const result = await selectAndApplyModel(
       {
         modelRegistry: { getAvailable: () => availableModels },
@@ -788,28 +788,11 @@ test("selectAndApplyModel routes execute-task by the plan saved in the database 
         emitAdjustToolSet: async () => undefined,
         setActiveTools: () => {},
       } as any,
-      "execute-task",
-      `M001/S01/${taskId}`,
-      tempProject,
-      undefined,
-      false,
-      { provider: "anthropic", id: "claude-opus-4-6" },
-      undefined,
-      true,
+      "execute-task", `M001/S01/${id}`, tempProject, undefined, false,
+      { provider: "anthropic", id: heavy }, undefined, true,
     );
-    routed.push([result.routing?.tier, result.appliedModel?.id]);
+    assert.equal(result.appliedModel?.id, model, name);
   }
-
-  assert.deepEqual(routed, [
-    ["light", "claude-haiku-4-5"],
-    ["standard", "claude-sonnet-4-6"],
-    ["heavy", "claude-opus-4-6"],
-    ["heavy", "claude-opus-4-6"],
-    ["heavy", "claude-opus-4-6"],
-    ["light", "claude-haiku-4-5"],
-    ["light", "claude-haiku-4-5"],
-    ["standard", "claude-sonnet-4-6"],
-  ]);
 });
 
 // ─── resolveModelId tests ─────────────────────────────────────────────────

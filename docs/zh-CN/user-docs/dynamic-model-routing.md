@@ -156,7 +156,7 @@ score = Σ(weight × capability) / Σ(weights)
 
 对于 `execute-task`，router 还会进一步根据 task metadata 微调需求：
 
-- 带有 `docs`、`config` 或 `rename` tag 且属于 light tier 的 task：提高 instruction 权重
+- 涉及文档、配置或重命名的 light task：提高 instruction 权重
 - 包含 `concurrency`、`compatibility` 等关键词：提高 debugging 和 reasoning 权重
 - 包含 `migration`、`architecture` 等关键词：提高 reasoning 和 coding 权重
 - 文件数较多（≥6）或估计行数较大（≥500）：提高 coding 和 reasoning 权重
@@ -261,21 +261,20 @@ pi.on("before_model_select", async (event) => {
 
 ### Task Plan 分析
 
-对于 `execute-task` 单元，分类器会分析保存在项目数据库中的 task：
+对于 `execute-task` 单元，分类器会读取保存在项目数据库中的 task：
 
 | 信号 | Light | Heavy |
 |------|-------|-------|
-| 标题表明是文档、配置或重命名工作 | 是，且涉及 1 到 3 个已有文件 | — |
-| 文件数 | 1 个已有文件 | ≥ 6 |
-| 描述或 plan 中的预估行数 | — | ≥ 500 |
-| Plan 中的代码块数 | — | ≥ 5 |
-| 标题、描述或 plan 中的复杂度信号 | 无 | ≥ 2 |
+| task 已保存列表（`files` 和 `expected_output`）中的文件数 | 恰好 1 个 | ≥ 6 |
+| 文本中的复杂度词组数 | 无 | ≥ 2 |
+| 文本中的预估行数 | — | ≥ 500 |
+| 文本中的代码块数 | — | ≥ 5 |
 
-其他情况都是 `standard`，包括只有一个复杂度信号的 task、重构或测试 task、会创建文件的小 task，以及没有列出文件的 task（例如只有标题的 task）。
+Light task 必须同时满足两个 light 信号，并且文本中没有表示新文件的词（`create`、`new file`、`scaffold`、`bootstrap`）。只要有一个 heavy 信号，task 就是 heavy。其他情况都是 standard。没有列出文件的 task 绝不会是 light；列出目录（`src/components/`）或 glob 的 task 也不会。
 
-**复杂度信号：** migration、architecture、security、performance、concurrency 和 compatibility。代码和文件路径中的词不计入。
+文本是指 task 的标题、描述和完整 plan。文本只会让 task 变得更重。文本按原样读取，因此代码示例中的复杂度词也会计入。
 
-Plan 就是 agent 收到的那一份：已保存的 task plan；如果没有，则是 slice plan 中该 task 的部分。Capability scoring 使用同一个判断来确定哪些是简单工作。文件数取自 task 自己的文件列表；只有在 task 没有该列表时，才使用 plan 中的文件名。代码块中的文字不计入，只计算代码块的数量。
+**复杂度词组：** migration（`migration`、`migrate`、`schema change`）、architecture（`architect`、`design pattern`、`system design`）、security（`security`、`auth`、`encrypt`、`credential`、`vulnerability`）、performance（`performance`、`optimize`、`cache`、`index`）、concurrency（`concurrent`、`parallel`、`race condition`、`mutex`、`lock`）和 compatibility（`backward compat`、`breaking change`、`deprecat`）。
 
 ### 自适应学习
 

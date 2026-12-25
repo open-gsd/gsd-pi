@@ -184,7 +184,7 @@ score = Σ(weight × capability) / Σ(weights)
 
 For `execute-task`, requirements are further refined by task metadata signals:
 
-- Light-tier tasks tagged `docs`, `config`, or `rename` → boost instruction weight
+- Light tasks about docs, config, or renames → boost instruction weight
 - Keywords like `concurrency`, `compatibility` → boost debugging and reasoning
 - Keywords like `migration`, `architecture` → boost reasoning and coding
 - Large file counts (≥6) or large estimated line counts (≥500) → boost coding and reasoning
@@ -289,21 +289,20 @@ Units are classified using pure heuristics — no LLM calls, sub-millisecond:
 
 ### Task Plan Analysis
 
-For `execute-task` units, the classifier analyzes the task saved in the project database:
+For `execute-task` units, the classifier reads the task saved in the project database:
 
 | Signal | Light | Heavy |
 |--------|-------|-------|
-| Title names docs, config, or rename work | Yes, with 1 to 3 existing files | — |
-| File count | 1 existing file | ≥ 6 |
-| Estimated lines in the description or plan | — | ≥ 500 |
-| Code blocks in the plan | — | ≥ 5 |
-| Complexity signals in the title, description, or plan | None | ≥ 2 |
+| Files in the task's saved lists (`files` and `expected_output`) | Exactly 1 | ≥ 6 |
+| Groups of complexity words in the text | None | ≥ 2 |
+| Estimated lines in the text | — | ≥ 500 |
+| Code blocks in the text | — | ≥ 5 |
 
-Everything else is standard, including a task with one complexity signal, a refactoring or test task, a small task that creates a file, and a task that names no files (for example, a task with only a title).
+A light task needs both light signals and no word for a new file (`create`, `new file`, `scaffold`, `bootstrap`). One heavy signal makes a task heavy. Everything else is standard. A task with no listed file is never light, and neither is one that lists a directory (`src/components/`) or a glob.
 
-**Complexity signals:** migration, architecture, security, performance, concurrency, and compatibility. Words inside code and file paths do not count.
+The text is the task's title, description, and full plan. It can only make a task heavier. It is read as it is, so a complexity word inside a code example also counts.
 
-The plan is the one the agent gets: the saved task plan, or else the task's section in the slice plan. Capability scoring uses the same judgement of what is simple work. Files are counted from the task's own file lists. File names in the plan are used only when the task has no such list. Text inside code blocks is ignored; only the number of blocks counts.
+**Complexity word groups:** migration (`migration`, `migrate`, `schema change`), architecture (`architect`, `design pattern`, `system design`), security (`security`, `auth`, `encrypt`, `credential`, `vulnerability`), performance (`performance`, `optimize`, `cache`, `index`), concurrency (`concurrent`, `parallel`, `race condition`, `mutex`, `lock`), and compatibility (`backward compat`, `breaking change`, `deprecat`).
 
 ### Adaptive Learning
 

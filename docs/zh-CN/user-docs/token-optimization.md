@@ -114,21 +114,7 @@ phases:
 
 ### 分类如何工作
 
-Tasks 会根据保存在项目数据库中的 task 来分类：
-
-| 信号 | Light | Heavy |
-|------|-------|-------|
-| 标题表明是文档、配置或重命名工作 | 是，且涉及 1 到 3 个已有文件 | — |
-| 文件数 | 1 个已有文件 | ≥ 6 |
-| 描述或 plan 中的预估行数 | — | ≥ 500 |
-| Plan 中的代码块数 | — | ≥ 5 |
-| 标题、描述或 plan 中的复杂度信号 | 无 | ≥ 2 |
-
-其他情况都是 `standard`，包括只有一个复杂度信号的 task、重构或测试 task、会创建文件的小 task，以及没有列出文件的 task（例如只有标题的 task）。
-
-**复杂度信号：** migration、architecture、security、performance、concurrency 和 compatibility。代码和文件路径中的词不计入。
-
-Plan 就是 agent 收到的那一份：已保存的 task plan；如果没有，则是 slice plan 中该 task 的部分。Capability scoring 使用同一个判断来确定哪些是简单工作。文件数取自 task 自己的文件列表；只有在 task 没有该列表时，才使用 plan 中的文件名。代码块中的文字不计入，只计算代码块的数量。
+Tasks 会根据保存在项目数据库中的 task 来分类。只有恰好列出一个文件，并且文本中没有复杂度词、也没有表示新文件的词时，task 才是 light。列出 6 个或更多文件、文本中有两个或更多复杂度词组的词、预估 500 行或更多，或者有 5 个或更多代码块时，task 是 heavy。其他情况都是 standard，包括没有列出文件，或者列出目录或 glob 的 task。文本只会让 task 变得更重。详情见 [Task Plan 分析](./dynamic-model-routing.md#task-plan-分析)。
 
 ### Unit Type 默认值
 
@@ -266,7 +252,7 @@ PREFERENCES.md
        ├─ resolveInlineLevel() → standard
        │    └─ prompt builders 根据 level 决定纳入哪些上下文
        ├─ classifyUnitComplexity() → 路由到 execution / execution_simple model
-       │    ├─ 已保存的 task 和 plan 分析（files、size、signals）
+       │    ├─ 已保存 task 的分析（列出的文件、词、大小）
        │    ├─ unit type 默认值
        │    ├─ budget pressure 调整
        │    ├─ 从 routing history 做自适应学习

@@ -123,21 +123,7 @@ GSD classifies each task by complexity and routes it to an appropriate model tie
 
 ### How Classification Works
 
-Tasks are classified from the task saved in the project database:
-
-| Signal | Light | Heavy |
-|--------|-------|-------|
-| Title names docs, config, or rename work | Yes, with 1 to 3 existing files | — |
-| File count | 1 existing file | ≥ 6 |
-| Estimated lines in the description or plan | — | ≥ 500 |
-| Code blocks in the plan | — | ≥ 5 |
-| Complexity signals in the title, description, or plan | None | ≥ 2 |
-
-Everything else is `standard`, including a task with one complexity signal, a refactoring or test task, a small task that creates a file, and a task that names no files (for example, a task with only a title).
-
-**Complexity signals:** migration, architecture, security, performance, concurrency, and compatibility. Words inside code and file paths do not count.
-
-The plan is the one the agent gets: the saved task plan, or else the task's section in the slice plan. Capability scoring uses the same judgement of what is simple work. Files are counted from the task's own file lists. File names in the plan are used only when the task has no such list. Text inside code blocks is ignored; only the number of blocks counts.
+Tasks are classified from the task saved in the project database. A task is light only when it lists exactly one file and its text has no complexity word and no word for a new file. It is heavy with 6 or more listed files, words from two or more complexity groups, an estimate of 500 or more lines, or 5 or more code blocks. Everything else is standard, including a task that lists no file, a directory, or a glob. Text can only make a task heavier. See [Task Plan Analysis](./dynamic-model-routing.md#task-plan-analysis) for the details.
 
 ### Unit Type Defaults
 
@@ -273,7 +259,7 @@ PREFERENCES.md
        ├─ resolveInlineLevel() → standard
        │    └─ prompt builders gate context inclusion by level
        ├─ classifyUnitComplexity() → routes to execution/execution_simple model
-       │    ├─ saved task and plan analysis (files, size, signals)
+       │    ├─ saved task analysis (listed files, words, size)
        │    ├─ unit type defaults
        │    ├─ budget pressure adjustment
        │    ├─ adaptive learning from routing history

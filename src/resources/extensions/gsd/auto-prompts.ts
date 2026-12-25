@@ -9,7 +9,7 @@
  * utility.
  */
 
-import { extractInlineTaskPlan, loadFile, parseSummary, formatOverridesSection, parseTaskPlanFile } from "./files.js";
+import { loadFile, parseSummary, formatOverridesSection, parseTaskPlanFile } from "./files.js";
 import { buildResumeSection } from "./work-checkpoint.js";
 import { loadActiveOverrides } from "./overrides.js";
 import type { Override } from "./files.js";
@@ -2787,6 +2787,29 @@ export interface ExecuteTaskPromptOptions {
   sessionProvider?: string;
   /** Render compact Context Mode guidance when embedded inside another prompt. */
   contextModeRenderMode?: ContextModeRenderMode;
+}
+
+function extractInlineTaskPlan(slicePlan: string, taskId: string): string | null {
+  const escapedTaskId = taskId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const xmlTask = new RegExp(`<task\\b[^>]*\\bid=["']${escapedTaskId}["'][^>]*>([\\s\\S]*?)<\\/task>`, "i")
+    .exec(slicePlan);
+  if (xmlTask?.[0]) return xmlTask[0].trim();
+
+  const taskLines = slicePlan.split("\n");
+  const start = taskLines.findIndex((line) =>
+    new RegExp(`^\\s*-\\s*\\[[ xX]\\]\\s+\\*\\*${escapedTaskId}(?:\\*\\*|:)`, "i").test(line),
+  );
+  if (start >= 0) {
+    let end = start + 1;
+    while (end < taskLines.length && !/^\s*-\s*\[[ xX]\]\s+\*\*/.test(taskLines[end]!)) {
+      if (/^<\/tasks>\s*$/.test(taskLines[end]!.trim())) break;
+      end++;
+    }
+    return taskLines.slice(start, end).join("\n").trim();
+  }
+
+  const tasksBlock = /<tasks>([\s\S]*?)<\/tasks>/i.exec(slicePlan)?.[0];
+  return tasksBlock?.includes(taskId) ? tasksBlock.trim() : null;
 }
 
 async function resolveExecuteTaskPlan(input: {

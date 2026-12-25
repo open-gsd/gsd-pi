@@ -4,7 +4,6 @@
 import { createHash } from "node:crypto";
 
 import { compareText } from "./legacy-import-utils.js";
-import { fenceTransition, type FenceState } from "./markdown-fence.js";
 
 import type { LegacyImportValue } from "./legacy-import-contract.js";
 import {
@@ -385,6 +384,28 @@ function dependencyRange(start?: string, end?: string): readonly string[] {
 }
 
 const SLICE_PLAN_LABEL_PATTERN = /^\*\*(Goal|Demo):\*\*\s*(.*)$/u;
+
+interface FenceState {
+  char: string;
+  length: number;
+}
+
+/**
+ * CommonMark fenced-code tracking: a fence opens with three or more backticks
+ * or tildes indented at most three spaces and closes only with a bare line of
+ * the same character at least as long as its opening delimiter at the same
+ * indentation limit, so a ``` example inside a ```` block stays fenced and a
+ * four-space-indented delimiter is an indented code block, not a fence.
+ */
+function fenceTransition(state: FenceState | undefined, text: string): FenceState | undefined {
+  if (state === undefined) {
+    const opening = /^ {0,3}(`{3,}|~{3,})/u.exec(text);
+    return opening === null ? undefined : { char: opening[1][0], length: opening[1].length };
+  }
+  const closing = /^ {0,3}(`{3,}|~{3,})\s*$/u.exec(text);
+  if (closing !== null && closing[1][0] === state.char && closing[1].length >= state.length) return undefined;
+  return state;
+}
 
 const ROADMAP_VISION_LABEL_PATTERN = /^\*\*Vision:\*\*\s*(.*)$/u;
 

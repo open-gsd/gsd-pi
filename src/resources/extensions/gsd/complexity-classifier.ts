@@ -2,14 +2,9 @@
 // Classifies unit complexity for dynamic model routing.
 // Pure heuristics + adaptive learning — no LLM calls. Sub-millisecond classification.
 
-import { posix } from "node:path";
-import { getScopedArtifact, getTask } from "./db/queries.js";
-import { extractInlineTaskPlan } from "./files.js";
-import { splitFencedCode } from "./markdown-fence.js";
-import { shouldValidatePlanningPathReference } from "./pre-execution-checks.js";
+import { getTask } from "./db/queries.js";
 import { getAdaptiveTierAdjustment } from "./routing-history.js";
 import { parseUnitId } from "./unit-id.js";
-import { splitFrontmatter } from "../shared/frontmatter.js";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -71,7 +66,7 @@ const UNIT_TYPE_TIERS: Record<string, ComplexityTier> = {
  *
  * @param unitType    The type of unit being dispatched
  * @param unitId      The unit ID (e.g. "M001/S01/T01")
- * @param _basePath   Project base path. Not read: plans come from the open database (ADR-046)
+ * @param _basePath   Not used: tasks are read from the open database (ADR-046)
  * @param budgetPct   Current budget usage as fraction (0.0-1.0+), or undefined if no budget
  * @param metadata    Optional pre-parsed task metadata
  */
@@ -153,19 +148,10 @@ interface TaskAnalysis {
   reason: string;
 }
 
-/** A docs, config or rename task that touches more files than this is not simple. */
-const MAX_SIMPLE_TASK_FILES = 3;
-
-function hasSimpleTaskTag(tags: string[] | undefined): boolean {
-  return tags?.some(t => /^(docs?|readme|comment|config|typo|rename)$/i.test(t)) ?? false;
-}
-
-/**
- * True for docs, config or rename work that the classifier puts in the light
- * tier. Capability scoring uses it, so both make the same judgement.
- */
+/** Docs, config or rename work in the light tier, for capability scoring. */
 export function isSimpleTask(meta: TaskMetadata): boolean {
-  return hasSimpleTaskTag(meta.tags) && analyzeTaskComplexity(meta).tier === "light";
+  return analyzeTaskComplexity(meta).tier === "light"
+    && !!meta.tags?.some(t => /^(docs?|readme|comment|config|typo|rename)$/i.test(t));
 }
 
 function analyzeTaskComplexity(meta: TaskMetadata): TaskAnalysis {
@@ -193,124 +179,45 @@ function analyzeTaskComplexity(meta: TaskMetadata): TaskAnalysis {
     return { tier: "standard", reason: `${meta.complexityKeywords[0]} task` };
   }
 
-  // Light signals (simple tasks). A task that names no files has an unknown
-  // size, and refactoring or test work is not simple, whatever it touches.
-  const refactorsOrTests = meta.tags?.some(t => /^(refactor|test)$/i.test(t));
-  if (meta.fileCount !== undefined && !meta.isNewFile && !refactorsOrTests) {
-    if (hasSimpleTaskTag(meta.tags) && meta.fileCount <= MAX_SIMPLE_TASK_FILES) {
-      return { tier: "light", reason: `simple task: ${meta.tags?.join(", ")}` };
-    }
-    if (meta.fileCount <= 1) {
-      return { tier: "light", reason: "single file modification" };
-    }
+  // Light needs exactly one listed file. Text alone never makes a task light.
+  if (meta.fileCount === 1 && !meta.isNewFile) {
+    return { tier: "light", reason: "single file modification" };
   }
 
   // Standard by default
   return { tier: "standard", reason: "standard execution task" };
 }
 
-function analyzePlanComplexity(unitId: string): TaskAnalysis | null {
+function analyzePlanComplexity(
+  unitId: string,
+): TaskAnalysis | null {
   // Check if this is a milestone-level plan (more complex) vs single slice
-  const { milestone: mid, slice: sid } = parseUnitId(unitId);
+  const { slice: sid } = parseUnitId(unitId);
   if (!sid) {
     // Milestone-level planning is always heavy — requires full context and best model
     return { tier: "heavy", reason: "milestone-level planning" };
   }
 
-  // For slice planning, use the saved research to gauge complexity
-  try {
-    const research = getScopedArtifact(mid, sid, null, "RESEARCH")?.full_content;
-    const lineCount = research?.split("\n").length ?? 0;
-    if (lineCount > 200) {
-      return { tier: "heavy", reason: `complex slice: ${lineCount}-line research` };
-    }
-  } catch {
-    // Non-fatal
-  }
-
   return null; // Use default tier
 }
 
-/** Remove inline code and file paths: `src/auth/index.ts` says nothing about how hard a task is. */
-function stripCodeAndPaths(text: string): string {
-  return text
-    .replace(/`[^`\n]*`/g, " ")
-    .replace(/\S*[\\/]\S*/g, " ")
-    .replace(/\b[\w-]+\.[a-z]\w{0,4}\b/gi, " ");
-}
-
 /**
- * Files that a plan says the task changes: "Files:" lines, bullets nested under
- * an empty "Files:" line, `<files>` elements and "## Expected Output" bullets.
+ * Number of distinct files in the task's saved lists. One entry is one file.
+ * Undefined when the size is unknown: no entries, or fewer than six with a
+ * directory or a glob among them.
  */
-function filesFromPlanText(planText: string): string[] {
-  const inlineLists = [
-    ...planText.matchAll(/^[ \t]*(?:[-*][ \t]*)?(?:\*\*)?files?(?:\*\*)?[ \t]*:(?:\*\*)?(.*)$/gim),
-    ...planText.matchAll(/<files>([\s\S]*?)<\/files>/gi),
-  ].flatMap(([, list]) => list!.split(/\r?\n/));
-  const bullets = [
-    ...planText.matchAll(/^([ \t]*)(?:[-*]([ \t]+))?(?:\*\*)?files?(?:\*\*)?[ \t]*:(?:\*\*)?(?<list>(?:\s*\n\1\2[ \t]*[-*][ \t].*)+)/gim),
-    ...planText.matchAll(/^##[ \t]+Expected Output[ \t]*$(?<list>[\s\S]*?)(?=^#{1,2}[ \t]|(?![\s\S]))/gim),
-  ].flatMap(match => match.groups!.list!.match(/^[ \t]*[-*][ \t].*$/gm) ?? []);
-  return [...inlineLists, ...bullets].map(entry => entry.replace(/^\s*[-*]\s+/, ""));
-}
-
-/** A word with a slash or a dot, or a well-known name that has neither. */
-const KNOWN_FILE_NAME = "(?:Dockerfile|Makefile|Gemfile|Rakefile|Procfile|Justfile|Jenkinsfile|Vagrantfile|README|LICENSE|CHANGELOG|CODEOWNERS)";
-const FILE_NAME_RE = new RegExp(`[\\\\/]|\\.\\w|^${KNOWN_FILE_NAME}$`, "i");
-
-/** The path at the start of an entry without backticks, up to its dash, colon or bracket note. */
-const PLAIN_PATH_RE = new RegExp(
-  `^([^\`]*?\\.[a-z]\\w*|(?:[^\`]*[\\\\/])?${KNOWN_FILE_NAME}|[^\\s\`]*[\\\\/][^\\s\`]*)(?=\\s+[—–-]\\s|\\s+\\(|:\\s|\\.?\\s*$)`, "i",
-);
-
-function isFileName(name: string): boolean {
-  // The shared check rejects "n/a" and URLs, but also every path with a space.
-  return FILE_NAME_RE.test(name) && (/\s/.test(name) || shouldValidatePlanningPathReference(name));
-}
-
-function plainPath(entry: string): string | undefined {
-  const path = PLAIN_PATH_RE.exec(entry.trim())?.[1];
-  return path && isFileName(path) ? path : undefined;
-}
-
-/** Names in backticks are complete paths, spaces and all. */
-function quotedPaths(text: string): string[] {
-  return [...text.matchAll(/`([^`]+)`/g)].map(match => match[1]!.trim()).filter(isFileName);
-}
-
-/** The task's own lists name one file per entry. */
-function pathFromListEntry(entry: string): string[] {
-  return [plainPath(entry) ?? quotedPaths(entry)[0] ?? []].flat();
-}
-
-function pathFromFilesEntry(entry: string): string[] {
-  const path = entry.trim();
-  return PLAIN_PATH_RE.test(path) || path.includes("`") ? pathFromListEntry(path) : [path].filter(isFileName);
-}
-
-/** An entry in a plan can name several files. Names in a note after a path are not counted. */
-function pathsFromPlanEntry(entry: string): string[] {
-  // Set the quoted names aside, so that only separators between names split the entry.
-  const quoted: string[] = [];
-  return entry
-    .replace(/`([^`]+)`/g, (name) => `\`${quoted.push(name) - 1}\``)
-    .replace(/\s\([^()]*\)/g, " ")
-    .split(/[,;]/)
-    .flatMap(part => part.replace(/(`\d+`)(?:\s+[—–-]|:)\s.*/, "$1").split(/\sand\s/))
-    .flatMap(part => part.includes("`")
-      ? quotedPaths(part.replace(/`(\d+)`/g, (_, index) => quoted[Number(index)]!))
-      : plainPath(part) ?? []);
-}
-
-function countFiles(paths: string[]): number | undefined {
-  return new Set(paths.map(path => posix.normalize(path.replace(/\\/g, "/")))).size || undefined;
+function listedFileCount(files: string[], expectedOutput: string[]): number | undefined {
+  const paths = [...files, ...expectedOutput]
+    .map(entry => entry.replace(/`/g, "").trim().replace(/\\/g, "/"))
+    .filter(path => path && !/^(none|n\/a|-|tbd|\{\{.*\}\})$/i.test(path));
+  const count = new Set(paths.map(path => path.replace(/^(\.\/)+/, ""))).size;
+  if (count === 0 || (count < 6 && paths.some(path => /\/$|[*?]/.test(path)))) return undefined;
+  return count;
 }
 
 /**
- * Extract task metadata from the task saved in the database. The PLAN file
- * under `.gsd/` is a projection and is not read (ADR-046). Without a database
- * or a task row there is no metadata, and the task gets the default tier.
+ * Extract task metadata from the task row. The size comes only from the saved
+ * file lists; the text can only make a task heavier.
  */
 export function extractTaskMetadata(unitId: string): TaskMetadata {
   const meta: TaskMetadata = {};
@@ -320,53 +227,43 @@ export function extractTaskMetadata(unitId: string): TaskMetadata {
   try {
     const task = getTask(mid, sid, tid);
     if (!task) return meta;
-    // Same precedence as the execute-task prompt: the row, then its artifact,
-    // then the section of the task in the slice plan.
-    const savedPlan = task.full_plan_md.trim()
-      || getScopedArtifact(mid, sid, tid, "PLAN")?.full_content
-      || extractInlineTaskPlan(getScopedArtifact(mid, sid, null, "PLAN")?.full_content ?? "", tid)
-      || "";
-    // Code examples say nothing about the size of the task or how hard it is.
-    const description = splitFencedCode(task.description);
-    const plan = splitFencedCode(splitFrontmatter(savedPlan)[1]);
-    const planText = `${description.text}\n${plan.text}`;
+    const content = `${task.title}\n${task.description}\n${task.full_plan_md}`;
+    const lines = content.split("\n");
 
-    // The task's own lists are structured. Read names from Markdown only without them.
-    meta.fileCount = countFiles([
-      ...task.files.flatMap(pathFromFilesEntry),
-      ...task.expected_output.flatMap(pathFromListEntry),
-    ])
-      ?? countFiles(filesFromPlanText(planText).flatMap(pathsFromPlanEntry));
+    meta.fileCount = listedFileCount(task.files, task.expected_output);
 
-    // The title says what kind of work the task is. A description mentions
-    // config, docs or tests in passing, so it does not set a tag.
-    const title = stripCodeAndPaths(task.title);
+    // Check for "new file" or "create" keywords
+    meta.isNewFile = lines.some(l => /\b(create|new file|scaffold|bootstrap)\b/i.test(l));
+
+    // Look for tags/labels in frontmatter or content
     const tags: string[] = [];
-    if (/\b(refactor|migration|architect)/i.test(title)) tags.push("refactor");
-    if (/\b(tests?|testing|specs?|coverage)\b/i.test(title) || /[._](test|spec)\.|\btest_\w+\.\w|__tests__[\\/]/i.test(task.title)) tags.push("test");
-    if (/\b(docs?|documentation|readme|comments?|jsdoc)\b/i.test(title)) tags.push("docs");
-    if (/\b(config|env|settings?)\b/i.test(title)) tags.push("config");
-    if (/\b(rename|typos?|spelling)\b/i.test(title)) tags.push("rename");
+    if (content.match(/\b(refactor|migration|architect)/i)) tags.push("refactor");
+    if (content.match(/\b(test|spec|coverage)\b/i)) tags.push("test");
+    if (content.match(/\b(doc|readme|comment|jsdoc)\b/i)) tags.push("docs");
+    if (content.match(/\b(config|env|setting)\b/i)) tags.push("config");
+    if (content.match(/\b(rename|typo|spelling)\b/i)) tags.push("rename");
     meta.tags = tags;
 
-    const prose = stripCodeAndPaths(`${task.title}\n${planText}`);
-    meta.isNewFile = /\b(creates?|creating|new file|scaffold|bootstrap)\b/i.test(prose);
+    // Try to extract estimated lines from content
+    // The largest one counts, so that a small estimate cannot hide it
+    for (const estimateMatch of content.matchAll(/~?\s*(\d+)\s*lines?\b/gi)) {
+      meta.estimatedLines = Math.max(meta.estimatedLines ?? 0, parseInt(estimateMatch[1], 10));
+    }
 
-    const estimates = [...prose.matchAll(/(\d+)\s*lines?\b/gi)].map(match => parseInt(match[1]!, 10));
-    if (estimates.length > 0) meta.estimatedLines = Math.max(...estimates);
+    // Phase 4: Deeper introspection signals
 
-    // More code blocks mean a more complex implementation. A rendered plan
-    // repeats the description, so only one of them is counted.
-    meta.codeBlockCount = savedPlan ? plan.blockCount : description.blockCount;
+    // Count fenced code blocks (```) — more code blocks = more complex implementation
+    const codeBlockMatches = content.match(/^```/gm);
+    meta.codeBlockCount = codeBlockMatches ? Math.floor(codeBlockMatches.length / 2) : 0;
 
     // Detect complexity keywords that suggest harder tasks
     const complexityKeywords: string[] = [];
-    if (/\b(migrations?|migrate|schema change)\b/i.test(prose)) complexityKeywords.push("migration");
-    if (/\b(architect(ure)?|design pattern|system design)\b/i.test(prose)) complexityKeywords.push("architecture");
-    if (/\b(security|auth|encrypt(ed|ion)?|credentials?|vulnerability)\b/i.test(prose)) complexityKeywords.push("security");
-    if (/\b(performance|optimize|cache|index)\b/i.test(prose)) complexityKeywords.push("performance");
-    if (/\b(concurrent|concurrency|parallel|race condition|mutex|lock)\b/i.test(prose)) complexityKeywords.push("concurrency");
-    if (/\b(backward.?compat\w*|compatibility|breaking change|deprecat\w*)\b/i.test(prose)) complexityKeywords.push("compatibility");
+    if (content.match(/\b(migration|migrate|schema change)\b/i)) complexityKeywords.push("migration");
+    if (content.match(/\b(architect|design pattern|system design)\b/i)) complexityKeywords.push("architecture");
+    if (content.match(/\b(security|auth|encrypt|credential|vulnerability)\b/i)) complexityKeywords.push("security");
+    if (content.match(/\b(performance|optimize|cache|index)\b/i)) complexityKeywords.push("performance");
+    if (content.match(/\b(concurrent|parallel|race condition|mutex|lock)\b/i)) complexityKeywords.push("concurrency");
+    if (content.match(/\b(backward.?compat|breaking change|deprecat)\b/i)) complexityKeywords.push("compatibility");
     meta.complexityKeywords = complexityKeywords;
   } catch {
     // Non-fatal — metadata extraction is best-effort

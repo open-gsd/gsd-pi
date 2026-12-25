@@ -58,7 +58,7 @@ Each profile controls how much context is pre-loaded into AI prompts:
 
 ## Complexity-Based Task Routing
 
-GSD classifies each task by complexity and routes it to an appropriate model. See [Task Plan Analysis](https://github.com/open-gsd/gsd-pi/blob/main/docs/user-docs/dynamic-model-routing.md#task-plan-analysis) for the signals and thresholds.
+GSD classifies each task from its saved data and routes it to an appropriate model. A task is light only when it lists exactly one file and its text has no complexity word and no word for a new file. It is heavy with 6 or more listed files, words from two or more complexity groups, an estimate of 500 or more lines, or 5 or more code blocks. Everything else is standard, including a task that lists no file, a directory, or a glob. Text can only make a task heavier. See [Task Plan Analysis](https://github.com/open-gsd/gsd-pi/blob/main/docs/user-docs/dynamic-model-routing.md#task-plan-analysis) for the details.
 
 {% hint style="info" %}
 Dynamic routing requires `models` configured in your preferences and `dynamic_routing.enabled: true`. See [Dynamic Model Routing](dynamic-model-routing.md).
