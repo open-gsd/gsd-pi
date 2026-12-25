@@ -263,21 +263,6 @@ function settleGitHubMilestoneClose(projectRoot: string, milestoneId: string): v
   }
 }
 
-/**
- * One sentence on the host effects a completed Milestone still waits for, or
- * null when nothing is open. A push of the integration branch settles the push
- * effect and then runs the GitHub close; a close that failed has no retry.
- */
-export function describeOpenCloseoutEffects(milestoneId: string): string | null {
-  const plan = readMilestoneCloseoutPlan(milestoneId);
-  if (plan?.lifecycleStatus !== "completed") return null;
-  const open = plan.effects.filter((effect) => !effect.receipt).map((effect) => effect.effectKind);
-  if (open.length === 0) return null;
-  const next = open.includes(INTEGRATION_PUSH_EFFECT)
-    ? `the next milestone closeout that pushes ${readSettledMilestoneMerge(milestoneId)?.integrationBranch} does this`
-    : "the close on GitHub did not succeed, so close the milestone there by hand";
-  return `Still open: ${open.join(", ")}; ${next}.`;
-}
 
 /**
  * Complete the Milestone when its required effects have receipts, then run the

@@ -26,10 +26,8 @@ import {
   readMilestoneCloseoutAuthorization,
   readMilestoneLifecycleStatus,
 } from "../db/milestone-closeout-readiness.js";
-import { prepareCloseout } from "../closeout-domain-operation.js";
+import { prepareCloseout, readMilestoneCloseoutPlan } from "../closeout-domain-operation.js";
 import {
-  completeSettledCloseout,
-  describeOpenCloseoutEffects,
   hasPendingCloseoutEffect,
   MILESTONE_MERGE_EFFECT,
   milestoneCloseoutEffects,
@@ -95,8 +93,8 @@ export interface CompleteMilestoneResult {
   pendingCloseoutEffects?: string[];
   /** Set with `pendingCloseoutEffects`: what has to happen before the Milestone can complete. */
   pendingNextStep?: string;
-  /** Set when the Milestone is completed and effects of its Closeout Plan are still open. */
-  openEffectsNote?: string;
+  /** Publication left to the host after local completion. */
+  remainingCloseoutEffects?: string[];
   stale?: boolean;
   alreadyComplete?: boolean;
   operationId?: string;
@@ -317,8 +315,6 @@ export async function handleCompleteMilestone(
       closeout: completionCloseout(params),
       audit,
     });
-    // The plan can hold the GitHub close, which waits for completion.
-    if (effects.length > 0) completeSettledCloseout(artifactBasePath, params.milestoneId);
     completedAt = canonicalReceipt.completedAt;
     alreadyComplete = canonicalReceipt.status === "replayed";
   } catch (error) {
@@ -434,11 +430,15 @@ export async function handleCompleteMilestone(
     }
   }
 
-  const openEffectsNote = superseded ? null : describeOpenCloseoutEffects(params.milestoneId);
+  const remaining = current && !superseded
+    ? readMilestoneCloseoutPlan(params.milestoneId)?.effects
+      .filter((effect) => !effect.required && !effect.receipt)
+      .map((effect) => effect.effectKind)
+    : undefined;
   return {
     milestoneId: params.milestoneId,
     summaryPath,
-    ...(openEffectsNote ? { openEffectsNote } : {}),
+    ...(remaining?.length ? { remainingCloseoutEffects: remaining } : {}),
     ...(projectionStale ? { stale: true } : {}),
     ...(alreadyComplete ? { alreadyComplete: true } : {}),
     operationId: canonicalReceipt.operationId,
