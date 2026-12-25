@@ -67,6 +67,7 @@ import { findUnmergedCompletedMilestones } from "../unmerged-milestone-guard.ts"
 import { _resetServiceCache } from "../worktree.ts";
 import { mergeMilestoneStandalone, WorktreeLifecycle } from "../worktree-lifecycle.ts";
 import { autoSession } from "../auto-runtime-state.ts";
+import { markWorkerStopping, registerAutoWorker } from "../db/auto-workers.ts";
 import { autoResumeEnterFailureStop } from "../auto/phase-helpers.ts";
 import { getIsolationMode, resolveEffectiveUnitIsolationMode } from "../preferences.ts";
 import { createWorktreeSafetyModule } from "../worktree-safety.ts";
@@ -1501,6 +1502,24 @@ function skipMergeUnderDegradedIsolation(repo: string, worktree: string) {
     },
   );
 }
+
+test("a live auto worker at the project root owns the merge even outside its process", async () => {
+  const { repo } = await mergedOutsideGsd();
+  assert.equal(autoSession.active, false);
+  registerAutoWorker({ projectRootRealpath: repo });
+  await assertPending(repo, "tool/mcp-active", /Auto-mode will check and merge/);
+  assert.equal(mergeEffectReceipt(), null);
+});
+
+test("a stopping auto worker lets an interactive dispatch recognize the merge", async () => {
+  const { repo } = await mergedOutsideGsd();
+  const worker = registerAutoWorker({ projectRootRealpath: repo });
+  await assertPending(repo, "tool/mcp-before-stop", /Auto-mode will check and merge/);
+  markWorkerStopping(worker);
+  registerAutoWorker({ projectRootRealpath: repo, prefix: "dispatch" });
+  await assertCompletes(repo, "tool/mcp-after-stop");
+  assert.equal(mergeEffectReceipt()?.outcome, "recognized");
+});
 
 test("auto resume with degraded isolation leaves an external fast-forward for the exit step", async (t) => {
   const { repo } = await mergedOutsideGsd((root) => git(["switch", "main"], root));

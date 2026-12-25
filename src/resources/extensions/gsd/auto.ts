@@ -1506,6 +1506,14 @@ function handleLostSessionLock(
   });
   s.active = false;
   s.paused = false;
+  // Other processes consult the worker registry until loop cleanup finishes.
+  if (s.workerId) {
+    try {
+      markWorkerStopping(s.workerId);
+    } catch (err) {
+      debugLog("session-lock-lost-worker-stopping", { error: getErrorMessage(err) });
+    }
+  }
   deactivateGSD();
   setBeforeAgentStartContext(undefined);
   clearUnitTimeout();

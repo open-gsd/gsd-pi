@@ -328,10 +328,11 @@ export function isAutoWorkerLive(workerId: string): boolean {
  * Whether an active worker row of this project belongs to a process that runs
  * now. The heartbeat age is not checked: a long unit does not refresh it.
  */
-export function hasLiveAutoWorkerForProject(projectRoot: string): boolean {
+export function hasLiveAutoWorkerForProject(projectRoot: string, options?: { excludeInteractiveDispatch?: boolean }): boolean {
   const root = normalizeRealPath(projectRoot);
   return getAllAutoWorkers().some((worker) =>
     worker.status === "active"
+    && !(options?.excludeInteractiveDispatch && worker.worker_id.startsWith("dispatch-"))
     && normalizeRealPath(worker.project_root_realpath) === root
     && isWorkerProcessAlive(worker));
 }

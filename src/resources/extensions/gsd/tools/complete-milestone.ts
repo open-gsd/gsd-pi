@@ -36,6 +36,8 @@ import {
 } from "../milestone-closeout-effects.js";
 import { recognizeDirectMilestoneMerge } from "../auto-worktree-merge-already-merged.js";
 import { isAutoActive } from "../auto-runtime-state.js";
+import { hasLiveAutoWorkerForProject } from "../db/auto-workers.js";
+import { resolveWorktreeProjectRoot } from "../worktree-root.js";
 import { closeQualityGatesFromEvidence } from "../quality-gate-closure.js";
 import type { ExecutionInvocation } from "../execution-invocation.js";
 import {
@@ -288,7 +290,10 @@ export async function handleCompleteMilestone(
     // (the branch was merged and deleted by hand, or the work now runs on
     // the integration branch) is superseded by a plan with the current
     // effects, so it does not block completion forever.
-    const autoOwnsCloseout = isAutoActive();
+    // MCP runs outside the auto process. An interactive dispatch also claims
+    // a worker row, but has no auto exit step to settle its own merge.
+    const autoOwnsCloseout = isAutoActive() || (effects.length > 0 &&
+      hasLiveAutoWorkerForProject(resolveWorktreeProjectRoot(basePath), { excludeInteractiveDispatch: true }));
     if (effects.length > 0 || hasPendingCloseoutEffect(params.milestoneId)) {
       prepareCloseout({
         invocation: { ...invocation, idempotencyKey: `${invocation.idempotencyKey}/closeout.prepare` },
