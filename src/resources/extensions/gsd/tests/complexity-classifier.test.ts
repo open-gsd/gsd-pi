@@ -465,6 +465,20 @@ describe("execute-task classification from the saved task", () => {
     }
   });
 
+  test("directories and extensionless files with spaces count in the task's own files", () => {
+    planTask("Implement handler", {
+      files: ["README.md", "src/My App/components/", "src/My App/hooks/", "src/My App/pages/", "src/My App/lib/", "src/My App/bin/run"],
+      expectedOutput: [],
+      fullPlanMd: "",
+    });
+    const result = classify();
+    assert.equal(result.taskMetadata?.fileCount, 6);
+    assert.equal(result.tier, "heavy");
+
+    planTask("Implement handler", { files: ["none", "`n/a`", "N/A (docs only)"], expectedOutput: [], fullPlanMd: "" });
+    assert.equal(extractTaskMetadata(UNIT).fileCount, undefined);
+  });
+
   test("a quoted path keeps its dashes, commas and brackets", () => {
     const paths = ["src/A - B/a.ts", "src/A - B/b.ts", "src/Terms and Conditions, v2/c.ts", "src/My App (old)/d.ts"];
     planTask("Implement handler", { files: paths });

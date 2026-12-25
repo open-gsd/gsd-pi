@@ -284,6 +284,11 @@ function pathFromListEntry(entry: string): string[] {
   return [plainPath(entry) ?? quotedPaths(entry)[0] ?? []].flat();
 }
 
+function pathFromFilesEntry(entry: string): string[] {
+  const path = entry.trim();
+  return PLAIN_PATH_RE.test(path) || path.includes("`") ? pathFromListEntry(path) : [path].filter(isFileName);
+}
+
 /** An entry in a plan can name several files. Names in a note after a path are not counted. */
 function pathsFromPlanEntry(entry: string): string[] {
   // Set the quoted names aside, so that only separators between names split the entry.
@@ -327,7 +332,10 @@ export function extractTaskMetadata(unitId: string): TaskMetadata {
     const planText = `${description.text}\n${plan.text}`;
 
     // The task's own lists are structured. Read names from Markdown only without them.
-    meta.fileCount = countFiles([...task.files, ...task.expected_output].flatMap(pathFromListEntry))
+    meta.fileCount = countFiles([
+      ...task.files.flatMap(pathFromFilesEntry),
+      ...task.expected_output.flatMap(pathFromListEntry),
+    ])
       ?? countFiles(filesFromPlanText(planText).flatMap(pathsFromPlanEntry));
 
     // The title says what kind of work the task is. A description mentions
