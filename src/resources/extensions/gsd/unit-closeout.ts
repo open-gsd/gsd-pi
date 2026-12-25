@@ -164,7 +164,7 @@ export function closeUnit(request: UnitCloseoutRequest, deps: UnitCloseoutDeps =
           : `Milestone ${request.unitId} completed on ${branch}. ` +
             `Merge it to the integration branch with the worktree tooling (/gsd worktree merge).`;
         deps.notify(notice, "info");
-      } else if (!readSettledMilestoneMerge(request.unitId)?.recognized) {
+      } else if (!hasPendingCloseoutEffect(request.unitId) && !readSettledMilestoneMerge(request.unitId)) {
         gitVerdict = "isolation-bypassed";
         notice =
           `Needs attention: milestone ${request.unitId} completed outside a milestone worktree/branch ` +

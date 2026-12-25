@@ -1339,6 +1339,32 @@ test("a detached milestone worktree still belongs to the host when called from m
   assert.equal(mergeEffectReceipt(), null);
 });
 
+test("interactive closeout does not warn of bypassed isolation before or after a host squash receipt", async () => {
+  const { repo } = await mergedOutsideGsd((root) => {
+    git(["merge", "--squash", "milestone/M001"], root);
+    git(["commit", "-m", "host squash"], root);
+  });
+  const interactive = () => runInteractiveUnitCloseout({
+    basePath: repo, canonicalToolName: "gsd_complete_milestone", input: { milestoneId: "M001" },
+  });
+  await assertPending(repo, "tool/pending-host-squash", /git cannot prove/);
+  const pending = interactive();
+  assert.ok(pending);
+  assert.equal(pending.notice, undefined);
+  const head = git(["rev-parse", "main"], repo);
+  recordSettlementReceipt({
+    milestoneId: "M001", effectKind: "milestone-merge", outcome: "performed", externalRef: head,
+    proof: {
+      commitSha: head, integrationBranch: "main",
+      milestoneBranchSha: git(["rev-parse", "milestone/M001"], repo), codeFilesChanged: true,
+    },
+  });
+  await assertCompletes(repo, "tool/performed-host-squash");
+  const completed = interactive();
+  assert.ok(completed);
+  assert.equal(completed.notice, undefined);
+});
+
 test("interactive closeout after a recognized merge does not warn that isolation was bypassed", async () => {
   const { repo } = await mergedOutsideGsd();
   await assertCompletes(repo, "tool/direct-interactive");
