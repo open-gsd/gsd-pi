@@ -16,6 +16,7 @@ import {
 } from './gsd-db.js';
 import { readMilestone } from './db/lifecycle-read.js';
 import { getLatestForUnit } from './db/unit-dispatches.js';
+import { PARKED_PATH_GLOB } from './db/writers/slice-artifact-names.js';
 import { parseUnitId } from './unit-id.js';
 
 /**
@@ -570,7 +571,7 @@ export function snapshotUnitTargetRows(unitType: string, unitId: string): UnitTa
         collect(
           `SELECT milestone_id, slice_id, scope, status
              FROM assessments
-            WHERE milestone_id = :m AND slice_id = :s AND scope = 'run-uat'
+            WHERE milestone_id = :m AND slice_id = :s AND scope = 'run-uat' AND path NOT GLOB '${PARKED_PATH_GLOB}'
             ORDER BY created_at DESC, ROWID DESC
             LIMIT 1`,
           { ':m': milestone, ':s': slice },

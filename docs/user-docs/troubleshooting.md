@@ -446,6 +446,10 @@ In these states GSD does not auto-stash and does not auto-fix; it stops so you c
 
 A file such as `02-02-RESEARCH-PRE3237-1A2B3C4D.md` appears when the slice had two different texts of one type. The file with the normal name is the current one. The `PRE3237` file is the other text. GSD keeps it, does not use it, and never removes it. If you delete the file, the next render writes it again from the database.
 
+A UAT verdict that is kept in this way does not count. If the slice has no other verdict, GSD runs the UAT check again.
+
+**Before you import or render:** update GSD everywhere, for the main project and for all worktrees. An older version that imports the database of an updated worktree can write slice text under the name of the milestone again, and its next render can then lose text.
+
 **Fix:** Run `/gsd rebuild markdown` to write the files now. If the milestone had its own text, restore it from Git history and save it again for the milestone. It is not enough to put the file back, because the database is the authority.
 
 ### `/gsd doctor` reports `slice_copy_under_milestone_name`

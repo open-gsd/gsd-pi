@@ -427,44 +427,6 @@ export function reconcileWorktreeDb(
           `).run());
         }
 
-        // A worktree database of an older release can hold slice rows under the
-        // milestone's file name (#3237). Rename them in a copy: the worktree
-        // file stays unchanged, and no slice row replaces a milestone row here.
-        if (hasWtArtifacts) adapter.exec("CREATE TEMP TABLE import_artifacts AS SELECT * FROM wt.artifacts");
-        if (hasWtAssessments) adapter.exec("CREATE TEMP TABLE import_assessments AS SELECT * FROM wt.assessments");
-        normalizeSliceArtifactNames(adapter, {
-          ...(hasWtArtifacts ? { artifacts: "temp.import_artifacts" } : {}),
-          ...(hasWtAssessments ? { assessments: "temp.import_assessments" } : {}),
-        });
-
-        // Always recompute artifact hashes from the content being merged. Older
-        // worktree DBs may not have content_hash at all, and migrated old DBs can
-        // carry stale default/null hashes after their content changed.
-        if (hasWtArtifacts) {
-          const artifactRows = adapter.prepare(`
-            SELECT path, artifact_type, milestone_id, slice_id, task_id, full_content, imported_at
-            FROM temp.import_artifacts
-          `).all() as Array<Record<string, unknown>>;
-          const artifactStmt = adapter.prepare(`
-            INSERT OR REPLACE INTO artifacts (
-              path, artifact_type, milestone_id, slice_id, task_id, full_content, imported_at, content_hash
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-          `);
-          for (const row of artifactRows) {
-            const fullContent = String(row["full_content"] ?? "");
-            merged.artifacts += countChanges(artifactStmt.run(
-              row["path"],
-              row["artifact_type"],
-              row["milestone_id"] ?? null,
-              row["slice_id"] ?? null,
-              row["task_id"] ?? null,
-              fullContent,
-              row["imported_at"],
-              createHash("sha256").update(fullContent).digest("hex"),
-            ));
-          }
-        }
-
         // Merge milestones — worktree may have updated status/planning fields.
         // Never downgrade status: complete > active > pre-planning (#4372).
         // A stale worktree may carry an older 'active' status for a milestone
@@ -578,6 +540,45 @@ export function reconcileWorktreeDb(
               is_sketch = excluded.is_sketch,
               sketch_scope = excluded.sketch_scope
           `).run());
+        }
+
+        // A worktree database of an older release can hold slice rows under the
+        // milestone's file name (#3237). Rename them in a copy: the worktree
+        // file stays unchanged, and no slice row replaces a milestone row here.
+        // This is after the slices merge: the rename reads the merged slice columns.
+        if (hasWtArtifacts) adapter.exec("CREATE TEMP TABLE import_artifacts AS SELECT * FROM wt.artifacts");
+        if (hasWtAssessments) adapter.exec("CREATE TEMP TABLE import_assessments AS SELECT * FROM wt.assessments");
+        normalizeSliceArtifactNames(adapter, {
+          ...(hasWtArtifacts ? { artifacts: "temp.import_artifacts" } : {}),
+          ...(hasWtAssessments ? { assessments: "temp.import_assessments" } : {}),
+        });
+
+        // Always recompute artifact hashes from the content being merged. Older
+        // worktree DBs may not have content_hash at all, and migrated old DBs can
+        // carry stale default/null hashes after their content changed.
+        if (hasWtArtifacts) {
+          const artifactRows = adapter.prepare(`
+            SELECT path, artifact_type, milestone_id, slice_id, task_id, full_content, imported_at
+            FROM temp.import_artifacts
+          `).all() as Array<Record<string, unknown>>;
+          const artifactStmt = adapter.prepare(`
+            INSERT OR REPLACE INTO artifacts (
+              path, artifact_type, milestone_id, slice_id, task_id, full_content, imported_at, content_hash
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+          `);
+          for (const row of artifactRows) {
+            const fullContent = String(row["full_content"] ?? "");
+            merged.artifacts += countChanges(artifactStmt.run(
+              row["path"],
+              row["artifact_type"],
+              row["milestone_id"] ?? null,
+              row["slice_id"] ?? null,
+              row["task_id"] ?? null,
+              fullContent,
+              row["imported_at"],
+              createHash("sha256").update(fullContent).digest("hex"),
+            ));
+          }
         }
 
         // Merge tasks — preserve execution results, never downgrade completed status (#2558).

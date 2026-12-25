@@ -7,6 +7,7 @@
 import { createHash } from "node:crypto";
 
 import { getDbOrNull, readTransaction } from "./engine.js";
+import { PARKED_PATH_GLOB } from "./writers/slice-artifact-names.js";
 import { getGateIdsForTurn, type OwnerTurn } from "../gate-registry.js";
 import type { Decision, Requirement, GateRow, GateScope } from "../types.js";
 import {
@@ -1403,7 +1404,8 @@ export function getAssessment(path: string): Record<string, unknown> | null {
  *
  * `status` holds the normalized verdict (`pass`/`fail`/…) written by
  * `executeUatResultSave`; `fullContent` carries the ASSESSMENT body so callers
- * can derive `uatType` without re-reading a file that may not exist.
+ * can derive `uatType` without re-reading a file that may not exist. A parked
+ * verdict (#3237) is kept text and never counts.
  */
 export function getSliceRunUatAssessment(
   milestoneId: string,
@@ -1412,7 +1414,7 @@ export function getSliceRunUatAssessment(
   if (!getDbOrNull()!) return null;
   const row = getDbOrNull()!.prepare(
     `SELECT status, full_content AS fullContent FROM assessments
-      WHERE milestone_id = :mid AND slice_id = :sid AND scope = 'run-uat'
+      WHERE milestone_id = :mid AND slice_id = :sid AND scope = 'run-uat' AND path NOT GLOB '${PARKED_PATH_GLOB}'
       ORDER BY created_at DESC, ROWID DESC
       LIMIT 1`,
   ).get({ ":mid": milestoneId, ":sid": sliceId });
@@ -1432,7 +1434,7 @@ export function getSliceRunUatAssessmentRecordedAt(
   if (!getDbOrNull()!) return null;
   const row = getDbOrNull()!.prepare(
     `SELECT created_at FROM assessments
-      WHERE milestone_id = :mid AND slice_id = :sid AND scope = 'run-uat'
+      WHERE milestone_id = :mid AND slice_id = :sid AND scope = 'run-uat' AND path NOT GLOB '${PARKED_PATH_GLOB}'
       ORDER BY created_at DESC, ROWID DESC
       LIMIT 1`,
   ).get({ ":mid": milestoneId, ":sid": sliceId });

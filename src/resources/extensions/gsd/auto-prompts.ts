@@ -4573,9 +4573,9 @@ export async function buildRewriteDocsPrompt(
   if (existsSync(requirementsPath)) docList.push(`- Requirements: \`${relGsdRootFile("REQUIREMENTS")}\``);
   const projectPath = resolveGsdRootFile(base, "PROJECT");
   if (existsSync(projectPath)) docList.push(`- Project: \`${relGsdRootFile("PROJECT")}\``);
-  const contextPath = resolveMilestoneFile(base, mid, "CONTEXT");
-  const contextRel = relMilestoneFile(base, mid, "CONTEXT");
-  if (contextPath) docList.push(`- Milestone context (reference only): \`${contextRel}\``);
+  // The saved row, not the file: a file with the milestone's name can be an old slice copy (#3237).
+  const context = milestoneNarrative(base, mid, "CONTEXT");
+  if (context.saved) docList.push(`- Milestone context (reference only): \`${context.relPath}\``);
   const roadmapPath = resolveMilestoneFile(base, mid, "ROADMAP");
   const roadmapRel = relMilestoneFile(base, mid, "ROADMAP");
   if (roadmapPath) docList.push(`- Roadmap: \`${roadmapRel}\``);

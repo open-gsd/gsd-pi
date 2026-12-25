@@ -12,6 +12,7 @@ import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 
 import { readUatGateVerdict } from "../auto-dispatch.ts";
+import { buildRewriteDocsPrompt } from "../auto-prompts.ts";
 import { checkEngineHealth, checkProjectionWork } from "../doctor-engine-checks.ts";
 import type { DoctorIssue } from "../doctor-types.ts";
 import { adoptOrTransitionLifecycle } from "../db/writers/lifecycle-commands.ts";
@@ -20,6 +21,7 @@ import {
   _getAdapter,
   closeDatabase,
   executeDomainOperation,
+  getSliceRunUatAssessmentRecordedAt,
   insertArtifact,
   insertAssessment,
   insertMilestone,
@@ -32,6 +34,7 @@ import {
 } from "../gsd-db.ts";
 import { comparableProjectionContent, renderAllFromDb } from "../markdown-renderer.ts";
 import { clearPathCache } from "../paths.ts";
+import { unparkedType } from "../db/writers/slice-artifact-names.ts";
 import { handleReopenMilestone } from "../tools/reopen-milestone.ts";
 import { handleReopenSlice } from "../tools/reopen-slice.ts";
 import { executeSummarySave } from "../tools/workflow-tool-executors.ts";
@@ -154,6 +157,12 @@ class Project {
       "SELECT path FROM assessments WHERE slice_id IS NOT NULL AND path LIKE '%/02-ASSESSMENT.md'",
     ).all();
     assert.deepEqual(wrongVerdicts, [], "no slice verdict has the milestone's name");
+    const otherText = _getAdapter()!.prepare(`
+      SELECT v.path FROM assessments v JOIN artifacts a ON '.gsd/' || a.path = v.path
+      WHERE v.scope = 'run-uat' AND trim(v.full_content, char(10)) <> trim(a.full_content, char(10))
+        AND a.full_content NOT LIKE '%gsd:state-version%'
+    `).all();
+    assert.deepEqual(otherText, [], "no verdict points at another text");
     const stored = new Set(this.rows().map((row) => row.text));
     for (const text of this.texts) assert.ok(stored.has(text), `lost from the database: ${text}`);
   }
@@ -485,6 +494,176 @@ const SEQUENCES: Array<{ name: string; run: (p: Project, t: TestContext) => Prom
       assert.equal(readUatGateVerdict("M002", "S02"), null);
     },
   })),
+  {
+    name: "14: the slice column has another text than the old SUMMARY row",
+    run: async (p, t) => {
+      const seed = (q: Project, full: boolean) => q.create(() => {
+        setSliceSummaryMd("M002", "S02", "structured summary\n", "");
+        q.old("02-SUMMARY.md", "SUMMARY", "S02", "corrected summary\n");
+        // The full row has the same text: the render replaces it with the column.
+        if (full) q.old("02-02-SUMMARY.md", "SUMMARY", "S02", "corrected summary\n");
+      });
+      const keepsBoth = async (q: Project) => {
+        const parked = parkedName(q, "SUMMARY");
+        await q.render();
+        await q.render();
+        assert.equal(q.row(parked), "corrected summary");
+        assert.equal(q.file(parked), "corrected summary");
+        assert.equal(q.row("02-02-SUMMARY.md"), "structured summary");
+      };
+      for (const full of [false, true]) {
+        const q = project(t);
+        seed(q, full);
+        q.open();
+        await keepsBoth(q);
+        closeDatabase();
+      }
+      const worktree = project(t);
+      seed(worktree, false);
+      p.create(() => {});
+      p.open();
+      for (let run = 1; run <= 2; run += 1) {
+        assert.equal(reconcileWorktreeDb(p.dbPath, worktree.dbPath).error, undefined);
+        p.texts.add("corrected summary");
+        await keepsBoth(p);
+      }
+    },
+  },
+  ...([["equal", "slice uat\n"], ["different in line ends and trailing space", "slice uat  \r\n\r\n"], ["empty", ""]] as const).map(([label, column]) => ({
+    name: `15: the UAT column is ${label}: the row is renamed and its PASS stays live`,
+    run: async (p: Project) => {
+      p.create(() => {
+        setSliceSummaryMd("M002", "S02", "", column);
+        p.old("02-UAT.md", "UAT", "S02", "slice uat\n");
+        p.old("02-ASSESSMENT.md", "ASSESSMENT", "S02", "pass\n");
+        verdict("02-ASSESSMENT.md", "pass\n", "pass");
+      });
+      p.open();
+      assert.deepEqual(p.names(), ["02-02-ASSESSMENT.md S02", "02-02-UAT.md S02"]);
+      assert.equal(readUatGateVerdict("M002", "S02")?.verdict, "pass");
+      p.texts.delete("slice uat"); // the render writes the column with its own white space
+      await p.render();
+      assert.equal(p.row("02-02-UAT.md")?.trim(), "slice uat");
+      assert.equal(readUatGateVerdict("M002", "S02")?.verdict, "pass");
+    },
+  })),
+  {
+    name: "16: the UAT column has another text: the old UAT and its PASS are parked",
+    run: async (p) => {
+      p.create(() => {
+        setSliceSummaryMd("M002", "S02", "", "new uat\n");
+        p.old("02-UAT.md", "UAT", "S02", "old uat\n");
+        p.old("02-ASSESSMENT.md", "ASSESSMENT", "S02", "old pass\n");
+        verdict("02-ASSESSMENT.md", "old pass\n", "pass");
+      });
+      p.open();
+      await p.render();
+      await p.render();
+      assert.equal(p.row(parkedName(p, "UAT")), "old uat");
+      assert.equal(p.row("02-02-UAT.md"), "new uat");
+      assert.equal(p.row(parkedName(p, "ASSESSMENT")), "old pass");
+      assert.equal(readUatGateVerdict("M002", "S02"), null, "the check runs again");
+      assert.equal(getSliceRunUatAssessmentRecordedAt("M002", "S02"), null);
+    },
+  },
+  ...([["newer", "2026-09-03T00:00:00.000Z"], ["of the same time", "2026-09-02T00:00:00.000Z"]] as const).map(([label, createdAt]) => ({
+    name: `17: a parked PASS that is ${label} does not hide the active FAIL`,
+    run: async (p: Project) => {
+      p.create(() => {
+        p.old("02-02-ASSESSMENT.md", "ASSESSMENT", "S02", "fail-full\n");
+        verdict("02-02-ASSESSMENT.md", "fail-full\n", "fail", "2026-09-02T00:00:00.000Z");
+        p.old("02-ASSESSMENT.md", "ASSESSMENT", "S02", "pass-short\n");
+        verdict("02-ASSESSMENT.md", "pass-short\n", "pass", createdAt);
+      });
+      p.open();
+      assert.equal(p.row(parkedName(p, "ASSESSMENT")), "pass-short");
+      assert.equal(readUatGateVerdict("M002", "S02")?.verdict, "fail");
+      assert.equal(getSliceRunUatAssessmentRecordedAt("M002", "S02"), "2026-09-02T00:00:00.000Z");
+    },
+  })),
+  {
+    name: "18: an old PASS and a full ASSESSMENT note without a verdict, then a reopen",
+    run: async (p) => {
+      p.create(() => {
+        adoptCompleted();
+        p.old("02-ASSESSMENT.md", "ASSESSMENT", "S02", "old pass\n");
+        verdict("02-ASSESSMENT.md", "old pass\n", "pass");
+        p.old("02-02-ASSESSMENT.md", "ASSESSMENT", "S02", "ordinary note\n");
+      });
+      p.open();
+      const parked = parkedName(p, "ASSESSMENT");
+      assert.deepEqual(_getAdapter()!.prepare("SELECT path FROM assessments").all().map((row) => row["path"]), [`.gsd/${PHASE}/${parked}`]);
+      assert.equal(readUatGateVerdict("M002", "S02"), null, "a parked PASS alone is no verdict");
+      const reopened = await handleReopenSlice(
+        { milestoneId: "M002", sliceId: "S02", reason: "test" }, p.base, internalExecutionInvocation("test/reopen/note"),
+      );
+      assert.equal("error" in reopened, false, JSON.stringify(reopened));
+      p.check();
+      assert.equal(p.row("02-02-ASSESSMENT.md"), "ordinary note");
+      assert.equal(p.row(parked), "old pass");
+    },
+  },
+  {
+    name: "18b: the artifact and the verdict at one old name belong to two slices",
+    run: async (p) => {
+      p.create(() => {
+        p.old("02-ASSESSMENT.md", "ASSESSMENT", "S02", "S02 note\n");
+        insertAssessment({
+          path: `.gsd/${PHASE}/02-ASSESSMENT.md`, milestoneId: "M002", sliceId: "S03", taskId: null, status: "pass", scope: "run-uat", fullContent: "S03 pass\n",
+        });
+      });
+      p.open();
+      assert.deepEqual(p.names(), ["02-02-ASSESSMENT.md S02"]);
+      assert.equal(readUatGateVerdict("M002", "S02"), null);
+      assert.equal(readUatGateVerdict("M002", "S03")?.verdict, "pass");
+    },
+  },
+  {
+    name: "19: the rewrite prompt does not call the old slice copy milestone context",
+    run: async (p) => {
+      p.create(() => {
+        p.old("02-CONTEXT.md", "CONTEXT", "S02", "recovery-slice-context\n");
+        p.old("02-02-CONTEXT.md", "CONTEXT", "S02", "real-slice-context\n");
+      });
+      p.open();
+      assert.equal(p.file("02-CONTEXT.md"), "recovery-slice-context", "the old copy is still on disk");
+      const prompt = () => buildRewriteDocsPrompt("M002", "M002", null, p.base, []);
+      assert.doesNotMatch(await prompt(), /Milestone context \(reference only\)/);
+      await p.render();
+      assert.doesNotMatch(await prompt(), /Milestone context \(reference only\)/);
+      p.old("02-CONTEXT.md", "CONTEXT", null, "milestone context\n");
+      assert.match(await prompt(), /Milestone context \(reference only\): `\.gsd\/phases\/02-m002\/02-CONTEXT\.md`/);
+    },
+  },
+  {
+    name: "20: the parked name already has other text",
+    run: async (p) => {
+      const taken = "02-02-RESEARCH-PRE3237-C14C43B3.md"; // the hash of "only-copy"
+      p.create(() => {
+        p.old("02-RESEARCH.md", "RESEARCH", "S02", "only-copy\n");
+        p.old("02-02-RESEARCH.md", "RESEARCH", "S02", "full saved\n");
+        p.old(taken, "RESEARCH-PRE3237-C14C43B3", "S02", "unrelated recovery text\n");
+      });
+      p.open();
+      const names = p.names();
+      assert.equal(names.length, 3);
+      assert.equal(p.row(taken), "unrelated recovery text");
+      const second = p.rows().find((row) => row.text === "only-copy")!;
+      assert.match(second.path, /^02-02-RESEARCH-PRE3237-[0-9A-F]{8}\.md$/);
+      assert.equal(unparkedType(second.type), "RESEARCH");
+      assert.equal(second.path, `02-02-${second.type}.md`);
+      p.assertSecondRunChangesNothing();
+      // The old row comes back, for example from an older release: the same name again.
+      p.old("02-RESEARCH.md", "RESEARCH", "S02", "only-copy\n");
+      p.makeOld();
+      p.open();
+      assert.deepEqual(p.names(), names);
+      await p.render();
+      await p.render();
+      assert.deepEqual(p.names(), names);
+      assert.equal(p.file(second.path), "only-copy");
+    },
+  },
 ];
 
 function project(t: TestContext): Project {

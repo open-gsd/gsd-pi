@@ -126,7 +126,7 @@ history below explains each migration without duplicating that live value.
 | V47 | **Same-lease Attempt settlement** (#1740): extends the Attempt dispatch-scope transition trigger so a worker holding its own milestone lease can settle its own running Attempt after its coordination dispatch is gone; adds no tables |
 | V48 | **Task execution-tool requirements**: adds `tasks.required_workflow_tools` as a non-null JSON-array column defaulting to `[]`; planning and replanning persist the workflow tools each Task expects its execution unit to expose |
 | V51 | **Outbox as audit link**: drops `workflow_outbox` delivery columns (`attempt_count`, `claimed_by`, `claim_expires_at`, `delivered_at`, `last_error`) and `idx_workflow_outbox_pending`; `workflow_projection_work` is the only delivery queue |
-| V52 | **Slice artifact names** (#3237): `artifacts` and `assessments` rows of a slice that have the file name of their milestone (`02-RESEARCH.md` for `S02` of `M002`) move to the slice's own name (`02-02-RESEARCH.md`); different text for the same name is kept as `02-02-RESEARCH-PRE3237-<hash>.md`; adds no tables |
+| V52 | **Slice artifact names** (#3237): `artifacts` and `assessments` rows of a slice that have the file name of their milestone (`02-RESEARCH.md` for `S02` of `M002`) move to the slice's own name (`02-02-RESEARCH.md`); different text for the same name, or a SUMMARY or UAT that differs from its `slices` column, is kept as `02-02-RESEARCH-PRE3237-<hash>.md`; an artifact and its assessment row move together, and a kept verdict does not count; adds no tables |
 
 ---
 

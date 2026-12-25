@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 
 import type { DbAdapter } from "../../db-adapter.js";
 import { LAYOUT_SEGMENTS, milestoneIdToPhaseNum, slicePlanFileName } from "../../layout-policy.js";
-import { comparableProjectionContent } from "../../projection-content-hash.js";
+import { comparableProjectionContent, normalizeForHash } from "../../projection-content-hash.js";
 
 /**
  * Type and file name part of old slice text that differs from the slice's
@@ -16,94 +16,106 @@ const PARKED = "PRE3237";
 const PARKED_SUFFIX = `-${PARKED}-${"[0-9A-F]".repeat(8)}`;
 
 export const PARKED_TYPE_GLOB = `*${PARKED_SUFFIX}`;
+export const PARKED_PATH_GLOB = `${PARKED_TYPE_GLOB}.md`;
 
 /** RESEARCH for RESEARCH-PRE3237-1A2B3C4D; any other type is returned as it is. */
 export function unparkedType(type: string): string {
   return type.replace(new RegExp(`${PARKED_SUFFIX}$`), "");
 }
 
+/** The slice columns that a render writes over the artifact row of the type. */
+const SLICE_COLUMNS: Record<string, string> = { SUMMARY: "full_summary_md", UAT: "full_uat_md" };
+
+const hasText = (text: string): boolean => text.trim() !== "";
+const looseText = (text: string): string => normalizeForHash(comparableProjectionContent(text)).trimEnd();
+
 /**
  * Rename each slice row that has the file name of its milestone
  * (phases/02-x/02-RESEARCH.md of S02) to the slice's own name
- * (02-02-RESEARCH.md). When the slice already has different text there, the
- * renamed row gets a parked name and type, so no text is lost. A second run
- * finds nothing to do.
+ * (02-02-RESEARCH.md). The row gets a parked name and type instead, so that no
+ * text is lost, when the slice already has different text there or when its
+ * column in `slices` has different text, which a render writes there. A second
+ * run finds nothing to do.
  *
- * `prefix` is what the table's paths have before the projection root. The
- * assessments table has no type column: its text is the ASSESSMENT file.
- */
-function normalizeTable(
-  db: DbAdapter,
-  table: string,
-  { prefix, typeColumn }: { prefix: string; typeColumn: boolean },
-): string[] {
-  const moved: string[] = [];
-  const type = typeColumn ? "artifact_type" : "'ASSESSMENT'";
-  const rows = db.prepare(`
-    SELECT path, ${type} AS type, milestone_id, slice_id FROM ${table}
-    WHERE milestone_id IS NOT NULL AND slice_id IS NOT NULL AND task_id IS NULL
-    ORDER BY path
-  `).all();
-  const textAt = db.prepare(`SELECT full_content FROM ${table} WHERE path = :path`);
-  const remove = db.prepare(`DELETE FROM ${table} WHERE path = :path`);
-  const rename = db.prepare(`UPDATE ${table} SET path = :to WHERE path = :from`);
-  const read = (path: string): string | null => {
-    const row = textAt.get({ ":path": path });
-    return row ? comparableProjectionContent(String(row["full_content"] ?? "")) : null;
-  };
-
-  for (const row of rows) {
-    const from = String(row["path"]);
-    const artifactType = String(row["type"]).toUpperCase();
-    const phaseNum = milestoneIdToPhaseNum(String(row["milestone_id"]));
-    const nn = String(phaseNum).padStart(2, "0");
-    const [root, dir, name, ...rest] = from.slice(prefix.length).split("/");
-    if (!from.startsWith(prefix) || root !== LAYOUT_SEGMENTS.level1 || rest.length > 0) continue;
-    if (!dir?.startsWith(`${nn}-`) || name !== `${nn}-${artifactType}.md`) continue;
-
-    const target = (suffix: string): string =>
-      `${prefix}${root}/${dir}/${slicePlanFileName(phaseNum, String(row["slice_id"]), suffix)}`;
-    const text = read(from) ?? "";
-    const full = target(artifactType);
-    const current = read(full);
-    let to = full;
-    if (current === null || current.trim() === "") {
-      if (current !== null) remove.run({ ":path": full });
-      rename.run({ ":from": from, ":to": full });
-    } else if (text.trim() === "" || text === current) {
-      remove.run({ ":path": from });
-    } else {
-      // Upper case: the renderer upper-cases a type before it builds the file name.
-      const hash = createHash("sha256").update(text).digest("hex").slice(0, 8).toUpperCase();
-      const parkedType = `${artifactType}-${PARKED}-${hash}`;
-      to = target(parkedType);
-      if (read(to) !== null) {
-        remove.run({ ":path": from });
-      } else {
-        rename.run({ ":from": from, ":to": to });
-        if (typeColumn) {
-          db.prepare(`UPDATE ${table} SET artifact_type = :type WHERE path = :path`)
-            .run({ ":type": parkedType, ":path": to });
-        }
-      }
-    }
-    moved.push(`${name} → ${to.slice(to.lastIndexOf("/") + 1)}`);
-  }
-  return moved;
-}
-
-/**
- * Give the slice rows of these tables their own names. The run-uat verdict in
- * `assessments` stores the path of its ASSESSMENT artifact, and a reopen
- * deletes the artifact at that path, so both tables move together.
+ * The run-uat verdict in `assessments` has the path of its ASSESSMENT artifact.
+ * Both rows get the same new name, so a verdict never points at another text.
  */
 export function normalizeSliceArtifactNames(
   db: DbAdapter,
   tables: { artifacts?: string; assessments?: string },
 ): string[] {
-  const moved = tables.artifacts
-    ? normalizeTable(db, tables.artifacts, { prefix: "", typeColumn: true })
-    : [];
-  if (tables.assessments) normalizeTable(db, tables.assessments, { prefix: ".gsd/", typeColumn: false });
-  return moved;
+  const sources = [
+    ...(tables.artifacts ? [{ table: tables.artifacts, prefix: "", type: "artifact_type" }] : []),
+    ...(tables.assessments ? [{ table: tables.assessments, prefix: ".gsd/", type: "'ASSESSMENT'" }] : []),
+  ].map(({ table, prefix, type }) => {
+    const get = db.prepare(`SELECT slice_id, full_content FROM ${table} WHERE path = :path`);
+    const remove = db.prepare(`DELETE FROM ${table} WHERE path = :path`);
+    const rename = db.prepare(`UPDATE ${table} SET path = :to WHERE path = :from`);
+    return {
+      table,
+      rows: db.prepare(`
+        SELECT substr(path, ${prefix.length + 1}) AS path, upper(${type}) AS type, milestone_id, slice_id FROM ${table}
+        WHERE path LIKE '${prefix}%' AND milestone_id IS NOT NULL AND slice_id IS NOT NULL AND task_id IS NULL
+      `).all(),
+      read(path: string): { slice: unknown; text: string } | null {
+        const row = get.get({ ":path": prefix + path });
+        return row ? { slice: row["slice_id"], text: comparableProjectionContent(String(row["full_content"] ?? "")) } : null;
+      },
+      /** Move a row to a name that is free, empty, or has the same text. */
+      move(from: string, to: string, parkedType: string | null): void {
+        const [text, there] = [this.read(from)!.text, this.read(to)?.text];
+        if (there !== undefined && (hasText(there) || !hasText(text))) {
+          remove.run({ ":path": prefix + from });
+          return;
+        }
+        if (there !== undefined) remove.run({ ":path": prefix + to });
+        rename.run({ ":from": prefix + from, ":to": prefix + to });
+        if (parkedType && type === "artifact_type") {
+          db.prepare(`UPDATE ${table} SET artifact_type = :type WHERE path = :path`).run({ ":type": parkedType, ":path": to });
+        }
+      },
+    };
+  });
+
+  const moved: string[] = [];
+  const staleUat = new Set<string>();
+  const rows = new Map(sources.flatMap((source) => source.rows).map((row) => [`${row["path"]} ${row["slice_id"]}`, row]));
+  // UAT before ASSESSMENT: the verdict of a parked UAT is parked too.
+  for (const [, row] of [...rows].sort(([a], [b]) => (a < b ? 1 : -1))) {
+    const [from, milestone] = [String(row["path"]), String(row["milestone_id"])];
+    const [slice, type] = [String(row["slice_id"]), String(row["type"])];
+    const phaseNum = milestoneIdToPhaseNum(milestone);
+    const nn = String(phaseNum).padStart(2, "0");
+    const [root, dir, name, ...rest] = from.split("/");
+    if (root !== LAYOUT_SEGMENTS.level1 || rest.length > 0 || !dir?.startsWith(`${nn}-`) || name !== `${nn}-${type}.md`) continue;
+
+    const target = (suffix: string): string => `${root}/${dir}/${slicePlanFileName(phaseNum, slice, suffix)}`;
+    const own = sources.filter((source) => source.read(from)?.slice === slice);
+    const texts = own.map((source) => source.read(from)!.text).filter(hasText);
+    const current = sources.map((source) => source.read(target(type))?.text ?? "").filter(hasText);
+    const column = SLICE_COLUMNS[type] && looseText(String(db.prepare(
+      `SELECT ${SLICE_COLUMNS[type]} AS text FROM main.slices WHERE milestone_id = :milestone AND id = :slice`,
+    ).get({ ":milestone": milestone, ":slice": slice })?.["text"] ?? ""));
+    const stale = Boolean(column) && texts.some((text) => looseText(text) !== column);
+    if (stale && type === "UAT") staleUat.add(`${milestone}/${slice}`);
+
+    let parkedType: string | null = null;
+    if (texts.length > 0 && (
+      stale
+      || (type === "ASSESSMENT" && staleUat.has(`${milestone}/${slice}`))
+      || texts.some((text) => current.some((other) => other !== text))
+    )) {
+      // Upper case: the renderer upper-cases a type before it builds the file name.
+      // A name that holds other text is taken: one more newline gives the next hash.
+      let key = texts[0]!;
+      do {
+        parkedType = `${type}-${PARKED}-${createHash("sha256").update(key).digest("hex").slice(0, 8).toUpperCase()}`;
+        key += "\n";
+      } while (own.some((source) => (source.read(target(parkedType!)) ?? source.read(from))!.text !== source.read(from)!.text));
+    }
+    const to = target(parkedType ?? type);
+    for (const source of own) source.move(from, to, parkedType);
+    if (own.some((source) => source.table === tables.artifacts)) moved.push(`${name} → ${to.slice(to.lastIndexOf("/") + 1)}`);
+  }
+  return moved.reverse();
 }
