@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { basename, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { stableNodeExecPath } from "./stable-node-exec-path.js";
 
 export const GSD_BROWSER_MCP_SERVER_NAME = "gsd-browser";
 
@@ -319,7 +320,7 @@ export function resolveGsdBrowserMcpLaunchConfig(
     explicitCommand
     || explicitCliPath
     || (preferPathCli ? "gsd-browser" : undefined)
-    || (bundledCliPath ? process.execPath : undefined)
+    || (bundledCliPath ? stableNodeExecPath() : undefined)
     || "gsd-browser";
   // Appended after the managed session/identity flags so they survive the
   // daemon-start transformation (which forwards everything after `mcp`), letting
