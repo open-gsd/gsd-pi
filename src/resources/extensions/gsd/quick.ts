@@ -435,7 +435,7 @@ function retireRetryVeto(basePath: string, sessionId: string, retry: QuickRetry)
   if (!gitDir) return;
   const veto = retryVeto(gitDir, sessionId, retry);
   if (lstatSync(veto, { throwIfNoEntry: false })?.isFile() && readFileSync(veto, "utf8") === retry.fingerprint) {
-    rmSync(veto);
+    rmSync(veto, { force: true });
   }
 }
 
@@ -608,7 +608,7 @@ export function cleanupQuickBranch(
     localClaims.delete(sessionId);
     if (lstatSync(claim.marker, { throwIfNoEntry: false })?.isFile()
       && readFileSync(claim.marker, "utf8") === claim.contents) {
-      rmSync(claim.marker);
+      rmSync(claim.marker, { force: true });
       retireRetryVeto(basePath, sessionId, JSON.parse(claim.contents));
     }
   }
