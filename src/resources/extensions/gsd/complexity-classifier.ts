@@ -4,7 +4,7 @@
 
 import { getScopedArtifact, getTask } from "./db/queries.js";
 import { extractInlineTaskPlan } from "./files.js";
-import { normalizeFilePath } from "./pre-execution-checks.js";
+import { normalizeFilePath, shouldValidatePlanningPathReference } from "./pre-execution-checks.js";
 import { getAdaptiveTierAdjustment } from "./routing-history.js";
 import { parseUnitId } from "./unit-id.js";
 import { splitFrontmatter } from "../shared/frontmatter.js";
@@ -238,18 +238,36 @@ function stripCodeAndPaths(text: string): string {
     .replace(/\b[\w-]+\.[a-z]\w{0,4}\b/gi, " ");
 }
 
-/** Files named on "Files:" lines or in `<files>` elements of a plan. */
+/**
+ * Files that a plan says the task changes: "Files:" lines, bullets nested under
+ * an empty "Files:" line, `<files>` elements and "## Expected Output" bullets.
+ */
 function filesFromPlanText(planText: string): string[] {
-  const lists = [
-    ...planText.matchAll(/^[ \t]*(?:-[ \t]*)?(?:\*\*)?files?(?:\*\*)?[ \t]*:(?:\*\*)?(.*)$/gim),
+  const inlineLists = [
+    ...planText.matchAll(/^[ \t]*(?:[-*][ \t]*)?(?:\*\*)?files?(?:\*\*)?[ \t]*:(?:\*\*)?(.*)$/gim),
     ...planText.matchAll(/<files>([\s\S]*?)<\/files>/gi),
-  ];
-  return lists.flatMap(([, list]) => list!.split(/[,;\n]/));
+  ].flatMap(([, list]) => list!.split(/\r?\n/));
+  const bullets = [
+    ...planText.matchAll(/^([ \t]*)(?:[-*]([ \t]+))?(?:\*\*)?files?(?:\*\*)?[ \t]*:(?:\*\*)?(?<list>(?:\s*\n\1\2[ \t]*[-*][ \t].*)+)/gim),
+    ...planText.matchAll(/^##[ \t]+Expected Output[ \t]*$(?<list>[\s\S]*?)(?=^#{1,2}[ \t]|(?![\s\S]))/gim),
+  ].flatMap(match => match.groups!.list!.match(/^[ \t]*[-*][ \t].*$/gm) ?? []);
+  return [...inlineLists, ...bullets].map(entry => entry.replace(/^\s*[-*]\s+/, ""));
 }
 
-function countFiles(files: string[]): number | undefined {
-  const unique = new Set(files.map(file => normalizeFilePath(file.trim())).filter(Boolean));
-  return unique.size > 0 ? unique.size : undefined;
+/** A word with a slash or a dot, or a well-known name that has neither. */
+const FILE_NAME_RE = /[\\/]|\.\w|^(Dockerfile|Makefile|Gemfile|Rakefile|Procfile|Justfile|Jenkinsfile|Vagrantfile|README|LICENSE|CHANGELOG|CODEOWNERS)$/i;
+
+/** A dash or colon note after a path. It ends where the list goes on with another path. */
+const PATH_NOTE_RE = /(?:\s[—–-]|(?<=[`./\\]\S*|\Bfile):)\s.*?(?=[,;]\s*(?:`|\S*[./\\]\w)|$)/gi;
+
+/** Count distinct file references. An entry can list several; notes, placeholders and prose are not files. */
+function countFiles(entries: string[]): number | undefined {
+  const files = entries
+    .flatMap(entry => entry.replace(/\s\([^()]*\)/g, " ").replace(PATH_NOTE_RE, "").split(/[`,;]|\sand\s/))
+    .map(word => word.trim().replace(/\.+$/, ""))
+    .filter(word => !/\s/.test(word) && FILE_NAME_RE.test(word) && shouldValidatePlanningPathReference(word))
+    .map(normalizeFilePath);
+  return new Set(files).size || undefined;
 }
 
 /**
@@ -283,14 +301,14 @@ export function extractTaskMetadata(unitId: string): TaskMetadata {
     const title = stripCodeAndPaths(task.title);
     const tags: string[] = [];
     if (/\b(refactor|migration|architect)/i.test(title)) tags.push("refactor");
-    if (/\b(tests?|specs?|coverage)\b/i.test(title)) tags.push("test");
+    if (/\b(tests?|testing|specs?|coverage)\b/i.test(title) || /[._](test|spec)\.|\btest_\w+\.\w|__tests__[\\/]/i.test(task.title)) tags.push("test");
     if (/\b(docs?|documentation|readme|comments?|jsdoc)\b/i.test(title)) tags.push("docs");
     if (/\b(config|env|settings?)\b/i.test(title)) tags.push("config");
     if (/\b(rename|typos?|spelling)\b/i.test(title)) tags.push("rename");
     meta.tags = tags;
 
     const prose = stripCodeAndPaths(`${task.title}\n${planText}`);
-    meta.isNewFile = /\b(create|new file|scaffold|bootstrap)\b/i.test(prose);
+    meta.isNewFile = /\b(creates?|creating|new file|scaffold|bootstrap)\b/i.test(prose);
 
     const estimates = [...prose.matchAll(/(\d+)\s*lines?\b/gi)].map(match => parseInt(match[1]!, 10));
     if (estimates.length > 0) meta.estimatedLines = Math.max(...estimates);

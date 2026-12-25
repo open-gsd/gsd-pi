@@ -446,6 +446,101 @@ describe("execute-task classification from the saved task", () => {
     assert.equal(classify().tier, "heavy");
   });
 
+  const sixOutputs = ["a", "b", "c", "d", "e", "f"].map((name) => `- \`src/${name}.ts\` — part ${name}, updated`);
+
+  test("expected output in the full plan is counted, inputs are not", () => {
+    planTask("Implement handler", {
+      files: ["src/a.ts"],
+      fullPlanMd: ["# T01", "## Inputs", "- `src/in.ts`", "", "## Expected Output", "", ...sixOutputs, "", "## Verification", "- `src/check.ts`"].join("\n"),
+    });
+    const result = classify();
+    assert.equal(result.tier, "heavy");
+    assert.equal(result.taskMetadata?.fileCount, 6);
+  });
+
+  test("expected output in a saved task PLAN artifact is counted", () => {
+    planTask("Implement handler", {});
+    insertArtifact({
+      path: "phases/01-milestone/T01-PLAN.md",
+      artifact_type: "PLAN",
+      milestone_id: "M001",
+      slice_id: "S01",
+      task_id: "T01",
+      full_content: ["# T01", "## Expected Output", ...sixOutputs, "- `Dockerfile`"].join("\r\n"),
+    });
+    assert.equal(extractTaskMetadata(UNIT).fileCount, 7);
+    assert.equal(classify().tier, "heavy");
+  });
+
+  test("bullets nested under an empty Files line are counted, sibling bullets are not", () => {
+    planTask("Implement handler", {});
+    saveSlicePlan([
+      "<tasks>",
+      "- [ ] **T01: Implement handler**",
+      "  - Files:",
+      "    - `src/a.ts`",
+      "    - src/b.ts",
+      "  - `src/unrelated.ts`",
+      "</tasks>",
+    ].join("\n"));
+    assert.equal(extractTaskMetadata(UNIT).fileCount, 2);
+  });
+
+  test("bullets below an unbulleted Files line are counted", () => {
+    planTask("Implement handler", { fullPlanMd: "**Files:**\n\n- `src/a.ts`\n- `src/b.ts`\n\nSteps:\n- Build" });
+    assert.equal(extractTaskMetadata(UNIT).fileCount, 2);
+  });
+
+  test("placeholders and prose are not files", () => {
+    for (const placeholder of ["none", "None.", "N/A", "`none`", "none (docs only)"]) {
+      planTask("Adjust config", { fullPlanMd: `# T01\n- Files: ${placeholder}` });
+      const result = classify();
+      assert.equal(result.taskMetadata?.fileCount, undefined, placeholder);
+      assert.equal(result.tier, "standard", placeholder);
+    }
+    planTask("Adjust config", {
+      files: ["none"],
+      expectedOutput: ["Updated behavior"],
+      fullPlanMd: "## Expected Output\n\n- Update the implementation and proof artifacts needed for this task.",
+    });
+    assert.equal(extractTaskMetadata(UNIT).fileCount, undefined);
+  });
+
+  test("every file in an entry counts, and words and notes do not", () => {
+    const cases: Array<[plan: string, fileCount: number | undefined]> = [
+      ["## Expected Output\n- `src/a.ts`, `src/b.ts`, `src/c.ts`, `src/d.ts`, `src/e.ts`, `src/f.ts`", 6],
+      ["- Files:\n  - `src/a.ts`, `src/b.ts`", 2],
+      ["- Files: `src/a.ts` and `src/b.ts`", 2],
+      ["- Files: `src/a.ts` `src/b.ts` `Dockerfile`", 3],
+      ["- Files: `src/a.ts` (new), `src/b.ts` (changed, typed)", 2],
+      ["- Files: `src/a.ts` — first, `src/b.ts` — second", 2],
+      ["- Files: src/a.ts - first, src/b.ts - second", 2],
+      ["<files>src/a.ts, src/b.ts\n- src/c.ts</files>", 3],
+      ["## Expected Output\n- src/a.ts: change it\n- Dockerfile: add a stage\n- src/b.ts, src/c.ts", 4],
+      ["## Expected Output\n- Create: `src/a.ts`\n- Updated `src/b.ts` with a limit", 2],
+      ["## Expected Output\n- `src/a.ts` — calls `src/b.ts`", 1],
+      ["## Expected Output\n- `src/a.ts`: calls `src/b.ts`", 1],
+      ["## Expected Output\n- `src/a.ts` (see `src/b.ts`)", 1],
+      ["## Expected Output\n- `src/a.ts` passes `npm test` and exports `loadConfig`", 1],
+      ["- Files: TBD", undefined],
+      ["## Expected Output\n- Tests\n- done.", undefined],
+    ];
+    for (const [fullPlanMd, fileCount] of cases) {
+      planTask("Implement handler", { fullPlanMd });
+      const result = classify();
+      assert.equal(result.taskMetadata?.fileCount, fileCount, fullPlanMd);
+      assert.equal(result.tier, fileCount === 6 ? "heavy" : fileCount === 1 ? "light" : "standard", fullPlanMd);
+    }
+  });
+
+  test("file names without a slash or an extension are files", () => {
+    const names = ["README.md", "Dockerfile", "Makefile", ".env"];
+    planTask("Wire the module", { files: names });
+    assert.equal(extractTaskMetadata(UNIT).fileCount, 4);
+    planTask("Wire the module", { files: [], fullPlanMd: `- Files: ${names.join(", ")}` });
+    assert.equal(extractTaskMetadata(UNIT).fileCount, 4);
+  });
+
   test("plan frontmatter is not a complexity signal", () => {
     planTask("Implement handler", {
       files: ["src/handler.ts"],
@@ -490,8 +585,25 @@ describe("execute-task classification from the saved task", () => {
   });
 
   test("test work on one config file is standard", () => {
-    planTask("Add config tests", { description: "Cover the loader.", files: ["src/config.test.ts"] });
-    assert.equal(classify().tier, "standard");
+    for (const title of [
+      "Add config tests",
+      "Improve testing of the config loader",
+      "Extend config.test.ts with empty input cases",
+      "Extend `src/config.spec.ts` with empty input cases",
+      "Extend config_test.go with empty input cases",
+      "Extend test_config.py with empty input cases",
+      "Extend src/__tests__/config.ts with empty input cases",
+    ]) {
+      planTask(title, { description: "Cover the loader.", files: ["src/config.test.ts"] });
+      assert.equal(classify().tier, "standard", title);
+    }
+  });
+
+  test("a one-file task that creates the file is standard", () => {
+    for (const description of ["Create src/new.ts.", "Creates src/new.ts.", "Start by creating src/new.ts."]) {
+      planTask("Handle empty names", { description, files: ["src/new.ts"] });
+      assert.equal(classify().tier, "standard", description);
+    }
   });
 
   test("a task that is not in the database is standard", () => {
