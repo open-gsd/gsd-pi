@@ -15,6 +15,8 @@
 // naturally).
 
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { createHash, randomUUID } from "node:crypto";
 import test from "node:test";
 import {
@@ -40,6 +42,7 @@ import {
 
 import {
   _setUnboundEvidenceExchangeFaultForTest,
+  _setUnboundEvidenceCopyFaultForTest,
   loadUnboundProjectionEvidence,
   previewUnboundProjectionEvidenceResolution,
   resolveUnboundProjectionEvidence,
@@ -1982,4 +1985,90 @@ test("native canonical restore keeps the projection in place", { skip: !nativeMo
   resolveUnboundProjectionEvidence(fixture.base, fixture.evidenceId, "restore", preview.consent);
   assert.equal(readFileSync(join(fixture.rootPath, fixture.logicalPath), "utf8"), REVIEWED);
   assert.deepEqual(loadUnboundProjectionEvidence(fixture.base), []);
+});
+
+for (const mode of ["interrupt", "pivot", "source edit", "guard edit"] as const) {
+  test(`copy fallback protects evidence across ${mode}`, { skip: !nativeMode }, (t) => {
+    const fixture = seedEvidenceFixture("gsd-copy-replay-");
+    t.after(() => {
+      _setUnboundEvidenceCopyFaultForTest(null);
+      _setUnboundEvidenceExchangeFaultForTest(null);
+      cleanupFixture(fixture.base);
+    });
+    const { base, rootPath, evidenceId, evidencePath } = fixture;
+    const preview = previewUnboundProjectionEvidenceResolution(base, evidenceId, "discard");
+    const user = Buffer.from([0, 15, 237]);
+    let pivot = "";
+    _setUnboundEvidenceExchangeFaultForTest(() => {
+      const resolution = readIndex(base)[0]!.resolution as { exchangePath: string; guardPath: string };
+      pivot = join(rootPath, resolution.exchangePath);
+      if (mode === "guard edit") writeFileSync(join(rootPath, resolution.guardPath), user);
+      throw Object.assign(new Error("cross-device"), { code: "EXDEV" });
+    });
+    _setUnboundEvidenceCopyFaultForTest(() => {
+      if (mode === "interrupt") throw new Error("copy interrupted");
+      if (mode === "pivot") writeFileSync(pivot, user);
+      if (mode === "source edit") writeFileSync(join(rootPath, evidencePath), user);
+    });
+    const discard = () => resolveUnboundProjectionEvidence(base, evidenceId, "discard", preview.consent);
+    if (mode === "interrupt") {
+      assert.throws(discard, /copy interrupted/);
+      for (let i = 0; i < 3; i++) {
+        try { loadUnboundProjectionEvidence(base); } catch (error) { assert.match(String(error), /copy interrupted/); }
+        assert.ok(readIndex(base).length <= 1);
+        assert.ok(readdirSync(join(rootPath, "notes")).length <= 3);
+      }
+    } else if (mode === "source edit") {
+      assert.throws(discard, /changed|review/i);
+    } else {
+      discard();
+    }
+    _setUnboundEvidenceCopyFaultForTest(null);
+    _setUnboundEvidenceExchangeFaultForTest(null);
+    for (let pass = 0; pass < 2; pass++) {
+      const entries = loadUnboundProjectionEvidence(base);
+      assert.equal(entries.length, mode === "interrupt" ? 0 : 1);
+      if (entries.length) assert.deepEqual(readFileSync(join(rootPath, entries[0]!.evidencePath)), user);
+      assert.equal(existsSync(pivot), false);
+    }
+  });
+}
+
+
+test("copy fallback reuses one tree while a terminal holds the source", {
+  skip: !nativeMode || process.platform !== "win32",
+}, async (t) => {
+  const { base, rootPath, evidencePath, logicalPath, indexPath } = seedEvidenceFixture("gsd-held-");
+  const source = join(rootPath, evidencePath);
+  unlinkSync(source);
+  mkdirSync(source);
+  writeFileSync(join(source, "reviewed.txt"), REVIEWED);
+  writeFileSync(indexPath, JSON.stringify([{
+    evidencePath, logicalPath, evidenceIdentity: null, kind: "quarantine", scope: "tree", transition: "retained",
+  }]));
+  const preview = previewUnboundProjectionEvidenceResolution(base, evidencePath, "discard");
+  const terminal = spawn(process.execPath, ["-e", "process.stdin.resume(); console.log('ready')"], { cwd: source });
+  const closed = once(terminal, "close");
+  t.after(async () => {
+    terminal.stdin.end();
+    await closed;
+    _resetProjectionRootIdentityLockHealthForTest();
+    cleanupFixture(base);
+  });
+  await once(terminal.stdout, "data");
+  for (let pass = 0; pass < 6; pass++) {
+    _resetProjectionRootIdentityLockHealthForTest();
+    assert.throws(() => pass === 0
+      ? resolveUnboundProjectionEvidence(base, evidencePath, "discard", preview.consent)
+      : loadUnboundProjectionEvidence(base), /sharing|error 32|in use/i);
+    assert.equal(readIndex(base).length, 1);
+    const copies = readdirSync(join(rootPath, "notes")).filter(name =>
+      existsSync(join(rootPath, "notes", name, "reviewed.txt")));
+    assert.equal(copies.length, 2);
+  }
+  terminal.stdin.end();
+  await closed;
+  _resetProjectionRootIdentityLockHealthForTest();
+  assert.deepEqual(loadUnboundProjectionEvidence(base), []);
+  assert.deepEqual(readdirSync(join(rootPath, "notes")), []);
 });
