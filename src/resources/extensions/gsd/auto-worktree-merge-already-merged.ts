@@ -19,6 +19,7 @@ import {
 } from "./native-git-bridge.js";
 import { cleanupMergedMilestoneWorktree } from "./auto-worktree-merge-cleanup.js";
 import { autoWorktreeBranch } from "./auto-worktree-branch-lifecycle.js";
+import { getAutoWorktreePath } from "./auto-worktree-entry.js";
 import { hasUnreadableIntegrationBranchRecord, resolveMilestoneIntegrationBranch } from "./git-service.js";
 import { supersedeCloseoutPlan } from "./closeout-domain-operation.js";
 import {
@@ -99,7 +100,8 @@ export function recognizeDirectMilestoneMerge(projectRoot: string, milestoneId: 
   const callAgain = "then call gsd_complete_milestone again";
   try {
     // A removed worktree directory stays in the list until `git worktree prune`.
-    if (nativeWorktreeList(projectRoot).some((entry) => entry.branch === milestoneBranch && existsSync(entry.path))) {
+    if (getAutoWorktreePath(projectRoot, milestoneId) ||
+        nativeWorktreeList(projectRoot).some((entry) => entry.branch === milestoneBranch && existsSync(entry.path))) {
       return `The system merges ${milestoneBranch}. Do not merge it yourself. ` +
         `If auto-mode is stopped, run /gsd auto to finish.`;
     }

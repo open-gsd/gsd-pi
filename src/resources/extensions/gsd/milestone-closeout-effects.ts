@@ -4,7 +4,7 @@
 import { execFileSync } from "node:child_process";
 
 import { autoWorktreeBranch } from "./auto-worktree-branch-lifecycle.js";
-import { isInAutoWorktree } from "./auto-worktree-entry.js";
+import { getAutoWorktreePath, isInAutoWorktree } from "./auto-worktree-entry.js";
 import {
   pendingRequiredCloseoutEffects,
   readMilestoneCloseoutPlan,
@@ -56,7 +56,7 @@ function githubMilestoneCloseEffect(basePath: string, milestoneId: string): Clos
 export function milestoneCloseoutEffects(basePath: string, milestoneId: string): CloseoutEffectInput[] {
   const milestoneBranch = autoWorktreeBranch(milestoneId);
   const needsMerge = nativeBranchExists(basePath, milestoneBranch) &&
-    (getIsolationMode(basePath) !== "none" || isInAutoWorktree(basePath));
+    (getIsolationMode(basePath) !== "none" || isInAutoWorktree(basePath) || getAutoWorktreePath(basePath, milestoneId) !== null);
   const git = loadEffectiveGSDPreferences(basePath)?.preferences?.git ?? {};
   const effects: CloseoutEffectInput[] = needsMerge
     ? [{ effectKind: MILESTONE_MERGE_EFFECT, required: true, spec: { milestoneBranch } }]

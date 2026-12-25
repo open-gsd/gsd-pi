@@ -1287,6 +1287,14 @@ test("a merge outside GSD completes only on current validation of committed sour
   await assertCompletes(repo, "tool/direct-committed");
 });
 
+test("a detached milestone worktree still belongs to the host when called from main", async () => {
+  const { repo, worktree } = await milestoneInWorktree();
+  process.chdir(repo);
+  git(["checkout", "--detach"], worktree);
+  await assertPending(repo, "tool/direct-detached-worktree", /run \/gsd auto to finish/);
+  assert.equal(mergeEffectReceipt(), null);
+});
+
 test("a merged branch whose worktree still exists is left for the merge of the host", async () => {
   const { repo, worktree } = await milestoneInWorktree();
   process.chdir(repo);
