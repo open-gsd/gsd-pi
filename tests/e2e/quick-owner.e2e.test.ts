@@ -160,19 +160,27 @@ test("headless cleanup quick works in the GSD worktree that the root names", { s
 	assert.equal(git("branch", "--list", branch), "");
 });
 
-for (const scenario of ["branch", "none", "none with untracked MCP files"]) {
-	const recovery = scenario === "none with untracked MCP files";
+for (const scenario of ["branch", "none", "none with untracked MCP files", "linked checkout"]) {
+	const linked = scenario === "linked checkout";
+	const recovery = linked || scenario === "none with untracked MCP files";
 	const isolation = recovery ? "none" : scenario;
 	test(`headless quick retries a killed run in place (${scenario})`, { skip }, async (t) => {
-		const { project, git } = createProject();
-		writeFileSync(join(project.dir, ".gsd", "PREFERENCES.md"), `---\ngit:\n  isolation: ${isolation}\n---\n`);
-		const excludeLocalConfig = () => writeFileSync(join(project.dir, ".git", "info", "exclude"),
+		const { project, git: rootGit } = createProject();
+		const cwd = linked ? join(project.dir, "linked checkout") : project.dir;
+		if (linked) {
+			rootGit("worktree", "add", "-q", "-b", "linked", cwd);
+			mkdirSync(join(cwd, ".gsd"));
+		}
+		const git = (...args: string[]) => rootGit("-C", cwd, ...args);
+		const originalBranch = git("branch", "--show-current");
+		writeFileSync(join(cwd, ".gsd", "PREFERENCES.md"), `---\ngit:\n  isolation: ${isolation}\n---\n`);
+		const excludeLocalConfig = (path: string) => writeFileSync(path,
 			".mcp.json\n.claude/settings.local.json\n", { flag: "a" });
-		if (!recovery) excludeLocalConfig();
+		if (!recovery) excludeLocalConfig(join(project.dir, ".git", "info", "exclude"));
 		const args = ["headless", "--timeout", "120000", "--model", "gsd-fake-model", "quick"];
 		const task = ".gsd/quick/1-add-one";
 		const quick = gsdAsync([...args, "add one"], {
-			cwd: project.dir,
+			cwd,
 			env: {
 				GSD_TOOL_APPROVAL: "auto",
 				GSD_FAKE_LLM_TRANSCRIPT: writeTranscript([
@@ -184,9 +192,9 @@ for (const scenario of ["branch", "none", "none with untracked MCP files"]) {
 			},
 		}, { detached: process.platform !== "win32" });
 		t.after(async () => { await quick.kill(); project.cleanup(); });
-		const plan = join(project.dir, task, "1-PLAN.md");
+		const plan = join(cwd, task, "1-PLAN.md");
 		await quick.waitFor(() => existsSync(plan), 90_000);
-		assert.equal(git("branch", "--show-current"), isolation === "branch" ? branch : "main");
+		assert.equal(git("branch", "--show-current"), isolation === "branch" ? branch : originalBranch);
 		if (process.platform === "win32") {
 			// A short-lived descendant may already be gone when taskkill reaches it.
 			// Verify the headless process actually exits below and the retry succeeds.
@@ -198,20 +206,23 @@ for (const scenario of ["branch", "none", "none with untracked MCP files"]) {
 		}
 		assert.notEqual((await quick.done()).code, 0);
 		if (recovery) {
-			const marker = join(project.dir, ".git", "gsd-quick-1.json");
+			const marker = join(git("rev-parse", "--absolute-git-dir"), "gsd-quick-1.json");
 			const before = readFileSync(marker, "utf8");
-			const blocked = headless(project.dir, "quick", "--resume-task", "1", "add one");
+			const blocked = headless(cwd, "quick", "--resume-task", "1", "add one");
 			assert.equal(blocked.code, 10, blocked.stderrClean.slice(-1000));
-			for (const detail of [".mcp.json", ".claude/settings.local.json", ".git/info/exclude", "same command"]) {
+			for (const detail of [".mcp.json", ".claude/settings.local.json", "same command"]) {
 				assert.ok(blocked.stderrClean.includes(detail), blocked.stderrClean.slice(-1200));
 			}
 			assert.equal(readFileSync(marker, "utf8"), before);
-			excludeLocalConfig();
+			const printed = /add their paths to "([^"]+)"/.exec(blocked.stderrClean)?.[1];
+			assert.ok(printed, blocked.stderrClean.slice(-1200));
+			assert.equal(printed, rootGit("rev-parse", "--path-format=absolute", "--git-path", "info/exclude"));
+			excludeLocalConfig(printed);
 		}
 		assert.equal(git("status", "--porcelain"), "");
 
 		const retry = gsdSync([...args, "--resume-task", "1", "add one"], {
-			cwd: project.dir,
+			cwd,
 			timeoutMs: 150_000,
 			env: {
 				GSD_TOOL_APPROVAL: "auto",
@@ -227,11 +238,11 @@ for (const scenario of ["branch", "none", "none with untracked MCP files"]) {
 		});
 		assert.equal(retry.code, 0, retry.stderrClean.slice(-1000));
 		assert.equal(readFileSync(plan, "utf8"), "partial plan");
-		assert.ok(existsSync(join(project.dir, task, "1-SUMMARY.md")));
-		assert.equal(existsSync(join(project.dir, ".gsd", "quick", "2-add-one")), false);
-		assert.equal(git("branch", "--show-current"), "main");
+		assert.ok(existsSync(join(cwd, task, "1-SUMMARY.md")));
+		assert.equal(existsSync(join(cwd, ".gsd", "quick", "2-add-one")), false);
+		assert.equal(git("branch", "--show-current"), originalBranch);
 		assert.equal(git("log", "-1", "--format=%s"), isolation === "branch" ? "quick(Q1): add-one" : "feat: one");
-		assert.equal(headless(project.dir, "quick", "--resume-task", "1", "add one").code, 10);
+		assert.equal(headless(cwd, "quick", "--resume-task", "1", "add one").code, 10);
 	});
 }
 

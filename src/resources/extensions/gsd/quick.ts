@@ -564,8 +564,9 @@ function claimHeadlessQuick(
       }
       const changes = runGit(basePath, status);
       if (changes) {
+        const exclude = runGit(basePath, ["rev-parse", "--path-format=absolute", "--git-path", "info/exclude"]);
         throw new Error(`Review uncommitted changes before retrying:\n${changes}\n`
-          + "Keep HEAD unchanged. For untracked local files you want Git to ignore, add their paths to .git/info/exclude. "
+          + `Keep HEAD unchanged. For untracked local files you want Git to ignore, add their paths to "${exclude}". `
           + "Preserve any other changes outside this checkout, then run the same command again.");
       }
       const { current, owner } = readInactiveOwner(marker, isolated, gitDir, sessionId);
