@@ -20,7 +20,7 @@ import {
 } from "node:fs";
 import { join, basename, delimiter, dirname } from "node:path";
 import { tmpdir } from "node:os";
-import { killProcessTree } from "@gsd/pi-coding-agent";
+import { killProcessTree } from "@gsd/pi-coding-agent/utils/shell.js";
 import type { AuditWarning, RuntimeError, VerificationCheck, VerificationResult } from "./types.js";
 import { DEFAULT_COMMAND_TIMEOUT_MS } from "./constants.js";
 import { redactSecrets } from "./redact-secrets.js";
