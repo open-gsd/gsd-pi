@@ -266,7 +266,7 @@ PREFERENCES.md
        ├─ resolveInlineLevel() → standard
        │    └─ prompt builders 根据 level 决定纳入哪些上下文
        ├─ classifyUnitComplexity() → 路由到 execution / execution_simple model
-       │    ├─ task plan 分析（steps、files、signals）
+       │    ├─ 已保存的 task 和 plan 分析（files、size、signals）
        │    ├─ unit type 默认值
        │    ├─ budget pressure 调整
        │    ├─ 从 routing history 做自适应学习

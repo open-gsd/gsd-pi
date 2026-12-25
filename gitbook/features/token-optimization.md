@@ -58,15 +58,7 @@ Each profile controls how much context is pre-loaded into AI prompts:
 
 ## Complexity-Based Task Routing
 
-GSD classifies each task by complexity and routes it to an appropriate model:
-
-| Complexity | Indicators | Model Level |
-|-----------|------------|-------------|
-| Simple | ≤3 steps, ≤3 files, short description | Haiku-class |
-| Standard | 4-7 steps, 4-7 files | Sonnet-class |
-| Complex | ≥8 steps, ≥8 files, complexity keywords | Opus-class |
-
-**Complexity keywords** that prevent simple classification: `refactor`, `migrate`, `integrate`, `architect`, `security`, `performance`, `concurrent`, `distributed`, and others.
+GSD classifies each task by complexity and routes it to an appropriate model. See [Task Plan Analysis](https://github.com/open-gsd/gsd-pi/blob/main/docs/user-docs/dynamic-model-routing.md#task-plan-analysis) for the signals and thresholds.
 
 {% hint style="info" %}
 Dynamic routing requires `models` configured in your preferences and `dynamic_routing.enabled: true`. See [Dynamic Model Routing](dynamic-model-routing.md).

@@ -273,7 +273,7 @@ PREFERENCES.md
        ├─ resolveInlineLevel() → standard
        │    └─ prompt builders gate context inclusion by level
        ├─ classifyUnitComplexity() → routes to execution/execution_simple model
-       │    ├─ task plan analysis (steps, files, signals)
+       │    ├─ saved task and plan analysis (files, size, signals)
        │    ├─ unit type defaults
        │    ├─ budget pressure adjustment
        │    ├─ adaptive learning from routing history
