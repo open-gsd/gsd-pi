@@ -13,10 +13,13 @@ import { comparableProjectionContent } from "../../projection-content-hash.js";
  * current text: RESEARCH-PRE3237-1A2B3C4D. No save tool accepts such a type.
  */
 const PARKED = "PRE3237";
+const PARKED_SUFFIX = `-${PARKED}-${"[0-9A-F]".repeat(8)}`;
+
+export const PARKED_TYPE_GLOB = `*${PARKED_SUFFIX}`;
 
 /** RESEARCH for RESEARCH-PRE3237-1A2B3C4D; any other type is returned as it is. */
 export function unparkedType(type: string): string {
-  return type.replace(new RegExp(`-${PARKED}-[0-9A-F]{8}$`), "");
+  return type.replace(new RegExp(`${PARKED_SUFFIX}$`), "");
 }
 
 /**

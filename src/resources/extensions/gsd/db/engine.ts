@@ -342,7 +342,7 @@ function databaseHasLegacyData(db: DbAdapter): boolean {
   });
 }
 
-function prepareStartupMigrationBackup(db: DbAdapter, dbPath: string): void {
+function prepareStartupMigrationBackup(db: DbAdapter, dbPath: string): string | null {
   const metadata = db.prepare(`
     SELECT 1 AS present FROM sqlite_master
     WHERE type = 'table' AND name = 'schema_version'
@@ -350,26 +350,27 @@ function prepareStartupMigrationBackup(db: DbAdapter, dbPath: string): void {
   if (metadata?.["present"]) {
     const currentVersion = getCurrentSchemaVersion(db);
     if (currentVersion > 0 && currentVersion < SCHEMA_VERSION) {
-      backupDatabaseBeforeMigration(db, dbPath, currentVersion, { existsSync, copyFileSync, logWarning });
+      return backupDatabaseBeforeMigration(db, dbPath, currentVersion, { existsSync, copyFileSync, logWarning });
     } else if (currentVersion === 0 && databaseHasLegacyData(db)) {
-      backupDatabaseBeforeMigration(db, dbPath, 1, {
+      return backupDatabaseBeforeMigration(db, dbPath, 1, {
         existsSync,
         copyFileSync,
         logWarning,
         allowMissingSchemaVersion: true,
       });
     }
-    return;
+    return null;
   }
 
   if (databaseHasLegacyData(db)) {
-    backupDatabaseBeforeMigration(db, dbPath, 1, {
+    return backupDatabaseBeforeMigration(db, dbPath, 1, {
       existsSync,
       copyFileSync,
       logWarning,
       allowMissingSchemaVersion: true,
     });
   }
+  return null;
 }
 
 function configureOpenConnection(db: DbAdapter, path: string): void {
@@ -400,7 +401,7 @@ function initSchema(
   fileBacked: boolean,
   dbPath: string | null,
   startupTransactionOpen = false,
-  migrationBackupPrepared = false,
+  preparedBackupPath?: string | null,
   forceMemoriesFtsRebuild = false,
 ): void {
   if (!startupTransactionOpen) configureSchemaConnection(db, fileBacked, dbPath);
@@ -475,7 +476,7 @@ function initSchema(
     throw err;
   }
 
-  migrateSchema(db, dbPath, startupTransactionOpen, migrationBackupPrepared);
+  migrateSchema(db, dbPath, startupTransactionOpen, preparedBackupPath);
   ensureCanonicalOutboxInvariantsV31(db);
   ensureLifecycleCoverageFence(db);
   ensureCloseoutPlanAttemptTrigger(db);
@@ -553,7 +554,7 @@ function migrateSchema(
   db: DbAdapter,
   dbPath: string | null,
   startupTransactionOpen = false,
-  migrationBackupPrepared = false,
+  preparedBackupPath?: string | null,
 ): void {
   const currentVersion = getCurrentSchemaVersion(db);
   if (currentVersion > SCHEMA_VERSION) {
@@ -561,13 +562,9 @@ function migrateSchema(
   }
   if (currentVersion === SCHEMA_VERSION) return;
 
-  if (!migrationBackupPrepared) {
-    backupDatabaseBeforeMigration(db, dbPath, currentVersion, {
-      existsSync,
-      copyFileSync,
-      logWarning,
-    });
-  }
+  const backupPath = preparedBackupPath === undefined
+    ? backupDatabaseBeforeMigration(db, dbPath, currentVersion, { existsSync, copyFileSync, logWarning })
+    : preparedBackupPath;
 
   // V50 (#2202) is hoisted above the migration transaction: relaxing the
   // lifecycle CHECK requires SQLite's foreign-keys-off table rebuild, and
@@ -895,7 +892,7 @@ function migrateSchema(
       "db",
       `Moved ${movedSliceArtifacts.length} slice artifact(s) that an older release stored under a milestone file name: ` +
         `${movedSliceArtifacts.join(", ")}.` +
-        (dbPath && dbPath !== ":memory:" ? ` Backup: ${basename(dbPath)}.backup-v${currentVersion}.` : "") +
+        (backupPath ? ` Backup: ${basename(backupPath)}.` : "") +
         " Run /gsd rebuild markdown to write the files now.",
     );
   }
@@ -2350,12 +2347,12 @@ function runStartupRepair(adapter: DbAdapter, path: string, forceMemoriesFtsRebu
     _startupRepairBoundaryForTest?.("before-journal", path);
     configureSchemaConnection(adapter, true, path);
     _startupRepairBoundaryForTest?.("after-journal", path);
-    prepareStartupMigrationBackup(adapter, path);
+    const backupPath = prepareStartupMigrationBackup(adapter, path);
     _startupRepairBoundaryForTest?.("after-backup", path);
 
     function initialize(): void {
       _startupInitializationBoundaryForTest?.(path);
-      initSchema(adapter, true, path, false, true, forceMemoriesFtsRebuild);
+      initSchema(adapter, true, path, false, backupPath, forceMemoriesFtsRebuild);
     }
 
     try {

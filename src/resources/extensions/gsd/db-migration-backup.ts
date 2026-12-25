@@ -38,8 +38,8 @@ export function backupDatabaseBeforeMigration(
   dbPath: string | null,
   currentVersion: number,
   deps: MigrationBackupDeps,
-): void {
-  if (!dbPath || dbPath === ":memory:" || !deps.existsSync(dbPath)) return;
+): string | null {
+  if (!dbPath || dbPath === ":memory:" || !deps.existsSync(dbPath)) return null;
 
   try {
     const allowMissingSchemaVersion = deps.allowMissingSchemaVersion === true;
@@ -51,6 +51,7 @@ export function backupDatabaseBeforeMigration(
     checkpointWal(db);
     deps.copyFileSync(dbPath, backupPath);
     verifyBackup(db, backupPath, currentVersion, allowMissingSchemaVersion);
+    return backupPath;
   } catch (backupErr) {
     const error = toMigrationBackupError(backupErr);
     deps.logWarning("db", `Pre-migration backup failed: ${error.message}`);

@@ -5,12 +5,13 @@
 // repair or worktree import loses a text.
 
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 
+import { readUatGateVerdict } from "../auto-dispatch.ts";
 import { checkEngineHealth, checkProjectionWork } from "../doctor-engine-checks.ts";
 import type { DoctorIssue } from "../doctor-types.ts";
 import { adoptOrTransitionLifecycle } from "../db/writers/lifecycle-commands.ts";
@@ -31,6 +32,7 @@ import {
 } from "../gsd-db.ts";
 import { comparableProjectionContent, renderAllFromDb } from "../markdown-renderer.ts";
 import { clearPathCache } from "../paths.ts";
+import { handleReopenMilestone } from "../tools/reopen-milestone.ts";
 import { handleReopenSlice } from "../tools/reopen-slice.ts";
 import { executeSummarySave } from "../tools/workflow-tool-executors.ts";
 import { drainLogs } from "../workflow-logger.ts";
@@ -173,6 +175,11 @@ function storedNames(dbPath: string): unknown[] {
   try { return db.prepare("SELECT path, artifact_type, full_content FROM artifacts ORDER BY path").all(); } finally { db.close(); }
 }
 
+function saveAsOld(dbPath: string, research: string): void {
+  const db = new DatabaseSync(dbPath);
+  try { db.prepare("UPDATE artifacts SET full_content = ? WHERE artifact_type = 'RESEARCH'").run(research); } finally { db.close(); }
+}
+
 const parkedName = (project: Project, type: string): string => {
   const names = project.rows().filter((row) => row.type.startsWith(`${type}-PRE3237-`)).map((row) => row.path);
   assert.equal(names.length, 1, `one parked ${type}: ${names.join(", ")}`);
@@ -180,16 +187,17 @@ const parkedName = (project: Project, type: string): string => {
   return names[0]!;
 };
 
-/** Complete lifecycle rows for M002/S02/T01, so that S02 can be reopened. */
-function adoptCompleted(): void {
+/** Complete lifecycle rows for M002/S02/T01, so that S02, or a completed M002, can be reopened. */
+function adoptCompleted(milestone: "ready" | "completed" = "ready"): void {
   insertTask({ id: "T01", milestoneId: "M002", sliceId: "S02", title: "Task", status: "complete" });
   _getAdapter()!.exec("UPDATE slices SET completed_at = '2026-08-06T12:00:00.000Z'; UPDATE tasks SET completed_at = '2026-08-06T12:00:00.000Z'");
+  if (milestone === "completed") _getAdapter()!.exec("UPDATE milestones SET status = 'complete', completed_at = '2026-08-06T12:00:00.000Z'");
   const fence = readDomainOperationFence();
   executeDomainOperation({
     operationType: "test.adopt", idempotencyKey: "test/adopt", expectedRevision: fence.revision,
     expectedAuthorityEpoch: fence.authorityEpoch, actorType: "test", sourceTransport: "test", payload: {},
   }, (context) => {
-    adoptOrTransitionLifecycle(context, { itemKind: "milestone", milestoneId: "M002", lifecycleStatus: "ready" });
+    adoptOrTransitionLifecycle(context, { itemKind: "milestone", milestoneId: "M002", lifecycleStatus: milestone });
     for (const sliceId of ["S02", "S03"]) {
       adoptOrTransitionLifecycle(context, { itemKind: "slice", milestoneId: "M002", sliceId, lifecycleStatus: "completed" });
     }
@@ -201,8 +209,8 @@ function adoptCompleted(): void {
   });
 }
 
-const verdict = (path: string) => insertAssessment({
-  path: `.gsd/${PHASE}/${path}`, milestoneId: "M002", sliceId: "S02", taskId: null, status: "pass", scope: "run-uat", fullContent: "S02 verdict\n",
+const verdict = (path: string, text: string, status: string, createdAt?: string) => insertAssessment({
+  path: `.gsd/${PHASE}/${path}`, milestoneId: "M002", sliceId: "S02", taskId: null, status, scope: "run-uat", fullContent: text, createdAt,
 });
 
 const SEQUENCES: Array<{ name: string; run: (p: Project, t: TestContext) => Promise<void> }> = [
@@ -385,6 +393,18 @@ const SEQUENCES: Array<{ name: string; run: (p: Project, t: TestContext) => Prom
       await p.render();
       assert.equal(p.file("02-02-CONTEXT.md"), "old context", "the render writes CONTEXT and RESEARCH");
       assert.equal(p.file("02-02-RESEARCH.md"), "old research");
+
+      closeDatabase();
+      for (const sidecar of ["-wal", "-shm"]) rmSync(`${p.dbPath}${sidecar}`, { force: true });
+      copyFileSync(`${p.dbPath}.backup-v51`, p.dbPath);
+      saveAsOld(p.dbPath, "S02 work after the restore");
+      p.texts.delete("old research");
+      p.texts.add("S02 work after the restore");
+      drainLogs();
+      p.open();
+      const again = drainLogs().find((entry) => entry.message.startsWith("Moved "))!.message;
+      const named = / Backup: (\S+)\. Run /.exec(again)![1]!;
+      assert.match(JSON.stringify(storedNames(join(p.base, ".gsd", named))), /S02 work after the restore/);
     },
   },
   {
@@ -393,7 +413,7 @@ const SEQUENCES: Array<{ name: string; run: (p: Project, t: TestContext) => Prom
       p.create(() => {
         adoptCompleted();
         p.old("02-ASSESSMENT.md", "ASSESSMENT", "S02", "S02 verdict\n");
-        verdict("02-ASSESSMENT.md");
+        verdict("02-ASSESSMENT.md", "S02 verdict\n", "pass");
       });
       p.open();
       await p.save("ASSESSMENT", null, "milestone assessment\n");
@@ -416,7 +436,7 @@ const SEQUENCES: Array<{ name: string; run: (p: Project, t: TestContext) => Prom
       const worktree = project(t);
       worktree.create(() => {
         worktree.old("02-ASSESSMENT.md", "ASSESSMENT", "S02", "S02 verdict\n");
-        verdict("02-ASSESSMENT.md");
+        verdict("02-ASSESSMENT.md", "S02 verdict\n", "pass");
       });
       p.create(() => {
         adoptCompleted();
@@ -434,6 +454,37 @@ const SEQUENCES: Array<{ name: string; run: (p: Project, t: TestContext) => Prom
       assert.equal(p.file("02-ASSESSMENT.md"), "milestone assessment");
     },
   },
+  ...(["slice", "milestone"] as const).map((kind) => ({
+    name: `13: an old PASS parked next to a newer FAIL, then a ${kind} reopen`,
+    run: async (p: Project) => {
+      p.create(() => {
+        adoptCompleted(kind === "milestone" ? "completed" : "ready");
+        for (const [name, type, text, status, createdAt] of [
+          ["02-ASSESSMENT.md", "ASSESSMENT", "old pass", "pass", "2026-08-01T00:00:00.000Z"],
+          ["02-02-ASSESSMENT.md", "ASSESSMENT", "new fail", "fail", "2026-08-02T00:00:00.000Z"],
+          ["02-02-ASSESSMENT-PRE3237.md", "ASSESSMENT-PRE3237", "ordinary file", "pass", "2026-07-01T00:00:00.000Z"],
+        ] as const) {
+          p.old(name, type, "S02", `${text}\n`);
+          verdict(name, `${text}\n`, status, createdAt);
+        }
+      });
+      p.open();
+      const parked = parkedName(p, "ASSESSMENT");
+      assert.equal(p.row(parked), "old pass");
+      assert.equal(readUatGateVerdict("M002", "S02")?.verdict, "fail");
+      const invocation = internalExecutionInvocation(`test/reopen/parked/${kind}`);
+      const reopened = kind === "slice"
+        ? await handleReopenSlice({ milestoneId: "M002", sliceId: "S02", reason: "test" }, p.base, invocation)
+        : await handleReopenMilestone({ milestoneId: "M002", reason: "test" }, p.base, invocation);
+      assert.equal("error" in reopened, false, JSON.stringify(reopened));
+      p.texts.delete("new fail");
+      p.texts.delete("ordinary file");
+      p.check();
+      assert.deepEqual(p.names().filter((name) => name.includes("ASSESSMENT")), [`${parked} S02`]);
+      assert.equal(p.row(parked), "old pass");
+      assert.equal(readUatGateVerdict("M002", "S02"), null);
+    },
+  })),
 ];
 
 function project(t: TestContext): Project {
