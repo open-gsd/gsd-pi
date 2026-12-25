@@ -403,6 +403,7 @@ jobs:
           node --import ./src/resources/extensions/gsd/tests/resolve-ts.mjs
           --experimental-strip-types --test
           src/tests/windows-portability.test.ts
+          src/tests/rtk-archive.test.ts
           src/resources/extensions/gsd/tests/validate-directory.test.ts
           src/tests/integration/web-mode-windows-hide.test.ts
 
