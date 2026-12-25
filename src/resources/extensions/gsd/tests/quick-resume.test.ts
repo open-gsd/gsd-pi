@@ -1,7 +1,7 @@
 // Interrupted headless quick tasks must not silently turn into new tasks (#3236).
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -12,7 +12,7 @@ for (const isolation of ["none", "branch"]) {
   test(`headless quick reuses only a matching interrupted task (isolation: ${isolation})`, async (t) => {
     const cwd = process.cwd();
     const prior = process.env.GSD_HEADLESS;
-    const repo = mkdtempSync(join(tmpdir(), "quick-resume-"));
+    const repo = realpathSync(mkdtempSync(join(tmpdir(), "quick-resume-")));
     t.after(() => {
       process.chdir(cwd);
       if (prior === undefined) delete process.env.GSD_HEADLESS;
