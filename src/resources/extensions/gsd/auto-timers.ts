@@ -17,7 +17,7 @@ import {
   clearInFlightTools,
   hasInteractiveToolInFlight,
   getOldestStallDetectableToolStart,
-  getCompletedToolProgressAt,
+  getUnitProgressAt,
 } from "./auto-tool-tracking.js";
 import { detectWorkingTreeActivity } from "./auto-supervisor.js";
 import { applySupervisorModelIfConfigured } from "./auto-model-selection.js";
@@ -259,7 +259,7 @@ export function startUnitSupervision(sctx: SupervisionContext): void {
 
       // No hung tool — apply the general idle gate. A unit that has made
       // meaningful progress within the idle window is not idle yet.
-      const lastProgressAt = Math.max(runtime.lastProgressAt, getCompletedToolProgressAt(s.currentUnit));
+      const lastProgressAt = getUnitProgressAt(runtime.lastProgressAt, s.currentUnit);
       if (!stalledToolDetected && Date.now() - lastProgressAt < idleTimeoutMs) return;
 
       // Check if the agent is producing work on disk.

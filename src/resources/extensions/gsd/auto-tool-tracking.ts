@@ -17,37 +17,34 @@ interface InFlightTool {
 
 const inFlightTools = new Map<string, InFlightTool>();
 
-interface ExternalToolInput {
+interface CompletedToolInput {
   name: string;
   arguments: Record<string, unknown>;
 }
 
 interface CompletedToolProgress {
   at: number;
-  externalFingerprints: Set<string>;
+  fingerprints: Set<string>;
 }
 
 const completedToolProgress = new WeakMap<CurrentUnit, CompletedToolProgress>();
 
 /**
  * Keep completion progress in memory and scoped to the dispatched unit.
- * Claude Code bypasses the native loop guard, so only the first completion
- * of each distinct external call counts.
+ * Only the first completion with a given tool name and input counts.
  */
-export function noteCompletedTool(unit: CurrentUnit, externalInput?: ExternalToolInput): void {
+export function noteCompletedTool(unit: CurrentUnit, input: CompletedToolInput): void {
   if (describeTurnEpoch().stale) return;
-  const progress = completedToolProgress.get(unit) ?? { at: unit.startedAt, externalFingerprints: new Set<string>() };
-  if (externalInput) {
-    const fingerprint = hashToolCall(externalInput.name, externalInput.arguments);
-    if (progress.externalFingerprints.has(fingerprint)) return;
-    progress.externalFingerprints.add(fingerprint);
-  }
+  const progress = completedToolProgress.get(unit) ?? { at: unit.startedAt, fingerprints: new Set<string>() };
+  const fingerprint = hashToolCall(input.name, input.arguments);
+  if (progress.fingerprints.has(fingerprint)) return;
+  progress.fingerprints.add(fingerprint);
   progress.at = Date.now();
   completedToolProgress.set(unit, progress);
 }
 
-export function getCompletedToolProgressAt(unit: CurrentUnit): number {
-  return completedToolProgress.get(unit)?.at ?? unit.startedAt;
+export function getUnitProgressAt(persistedAt: number, unit: CurrentUnit | null): number {
+  return Math.max(persistedAt, unit ? completedToolProgress.get(unit)?.at ?? unit.startedAt : 0);
 }
 
 /**

@@ -27,6 +27,7 @@ import {
 import { debugLog } from "../debug-logger.js";
 import { logWarning, logError } from "../workflow-logger.js";
 import { resolveAutoSupervisorConfig } from "../preferences.js";
+import { getUnitProgressAt } from "../auto-tool-tracking.js";
 import { readUnitRuntimeRecord, type AutoUnitRuntimeRecord } from "../unit-runtime.js";
 import { clearAutoWakeup, consumeAutoWakeup, peekAutoWakeup } from "./schedule-wakeup.js";
 import { emitJournalEvent } from "../journal.js";
@@ -284,6 +285,7 @@ export async function runUnit(
           let runtime: AutoUnitRuntimeRecord | null;
           try {
             runtime = readUnitRuntimeRecord(s.basePath, unitType, unitId);
+            if (runtime) runtime = { ...runtime, lastProgressAt: getUnitProgressAt(runtime.lastProgressAt, s.currentUnit) };
           } catch (error) {
             debugLog("runUnit", {
               phase: "unit-failsafe-runtime-read-failed",

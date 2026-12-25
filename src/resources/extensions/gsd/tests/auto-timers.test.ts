@@ -9,6 +9,8 @@ import { obj, str } from "@gsd/pi-schema";
 import type { ExtensionAPI, ExtensionContext } from "@gsd/pi-coding-agent";
 import { streamViaClaudeCode } from "../../claude-code-cli/stream-adapter.ts";
 import type { SDKMessage } from "../../claude-code-cli/sdk-types.ts";
+import { resolveAgentEndCancelled, bumpAndResolveSynthetic } from "../auto/resolve.ts";
+import { runUnit } from "../auto/run-unit.ts";
 import { autoSession } from "../auto-runtime-state.ts";
 import { startUnitSupervision } from "../auto-timers.ts";
 import { clearInFlightTools } from "../auto-tool-tracking.ts";
@@ -44,6 +46,7 @@ function harness(t: TestContext, type = "plan-slice") {
   const handlers = new Map<string, ((event: any, ctx: ExtensionContext) => any)[]>();
   const recoveries: { at: number; message: string }[] = [];
   const notifications: string[] = [];
+  const pauses: number[] = [];
   const ctx = {
     cwd: base,
     ui: { notify: (message: string) => notifications.push(message) },
@@ -72,7 +75,11 @@ function harness(t: TestContext, type = "plan-slice") {
     buildRecoveryContext: () => ({
       basePath: base, verbose: false, currentUnitStartedAt: start, unclaimedUnitBudgets: new Map(),
     }),
-    pauseAuto: async () => { autoSession.active = false; },
+    pauseAuto: async () => {
+      pauses.push(Date.now() - start);
+      autoSession.active = false;
+      resolveAgentEndCancelled();
+    },
   });
   t.after(() => {
     autoSession.active = false;
@@ -97,7 +104,19 @@ function harness(t: TestContext, type = "plan-slice") {
   }
 
   return {
-    advance, base, recoveries, notifications,
+    advance, base, recoveries, notifications, pauses,
+    async startRun() {
+      const previousCmdCtx = autoSession.cmdCtx;
+      autoSession.cmdCtx = { newSession: async () => ({ cancelled: false }), getContextUsage: () => undefined } as typeof autoSession.cmdCtx;
+      const result = runUnit(ctx, pi, autoSession, type, id, "Research the project.");
+      t.after(async () => {
+        resolveAgentEndCancelled();
+        await result;
+        autoSession.cmdCtx = previousCmdCtx;
+      });
+      await advance(0);
+      return { result };
+    },
     emit: async <Event extends { type: string }>(event: Event) => {
       for (const handler of handlers.get(event.type) ?? []) {
         const result = await handler(event, ctx);
@@ -147,7 +166,7 @@ async function nativeRead(h: Harness, paths: string[], execute = async () => ({
   );
 }
 
-async function claudeReads(h: Harness, reads: { after: number; input: Record<string, unknown> }[], silence = 14_000) {
+async function claudeReads(h: Harness, reads: { after: number; input: Record<string, unknown>; hangs?: boolean }[], silence = 14_000) {
   const completedPaths: unknown[] = [];
   const options = {
     cwd: h.base,
@@ -156,13 +175,14 @@ async function claudeReads(h: Harness, reads: { after: number; input: Record<str
       completedPaths.push(toolCall.arguments.file_path);
     },
     async *_sdkQueryForTest() {
-      for (const [index, { after, input }] of reads.entries()) {
+      for (const [index, { after, input, hangs }] of reads.entries()) {
         await h.advance(after);
         const id = `read-${index}`;
         yield {
           type: "assistant", uuid: id, session_id: "fake", parent_tool_use_id: null,
           message: { content: [{ type: "tool_use", id, name: "Read", input }] },
         } as SDKMessage;
+        if (hangs) break;
         yield {
           type: "user", uuid: id, session_id: "fake", parent_tool_use_id: null,
           message: { content: [{ type: "tool_result", tool_use_id: id, content: "fake read result" }] },
@@ -177,7 +197,7 @@ async function claudeReads(h: Harness, reads: { after: number; input: Record<str
   for await (const _event of stream) {
     // Drain the fake SDK stream. No vendor CLI or network connection is used.
   }
-  assert.deepEqual(completedPaths, reads.map(({ input }) => input.file_path));
+  assert.deepEqual(completedPaths, reads.filter(({ hangs }) => !hangs).map(({ input }) => input.file_path));
 }
 
 function readsEveryMinute(paths: string[]) {
@@ -280,4 +300,78 @@ test("alternating Claude Code calls earn time only for each first completion", a
   const h = harness(t);
   await claudeReads(h, readsEveryMinute(Array.from({ length: 12 }, (_, i) => i % 2 ? "b.ts" : "a.ts")));
   assert.equal(h.recoveries[0]?.at, 11 * minute + 15_000);
+});
+
+for (const engine of ["Pi", "Claude Code"] as const) {
+  async function readEachMinute(h: Harness, paths: string[]) {
+    if (engine === "Claude Code") {
+      await claudeReads(h, readsEveryMinute(paths));
+      return;
+    }
+    for (const [index, path] of paths.entries()) {
+      await h.advance(index === 0 ? 1_000 : minute);
+      await nativeRead(h, [path]);
+    }
+    await h.advance(14_000);
+  }
+
+  test(`runUnit stays active after the hard steer while ${engine} completes new calls`, async (t) => {
+    const h = harness(t);
+    const { result } = await h.startRun();
+    await readEachMinute(h, Array.from({ length: 46 }, (_, i) => `file-${i}.ts`));
+    assert.deepEqual(h.recoveries.map(({ at }) => at), [30 * minute]);
+    assert.match(h.recoveries[0]?.message ?? "", /HARD TIMEOUT RECOVERY/);
+    assert.equal(h.pauses.length, 0);
+    // Complete the still-running unit. A failsafe cancellation would already
+    // have settled this promise before the final tool results arrived.
+    bumpAndResolveSynthetic("test completed");
+    const outcome = await result;
+    assert.equal(outcome.status, "completed", outcome.errorContext?.message);
+  });
+
+  test(`runUnit stops when ${engine} alternates two completed inputs`, async (t) => {
+    const h = harness(t);
+    const { result } = await h.startRun();
+    await readEachMinute(h, Array.from({ length: 43 }, (_, i) => i % 2 ? "b.ts" : "a.ts"));
+    assert.deepEqual(h.recoveries.map(({ at }) => at), [11 * minute + 15_000, 21 * minute + 15_000]);
+    assert.deepEqual(h.pauses, [30 * minute]);
+    assert.equal((await result).status, "cancelled");
+  });
+}
+
+for (const scenario of ["silence", "a hanging Claude Code call"] as const) {
+  test(`runUnit still stops after two idle steers during ${scenario}`, async (t) => {
+    const h = harness(t);
+    const { result } = await h.startRun();
+    const reads = scenario === "silence" ? [] : [{ after: 1_000, input: { file_path: "hang.ts" }, hangs: true }];
+    await claudeReads(h, reads, 42 * minute);
+    assert.deepEqual(h.recoveries.map(({ at }) => at), [10 * minute, 20 * minute]);
+    assert.equal(h.pauses[0], 30 * minute);
+    assert.equal((await result).status, "cancelled");
+  });
+}
+
+test("runUnit still starts recovery for a hanging Pi call at five minutes", async (t) => {
+  const h = harness(t);
+  const { result } = await h.startRun();
+  let endTool!: () => void;
+  const tool = new Promise<never>((_, reject) => {
+    endTool = () => reject(new Error("End fake tool"));
+  });
+  let startTool!: () => void;
+  const started = new Promise<void>((resolve) => { startTool = resolve; });
+  const running = nativeRead(h, ["hang.ts"], () => {
+    startTool();
+    return tool;
+  });
+  try {
+    await started;
+    await h.advance(42 * minute);
+    assert.equal(h.recoveries[0]?.at, 5 * minute);
+    assert.match(h.notifications.find((message) => message.startsWith("Stalled tool detected:")) ?? "", /5min/);
+    assert.equal((await result).status, "cancelled");
+  } finally {
+    endTool();
+    await running;
+  }
 });

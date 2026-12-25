@@ -2131,7 +2131,7 @@ export function registerHooks(
   pi.on("tool_result", async (event, ctx) => {
     if (isAutoActive() && typeof event.toolCallId === "string") {
       const wasInFlight = markToolEnd(event.toolCallId);
-      if (wasInFlight && autoSession.currentUnit) noteCompletedTool(autoSession.currentUnit);
+      if (wasInFlight && autoSession.currentUnit) noteCompletedTool(autoSession.currentUnit, { name: event.toolName, arguments: event.input });
     }
     const toolName = canonicalToolName(event.toolName);
     if (isAutoActive() && toolName === "read" && !event.isError) {
