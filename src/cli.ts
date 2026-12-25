@@ -158,7 +158,7 @@ function printExtensionWarnings(
  * persisted model of resumed conversations (#3534).
  */
 async function reapplyValidatedModelOnFallback(
-  session: { setModel(model: { provider: string; id: string }): unknown | Promise<unknown> },
+  session: Pick<import('@gsd/agent-core').AgentSession, 'setModel'>,
   modelRegistry: ModelRegistryInstance,
   settingsManager: SettingsManagerInstance,
   fallbackMessage: string | undefined,
@@ -171,7 +171,7 @@ async function reapplyValidatedModelOnFallback(
     .find((m) => m.provider === validatedProvider && m.id === validatedModelId)
   if (!correctModel) return
   try {
-    await session.setModel(correctModel)
+    await session.setModel(correctModel, { persist: false })
   } catch {
     // Provider not ready — leave session on its current model
   }

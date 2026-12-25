@@ -61,9 +61,11 @@ async function setup(t: TestContext) {
       compat: { supportsReasoningEffort: true },
     }],
   });
-  writeFileSync(join(agentDir, "models.json"), JSON.stringify({
+  const modelsPath = join(agentDir, "models.json");
+  const models = {
     providers: { "local-default": provider("saved"), "local-override": provider("selected") },
-  }));
+  };
+  writeFileSync(modelsPath, JSON.stringify(models));
   const settingsPath = join(agentDir, "settings.json");
   const original = JSON.stringify({
     defaultProvider: "local-default",
@@ -86,6 +88,9 @@ async function setup(t: TestContext) {
     childEnv,
     sessionsDir,
     requests,
+    removeOverrideModel: () => writeFileSync(modelsPath, JSON.stringify({
+      providers: { "local-default": models.providers["local-default"] },
+    })),
     settings: () => readFileSync(settingsPath, "utf8"),
     checkUnchanged: () => assert.equal(readFileSync(settingsPath, "utf8"), original),
     run: (args: string[], child: NodeJS.ProcessEnv = childEnv, timeoutMs = 35_000) => runGsd(args, timeoutMs, child, cwd),
@@ -101,8 +106,10 @@ function createClient(fixture: Awaited<ReturnType<typeof setup>>, args: string[]
   });
 }
 
-async function createSavedSession(fixture: Awaited<ReturnType<typeof setup>>) {
-  const client = createClient(fixture, ["--session-dir", fixture.sessionsDir, "--thinking", "medium"]);
+async function createSavedSession(fixture: Awaited<ReturnType<typeof setup>>, model?: string) {
+  const args = ["--session-dir", fixture.sessionsDir, "--thinking", "medium"];
+  if (model) args.push("--model", model);
+  const client = createClient(fixture, args);
   try {
     await client.start();
     await client.promptAndWait(prompt);
@@ -207,6 +214,22 @@ test("RPC session switch restores the saved thinking level without changing sett
   } finally {
     await client.stop();
   }
+  fixture.checkUnchanged();
+});
+
+test("startup resume falls back from a removed model without changing settings", async (t) => {
+  const fixture = await setup(t);
+  const saved = await createSavedSession(fixture, "local-override/selected");
+  fixture.checkUnchanged();
+  fixture.removeOverrideModel();
+
+  const result = await fixture.run(["--session", saved.sessionFile, "--thinking", "low", "-p", prompt]);
+  assert.equal(result.timedOut, false, result.stderr);
+  assert.equal(result.code, 0, result.stderr);
+  assert.deepEqual(fixture.requests, [
+    { model: "selected", reasoning_effort: "medium" },
+    { model: "saved", reasoning_effort: "low" },
+  ]);
   fixture.checkUnchanged();
 });
 
