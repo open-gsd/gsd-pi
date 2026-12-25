@@ -836,7 +836,7 @@ if (isPrintMode) {
   printExtensionWarnings(extensionsResult.warnings)
 
   applyModelOverride(session, modelRegistry, cliFlags.model)
-  if (cliFlags.thinking) session.setThinkingLevel(cliFlags.thinking)
+  if (cliFlags.thinking) session.setThinkingLevel(cliFlags.thinking, { persist: false })
 
   const mode = cliFlags.mode || 'text'
 
@@ -1010,7 +1010,7 @@ printExtensionErrors(extensionsResult.errors)
 printExtensionWarnings(extensionsResult.warnings)
 
 applyModelOverride(session, modelRegistry, cliFlags.model)
-if (cliFlags.thinking) session.setThinkingLevel(cliFlags.thinking)
+if (cliFlags.thinking) session.setThinkingLevel(cliFlags.thinking, { persist: false })
 
 // Restore scoped models from settings on startup.
 // The upstream InteractiveMode reads enabledModels from settings when /scoped-models is opened,
