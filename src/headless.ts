@@ -1089,8 +1089,8 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): 
     try {
       const match = findModelOverride(await client.getAvailableModels(), options.model)
       if (!match) throw new Error(`Model not found: ${options.model}. Use --list-models to see available models.`)
-      await client.setModel(match.provider, match.id)
-      if (options.thinking) await client.setThinkingLevel(options.thinking)
+      await client.setModel(match.provider, match.id, { persist: false })
+      if (options.thinking) await client.setThinkingLevel(options.thinking, { persist: false })
     } catch (err) {
       process.stderr.write(`[headless] Error: ${err instanceof Error ? err.message : String(err)}\n`)
       if (timeoutTimer) clearTimeout(timeoutTimer)

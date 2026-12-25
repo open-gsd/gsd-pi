@@ -14,14 +14,14 @@ export function findModelOverride<T extends { provider: string; id: string }>(av
  * checks run later in startup so --model does not block session creation.
  */
 export function applyModelOverride(
-  session: { setModel(model: { provider: string; id: string }): unknown | Promise<unknown> },
+  session: { setModel(model: { provider: string; id: string }, options?: { persist?: boolean }): unknown | Promise<unknown> },
   modelRegistry: ModelRegistryInstance,
   modelFlag: string | undefined,
 ): void {
   if (!modelFlag) return
   const match = findModelOverride(modelRegistry.getAvailable(), modelFlag)
   if (match) {
-    void session.setModel(match)
+    void session.setModel(match, { persist: false })
   } else {
     process.stderr.write(`[gsd] Warning: Model "${modelFlag}" not found. Using configured default.\n`)
   }

@@ -669,7 +669,7 @@ export async function main(args: string[]) {
 			effectiveThinking = "high";
 		}
 		if (effectiveThinking !== session.thinkingLevel) {
-			session.setThinkingLevel(effectiveThinking);
+			session.setThinkingLevel(effectiveThinking, { persist: false });
 		}
 	}
 
