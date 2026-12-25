@@ -97,7 +97,7 @@ export function classifyUnitComplexity(
     reason = taskAnalysis.reason;
   }
 
-  // For plan-slice, check if the slice has many tasks (complex planning)
+  // Planning a whole milestone is heavier than planning one slice
   if (unitType === "plan-slice" || unitType === "plan-milestone") {
     const planAnalysis = analyzePlanComplexity(unitId);
     if (planAnalysis) {
@@ -179,7 +179,7 @@ function analyzeTaskComplexity(meta: TaskMetadata): TaskAnalysis {
     return { tier: "standard", reason: `${meta.complexityKeywords[0]} task` };
   }
 
-  // Light needs exactly one listed file. Text alone never makes a task light.
+  // One listed file is light when there is no heavier sign
   if (meta.fileCount === 1 && !meta.isNewFile) {
     return { tier: "light", reason: "single file modification" };
   }
@@ -204,20 +204,21 @@ function analyzePlanComplexity(
 /**
  * Number of distinct files in the task's saved lists. One entry is one file.
  * Undefined when the size is unknown: no entries, or fewer than six with a
- * directory or a glob among them.
+ * directory or a glob among them. A path like `app/[slug]/page.tsx` reads as a
+ * glob too, so its size is unknown and the task stays standard: accepted.
  */
 function listedFileCount(files: string[], expectedOutput: string[]): number | undefined {
   const paths = [...files, ...expectedOutput]
     .map(entry => entry.replace(/`/g, "").trim().replace(/\\/g, "/"))
     .filter(path => path && !/^(none|n\/a|-|tbd|\{\{.*\}\})$/i.test(path));
   const count = new Set(paths.map(path => path.replace(/^(\.\/)+/, ""))).size;
-  if (count === 0 || (count < 6 && paths.some(path => /\/$|[*?{]/.test(path)))) return undefined;
+  if (count === 0 || (count < 6 && paths.some(path => /\/$|^\.$|[*?{[]/.test(path)))) return undefined;
   return count;
 }
 
 /**
- * Extract task metadata from the task row. The size comes only from the saved
- * file lists; the text can only make a task heavier.
+ * Extract task metadata from the task row. The size comes from the saved file
+ * lists; the text gives the signs that make a task heavier.
  */
 export function extractTaskMetadata(unitId: string): TaskMetadata {
   const meta: TaskMetadata = {};

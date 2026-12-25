@@ -250,6 +250,9 @@ describe("execute-task classification from the task row", () => {
       [["src/a.ts"], ["src/b.ts"], 2, "standard"],
       [["src/a.ts"], ["src/*.ts"], undefined, "standard"],
       [["src/{a,b}.ts"], [], undefined, "standard"],
+      [["src/file[0-9].ts"], [], undefined, "standard"],
+      [[], ["app/[slug]/page.tsx"], undefined, "standard"],
+      [["."], [], undefined, "standard"],
       [[...six, "src/lib/"], [], 7, "heavy"],
     ];
     for (const [index, [files, expectedOutput, count, tier]] of cases.entries()) {

@@ -32,6 +32,10 @@ test("uok model policy builds requirement vectors from unit metadata", () => {
   assert.equal(requirements.instruction, 0.9);
   assert.equal(requirements.coding, 0.3);
   assert.equal(requirements.speed, 0.7);
+
+  const large = buildRequirementVector("execute-task", { tags: ["docs"], fileCount: 8, estimatedLines: 600 });
+  assert.equal(large.coding, 0.9);
+  assert.equal(large.reasoning, 0.7);
 });
 
 test("uok model policy enforces provider/api/tool constraints and emits decision audit events", () => {

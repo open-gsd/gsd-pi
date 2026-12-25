@@ -268,11 +268,13 @@ pi.on("before_model_select", async (event) => {
 | task 已保存列表（`files` 和 `expected_output`）中的文件数 | 恰好 1 个 | ≥ 6 |
 | 文本中的复杂度词组数 | 无 | ≥ 2 |
 | 文本中的预估行数 | — | ≥ 500 |
-| 文本中的代码块数 | — | ≥ 5 |
+| 文本中的代码块数（以三个反引号开头的行数除以二） | — | ≥ 5 |
 
-Light task 必须同时满足两个 light 信号，并且文本中没有表示新文件的词（`create`、`new file`、`scaffold`、`bootstrap`）。只要有一个 heavy 信号，task 就是 heavy。其他情况都是 standard。没有列出文件的 task 绝不会是 light；列出目录（`src/components/`）或 glob 的 task 也不会。
+这些信号决定基础 tier。同时满足两个 light 信号，并且文本中没有表示新文件的词（`create`、`new file`、`scaffold`、`bootstrap`）时，基础 tier 是 light。只要有一个 heavy 信号，就是 heavy。其他情况都是 standard；在没有 heavy 信号时，这包括没有列出文件，或者列出目录（`src/components/`）或 glob 的 task。带方括号的路径（例如 `app/[slug]/page.tsx`）按 glob 处理。
 
-文本是指 task 的标题、描述和完整 plan。文本只会让 task 变得更重。文本按原样读取，因此代码示例中的复杂度词也会计入。
+之后 tier 仍可能改变：[`budget_pressure`](#budget_pressure) 可以降低它，路由历史可以提高它。
+
+文本是指 task 的标题、描述和完整 plan。其中的信号会让 task 变得更重。文本按原样读取，因此代码示例中的复杂度词也会计入。
 
 **复杂度词组：** migration（`migration`、`migrate`、`schema change`）、architecture（`architect`、`design pattern`、`system design`）、security（`security`、`auth`、`encrypt`、`credential`、`vulnerability`）、performance（`performance`、`optimize`、`cache`、`index`）、concurrency（`concurrent`、`parallel`、`race condition`、`mutex`、`lock`）和 compatibility（`backward compat`、`breaking change`、`deprecat`）。
 

@@ -296,11 +296,13 @@ For `execute-task` units, the classifier reads the task saved in the project dat
 | Files in the task's saved lists (`files` and `expected_output`) | Exactly 1 | ≥ 6 |
 | Groups of complexity words in the text | None | ≥ 2 |
 | Estimated lines in the text | — | ≥ 500 |
-| Code blocks in the text | — | ≥ 5 |
+| Code blocks in the text (lines that start with three backticks, divided by two) | — | ≥ 5 |
 
-A light task needs both light signals and no word for a new file (`create`, `new file`, `scaffold`, `bootstrap`). One heavy signal makes a task heavy. Everything else is standard. A task with no listed file is never light, and neither is one that lists a directory (`src/components/`) or a glob.
+These signals give the base tier. It is light when both light signals are there and the text has no word for a new file (`create`, `new file`, `scaffold`, `bootstrap`). One heavy signal makes it heavy. Everything else is standard. Without a heavy signal, this includes a task that lists no file, a directory (`src/components/`), or a glob. A path with brackets, such as `app/[slug]/page.tsx`, counts as a glob.
 
-The text is the task's title, description, and full plan. It can only make a task heavier. It is read as it is, so a complexity word inside a code example also counts.
+The tier can still change afterwards: [`budget_pressure`](#budget_pressure) can lower it, and the routing history can raise it.
+
+The text is the task's title, description, and full plan. The signals in it make a task heavier. It is read as it is, so a complexity word inside a code example also counts.
 
 **Complexity word groups:** migration (`migration`, `migrate`, `schema change`), architecture (`architect`, `design pattern`, `system design`), security (`security`, `auth`, `encrypt`, `credential`, `vulnerability`), performance (`performance`, `optimize`, `cache`, `index`), concurrency (`concurrent`, `parallel`, `race condition`, `mutex`, `lock`), and compatibility (`backward compat`, `breaking change`, `deprecat`).
 
