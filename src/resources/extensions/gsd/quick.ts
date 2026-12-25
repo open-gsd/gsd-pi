@@ -529,8 +529,8 @@ function claimHeadlessQuick(
       if (matches.length !== 1) throw new Error("Ambiguous quick task directory.");
       if (lstatSync(join(taskDir, `${taskNum}-SUMMARY.md`), { throwIfNoEntry: false })) throw new Error("A summary already exists.");
       const status = ["status", "--porcelain", "--untracked-files=all", "--", ":/"];
-      const top = runGit(basePath, ["rev-parse", "--show-toplevel"]);
-      const taskPath = realpathSync(taskDir);
+      const top = canonicalQuickPath(runGit(basePath, ["rev-parse", "--show-toplevel"]));
+      const taskPath = canonicalQuickPath(taskDir);
       if (isPathInside(top, taskPath)) {
         status.push(`:(top,exclude,literal)${relative(top, taskPath).replaceAll("\\", "/")}/`);
       }
