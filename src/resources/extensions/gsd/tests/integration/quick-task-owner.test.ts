@@ -55,9 +55,12 @@ const commands = {
     for (const hook of starts) await hook({ type: "session_start", reason: "startup" }, ctx);
   },
   deletedCwd: async (session) => {
-    // The session remembers its checkout even if the process cwd disappears.
+    // The working directory disappears only after the session enters the worktree.
     const cwd = process.cwd;
-    process.cwd = () => { throw Object.assign(new Error("uv_cwd"), { code: "ENOENT" }); };
+    process.cwd = () => {
+      if (cwd() === session.ctx.cwd) return session.ctx.cwd;
+      throw Object.assign(new Error("uv_cwd"), { code: "ENOENT" });
+    };
     await commands.start(session);
     process.cwd = cwd;
   },
@@ -262,6 +265,8 @@ describe("quick task owner (#3307)", { concurrency: 1 }, () => {
 
 	test("a deleted working directory does not abort session startup", async (t) => {
 		const project = createProject(t);
+		writeFileSync(join(project.dir, ".gsd", "PREFERENCES.md"), "---\ngit:\n  isolation: worktree\n---\n");
+		project.git("worktree", "add", "-q", "-b", "milestone/M001", join(project.dir, ".gsd-worktrees", "M001"));
 		const session = await startSession(t, project.dir, "owner");
 		const messages = await session.run("deletedCwd");
 		assert.ok(messages, "the registered session_start hook completed");
