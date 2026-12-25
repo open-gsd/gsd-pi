@@ -160,13 +160,15 @@ test("headless cleanup quick works in the GSD worktree that the root names", { s
 	assert.equal(git("branch", "--list", branch), "");
 });
 
-for (const isolation of ["branch", "none"]) {
-	test(`headless quick retries a killed run in place (${isolation})`, { skip }, async (t) => {
+for (const scenario of ["branch", "none", "none with untracked MCP files"]) {
+	const recovery = scenario === "none with untracked MCP files";
+	const isolation = recovery ? "none" : scenario;
+	test(`headless quick retries a killed run in place (${scenario})`, { skip }, async (t) => {
 		const { project, git } = createProject();
 		writeFileSync(join(project.dir, ".gsd", "PREFERENCES.md"), `---\ngit:\n  isolation: ${isolation}\n---\n`);
-		// Startup prepares local MCP config. Keep this checkout clean outside
-		// the partial plan, including when no branch-start commit runs.
-		writeFileSync(join(project.dir, ".git", "info", "exclude"), ".mcp.json\n.claude/settings.local.json\n", { flag: "a" });
+		const excludeLocalConfig = () => writeFileSync(join(project.dir, ".git", "info", "exclude"),
+			".mcp.json\n.claude/settings.local.json\n", { flag: "a" });
+		if (!recovery) excludeLocalConfig();
 		const args = ["headless", "--timeout", "120000", "--model", "gsd-fake-model", "quick"];
 		const task = ".gsd/quick/1-add-one";
 		const quick = gsdAsync([...args, "add one"], {
@@ -195,6 +197,17 @@ for (const isolation of ["branch", "none"]) {
 			process.kill(-quick.child.pid!, "SIGKILL");
 		}
 		assert.notEqual((await quick.done()).code, 0);
+		if (recovery) {
+			const marker = join(project.dir, ".git", "gsd-quick-1.json");
+			const before = readFileSync(marker, "utf8");
+			const blocked = headless(project.dir, "quick", "--resume-task", "1", "add one");
+			assert.equal(blocked.code, 10, blocked.stderrClean.slice(-1000));
+			for (const detail of [".mcp.json", ".claude/settings.local.json", ".git/info/exclude", "same command"]) {
+				assert.ok(blocked.stderrClean.includes(detail), blocked.stderrClean.slice(-1200));
+			}
+			assert.equal(readFileSync(marker, "utf8"), before);
+			excludeLocalConfig();
+		}
 		assert.equal(git("status", "--porcelain"), "");
 
 		const retry = gsdSync([...args, "--resume-task", "1", "add one"], {

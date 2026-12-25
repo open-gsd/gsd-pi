@@ -562,8 +562,11 @@ function claimHeadlessQuick(
       if (isPathInside(top, taskPath)) {
         status.push(`:(top,exclude,literal)${relative(top, taskPath).replaceAll("\\", "/")}/`);
       }
-      if (runGit(basePath, status)) {
-        throw new Error("Review uncommitted changes before retrying.");
+      const changes = runGit(basePath, status);
+      if (changes) {
+        throw new Error(`Review uncommitted changes before retrying:\n${changes}\n`
+          + "Keep HEAD unchanged. For untracked local files you want Git to ignore, add their paths to .git/info/exclude. "
+          + "Preserve any other changes outside this checkout, then run the same command again.");
       }
       const { current, owner } = readInactiveOwner(marker, isolated, gitDir, sessionId);
       if (current.sessionId !== previous.current.sessionId || owner.pid !== previous.owner.pid
