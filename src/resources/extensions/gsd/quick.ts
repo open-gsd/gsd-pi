@@ -413,6 +413,11 @@ function isGitOpsEnabled(): boolean {
 // branch, keep a per-task claim in the worktree's Git directory instead.
 const localClaims = new Map<string, { basePath: string; marker: string; contents: string }>();
 
+/** Preserve all 64 bits of NTFS file IDs in the retry fingerprint. */
+export function quickDirectoryIdentity({ dev, ino }: { dev: bigint; ino: bigint }): string {
+  return `${dev}:${ino}`;
+}
+
 function retryVeto(gitDir: string, sessionId: string): string {
   return join(gitDir, "gsd-quick-disabled-" + createHash("sha256").update(sessionId).digest("hex"));
 }
@@ -483,8 +488,8 @@ function claimHeadlessQuick(
   const previous = resume ? inactiveOwner() : undefined;
 
   withFileLockSync(marker, () => {
-    const repo = lstatSync(gitDir);
-    const dir = lstatSync(taskDir);
+    const repo = lstatSync(gitDir, { bigint: true });
+    const dir = lstatSync(taskDir, { bigint: true });
     if (!dir.isDirectory() || runGit(basePath, ["symbolic-ref", "--short", "HEAD"]) !== branch) {
       throw new Error("An attached branch and original task directory are required.");
     }
@@ -503,7 +508,7 @@ function claimHeadlessQuick(
     const head = runGit(basePath, ["rev-parse", "HEAD"]);
     const target = state && runGit(basePath, ["rev-parse", "--verify", `refs/heads/${state.originalBranch}`]);
     const fingerprint = (record: QuickReturnState | null) => createHash("sha256").update(JSON.stringify([
-      basePath, gitDir, repo.dev, repo.ino, realpathSync(taskDir), dir.dev, dir.ino, taskNum, branch, head, request, target,
+      basePath, gitDir, quickDirectoryIdentity(repo), realpathSync(taskDir), quickDirectoryIdentity(dir), taskNum, branch, head, request, target,
       record && { ...record, retry: undefined },
     ])).digest("hex");
 

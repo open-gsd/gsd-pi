@@ -6,7 +6,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { isBlockedNotification, isTerminalNotification } from "../../../../headless-events.ts";
-import { cleanupQuickBranch, handleQuick } from "../quick.ts";
+import { cleanupQuickBranch, handleQuick, quickDirectoryIdentity } from "../quick.ts";
+
+test("retry fingerprints distinguish consecutive file IDs above the safe integer range", () => {
+  const ino = 2n ** 53n;
+  assert.equal(Number(ino), Number(ino + 1n));
+  assert.notEqual(quickDirectoryIdentity({ dev: 1n, ino }), quickDirectoryIdentity({ dev: 1n, ino: ino + 1n }));
+});
 
 for (const isolation of ["none", "branch"]) {
   test(`headless quick reuses only a matching interrupted task (isolation: ${isolation})`, async (t) => {
