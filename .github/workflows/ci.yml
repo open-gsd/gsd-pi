@@ -278,6 +278,10 @@ jobs:
           GSD_NATIVE_PREFER_LOCAL: '1'
         run: pnpm run test:unit:compiled:perf
 
+      - name: Hold part three for the cancellation trial
+        if: matrix.part == 3
+        run: sleep 1200
+
       - name: Run unit tests
         id: tests
         env:
