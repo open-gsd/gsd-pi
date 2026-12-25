@@ -20,8 +20,11 @@ import {
 import { cleanupMergedMilestoneWorktree } from "./auto-worktree-merge-cleanup.js";
 import { autoWorktreeBranch } from "./auto-worktree-branch-lifecycle.js";
 import { hasUnreadableIntegrationBranchRecord, resolveMilestoneIntegrationBranch } from "./git-service.js";
+import { supersedeCloseoutPlan } from "./closeout-domain-operation.js";
 import {
+  branchTip,
   milestoneBranchMergeState,
+  readSettledMilestoneMerge,
   recordMilestoneMergeReceipt,
   settleMilestoneMerge,
 } from "./milestone-closeout-effects.js";
@@ -117,14 +120,19 @@ export function recognizeDirectMilestoneMerge(projectRoot: string, milestoneId: 
       return `The project root has uncommitted changes. Commit or remove them, ${callAgain}.`;
     }
     // Full ref names: a tag with the same name must not stand in for a branch.
-    if (!isMilestoneBranchMerged({
-      projectRoot,
-      milestoneBranch: `refs/heads/${milestoneBranch}`,
-      mainBranch: `refs/heads/${integrationBranch}`,
-      previousCwd: process.cwd(),
-    })) {
+    // Plain reachability is enough: nothing is torn down here, and completion
+    // needs a current validation of the tree on the integration branch.
+    if (!nativeIsAncestor(projectRoot, `refs/heads/${milestoneBranch}`, `refs/heads/${integrationBranch}`)) {
       return `${milestoneBranch} has commits that are not on ${integrationBranch}. Run /gsd auto to merge them. ` +
         `This is also the way to go after a squash merge by hand, which git cannot prove. Keep ${milestoneBranch}.`;
+    }
+    const settled = readSettledMilestoneMerge(milestoneId);
+    if (settled && (
+      settled.integrationBranch !== integrationBranch ||
+      settled.commitSha !== branchTip(projectRoot, integrationBranch) ||
+      settled.milestoneBranchSha !== branchTip(projectRoot, milestoneBranch)
+    )) {
+      supersedeCloseoutPlan(milestoneId);
     }
     recordMilestoneMergeReceipt({
       projectRoot, milestoneId, milestoneBranch, integrationBranch, recognized: true, codeFilesChanged: true,

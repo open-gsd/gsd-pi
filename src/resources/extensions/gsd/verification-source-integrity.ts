@@ -219,6 +219,7 @@ export function hasUncommittedVerificationSource(
   return gitOutput(cwd, [
     "status",
     "--porcelain=v1",
+    "--untracked-files=all",
     ...SOURCE_PATHSPEC,
     ":(exclude).gsd",
     ...gsdBookkeepingExclusions(cwd),

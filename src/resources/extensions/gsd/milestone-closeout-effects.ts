@@ -85,6 +85,11 @@ function revParse(basePath: string, ref: string): string {
   }).trim();
 }
 
+/** Tip of a local branch. The full ref name keeps a tag with the same name out. */
+export function branchTip(basePath: string, branch: string): string {
+  return revParse(basePath, `refs/heads/${branch}`);
+}
+
 /** The merge receipt of the current Closeout Plan, or null when the merge has not settled. */
 export function readSettledMilestoneMerge(milestoneId: string): SettledMilestoneMerge | null {
   if (!isDbAvailable()) return null;
@@ -107,7 +112,7 @@ export function readSettledMilestoneMerge(milestoneId: string): SettledMilestone
  * the milestone branch can be the only place the work lives.
  */
 export function isSettledMergeDropped(projectRoot: string, settled: SettledMilestoneMerge): boolean {
-  return !settled.recognized && !nativeIsAncestor(projectRoot, settled.commitSha, settled.integrationBranch);
+  return !settled.recognized && !nativeIsAncestor(projectRoot, settled.commitSha, `refs/heads/${settled.integrationBranch}`);
 }
 
 /**
@@ -129,7 +134,7 @@ export function milestoneBranchMergeState(
   if (!settled || settled.recognized) return "unrecorded";
   if (isSettledMergeDropped(projectRoot, settled)) return "dropped";
   try {
-    return revParse(projectRoot, milestoneBranch) === settled.milestoneBranchSha ? "settled" : "unrecorded";
+    return branchTip(projectRoot, milestoneBranch) === settled.milestoneBranchSha ? "settled" : "unrecorded";
   } catch {
     // The branch cannot be read; let the caller inspect git.
     return "unrecorded";
@@ -150,7 +155,7 @@ export function recognizeMilestoneMergeAgain(request: {
 }): SettledMilestoneMerge {
   const { projectRoot, milestoneId, settled } = request;
   supersedeCloseoutPlan(milestoneId);
-  const commitSha = revParse(projectRoot, settled.integrationBranch);
+  const commitSha = branchTip(projectRoot, settled.integrationBranch);
   recordSettlementReceipt({
     milestoneId,
     effectKind: MILESTONE_MERGE_EFFECT,
@@ -159,7 +164,7 @@ export function recognizeMilestoneMergeAgain(request: {
     proof: {
       commitSha,
       integrationBranch: settled.integrationBranch,
-      milestoneBranchSha: revParse(projectRoot, request.milestoneBranch),
+      milestoneBranchSha: branchTip(projectRoot, request.milestoneBranch),
       codeFilesChanged: settled.codeFilesChanged,
     },
   });
@@ -195,7 +200,7 @@ export function recordMilestoneMergeReceipt(request: MilestoneMergeRequest): voi
       commitSha,
       integrationBranch: request.integrationBranch,
       milestoneBranchSha: nativeBranchExists(request.projectRoot, request.milestoneBranch)
-        ? revParse(request.projectRoot, request.milestoneBranch)
+        ? branchTip(request.projectRoot, request.milestoneBranch)
         : commitSha,
       codeFilesChanged: request.codeFilesChanged,
     },
@@ -256,6 +261,22 @@ function settleGitHubMilestoneClose(projectRoot: string, milestoneId: string): v
       `GitHub milestone close for ${milestoneId} failed: ${err instanceof Error ? err.message : String(err)}`,
     );
   }
+}
+
+/**
+ * One sentence on the host effects a completed Milestone still waits for, or
+ * null when nothing is open. A push of the integration branch settles the push
+ * effect and then runs the GitHub close; a close that failed has no retry.
+ */
+export function describeOpenCloseoutEffects(milestoneId: string): string | null {
+  const plan = readMilestoneCloseoutPlan(milestoneId);
+  if (plan?.lifecycleStatus !== "completed") return null;
+  const open = plan.effects.filter((effect) => !effect.receipt).map((effect) => effect.effectKind);
+  if (open.length === 0) return null;
+  const next = open.includes(INTEGRATION_PUSH_EFFECT)
+    ? `the next milestone closeout that pushes ${readSettledMilestoneMerge(milestoneId)?.integrationBranch} does this`
+    : "the close on GitHub did not succeed, so close the milestone there by hand";
+  return `Still open: ${open.join(", ")}; ${next}.`;
 }
 
 /**

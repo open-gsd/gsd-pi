@@ -2056,7 +2056,10 @@ export async function executeCompleteMilestone(
         ? `Milestone ${result.milestoneId} is already complete. Summary available at ${result.summaryPath}`
         : `Completed milestone ${result.milestoneId}. Summary written to ${result.summaryPath}`;
     return {
-      content: [{ type: "text", text: message }],
+      content: [{
+        type: "text",
+        text: result.openEffectsNote && !historical ? `${message.replace(/\.$/, "")}. ${result.openEffectsNote}` : message,
+      }],
       details: {
         operation: "complete_milestone",
         milestoneId: result.milestoneId,

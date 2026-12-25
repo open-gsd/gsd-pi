@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
@@ -135,9 +135,10 @@ function sourceRevision(basePath: string): string {
 }
 
 /** What the database holds about the validation of M001 before its closeout. */
-type ValidationFixture = "passed" | "failed" | "waived" | "failed-then-waived";
+type ValidationFixture = "none" | "passed" | "failed" | "waived" | "failed-then-waived";
 
 async function recordValidation(basePath: string, validation: ValidationFixture): Promise<void> {
+  if (validation === "none") return;
   if (validation !== "waived") {
     const passed = validation === "passed";
     const validated = await handleValidateMilestone({
@@ -980,18 +981,19 @@ test("a failed push leaves the push effect without a receipt and the next closeo
 /** M001 is validated in its worktree, `merge` lands it from the project root, then the worktree goes. */
 async function mergedOutsideGsd(
   merge: (repo: string) => void = (repo) => git(["merge", "--ff-only", "milestone/M001"], repo),
-  options: { githubSync?: boolean } = {},
-): Promise<{ repo: string; worktree: string }> {
-  const { repo, worktree } = await milestoneInWorktree({ ...options, skipPrepare: true });
+  options: { autoPush?: boolean; githubSync?: boolean; validation?: ValidationFixture } = {},
+): Promise<{ repo: string; worktree: string; remote: string }> {
+  const { repo, worktree, remote } = await milestoneInWorktree({ ...options, skipPrepare: true });
   process.chdir(repo);
   merge(repo);
   git(["worktree", "remove", "--force", worktree], repo);
   writeFileSync(
     join(repo, ".gsd", "PREFERENCES.md"),
     "---\nversion: 1\ngit:\n  isolation: worktree\n" +
+      (options.autoPush ? "  auto_push: true\n" : "") +
       (options.githubSync ? "github:\n  enabled: true\n  repo: owner/repo\n" : "") + "---\n",
   );
-  return { repo, worktree };
+  return { repo, worktree, remote };
 }
 
 async function assertCompletes(repo: string, key: string): Promise<string> {
@@ -1088,7 +1090,17 @@ test("a recognized receipt does not cover a commit the milestone branch got afte
     proof: { commitSha: merged, integrationBranch: "main", milestoneBranchSha: merged, codeFilesChanged: true },
   });
 
+  const plan = readMilestoneCloseoutPlan("M001");
   await assertPending(repo, "tool/direct-after-receipt", /not on main/);
+  assert.deepEqual(readMilestoneCloseoutPlan("M001"), plan);
+
+  git(["merge", "--ff-only", "milestone/M001"], repo);
+  const head = git(["rev-parse", "main"], repo);
+  assert.notEqual(head, merged);
+  await assertCompletes(repo, "tool/direct-merged-later");
+  assert.deepEqual(mergeEffectReceipt()?.proof, {
+    commitSha: head, integrationBranch: "main", milestoneBranchSha: head, codeFilesChanged: true,
+  });
 });
 
 test("a recorded integration branch that is gone keeps the Milestone open, also when main has the work", async () => {
@@ -1115,14 +1127,87 @@ test("an integration branch record that cannot be read keeps the Milestone open"
   assert.equal(mergeEffectReceipt(), null);
 });
 
-test("a merged branch whose code is no longer on the integration branch keeps the Milestone open", async () => {
-  const { repo } = await mergedOutsideGsd((root) => {
-    git(["merge", "--no-ff", "-m", "manual merge", "milestone/M001"], root);
-    commitOnMain(root, "base\n");
+/** A merge commit, then a commit on main that edits a file of the Milestone. */
+function mergeThenFollowUp(root: string): void {
+  git(["merge", "--no-ff", "-m", "manual merge", "milestone/M001"], root);
+  commitOnMain(root, "follow-up on main\n");
+}
+
+test("a merge commit with a later edit on main completes on a validation of that tree", async () => {
+  const { repo } = await mergedOutsideGsd(mergeThenFollowUp);
+  await recordValidation(repo, "waived");
+  const head = git(["rev-parse", "main"], repo);
+
+  await assertCompletes(repo, "tool/direct-follow-up");
+
+  assert.equal(mergeEffectReceipt()?.outcome, "recognized");
+  assert.equal(mergeEffectReceipt()?.externalRef, head);
+  assert.deepEqual(mergeEffectReceipt()?.proof, {
+    commitSha: head,
+    integrationBranch: "main",
+    milestoneBranchSha: git(["rev-parse", "milestone/M001"], repo),
+    codeFilesChanged: true,
   });
+});
+
+for (const validation of ["passed", "none"] as const) {
+  test(`a reachable branch does not complete the Milestone when the validation is ${validation === "none" ? "missing" : "stale"}`, async () => {
+    const { repo } = await mergedOutsideGsd(mergeThenFollowUp, { validation });
+
+    const result = await handleCompleteMilestone(completionParams, repo, invocation("tool/direct-unvalidated"));
+
+    assert.ok("error" in result && /validation is not current/.test(result.error), JSON.stringify(result));
+    assert.equal(readMilestoneLifecycleStatus("M001"), "ready");
+    assert.equal(getMilestone("M001")?.status, "active");
+    assert.equal(mergeEffectReceipt(), null);
+    const files = readdirSync(join(repo, ".gsd"), { recursive: true, encoding: "utf-8" });
+    assert.deepEqual(files.filter((file) => file.endsWith("SUMMARY.md")), []);
+  });
+}
+
+test("a performed receipt whose commit was dropped is replaced only after git proves the new merge", async () => {
+  const { repo } = await mergedOutsideGsd((root) => {
+    git(["merge", "--squash", "milestone/M001"], root);
+    git(["commit", "-m", "merge of the host"], root);
+  });
+  const branchSha = git(["rev-parse", "milestone/M001"], repo);
+  const dropped = git(["rev-parse", "main"], repo);
+  await assertPending(repo, "tool/direct-prepare", /git cannot prove/);
+  // The host stopped between its merge receipt and the completion.
+  recordSettlementReceipt({
+    milestoneId: "M001",
+    effectKind: "milestone-merge",
+    outcome: "performed",
+    externalRef: dropped,
+    proof: { commitSha: dropped, integrationBranch: "main", milestoneBranchSha: branchSha, codeFilesChanged: true },
+  });
+  const plan = readMilestoneCloseoutPlan("M001");
+  git(["reset", "--hard", "HEAD~1"], repo);
+  git(["merge", "--squash", "milestone/M001"], repo);
+  git(["commit", "-m", "squash by hand"], repo);
+
+  await assertPending(repo, "tool/direct-dropped", /git cannot prove/);
+  assert.deepEqual(readMilestoneCloseoutPlan("M001"), plan);
+
+  git(["reset", "--hard", "HEAD~1"], repo);
+  git(["merge", "--no-ff", "-m", "manual merge", "milestone/M001"], repo);
+  await assertCompletes(repo, "tool/direct-merged-again");
+
+  const head = git(["rev-parse", "main"], repo);
+  assert.equal(mergeEffectReceipt()?.outcome, "recognized");
+  assert.deepEqual(mergeEffectReceipt()?.proof, {
+    commitSha: head, integrationBranch: "main", milestoneBranchSha: branchSha, codeFilesChanged: true,
+  });
+  assert.deepEqual(await findUnmergedCompletedMilestones(repo), []);
+});
+
+test("an untracked source file keeps the Milestone open when git status hides untracked files", async () => {
+  const { repo } = await mergedOutsideGsd();
+  git(["config", "status.showUntrackedFiles", "no"], repo);
+  writeFileSync(join(repo, "untracked.txt"), "not on main\n");
   await recordValidation(repo, "waived");
 
-  await assertPending(repo, "tool/direct-undone", /milestone-touched code file\(s\) not on current.*Keep milestone\/M001/);
+  await assertPending(repo, "tool/direct-untracked", /project root has uncommitted changes/);
   assert.equal(mergeEffectReceipt(), null);
 });
 
@@ -1136,6 +1221,24 @@ test("a tag with the name of the milestone branch does not prove the merge", asy
 
   await assertPending(repo, "tool/direct-tag", /milestone\/M001 has commits that are not on main/);
   assert.equal(mergeEffectReceipt(), null);
+
+  // The merge of the host covers the tagged commit, not the branch.
+  const tagged = git(["rev-parse", "refs/tags/milestone/M001"], repo);
+  recordSettlementReceipt({
+    milestoneId: "M001",
+    effectKind: "milestone-merge",
+    outcome: "performed",
+    externalRef: tagged,
+    proof: { commitSha: tagged, integrationBranch: "main", milestoneBranchSha: tagged, codeFilesChanged: true },
+  });
+  await assertPending(repo, "tool/direct-tag-receipt", /milestone\/M001 has commits that are not on main/);
+
+  git(["merge", "--ff-only", "refs/heads/milestone/M001"], repo);
+  await assertCompletes(repo, "tool/direct-tag-merged");
+  const branchSha = git(["rev-parse", "refs/heads/milestone/M001"], repo);
+  assert.notEqual(branchSha, tagged);
+  assert.equal(mergeEffectReceipt()?.outcome, "recognized");
+  assert.equal(mergeEffectReceipt()?.proof["milestoneBranchSha"], branchSha);
 });
 
 test("a squash merge by hand stays pending and the merge of the host then recognizes it", async () => {
@@ -1183,17 +1286,55 @@ test("a merged branch whose worktree still exists is left for the merge of the h
   assert.equal(existsSync(worktree), true);
 });
 
-test("completion after a merge outside GSD closes the GitHub milestone once", async () => {
-  const { repo } = await mergedOutsideGsd(undefined, { githubSync: true });
+function mapGitHubMilestone(repo: string): void {
   const mapping = createEmptyMapping("owner/repo");
   setMilestoneRecord(mapping, "M001", {
     issueNumber: 10, ghMilestoneNumber: 3, lastSyncedAt: "2025-01-01T00:00:00Z", state: "open",
   });
   writeFileSync(join(repo, ".gsd", "github-sync.json"), JSON.stringify(mapping));
+}
+
+async function completionText(repo: string, key: string): Promise<string> {
+  const result = await executeCompleteMilestone(completionParams, repo, invocation(key));
+  assert.notEqual(result.isError, true, JSON.stringify(result));
+  assert.equal(readMilestoneLifecycleStatus("M001"), "completed");
+  return String((result.content[0] as { text?: string }).text);
+}
+
+test("with auto_push the tool does not push and names the effects that are still open", async () => {
+  const { repo, remote } = await mergedOutsideGsd(undefined, { autoPush: true, githubSync: true });
+  mapGitHubMilestone(repo);
+  const closes = countGitHubCloses();
+  const remoteRefs = git(["show-ref"], remote);
+  const openEffects = /SUMMARY\.md\. Still open: integration-push, github-milestone-close; the next milestone closeout that pushes main does this\.$/;
+
+  assert.match(await completionText(repo, "tool/direct"), openEffects);
+  assert.match(await completionText(repo, "tool/direct"), openEffects);
+
+  assert.equal(git(["show-ref"], remote), remoteRefs);
+  assert.equal(closes.calls, 0);
+  assert.equal(githubCloseReceipt(), null);
+});
+
+test("a GitHub close that fails without a push to wait for is named in the answer", async () => {
+  const { repo } = await mergedOutsideGsd(undefined, { githubSync: true });
+  mapGitHubMilestone(repo);
+  countGitHubCloses();
+  _setGhAvailableForTest(false);
+
+  assert.match(
+    await completionText(repo, "tool/direct"),
+    /Still open: github-milestone-close; the close on GitHub did not succeed, so close the milestone there by hand\.$/,
+  );
+});
+
+test("completion after a merge outside GSD closes the GitHub milestone once", async () => {
+  const { repo } = await mergedOutsideGsd(undefined, { githubSync: true });
+  mapGitHubMilestone(repo);
   const closes = countGitHubCloses();
 
   await assertCompletes(repo, "tool/direct");
-  await handleCompleteMilestone(completionParams, repo, invocation("tool/direct"));
+  assert.doesNotMatch(await completionText(repo, "tool/direct"), /Still open/);
 
   assert.equal(closes.calls, 2, "one issue close and one milestone close");
   assert.equal(githubCloseReceipt()?.outcome, "performed");

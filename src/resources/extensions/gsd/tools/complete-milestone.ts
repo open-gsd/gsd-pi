@@ -29,6 +29,7 @@ import {
 import { prepareCloseout } from "../closeout-domain-operation.js";
 import {
   completeSettledCloseout,
+  describeOpenCloseoutEffects,
   hasPendingCloseoutEffect,
   MILESTONE_MERGE_EFFECT,
   milestoneCloseoutEffects,
@@ -94,6 +95,8 @@ export interface CompleteMilestoneResult {
   pendingCloseoutEffects?: string[];
   /** Set with `pendingCloseoutEffects`: what has to happen before the Milestone can complete. */
   pendingNextStep?: string;
+  /** Set when the Milestone is completed and effects of its Closeout Plan are still open. */
+  openEffectsNote?: string;
   stale?: boolean;
   alreadyComplete?: boolean;
   operationId?: string;
@@ -431,9 +434,11 @@ export async function handleCompleteMilestone(
     }
   }
 
+  const openEffectsNote = superseded ? null : describeOpenCloseoutEffects(params.milestoneId);
   return {
     milestoneId: params.milestoneId,
     summaryPath,
+    ...(openEffectsNote ? { openEffectsNote } : {}),
     ...(projectionStale ? { stale: true } : {}),
     ...(alreadyComplete ? { alreadyComplete: true } : {}),
     operationId: canonicalReceipt.operationId,
