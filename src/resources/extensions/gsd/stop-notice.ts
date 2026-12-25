@@ -96,7 +96,8 @@ export function isNonBlockingPauseNotice(message: string): boolean {
 export function isInteractiveMenuUnavailableNotice(message: string): boolean {
   return (
     message.includes("menu could not be shown in this session") ||
-    message.includes("did not start:")
+    message.includes("did not start:") ||
+    message.startsWith("quick task merge blocked:")
   );
 }
 

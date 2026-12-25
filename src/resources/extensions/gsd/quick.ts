@@ -11,6 +11,7 @@
 import type { ExtensionAPI, ExtensionCommandContext } from "@gsd/pi-coding-agent";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
+import { atomicWriteSync } from "./atomic-write.js";
 import { QUICK_BRANCH_RE } from "./branch-patterns.js";
 import { loadPrompt } from "./prompt-loader.js";
 import { gsdRoot } from "./paths.js";
@@ -27,6 +28,16 @@ interface QuickReturnState {
   taskNum: number;
   slug: string;
   description: string;
+  /** The session that owns the closeout. Absent in the state files of 1.23.0 and older. */
+  sessionId?: string;
+  /** What `gsd --session` needs to resume that session: it does not take an id. */
+  sessionFile?: string;
+  /** Reserved, but the quick branch is not made yet. */
+  starting?: boolean;
+  /** The user gave the task to this session: uncommitted work may be someone else's. */
+  adopted?: boolean;
+  /** The squash merge conflicted: the user finishes it by hand. */
+  conflict?: boolean;
 }
 
 export interface QuickOptions {
@@ -105,7 +116,6 @@ export function buildQuickQualityInstructions(
   return lines.join("\n");
 }
 
-let pendingQuickReturn: QuickReturnState | null = null;
 const pendingQuickReturnMisses = new Map<string, string>();
 
 // ─── Quick Task Helpers ───────────────────────────────────────────────────────
@@ -219,16 +229,9 @@ export interface StrandedQuickBranch {
   slug: string;
 }
 
+/** The task that "Merge quick task" would close out. A session may still run it. */
 export function detectStrandedQuickBranch(basePath: string): StrandedQuickBranch | null {
-  if (existsSync(quickReturnStatePath(basePath))) return null;
-  const inferred = inferQuickReturnFromBranch(basePath);
-  if (!inferred) return null;
-  return {
-    quickBranch: inferred.quickBranch,
-    originalBranch: inferred.originalBranch,
-    taskNum: inferred.taskNum,
-    slug: inferred.slug,
-  };
+  return readOpenState(basePath) ?? inferQuickReturnFromBranch(basePath);
 }
 
 function isPathInside(parent: string, child: string): boolean {
@@ -291,28 +294,57 @@ function quickReturnStatePath(basePath: string): string {
   return join(gsdRoot(basePath), "runtime", "quick-return.json");
 }
 
-function persistPendingReturn(state: QuickReturnState): void {
-  pendingQuickReturn = state;
-  pendingQuickReturnMisses.delete(state.basePath);
-  mkdirSync(join(gsdRoot(state.basePath), "runtime"), { recursive: true });
-  writeFileSync(quickReturnStatePath(state.basePath), JSON.stringify(state) + "\n", "utf-8");
+function writeReturnState(state: QuickReturnState): void {
+  atomicWriteSync(quickReturnStatePath(state.basePath), JSON.stringify(state) + "\n");
 }
 
-function readPendingReturn(basePath: string): QuickReturnState | null {
-  if (pendingQuickReturn && pendingQuickReturn.basePath === basePath) {
-    return pendingQuickReturn;
-  }
-  if (pendingQuickReturnMisses.has(basePath)) {
-    const statePath = quickReturnStatePath(basePath);
-    if (!existsSync(statePath) && readHeadBranchName(basePath) === pendingQuickReturnMisses.get(basePath)) {
-      return null;
-    }
-    pendingQuickReturnMisses.delete(basePath);
-  }
+/** The state file still holds what this session wrote. */
+function holdsReturnState(state: QuickReturnState): boolean {
+  return readReturnState(state.basePath)?.sessionId === state.sessionId;
+}
 
+function clearReturnState(state: QuickReturnState): void {
+  if (holdsReturnState(state)) rmSync(quickReturnStatePath(state.basePath), { force: true });
+}
+
+function isInCheckout(state: QuickReturnState, basePath: string): boolean {
+  const [here, saved] = [basePath, state.basePath]
+    .map((dir) => runGit(dir, ["rev-parse", "--show-toplevel"], { allowFailure: true }));
+  return here !== "" && here === saved;
+}
+
+/** What a session that must leave the task alone tells the user (#3307). */
+function openTaskMessage(state: QuickReturnState, basePath: string): string {
+  if (state.conflict && nativeBranchExists(state.basePath, state.quickBranch)) {
+    return `The merge of quick task Q${state.taskNum} into ${state.originalBranch} has a conflict in ${state.basePath}. First solve `
+      + `the conflict and commit the result. After that, delete the quick branch: git branch -D ${state.quickBranch}`;
+  }
+  return `Quick task Q${state.taskNum} on ${state.quickBranch} is not finished. Nothing was changed. If its session no longer runs, `
+    + (state.sessionFile && existsSync(state.sessionFile) ? `resume it: gsd --session "${state.sessionFile}", or ` : "")
+    + `merge the task: /gsd and "Merge quick task", or without a screen: gsd headless cleanup quick.`
+    + (isInCheckout(state, basePath) ? "" : ` Do that in ${state.basePath}. If that is not a checkout of this project, `
+      + `delete ${quickReturnStatePath(basePath)}.`);
+}
+
+/** Take the project's only quick-task slot before the checkout moves. */
+function reserveReturnState(state: QuickReturnState): void {
+  if (!state.originalBranch) throw new Error("the checkout is not on a branch. Switch to a branch first.");
+  const statePath = quickReturnStatePath(state.basePath);
+  const inferred = readOpenState(state.basePath) || existsSync(statePath) ? null : inferQuickReturnFromBranch(state.basePath);
+  if (inferred) throw new Error(openTaskMessage(inferred, state.basePath));
+  mkdirSync(join(gsdRoot(state.basePath), "runtime"), { recursive: true });
   try {
-    const raw = readFileSync(quickReturnStatePath(basePath), "utf-8");
-    const parsed = JSON.parse(raw) as Partial<QuickReturnState>;
+    writeFileSync(statePath, JSON.stringify(state) + "\n", { flag: "wx" });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+    const open = readReturnState(state.basePath);
+    throw new Error(open ? openTaskMessage(open, state.basePath) : `cannot read ${statePath}. Delete it when no quick task runs.`);
+  }
+}
+
+function readReturnState(basePath: string): QuickReturnState | null {
+  try {
+    const parsed = JSON.parse(readFileSync(quickReturnStatePath(basePath), "utf-8")) as Partial<QuickReturnState>;
     if (
       typeof parsed.basePath === "string"
       && typeof parsed.originalBranch === "string"
@@ -321,37 +353,40 @@ function readPendingReturn(basePath: string): QuickReturnState | null {
       && typeof parsed.slug === "string"
       && typeof parsed.description === "string"
     ) {
-      pendingQuickReturn = parsed as QuickReturnState;
-      pendingQuickReturnMisses.delete(basePath);
-      return pendingQuickReturn;
+      return parsed as QuickReturnState;
     }
   } catch {
     // No persisted quick-return state
   }
+  return null;
+}
 
-  const inferred = inferQuickReturnFromBranch(basePath);
-  if (inferred) {
-    pendingQuickReturn = inferred;
-    pendingQuickReturnMisses.delete(basePath);
-    return inferred;
+/** A task whose quick branch is gone has nothing left to merge: whoever comes next clears its state. */
+function readOpenState(basePath: string): QuickReturnState | null {
+  const state = readReturnState(basePath);
+  if (!state || state.starting) return state;
+  try {
+    // Throws when the saved folder cannot be read: then nobody knows.
+    if (runGit(state.basePath, ["for-each-ref", `refs/heads/${state.quickBranch}`])) return state;
+  } catch {
+    return state;
   }
-
-  const branchAtMiss = readHeadBranchName(basePath);
-  if (branchAtMiss) {
-    pendingQuickReturnMisses.set(basePath, branchAtMiss);
+  // A new task can have taken the slot since the read above.
+  if (JSON.stringify(readReturnState(basePath)) === JSON.stringify(state)) {
+    rmSync(quickReturnStatePath(basePath), { force: true });
   }
   return null;
 }
 
-function clearPendingReturn(basePath: string): void {
-  if (pendingQuickReturn?.basePath === basePath) {
-    pendingQuickReturn = null;
-  }
-  const branchAtMiss = readHeadBranchName(basePath);
-  if (branchAtMiss) {
-    pendingQuickReturnMisses.set(basePath, branchAtMiss);
-  }
-  rmSync(quickReturnStatePath(basePath), { force: true });
+function readPendingReturn(basePath: string): QuickReturnState | null {
+  const saved = readOpenState(basePath);
+  if (saved) return saved;
+  const branch = readHeadBranchName(basePath);
+  if (branch && branch === pendingQuickReturnMisses.get(basePath)) return null;
+
+  const inferred = inferQuickReturnFromBranch(basePath);
+  if (!inferred && branch) pendingQuickReturnMisses.set(basePath, branch);
+  return inferred;
 }
 
 function hasStagedChanges(basePath: string): boolean {
@@ -363,38 +398,81 @@ function isGitOpsEnabled(): boolean {
   return resolveUokFlags(prefs).gitops;
 }
 
-export function cleanupQuickBranch(basePath = process.cwd()): boolean {
-  const state = readPendingReturn(basePath);
+/**
+ * Squash-merge the pending quick task. Only the session that owns it does so by
+ * itself; `adopt` is the user's word that the owner is gone. Throws, and keeps
+ * the branch and the state, when the task is not closed out (#3307).
+ */
+export function cleanupQuickBranch(
+  basePath = process.cwd(),
+  { sessionId, adopt }: { sessionId?: string; adopt?: boolean } = {},
+): boolean {
+  let state = readPendingReturn(basePath);
   if (!state) return false;
+  const here = isInCheckout(state, basePath);
+  if (!here || !sessionId || state.sessionId !== sessionId) {
+    if (!here || !adopt) throw new Error(openTaskMessage(state, basePath));
+    state = { ...state, sessionId, sessionFile: undefined, starting: undefined, adopted: true };
+    mkdirSync(join(gsdRoot(state.basePath), "runtime"), { recursive: true });
+    writeReturnState(state);
+  }
 
+  const { basePath: repoPath, taskNum, quickBranch, originalBranch } = state;
+  const unmerged = () => runGit(repoPath, ["ls-files", "-u", ":/"], { allowFailure: true }) !== "";
+  const unmergedBefore = unmerged();
+  try {
+    return closeOutQuickBranch(state);
+  } catch (err) {
+    // Unmerged paths from before the closeout are not this task's conflict.
+    state.conflict ||= !unmergedBefore && unmerged();
+    if (state.conflict && holdsReturnState(state)) writeReturnState(state);
+    throw new Error(state.conflict ? openTaskMessage(state, basePath)
+      : `Quick task Q${taskNum} is not closed out into ${originalBranch}: ${err instanceof Error ? err.message : String(err)} `
+        + "Solve this, and gsd tries again at the end of the next turn of this session. You can also merge "
+        + `the task again (/gsd and "Merge quick task", or gsd headless cleanup quick), or merge ${quickBranch} yourself and then delete it.`);
+  }
+}
+
+function closeOutQuickBranch(state: QuickReturnState): boolean {
   const repoPath = state.basePath;
   const gitPrefs = loadEffectiveGSDPreferences()?.preferences?.git ?? {};
   const git = new GitServiceImpl(repoPath, gitPrefs);
-  if (!isGitOpsEnabled()) {
-    clearPendingReturn(repoPath);
+  // No branch: killed after the branch delete, or before the branch was made.
+  if (!isGitOpsEnabled() || !nativeBranchExists(repoPath, state.quickBranch)) {
+    clearReturnState(state);
     return false;
   }
+  if (state.conflict) throw new Error("conflict");
 
-  if (git.getCurrentBranch() === state.quickBranch) {
+  // Killed between merge and commit: the index already holds the squash.
+  const squashed = hasStagedChanges(repoPath) && git.getCurrentBranch() === state.originalBranch
+    && runGit(repoPath, ["merge-tree", "--write-tree", "HEAD", state.quickBranch], { allowFailure: true })
+      === (runGit(repoPath, ["write-tree"], { allowFailure: true }) || null);
+
+  // Uncommitted work may be anyone's after a crash: a takeover never commits it.
+  if (!state.adopted && git.getCurrentBranch() === state.quickBranch) {
     try {
       git.autoCommit("quick-task", `Q${state.taskNum}`, []);
     } catch {
       // Best-effort: quick work may already be committed.
     }
   }
+  if (!squashed && hasStagedChanges(repoPath)) {
+    throw new Error(`${repoPath} has staged changes. Commit or unstage them.`);
+  }
 
   if (git.getCurrentBranch() !== state.originalBranch) {
     runGit(repoPath, ["checkout", state.originalBranch]);
   }
 
-  runGit(repoPath, ["merge", "--squash", state.quickBranch]);
+  if (!squashed) runGit(repoPath, ["merge", "--squash", state.quickBranch]);
 
   if (hasStagedChanges(repoPath)) {
     runGit(repoPath, ["commit", "-m", `quick(Q${state.taskNum}): ${state.slug}`]);
   }
 
-  runGit(repoPath, ["branch", "-D", state.quickBranch], { allowFailure: true });
-  clearPendingReturn(repoPath);
+  runGit(repoPath, ["branch", "-D", state.quickBranch]);
+  clearReturnState(state);
   return true;
 }
 
@@ -432,7 +510,6 @@ export async function handleQuick(
   const quickDir = join(root, "quick");
   const taskNum = getNextTaskNum(quickDir);
   const slug = slugify(description);
-  const taskDir = ensureQuickDir(basePath, taskNum, slug);
   const taskDirRel = `.gsd/quick/${taskNum}-${slug}`;
   const date = new Date().toISOString().split("T")[0];
 
@@ -455,13 +532,28 @@ export async function handleQuick(
   // Probe once, guarded (#2678): getCurrentBranch throws outside a repository,
   // and the old code called it unconditionally before the usesBranch check.
   let originalBranch = "";
-  let returnBranch = "";
   if (isRepo) {
     try {
       originalBranch = git.getCurrentBranch();
-      returnBranch = originalBranch;
     } catch { /* keep "" — recorded as "(detached)" below */ }
   }
+
+  const pending: QuickReturnState = {
+    basePath, originalBranch, quickBranch: branchName, taskNum, slug, description,
+    sessionId: ctx.sessionManager?.getSessionId?.(),
+    sessionFile: ctx.sessionManager?.getSessionFile?.(),
+    starting: true,
+  };
+  if (usesBranch) {
+    try {
+      reserveReturnState(pending);
+    } catch (err) {
+      // "did not start:" ends a headless run at once as blocked.
+      ctx.ui.notify(`Quick task did not start: ${err instanceof Error ? err.message : String(err)}`, "error");
+      return;
+    }
+  }
+  ensureQuickDir(basePath, taskNum, slug);
 
   let branchCreated = false;
   if (usesBranch) {
@@ -480,12 +572,17 @@ export async function handleQuick(
         // squash-merge on closeout must return to the same base — merging a
         // base-branch-rooted quick branch back into the stale task branch
         // would drag the base's newer history into it.
-        if (startPoint) returnBranch = startPoint;
+        if (startPoint) {
+          pending.originalBranch = startPoint;
+          writeReturnState(pending);
+        }
         runGit(basePath, branchArgs);
+        writeReturnState({ ...pending, starting: undefined });
         branchCreated = true;
       }
     } catch (err) {
       // Branch creation failed — continue on current branch
+      clearReturnState(pending);
       const message = err instanceof Error ? err.message : String(err);
       ctx.ui.notify(`Could not create branch ${branchName}: ${message}. Working on current branch.`, "warning");
     }
@@ -494,16 +591,6 @@ export async function handleQuick(
   // Never re-run the call that failed inside the fallback (#2678):
   // getCurrentBranch itself throws outside a repository.
   const actualBranch = branchCreated ? branchName : (originalBranch || "(detached)");
-  if (actualBranch === branchName && originalBranch !== branchName) {
-    persistPendingReturn({
-      basePath,
-      originalBranch: returnBranch,
-      quickBranch: branchName,
-      taskNum,
-      slug,
-      description,
-    });
-  }
 
   // Notify user
   ctx.ui.notify(

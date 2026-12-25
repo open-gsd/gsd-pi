@@ -90,7 +90,7 @@ test("/gsd home makes blockers the top state and disables advancing choices", ()
   assert.match(action(model, "continue_step").description, /Unavailable/);
 });
 
-test("/gsd home recommends merge quick when a quick branch is stranded", () => {
+test("/gsd home offers to merge an open quick task but preselects nothing that moves the checkout", () => {
   const model = buildGsdHomeModel(baseState({
     activeMilestone: null,
     activeSlice: null,
@@ -107,7 +107,7 @@ test("/gsd home recommends merge quick when a quick branch is stranded", () => {
     unmergedMilestones: [],
   });
 
-  assert.equal(action(model, "finish_quick").recommended, true);
+  assert.deepEqual(model.actions.filter((a) => a.recommended).map((a) => a.id), ["review_status"]);
   assert.equal(action(model, "finish_quick").enabled, true);
   assert.match(model.summary[0], /Quick task Q1/);
 });
