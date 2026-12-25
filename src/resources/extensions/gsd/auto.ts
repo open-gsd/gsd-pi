@@ -2590,6 +2590,7 @@ export async function pauseAuto(
   // the classifier owns the route, so the row records the classified failure
   // kind, the action and the remediation, and a resume re-enters the kernel
   // advance with that route named on the row instead of re-diagnosing prose.
+  // A fixed pauseReason decides the route; the full message follows it as text.
   // The seven human blocker kinds pause for a person unchanged.
   let pauseReasonText = _errorContext?.message ?? options.pauseReason;
   let automaticRecoveryClassification: RecoveryClassification | null = null;
