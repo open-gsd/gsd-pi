@@ -22,7 +22,7 @@ const gsdUrl = new URL("../../", import.meta.url).href;
 const SESSION_SOURCE = `
 import { createInterface } from "node:readline";
 const { registerHooks } = await import(${JSON.stringify(gsdUrl)} + "bootstrap/register-hooks.ts");
-const { handleQuick } = await import(${JSON.stringify(gsdUrl)} + "quick.ts");
+const { handleQuick, refreshQuickOwner } = await import(${JSON.stringify(gsdUrl)} + "quick.ts");
 const { handleCloseoutChoice, loadCloseoutContext } = await import(${JSON.stringify(gsdUrl)} + "closeout-wizard.ts");
 const { projectRoot } = await import(${JSON.stringify(gsdUrl)} + "commands/context.ts");
 const { handleOpsCommand } = await import(${JSON.stringify(gsdUrl)} + "commands/handlers/ops.ts");
@@ -44,6 +44,11 @@ function session(id) {
   return sessions.get(id);
 }
 const commands = {
+  start: async ({ ctx }) => refreshQuickOwner(process.cwd(), ctx.sessionManager.getSessionId()),
+  headless: async (session, description) => {
+    process.env.GSD_HEADLESS = "1";
+    await commands.quick(session, description);
+  },
   quick: async ({ ctx }, description) => {
     await handleQuick(description, ctx, { sendMessage() {} });
     // A real task outlasts the 10 s cache of the working tree status.
@@ -72,7 +77,7 @@ for await (const line of createInterface({ input: process.stdin })) {
 }
 `;
 
-type Command = "quick" | "end" | "reload" | "menu" | "cleanup";
+type Command = "start" | "headless" | "quick" | "end" | "reload" | "menu" | "cleanup";
 
 interface Session {
 	pid: number;
@@ -179,6 +184,46 @@ function installHook(project: ReturnType<typeof createProject>, name: string, bo
 }
 
 describe("quick task owner (#3307)", { concurrency: 1 }, () => {
+	for (const isolation of ["branch", "none"]) {
+		for (const first of ["session", "retry", "failed refresh"]) {
+			test(`interrupted headless task: ${first} first (${isolation})`, async (t) => {
+				const project = createProject(t);
+				writeFileSync(join(project.dir, ".gsd", "PREFERENCES.md"), `---\ngit:\n  isolation: ${isolation}\n---\n`);
+				const isolated = isolation === "branch";
+				const marker = isolated ? project.statePath : join(project.dir, ".git", "gsd-quick-1.json");
+				const original = await startSession(t, project.dir, "original");
+				await original.run("headless", "add one");
+				await original.kill();
+				const resumed = await startSession(t, project.dir, "original");
+				const retry = await startSession(t, project.dir, "replacement");
+				const request = "--resume-task 1 add one";
+				if (first === "retry") {
+					assert.match((await retry.run("headless", request))![0], /^Quick task 1:/);
+					const transferred = readFileSync(marker, "utf8");
+					await resumed.run("start");
+					project.commit("one.txt");
+					const before = project.snapshot();
+					const messages = await resumed.run("end");
+					if (isolated) assert.match(messages![0], UNFINISHED);
+					assert.deepEqual(project.snapshot(), before);
+					assert.equal(readFileSync(marker, "utf8"), transferred);
+					await retry.run("end");
+					if (isolated) project.assertClosedOut(["one.txt"]);
+					assert.equal(existsSync(marker), false);
+					return;
+				}
+				if (first === "failed refresh") mkdirSync(marker + ".lock");
+				await resumed.run("start");
+				if (first === "failed refresh") rmSync(marker + ".lock", { recursive: true });
+				const before = readFileSync(marker, "utf8");
+				const record = JSON.parse(before);
+				assert.equal((isolated ? record.retry : record).pid, first === "session" ? resumed.pid : original.pid);
+				assert.match((await retry.run("headless", request))![0], /did not start:/);
+				assert.equal(readFileSync(marker, "utf8"), before);
+			});
+		}
+	}
+
 	test("no other session changes anything while the owner works", async (t) => {
 		const project = createProject(t);
 		const worktree = join(project.dir, ".gsd-worktrees", "M001");

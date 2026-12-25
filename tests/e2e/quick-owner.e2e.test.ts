@@ -9,7 +9,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { createTmpProject, gsdAsync, gsdSync, runWithFakeLlm, writeTranscript } from "./_shared/index.ts";
@@ -171,7 +171,7 @@ test("the printed command resumes a killed headless quick task", { skip: skip ||
 				turn: 1,
 				emit: { kind: "tool_use", calls: [{
 					name: "bash",
-					input: { command: `echo one > one.txt && git add one.txt && git commit -qm 'feat: one' && touch ${started} && sleep 5` },
+					input: { command: "touch .gsd/started && sleep 30" },
 				}] },
 			}]),
 		},
@@ -189,11 +189,30 @@ test("the printed command resumes a killed headless quick task", { skip: skip ||
 	const file = /resume it: gsd --session "([^"]+)"/.exec(refused.stderrClean)?.[1];
 	assert.ok(file, refused.stderrClean.slice(-800));
 
-	const resumed = runWithFakeLlm(
-		writeTranscript([{ turn: 1, emit: { kind: "text", text: "done" } }]),
-		{ cwd: project.dir, prompt: "finish", extraArgs: ["--session", file], timeoutMs: 90_000 },
-	);
-	assert.equal(resumed.code, 0, resumed.stderrClean.slice(-800));
+	const go = join(project.dir, ".gsd", "go");
+	const resumed = gsdAsync(["--print", "finish", "--model", "gsd-fake-model", "--session", file], {
+		cwd: project.dir,
+		env: {
+			GSD_TOOL_APPROVAL: "auto",
+			GSD_FAKE_LLM_TRANSCRIPT: writeTranscript([
+				{ turn: 1, emit: { kind: "tool_use", calls: [{
+					name: "bash",
+					input: { command: "touch .gsd/resumed && while [ ! -e .gsd/go ]; do sleep 0.2; done"
+						+ " && echo one > one.txt && git add one.txt && git commit -qm 'feat: one'" },
+				}] } },
+				{ turn: 2, emit: { kind: "text", text: "done" } },
+			]),
+		},
+	});
+	t.after(async () => { if (existsSync(project.dir)) writeFileSync(go, ""); await resumed.kill(); });
+	await resumed.waitFor(() => existsSync(join(project.dir, ".gsd", "resumed")), 90_000);
+	const marker = join(project.dir, ".gsd", "runtime", "quick-return.json");
+	const before = readFileSync(marker, "utf8");
+	const retry = headless(project.dir, "quick", "--resume-task", "1", "add one");
+	assert.equal(retry.code, 10, retry.stderrClean.slice(-800));
+	assert.equal(readFileSync(marker, "utf8"), before);
+	writeFileSync(go, "");
+	assert.equal((await resumed.done()).code, 0, resumed.stderr().slice(-800));
 	assert.equal(git("branch", "--show-current"), "main");
 	assert.equal(git("log", "-1", "--format=%s"), "quick(Q1): add-one");
 	assert.equal(git("branch", "--list", branch), "");

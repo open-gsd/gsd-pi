@@ -413,6 +413,49 @@ function isGitOpsEnabled(): boolean {
 // branch, keep a per-task claim in the worktree's Git directory instead.
 const localClaims = new Map<string, { basePath: string; marker: string; contents: string }>();
 
+function retryVeto(gitDir: string, sessionId: string): string {
+  return join(gitDir, "gsd-quick-disabled-" + createHash("sha256").update(sessionId).digest("hex"));
+}
+
+/** A saved session can reopen under another PID before the next agent_end. */
+export function refreshQuickOwner(basePath: string, sessionId: string | undefined): void {
+  if (!sessionId || !existsSync(join(gsdRoot(basePath), "quick"))) return;
+  const gitDir = runGit(basePath, ["rev-parse", "--absolute-git-dir"], { allowFailure: true });
+  if (!gitDir) return;
+  const returnPath = quickReturnStatePath(basePath);
+  const markers = readdirSync(gitDir).filter(name => /^gsd-quick-\d+\.json$/.test(name)).map(name => join(gitDir, name));
+  for (const marker of [returnPath, ...markers]) {
+    const isolated = marker === returnPath;
+    const read = () => {
+      try {
+        if (!lstatSync(marker).isFile()) return;
+        const record = JSON.parse(readFileSync(marker, "utf8"));
+        if (record.sessionId !== sessionId || (isolated && record.basePath !== basePath)) return;
+        const retry = isolated ? record.retry : record;
+        if (retry?.host === hostname() && retry.pid !== process.pid) return { record, retry };
+      } catch { /* missing or unreadable records cannot authorize a retry */ }
+    };
+    if (!read()) continue;
+    try {
+      withFileLockSync(marker, () => {
+        const current = read();
+        if (!current) return; // A retry won. Only its new session may close out.
+        const { record, retry } = current;
+        if (isProcessAlive(retry.pid)) throw new Error("More than one process owns this session.");
+        retry.pid = process.pid;
+        const contents = JSON.stringify(record) + "\n";
+        atomicWriteSync(marker, contents);
+        if (!isolated) localClaims.set(sessionId, { basePath, marker, contents });
+      }, { retries: 60 });
+    } catch {
+      // A failed refresh must never leave a dead PID as permission to retry.
+      // Keep the branch return record intact, even if it cannot be replaced.
+      const veto = retryVeto(gitDir, sessionId);
+      if (!existsSync(veto)) writeFileSync(veto, "", { flag: "wx" });
+    }
+  }
+}
+
 function claimHeadlessQuick(
   pending: QuickReturnState,
   taskDir: string,
@@ -454,15 +497,18 @@ function claimHeadlessQuick(
     ])).digest("hex");
 
     if (resume) {
-      const owner: QuickRetry | undefined = state ? state.retry : JSON.parse(readFileSync(marker, "utf8"));
-      if (!owner || owner.host !== hostname() || isProcessAlive(owner.pid) || owner.fingerprint !== fingerprint(state)) {
-        throw new Error("The previous owner is active or the host, task, flags, branch or commit changed.");
-      }
       const matches = readdirSync(join(gsdRoot(basePath), "quick")).filter(name => name.startsWith(`${taskNum}-`));
       if (matches.length !== 1) throw new Error("Ambiguous quick task directory.");
       if (lstatSync(join(taskDir, `${taskNum}-SUMMARY.md`), { throwIfNoEntry: false })) throw new Error("A summary already exists.");
       if (runGit(basePath, ["status", "--porcelain", "--untracked-files=all"])) {
         throw new Error("Review uncommitted changes before retrying.");
+      }
+      const current = JSON.parse(readFileSync(marker, "utf8"));
+      const owner: QuickRetry | undefined = state ? current.retry : current;
+      if (!current.sessionId || current.sessionId === sessionId || (state && JSON.stringify(current) !== JSON.stringify(state))
+        || !owner || owner.host !== hostname() || isProcessAlive(owner.pid) || owner.fingerprint !== fingerprint(state)
+        || existsSync(retryVeto(gitDir, current.sessionId))) {
+        throw new Error("The previous owner is active or the host, task, flags, branch or commit changed.");
       }
       // Transfer closeout together with the new retry details in one atomic
       // write. As with manual adoption, never auto-commit someone else's edits.

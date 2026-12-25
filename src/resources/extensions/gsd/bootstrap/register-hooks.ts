@@ -1278,7 +1278,18 @@ export function registerHooks(
 
   registerPlanMilestoneSchemaRecovery(pi);
 
+  const refreshQuickOwner = async (ctx: ExtensionContext) => {
+    const sessionId = ctx.sessionManager?.getSessionId?.();
+    if (!sessionId) return;
+    try {
+      (await import("../quick.js")).refreshQuickOwner(contextBasePath(ctx), sessionId);
+    } catch (error) {
+      ctx.ui.notify(`Cannot refresh quick task ownership: ${String(error)}. Do not retry while this session runs.`, "warning");
+    }
+  };
+
   pi.on("session_start", async (_event, ctx) => {
+    await refreshQuickOwner(ctx);
     const basePath = contextBasePath(ctx);
     const preserveCloseoutSurface = isAutoCompletionStopInProgress();
     initSessionNotifications(ctx);
@@ -1375,6 +1386,7 @@ export function registerHooks(
   });
 
   pi.on("session_switch", async (event, ctx) => {
+    await refreshQuickOwner(ctx);
     const basePath = contextBasePath(ctx);
     const preserveCloseoutSurface = isAutoCompletionStopInProgress();
     initSessionNotifications(ctx);

@@ -817,6 +817,8 @@ There is no separate `autonomous` alias: `/gsd auto` is the autonomous entry poi
 
 ### Retry an interrupted quick task
 
+If you reopen the original session and request a retry at the same time, the first to claim the task keeps it. Only the owner can close the quick branch automatically, but either session can still edit files in the same checkout.
+
 To continue a killed headless run, pass its number and repeat the original quick flags and description. For example, use `gsd headless quick --resume-task 3 --validate "fix login"`. Without `--resume-task`, repeating the same description requests a new number. An open isolated quick branch still blocks a new task (exit 10).
 
 GSD checks a local ownership record created by the original run. Use the same host, Git worktree, branch and commit. The old process must have exited, the task directory must still exist, and there must be no summary or uncommitted changes. Review and preserve partial edits yourself before retrying. An older task with no record cannot be resumed. A successful retry reuses the task directory and quality checks. The new session takes ownership of the quick branch and merges only committed work. A live process with a reused process ID also blocks retry. The separate `--resume` option restores a conversation.
