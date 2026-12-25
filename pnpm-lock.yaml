@@ -61,8 +61,8 @@ importers:
         specifier: ^1.27.1
         version: 1.32.0(@cfworker/json-schema@4.1.1)(zod@4.6.7)
       '@opengsd/gsd-browser':
-        specifier: 0.2.2
-        version: 0.2.2
+        specifier: 0.2.3
+        version: 0.2.3
       '@silvia-odwyer/photon-node':
         specifier: ^0.3.4
         version: 0.3.4
@@ -2490,8 +2490,8 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@opengsd/gsd-browser@0.2.2':
-    resolution: {integrity: sha512-ld4TOZKcXJF3v0KVlUqrOfHC+rYG8l00Dw0GkEuHtQTIYq7+blYO2acnGHN+P2Owod0xlq/2k1UQDaYgrRSKgw==}
+  '@opengsd/gsd-browser@0.2.3':
+    resolution: {integrity: sha512-PDcAZhXUjlrA2DLTDCoOIj4rvFCGycxhL4mTCgexNS8aBF33tmdoWhD84kZYPrAJdXgx5PvUcLsmpEfPQyH/Qw==}
     engines: {node: '>=16'}
     cpu: [arm64, x64]
     os: [darwin, linux, win32]
@@ -8360,7 +8360,7 @@ snapshots:
   '@opengsd/engine-win32-x64-msvc@1.23.0':
     optional: true
 
-  '@opengsd/gsd-browser@0.2.2': {}
+  '@opengsd/gsd-browser@0.2.3': {}
 
   '@protobufjs/aspromise@1.1.2': {}
 
