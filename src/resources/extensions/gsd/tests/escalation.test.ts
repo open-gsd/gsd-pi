@@ -29,6 +29,7 @@ import {
   detectPendingEscalation,
   resolveEscalation,
   claimOverrideForInjection,
+  formatEscalationForDisplay,
   formatLegacyEscalationNotice,
 } from "../escalation.ts";
 import { executeDomainOperation } from "../db/domain-operation.ts";
@@ -1092,6 +1093,32 @@ async function legacyEscalationIssues(
   return issues.filter((issue) => issue.code === "escalation_legacy_response_unapplied");
 }
 
+test("#3249: the printed resolve command answers the open question when another slice has the same task id", async (t) => {
+  const base = makeBase();
+  t.after(() => cleanup(base));
+  seedCompletedTask(base, "T01");
+  insertSlice({ id: "S02", milestoneId: "M001", title: "Slice B" });
+  insertTask({ id: "T01", sliceId: "S02", milestoneId: "M001", title: "Task B", status: "complete" });
+  adoptTaskLifecycle("T01", "S02");
+  for (const sliceId of ["S01", "S02"]) {
+    openEscalation(base, buildEscalationArtifact({
+      taskId: "T01", sliceId, milestoneId: "M001",
+      question: `${sliceId} question?`, options: sampleOptions,
+      recommendation: "A", recommendationRationale: "r", continueWithDefault: true,
+    }));
+    if (sliceId === "S01") resolveEscalation(base, "M001", "S01", "T01", "B", "first answer");
+  }
+
+  const printed = formatEscalationForDisplay(readTaskEscalation("M001", "S02", "T01")!);
+  const command = /\/gsd escalate (resolve \S+ )<A\|B\|accept\|reject-blocker> \[rationale\.\.\.\]/.exec(printed)?.[1];
+  assert.ok(command, printed);
+  const note = await runEscalateCommand(base, `${command}A scoped check`);
+
+  assert.ok(readTaskEscalation("M001", "S02", "T01")?.respondedAt, `the question must be closed: ${note}`);
+  assert.equal(readTaskEscalation("M001", "S02", "T01")?.userChoice, "A");
+  assert.equal(readTaskEscalation("M001", "S01", "T01")?.userChoice, "B", "the other slice keeps its answer");
+});
+
 test("ADR-046: a pre-upgrade escalation pause is resolved through task.escalation.resolve with a validated choice", (t) => {
   const base = makeBase();
   t.after(() => cleanup(base));
@@ -1138,11 +1165,14 @@ test("ADR-046: rejecting a pre-upgrade escalation pause starts the slice replan,
   ].join("\n"));
   writeFileSync(join(base, ".gsd", "milestones", "M001", "slices", "S01", "tasks", "T98-PLAN.md"), "# T98: Next\n\nDo it.\n");
   invalidateStateCache();
-  assert.equal((await deriveStateFromDb(base)).phase, "escalating-task", "the legacy pause holds the slice before the reject");
+  const paused = await deriveStateFromDb(base);
+  assert.equal(paused.phase, "escalating-task", "the legacy pause holds the slice before the reject");
+  assert.ok(paused.nextAction.includes("/gsd escalate resolve S01/T97 <choice>"), paused.nextAction);
 
   const task = getTask("M001", "S01", "T97")!;
   assert.equal(detectPendingEscalation([task]), "T97");
   assert.ok(formatLegacyEscalationNotice(task).includes(LEGACY_PATH), "the notice names the legacy question file");
+  assert.ok(formatLegacyEscalationNotice(task).includes("/gsd escalate resolve S01/T97 <"));
 
   const invalid = resolveEscalation(base, "M001", "S01", "T97", "A", "");
   assert.equal(invalid.status, "invalid-choice", "an option id cannot be validated without the file");

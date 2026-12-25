@@ -174,7 +174,8 @@ export function recoveryRouteLever(route: TaskRecoveryRouteSnapshot): string {
   // instead of presenting the action as a dead letter.
   if (route.action === "replan") {
     return ` Recovery action ${route.recoveryActionId} (${route.action}) is recorded for this Attempt — ` +
-      "rerun `/gsd auto`: the orchestrator dispatches the replan-task unit if the Task plan is not yet superseded, then re-executes the Task.";
+      "the orchestrator dispatches the replan-task unit if the Task plan is not yet superseded, then re-executes the Task. " +
+      "If auto mode is not running, rerun `/gsd auto`.";
   }
   return ` Recovery action ${route.recoveryActionId} (${route.action}) is recorded for this Attempt.`;
 }
