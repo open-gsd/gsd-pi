@@ -113,7 +113,15 @@ for (const isolation of ["none", "branch"]) {
     git("commit", "--allow-empty", "-m", "already committed");
     await run(resume);
     assert.equal(sent.length, 1, "HEAD changed");
+    const changedHead = git("rev-parse", "HEAD").toString().trim();
     git("reset", "--soft", "HEAD~1");
+    if (isolated) {
+      git("branch", "-f", "main", changedHead);
+      await run(resume);
+      assert.equal(sent.length, 1, "the original branch moved");
+      assert.equal(readFileSync(marker, "utf8"), stale);
+      git("branch", "-f", "main", "HEAD");
+    }
     writeFileSync(join(task, "1-PLAN.md"), "preserve the plan");
     writeFileSync(".gsd/unrelated.md", "unrelated");
     await run(resume);
