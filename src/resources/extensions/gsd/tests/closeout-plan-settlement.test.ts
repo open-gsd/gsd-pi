@@ -421,6 +421,7 @@ async function milestoneInWorktree(options: {
   const remote = join(root, "origin.git");
   mkdirSync(repo);
   git(["init", "-b", "main"], repo);
+  git(["config", "core.autocrlf", "false"], repo);
   git(["config", "user.email", "test@example.com"], repo);
   git(["config", "user.name", "Test"], repo);
   writeFileSync(join(repo, ".gitignore"), ".gsd/\n.gsd-worktrees/\n");
