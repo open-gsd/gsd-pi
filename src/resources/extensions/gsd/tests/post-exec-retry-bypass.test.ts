@@ -47,6 +47,8 @@ import {
   recordTaskTechnicalVerdict,
 } from "../task-verification-domain-operation.ts";
 import { recordFailureAndSelectRecovery } from "../task-recovery-domain-operation.ts";
+import { classifyFailure } from "../recovery-classification.ts";
+import { GSDError, GSD_IDEMPOTENCY_CONFLICT } from "../errors.ts";
 import { internalExecutionInvocation } from "../execution-invocation.ts";
 
 // ─── Test Fixtures ───────────────────────────────────────────────────────────
@@ -816,6 +818,59 @@ describe("Post-execution blocking failure retry bypass", () => {
     assert.equal(pauseAutoMock.mock.callCount(), 0);
   });
 
+  for (const verdictStored of [false, true]) {
+    test(`a route conflict after a gate error pauses with its reason (verdict stored before the error: ${verdictStored}) (#3316)`, async () => {
+      createBasicTask();
+      const attemptId = "0a500b1c-0000-4000-8000-00000000000a";
+      const s = makeMockSession(tempDir, { type: "execute-task", id: "M001/S01/T01" });
+      const vctx = makeVerificationContext(s, makeMockCtx(), makeMockPi());
+      const pauses: Array<{ kind: string; message: string | undefined; action: string }> = [];
+      let gateFailed = false;
+      vctx.runVerificationGate = () => {
+        gateFailed = true;
+        throw new Error("verification process could not start");
+      };
+      vctx.taskAuthority = {
+        ...vctx.taskAuthority!,
+        readLatestTaskAttempt: () => ({
+          attemptId,
+          resultId: "0b429c1d-0000-4000-8000-00000000000b",
+          state: "settled",
+          outcome: "succeeded",
+          nextStage: "verify",
+        }),
+        readTaskTechnicalVerdict: () => verdictStored && gateFailed
+          ? {
+            attemptId,
+            verdictId: "verdict-1",
+            evidenceId: "evidence-1",
+            verdict: "fail",
+            testedSourceRevision: "unavailable",
+            nextStage: "route",
+            operationId: "operation-1",
+            resultingRevision: 3,
+          }
+          : null,
+        routeTaskFailure: () => {
+          throw new GSDError(GSD_IDEMPOTENCY_CONFLICT, "domain operation idempotency conflict");
+        },
+      };
+
+      const result = await runPostUnitVerification(vctx, async (_ctx, _pi, kind, errorContext, options) => {
+        const { action } = classifyFailure({ error: options?.pauseReason ?? errorContext?.message });
+        pauses.push({ kind, message: errorContext?.message, action });
+      });
+
+      assert.equal(gateFailed, true);
+      assert.equal(result, "pause");
+      assert.equal(pauses.length, 1);
+      assert.equal(pauses[0]?.kind, "machine_fixable");
+      assert.equal(pauses[0]?.action, "escalate", "digits in the ids must not make the conflict retryable");
+      assert.ok(pauses[0]?.message?.includes(`Task recovery stopped for Attempt ${attemptId}`));
+      assert.equal(s.pendingVerificationRetry, null);
+    });
+  }
+
   test("lost verdict and route responses resume from canonical facts without pausing", async () => {
     createBasicTask("node -e \"process.exit(1)\"");
     const ctx = makeMockCtx();
@@ -1046,7 +1101,7 @@ describe("Post-execution blocking failure retry bypass", () => {
     assert.equal(readTaskTechnicalVerdict(attemptId)?.verdict, "fail");
     assert.equal(readLatestTaskAttempt({ milestoneId: "M001", sliceId: "S01", taskId: "T01" })?.nextStage, "route");
     assert.equal(pauseAutoMock.mock.callCount(), 0);
-    assert.equal(routeCalls, 2);
+    assert.equal(routeCalls, 1, "the committed route is read back, not requested again");
     const adapter = _getAdapter();
     assert.ok(adapter);
     assert.equal(
