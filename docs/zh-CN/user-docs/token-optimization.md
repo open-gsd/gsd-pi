@@ -128,7 +128,7 @@ Tasks 会根据保存在项目数据库中的 task 来分类：
 
 **复杂度信号：** migration、architecture、security、performance、concurrency 和 compatibility。代码和文件路径中的词不计入。
 
-Plan 就是 agent 收到的那一份：已保存的 task plan；如果没有，则是 slice plan 中该 task 的部分。Capability scoring 使用同一个判断来确定哪些是简单工作。 文件数取自 task 自己的文件列表；只有在 task 没有该列表时，才使用 plan 中的文件名。代码块中的文字不计入，只计算代码块的数量。
+Plan 就是 agent 收到的那一份：已保存的 task plan；如果没有，则是 slice plan 中该 task 的部分。Capability scoring 使用同一个判断来确定哪些是简单工作。文件数取自 task 自己的文件列表；只有在 task 没有该列表时，才使用 plan 中的文件名。代码块中的文字不计入，只计算代码块的数量。
 
 ### Unit Type 默认值
 
