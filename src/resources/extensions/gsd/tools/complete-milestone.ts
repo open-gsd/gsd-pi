@@ -227,6 +227,8 @@ export async function handleCompleteMilestone(
   }
 
   const artifactBasePath = resolveCanonicalMilestoneRoot(basePath, params.milestoneId);
+  const preferences = loadEffectiveGSDPreferences(artifactBasePath)?.preferences;
+  const githubEnabled = preferences?.github?.enabled === true;
 
   const replaySourceRevision = readMilestoneCompletionReplaySourceRevision(invocation.idempotencyKey);
   let currentSourceRevision: string;
@@ -236,7 +238,6 @@ export async function handleCompleteMilestone(
     // Resolve from the artifact's project, not process.cwd(): source-revision
     // exclusions must match what dispatch/doctor/closeout compute for the same
     // milestone (#2873, #2833).
-    const preferences = loadEffectiveGSDPreferences(artifactBasePath)?.preferences;
     const targets = resolveVerificationRepositoryTargets(
       artifactBasePath,
       preferences,
@@ -292,7 +293,8 @@ export async function handleCompleteMilestone(
     // effects, so it does not block completion forever.
     // MCP runs outside the auto process. An interactive dispatch also claims
     // a worker row, but has no auto exit step to settle its own merge.
-    const autoOwnsCloseout = isAutoActive() || (effects.length > 0 &&
+    const needsMerge = effects.some((effect) => effect.effectKind === MILESTONE_MERGE_EFFECT);
+    const autoOwnsMerge = needsMerge && (isAutoActive() ||
       hasLiveAutoWorkerForProject(resolveWorktreeProjectRoot(basePath), { excludeInteractiveDispatch: true }));
     if (effects.length > 0 || hasPendingCloseoutEffect(params.milestoneId)) {
       prepareCloseout({
@@ -306,11 +308,11 @@ export async function handleCompleteMilestone(
       // The merge is the only required effect. It is checked on each call, so
       // an old receipt does not cover commits the branch got after it.
       let nextStep: string | null = null;
-      if (autoOwnsCloseout) {
+      if (autoOwnsMerge) {
         if (hasPendingCloseoutEffect(params.milestoneId)) {
           nextStep = "Auto-mode will check and merge the milestone branch. Do not merge it yourself.";
         }
-      } else if (effects.some((effect) => effect.effectKind === MILESTONE_MERGE_EFFECT)) {
+      } else if (needsMerge) {
         nextStep = recognizeDirectMilestoneMerge(artifactBasePath, params.milestoneId);
       }
       if (nextStep) {
@@ -329,8 +331,8 @@ export async function handleCompleteMilestone(
       closeout: completionCloseout(params),
       audit,
     });
-    // The plan can hold the GitHub close, which waits for completion.
-    if (!autoOwnsCloseout && effects.length && loadEffectiveGSDPreferences(artifactBasePath)?.preferences?.github?.enabled) {
+    // Without a merge step, even auto has no later settlement for a retained GitHub close.
+    if (!autoOwnsMerge && effects.length > 0 && githubEnabled) {
       completeSettledCloseout(artifactBasePath, params.milestoneId);
     }
     completedAt = canonicalReceipt.completedAt;
@@ -448,7 +450,7 @@ export async function handleCompleteMilestone(
     }
   }
 
-  const openEffectsNote = superseded ? null : describeOpenCloseoutEffects(params.milestoneId);
+  const openEffectsNote = superseded ? null : describeOpenCloseoutEffects(params.milestoneId, githubEnabled);
   return {
     milestoneId: params.milestoneId,
     summaryPath,

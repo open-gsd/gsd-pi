@@ -1404,6 +1404,26 @@ test("direct completion keeps the GitHub close mapped only in the removed worktr
   assert.equal(githubCloseReceipt()?.outcome, "performed");
 });
 
+test("auto settles a retained GitHub close once when the merge and branch deletion happened outside GSD", async (t) => {
+  const { repo, worktree } = await milestoneInWorktree({ githubSync: true, autoPush: true });
+  process.chdir(repo);
+  git(["merge", "--ff-only", "milestone/M001"], repo);
+  git(["worktree", "remove", "--force", worktree], repo);
+  git(["branch", "-d", "milestone/M001"], repo);
+  const previous = autoSession.active;
+  t.after(() => { autoSession.active = previous; });
+  autoSession.active = true;
+  const closes = countGitHubCloses();
+  await assertCompletes(repo, "tool/auto-deleted");
+  const receipt = githubCloseReceipt();
+  assert.equal(receipt?.outcome, "performed");
+  assert.equal(closes.calls, 2, "one issue close and one milestone close");
+  await assertCompletes(repo, "tool/auto-deleted");
+  await runMilestoneCloseoutGitHub(repo, "M001");
+  assert.deepEqual(githubCloseReceipt(), receipt);
+  assert.equal(closes.calls, 2);
+});
+
 test("direct completion respects disabled GitHub sync even with a prepared close", async () => {
   const { repo, worktree } = await milestoneInWorktree({ githubSync: true });
   process.chdir(repo);
@@ -1411,7 +1431,7 @@ test("direct completion respects disabled GitHub sync even with a prepared close
   git(["worktree", "remove", "--force", worktree], repo);
   writeFileSync(join(repo, ".gsd", "PREFERENCES.md"), "---\nversion: 1\ngithub:\n  enabled: false\n---\n");
   const closes = countGitHubCloses();
-  assert.match(await completionText(repo, "tool/direct-disabled"), /Close the milestone on GitHub by hand/);
+  assert.doesNotMatch(await completionText(repo, "tool/direct-disabled"), /GitHub by hand/);
   assert.equal(closes.calls, 0);
   assert.equal(githubCloseReceipt(), null);
 });
