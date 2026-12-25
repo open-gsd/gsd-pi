@@ -2,9 +2,11 @@
  * Compact test reporter: silent on pass, prints failures + final summary.
  * Usage: --test-reporter=./scripts/test-reporter-compact.mjs
  */
+import { relative, resolve } from 'node:path';
 import { Transform } from 'node:stream';
 
 export default class CompactReporter extends Transform {
+  #files = [];
   #pass = 0;
   #fail = 0;
   #skip = 0;
@@ -16,6 +18,14 @@ export default class CompactReporter extends Transform {
 
   _transform(event, _enc, cb) {
     switch (event.type) {
+      case 'test:complete': {
+        // The parent runner measures the whole file, including process startup.
+        const { file, name, nesting, details, entryFile } = event.data;
+        if (!entryFile && nesting === 0 && file && resolve(name) === file) {
+          this.#files.push({ file: relative(process.cwd(), file), ms: details.duration_ms });
+        }
+        break;
+      }
       case 'test:pass':
         if (!event.data.skip) this.#pass++;
         else this.#skip++;
@@ -36,6 +46,10 @@ export default class CompactReporter extends Transform {
   _flush(cb) {
     if (this.#failures.length) {
       this.push(`\n✖ failing tests:\n${this.#failures.join('\n\n')}\n`);
+    }
+    this.push(`\n${this.#files.length} files. Slowest files:\n`);
+    for (const { file, ms } of this.#files.sort((a, b) => b.ms - a.ms).slice(0, 10)) {
+      this.push(`  ${Math.round(ms)} ms  ${file}\n`);
     }
     const status = this.#fail === 0 ? '✔' : '✖';
     this.push(`\n${status} ${this.#pass} passed, ${this.#fail} failed, ${this.#skip} skipped\n`);
