@@ -1104,6 +1104,16 @@ test("a recognized receipt does not cover a commit the milestone branch got afte
   });
 });
 
+test("the current feature branch cannot stand in for an unknown integration branch", async () => {
+  const { repo } = await mergedOutsideGsd((root) => {
+    git(["branch", "-m", "trunk"], root);
+    git(["switch", "-c", "feature"], root);
+    git(["merge", "--ff-only", "milestone/M001"], root);
+  });
+  await assertPending(repo, "tool/direct-unknown", /integration branch of M001 is missing or cannot be read/);
+  assert.equal(mergeEffectReceipt(), null);
+});
+
 test("a recorded integration branch that is gone keeps the Milestone open, also when main has the work", async () => {
   const { repo } = await mergedOutsideGsd();
   writeIntegrationBranch(repo, "M001", "release");

@@ -81,7 +81,7 @@ function knownIntegrationBranch(projectRoot: string, milestoneId: string): strin
     return resolution.status === "recorded" ? resolution.effectiveBranch : null;
   }
   if (hasUnreadableIntegrationBranchRecord(projectRoot, milestoneId)) return null;
-  const branch = prefs.main_branch || nativeDetectMainBranch(projectRoot);
+  const branch = prefs.main_branch || nativeDetectMainBranch(projectRoot, { allowCurrentBranchFallback: false });
   return branch && nativeBranchExists(projectRoot, branch) ? branch : null;
 }
 
