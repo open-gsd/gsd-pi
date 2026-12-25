@@ -18,3 +18,15 @@ if [ ! -f dist/loader.js ]; then
   echo "::error::dist/loader.js missing after unpack"
   exit 1
 fi
+
+if [ "${RESTORE_WEB:-false}" = true ]; then
+  tar xzf ci-web.tar.gz
+  if [ ! -f dist/web/standalone/server.js ]; then
+    echo "::error::dist/web/standalone/server.js missing after unpack"
+    exit 1
+  fi
+  if ! compgen -G 'native/addon/*.node' >/dev/null; then
+    echo "::error::native addon missing after unpack"
+    exit 1
+  fi
+fi

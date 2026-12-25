@@ -19,16 +19,25 @@ const flags = {
 };
 
 // Exercise the real YAML bindings as well as the shell policy.
-function runGate(changes = {}, overrides = {}) {
+function executeGate(changes = {}, overrides = {}, counts = {}) {
+  const parts = { part1: '6306,25', part2: '6306,25', part3: '6306,26', ...counts };
   const env = { ...process.env };
   for (const [key, expression] of Object.entries(gate.env)) {
     const [, job, flag] = expression.match(/^\$\{\{ needs\.([\w-]+)\.(?:result|outputs\.([\w-]+)) \}\}$/);
+    if (job === 'unit' && flag) {
+      env[key] = parts[flag];
+      continue;
+    }
     env[key] = flag ? { ...flags, ...overrides }[flag] : { ...results, ...changes }[job];
   }
   const result = spawnSync('bash', ['-c', gate.run], { env, encoding: 'utf8' });
   assert.ifError(result.error);
   assert.ok([0, 1].includes(result.status), result.stderr);
-  return result.status;
+  return result;
+}
+
+function runGate(...args) {
+  return executeGate(...args).status;
 }
 
 for (const job of Object.keys(results)) {
@@ -44,11 +53,28 @@ test('only explicit classifier decisions permit skips', () => {
   const irrelevant = { 'native-attended-changed': 'false', 'portability-changed': 'false' };
   const skipped = { 'native-attended': 'skipped', 'windows-portability': 'skipped' };
   assert.equal(runGate(skipped, irrelevant), 0);
+  assert.equal(runGate(skipped, { ...irrelevant, 'native-attended-changed': '' }), 1);
   assert.equal(runGate(skipped, { ...irrelevant, 'windows-e2e-changed': 'true' }), 1);
-  assert.equal(runGate({ ...skipped, build: 'skipped', 'node22-smoke': 'skipped' },
+  assert.equal(runGate({ ...skipped, build: 'skipped', unit: 'skipped', integration: 'skipped',
+    'package-e2e': 'skipped', 'node22-smoke': 'skipped' },
     { ...irrelevant, 'heavy-code-changed': 'false' }), 0);
   for (const flag of Object.keys(flags)) {
     assert.equal(runGate({}, { [flag]: '' }), 1, flag);
     assert.equal(runGate(skipped, { ...irrelevant, [flag]: 'unknown' }), 1, flag);
   }
+});
+
+test('a green matrix cannot hide a missing or invalid part', () => {
+  for (const part of ['part1', 'part2', 'part3']) {
+    assert.equal(runGate({}, {}, { [part]: '' }), 1);
+    assert.equal(runGate({}, {}, { [part]: 'invalid' }), 1);
+    assert.equal(runGate({}, {}, { [part]: '0,0' }), 1);
+  }
+});
+
+test('report the combined unit counts and warn above the reference skip count', () => {
+  assert.doesNotMatch(executeGate().stdout, /::warning/);
+  const increased = executeGate({}, {}, { part3: '6305,27' });
+  assert.match(increased.stdout, /Unit total: 18917 passed, 77 skipped/);
+  assert.match(increased.stdout, /::warning::Unit skips increased from 76 to 77/);
 });

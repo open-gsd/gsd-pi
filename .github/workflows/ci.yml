@@ -215,6 +215,137 @@ jobs:
           path: ci-build-artifacts.tar.gz
           retention-days: 1
 
+      - name: Upload Linux web host
+        uses: actions/upload-artifact@v7
+        with:
+          name: ci-web
+          path: ci-web.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+
+  unit:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
+    # Unique keys let the gate verify each matrix leg even if one was skipped.
+    outputs:
+      part1: ${{ steps.tests.outputs.part1 }}
+      part2: ${{ steps.tests.outputs.part2 }}
+      part3: ${{ steps.tests.outputs.part3 }}
+    timeout-minutes: 45
+    needs: [fast-gates, build]
+    if: needs.fast-gates.outputs.heavy-code-changed == 'true'
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    env:
+      RUSTFLAGS: '-C target-cpu=x86-64'
+    steps:
+      - name: Checkout repository without GITHUB_TOKEN
+        shell: bash
+        env:
+          FETCH_DEPTH: '1'
+        run: |
+          set -euo pipefail
+          git init "$GITHUB_WORKSPACE"
+          cd "$GITHUB_WORKSPACE"
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+          git -c protocol.version=2 fetch --no-tags --prune --depth="$FETCH_DEPTH" origin \
+            "+${GITHUB_SHA}:refs/checkout-ref"
+          git checkout --force --detach "$GITHUB_SHA"
+
+      - uses: ./.github/actions/restore-ci-build-artifacts
+        with:
+          linux-tests: 'true'
+
+      - name: Compile test artifacts
+        run: pnpm run test:compile
+
+      # The compiled-test native loader (dist-test/packages/native/dist/native.js)
+      # resolves its addon dir relative to its own location, i.e. dist-test/native/addon.
+      # Mirror the from-source addon there so GSD_NATIVE_PREFER_LOCAL=1 finds it for
+      # the compiled unit/package suites (build:native only writes repo-root native/addon).
+      - name: Mirror native addon into dist-test (compiled-test loader path)
+        run: |
+          mkdir -p dist-test/native/addon
+          cp native/addon/*.node dist-test/native/addon/
+          ls -la dist-test/native/addon/
+
+      - name: Run performance baseline gate
+        if: matrix.part == 1
+        env:
+          GSD_NATIVE_PREFER_LOCAL: '1'
+        run: pnpm run test:unit:compiled:perf
+
+      - name: Run unit tests
+        id: tests
+        env:
+          GSD_NATIVE_PREFER_LOCAL: '1'
+        run: node scripts/run-unit-shard.mjs ${{ matrix.part }} 3
+
+  integration:
+    timeout-minutes: 45
+    needs: [fast-gates, build]
+    if: needs.fast-gates.outputs.heavy-code-changed == 'true'
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    env:
+      RUSTFLAGS: '-C target-cpu=x86-64'
+    steps:
+      - name: Checkout repository without GITHUB_TOKEN
+        shell: bash
+        env:
+          FETCH_DEPTH: '1'
+        run: |
+          set -euo pipefail
+          git init "$GITHUB_WORKSPACE"
+          cd "$GITHUB_WORKSPACE"
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+          git -c protocol.version=2 fetch --no-tags --prune --depth="$FETCH_DEPTH" origin \
+            "+${GITHUB_SHA}:refs/checkout-ref"
+          git checkout --force --detach "$GITHUB_SHA"
+
+      - uses: ./.github/actions/restore-ci-build-artifacts
+        with:
+          linux-tests: 'true'
+
+      - name: Install Playwright Chromium
+        run: pnpm exec playwright install chromium
+
+      - name: Run integration tests
+        env:
+          GSD_NATIVE_PREFER_LOCAL: '1'
+        run: pnpm run test:integration
+
+  package-e2e:
+    timeout-minutes: 45
+    needs: [fast-gates, build]
+    if: needs.fast-gates.outputs.heavy-code-changed == 'true'
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    env:
+      RUSTFLAGS: '-C target-cpu=x86-64'
+    steps:
+      - name: Checkout repository without GITHUB_TOKEN
+        shell: bash
+        env:
+          FETCH_DEPTH: '1'
+        run: |
+          set -euo pipefail
+          git init "$GITHUB_WORKSPACE"
+          cd "$GITHUB_WORKSPACE"
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+          git -c protocol.version=2 fetch --no-tags --prune --depth="$FETCH_DEPTH" origin \
+            "+${GITHUB_SHA}:refs/checkout-ref"
+          git checkout --force --detach "$GITHUB_SHA"
+
+      - uses: ./.github/actions/restore-ci-build-artifacts
+        with:
+          linux-tests: 'true'
+
       - name: Typecheck extensions
         run: pnpm run typecheck:extensions
 
@@ -240,16 +371,6 @@ jobs:
           cp native/addon/*.node dist-test/native/addon/
           ls -la dist-test/native/addon/
 
-      - name: Run performance baseline gate
-        env:
-          GSD_NATIVE_PREFER_LOCAL: '1'
-        run: pnpm run test:unit:compiled:perf
-
-      - name: Run unit tests
-        env:
-          GSD_NATIVE_PREFER_LOCAL: '1'
-        run: pnpm run test:unit:compiled
-
       - name: Run package tests
         env:
           GSD_NATIVE_PREFER_LOCAL: '1'
@@ -261,14 +382,6 @@ jobs:
 
       - name: Run daemon package tests
         run: pnpm run test:daemon
-
-      - name: Install Playwright Chromium
-        run: pnpm exec playwright install chromium
-
-      - name: Run integration tests
-        env:
-          GSD_NATIVE_PREFER_LOCAL: '1'
-        run: pnpm run test:integration
 
       - name: Run e2e suite (against built binary)
         env:
@@ -558,13 +671,19 @@ jobs:
   ci-gate:
     name: ci-gate
     if: always()
-    needs: [fast-gates, build, windows-portability, node22-smoke, workflow-lint, native-attended]
+    needs: [fast-gates, build, unit, integration, package-e2e, windows-portability, node22-smoke, workflow-lint, native-attended]
     runs-on: ubuntu-latest
     steps:
       - name: Assert no upstream job failed or was cancelled
         env:
           FAST_GATES: ${{ needs.fast-gates.result }}
           BUILD: ${{ needs.build.result }}
+          UNIT: ${{ needs.unit.result }}
+          PART1: ${{ needs.unit.outputs.part1 }}
+          PART2: ${{ needs.unit.outputs.part2 }}
+          PART3: ${{ needs.unit.outputs.part3 }}
+          INTEGRATION: ${{ needs.integration.result }}
+          PACKAGE_E2E: ${{ needs.package-e2e.result }}
           WINDOWS: ${{ needs.windows-portability.result }}
           NODE22: ${{ needs.node22-smoke.result }}
           WORKFLOW_LINT: ${{ needs.workflow-lint.result }}
@@ -602,7 +721,31 @@ jobs:
           check_job fast-gates "$FAST_GATES" true
           check_job workflow-lint "$WORKFLOW_LINT" true
           check_job build "$BUILD" "$HEAVY"
+          check_job unit "$UNIT" "$HEAVY"
+          check_job integration "$INTEGRATION" "$HEAVY"
+          check_job package-e2e "$PACKAGE_E2E" "$HEAVY"
           check_job node22-smoke "$NODE22" "$HEAVY"
           check_job windows-portability "$WINDOWS" "$windows"
           check_job native-attended "$NATIVE_ATTENDED" "$NATIVE_RELEVANT"
+          if [[ "$HEAVY" == true ]]; then
+            echo "Reference skips at 4f90df457 for comparison with suite logs:"
+            echo "Performance 0, integration 6, e2e 3, pi-ai 906 + 0, daemon 0, macOS 0 + 0"
+          fi
+          if [[ "$UNIT" == success ]]; then
+            passed=0
+            skipped=0
+            for part in PART1 PART2 PART3; do
+              if [[ "${!part}" =~ ^([1-9][0-9]*),(0|[1-9][0-9]*)$ ]]; then
+                passed=$((passed + BASH_REMATCH[1]))
+                skipped=$((skipped + BASH_REMATCH[2]))
+              else
+                echo "::error::Missing or invalid unit counts for $part"
+                status=1
+              fi
+            done
+            echo "Unit total: $passed passed, $skipped skipped (4f90df457: 18918 passed, 76 skipped)"
+            if (( skipped > 76 )); then
+              echo "::warning::Unit skips increased from 76 to $skipped. Check restored files."
+            fi
+          fi
           exit "$status"

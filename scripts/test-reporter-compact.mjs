@@ -2,8 +2,18 @@
  * Compact test reporter: silent on pass, prints failures + final summary.
  * Usage: --test-reporter=./scripts/test-reporter-compact.mjs
  */
+import { appendFileSync } from 'node:fs';
 import { relative, resolve } from 'node:path';
 import { Transform } from 'node:stream';
+
+export function checkResults(expected, reported) {
+  const missing = new Set(expected);
+  const unexpected = reported.filter(file => !missing.delete(file));
+  if (missing.size || unexpected.length) {
+    throw new Error('Unit result mismatch. Missing: ' + [...missing].join(', ') +
+      '. Unexpected or repeated: ' + unexpected.join(', '));
+  }
+}
 
 export default class CompactReporter extends Transform {
   #files = [];
@@ -53,6 +63,15 @@ export default class CompactReporter extends Transform {
     }
     const status = this.#fail === 0 ? '✔' : '✖';
     this.push(`\n${status} ${this.#pass} passed, ${this.#fail} failed, ${this.#skip} skipped\n`);
+    const part = process.env.GSD_UNIT_PART;
+    if (part) {
+      // The shard runner passes explicit filenames, never globs.
+      checkResults(process.argv.slice(1).map(file => relative(process.cwd(), file)),
+        this.#files.map(({ file }) => file));
+      if (process.env.GITHUB_OUTPUT) {
+        appendFileSync(process.env.GITHUB_OUTPUT, 'part' + part + '=' + this.#pass + ',' + this.#skip + '\n');
+      }
+    }
     cb();
   }
 }
