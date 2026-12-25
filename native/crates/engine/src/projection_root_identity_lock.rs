@@ -528,6 +528,13 @@ impl ProjectionRootIdentityLock {
                         // The protocol only creates empty guard directories, so
                         // anything inside is foreign and must stay: rmdir
                         // refuses it, and `remove_node_at` would delete it.
+                        // rmdir goes by name, so check the identity again first.
+                        require_relative_identity(
+                            &parent,
+                            &guard,
+                            &guard_identity,
+                            "projection exchange guard identity changed after completion",
+                        )?;
                         if unsafe {
                             libc::unlinkat(parent.as_raw_fd(), guard.as_ptr(), libc::AT_REMOVEDIR)
                         } != 0
