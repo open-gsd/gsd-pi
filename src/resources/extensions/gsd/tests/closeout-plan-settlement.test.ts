@@ -142,7 +142,7 @@ function sourceRevision(basePath: string): string {
 /** What the database holds about the validation of M001 before its closeout. */
 type ValidationFixture = "none" | "passed" | "failed" | "waived" | "failed-then-waived";
 
-async function recordValidation(basePath: string, validation: ValidationFixture): Promise<void> {
+async function recordValidation(basePath: string, validation: ValidationFixture, key = "fixture/validate"): Promise<void> {
   if (validation === "none") return;
   if (validation !== "waived") {
     const passed = validation === "passed";
@@ -157,7 +157,7 @@ async function recordValidation(basePath: string, validation: ValidationFixture)
       verificationClasses: "| Class | Evidence | Verdict |\n| --- | --- | --- |\n| Contract | focused test | PASS |",
       verdictRationale: passed ? "All current database evidence passes." : "A regression was found.",
       ...(passed ? {} : { remediationPlan: "Repair and revalidate." }),
-    }, basePath, { invocation: invocation("fixture/validate") });
+    }, basePath, { invocation: invocation(key) });
     assert.ok(!("error" in validated), `validation fixture failed: ${"error" in validated ? validated.error : ""}`);
   }
   if (validation === "waived" || validation === "failed-then-waived") {
@@ -1005,7 +1005,7 @@ async function mergedOutsideGsd(
 async function assertCompletes(repo: string, key: string): Promise<string> {
   const result = await handleCompleteMilestone(completionParams, repo, invocation(key));
   assert.ok(!("error" in result), JSON.stringify(result));
-  assert.equal(result.pendingCloseoutEffects, undefined, result.pendingNextStep);
+  assert.equal(result.pendingCloseoutEffects, undefined, JSON.stringify(result));
   assert.equal(readMilestoneLifecycleStatus("M001"), "completed");
   assert.ok(result.summaryPath && existsSync(result.summaryPath), "the named SUMMARY exists");
   return result.summaryPath;
@@ -1020,9 +1020,9 @@ async function assertPending(repo: string, key: string, nextStep: RegExp): Promi
     milestoneId: "M001",
     pendingCloseoutEffects: ["milestone-merge"],
   });
-  assert.match(String((result.content[0] as { text?: string }).text), nextStep);
   const direct = await handleCompleteMilestone(completionParams, repo, invocation(key));
-  assert.equal("summaryPath" in direct, false);
+  assert.equal("summaryPath" in direct, false, JSON.stringify(direct));
+  assert.match(result.content[0]!.text, nextStep);
   assert.equal(readMilestoneLifecycleStatus("M001"), "ready");
   assert.equal(getMilestone("M001")?.status, "active");
 }
@@ -1178,6 +1178,10 @@ for (const validation of ["passed", "none"] as const) {
     assert.equal(mergeEffectReceipt(), null);
     const files = readdirSync(join(repo, ".gsd"), { recursive: true, encoding: "utf-8" });
     assert.deepEqual(files.filter((file) => file.endsWith("SUMMARY.md")), []);
+
+    await recordValidation(repo, "passed", "fixture/validate-root");
+    await assertCompletes(repo, "tool/direct-revalidated");
+    assert.equal(mergeEffectReceipt()?.outcome, "recognized");
   });
 }
 
@@ -1200,7 +1204,10 @@ test("a retry after interruption reuses the recognized receipt when neither bran
     proof: { commitSha: head, integrationBranch: "main", milestoneBranchSha: head, codeFilesChanged: true },
   });
   assert.equal(readMilestoneLifecycleStatus("M001"), "ready");
+  const summaryPath = await assertCompletes(repo, "tool/direct-restart");
+  const summary = readFileSync(summaryPath, "utf8");
   await assertCompletes(repo, "tool/direct-restart");
+  assert.equal(readFileSync(summaryPath, "utf8"), summary);
   assert.deepEqual(mergeEffectReceipt(), receipt);
 });
 
@@ -1432,6 +1439,7 @@ test("direct completion respects disabled GitHub sync even with a prepared close
   writeFileSync(join(repo, ".gsd", "PREFERENCES.md"), "---\nversion: 1\ngithub:\n  enabled: false\n---\n");
   const closes = countGitHubCloses();
   assert.doesNotMatch(await completionText(repo, "tool/direct-disabled"), /GitHub by hand/);
+  assert.deepEqual(readMilestoneCloseoutPlan("M001")?.effects.map((effect) => effect.effectKind), ["github-milestone-close"]);
   assert.equal(closes.calls, 0);
   assert.equal(githubCloseReceipt(), null);
 });
