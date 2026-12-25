@@ -731,9 +731,9 @@ jobs:
             status=1
           }
 
-          windows=false
+          windows_required=false
           if [[ "$HEAVY" == true && ( "$PORTABILITY" == true || "$WINDOWS_E2E" == true ) ]]; then
-            windows=true
+            windows_required=true
           fi
           check_job fast-gates "$FAST_GATES" true
           check_job workflow-lint "$WORKFLOW_LINT" true
@@ -742,7 +742,7 @@ jobs:
           check_job integration "$INTEGRATION" "$HEAVY"
           check_job package-e2e "$PACKAGE_E2E" "$HEAVY"
           check_job node22-smoke "$NODE22" "$HEAVY"
-          check_job windows-portability "$WINDOWS" "$windows"
+          check_job windows-portability "$WINDOWS" "$windows_required"
           check_job native-attended "$NATIVE_ATTENDED" "$NATIVE_RELEVANT"
           if [[ "$HEAVY" == true ]]; then
             echo "Reference skips at 4f90df457 for comparison with suite logs:"

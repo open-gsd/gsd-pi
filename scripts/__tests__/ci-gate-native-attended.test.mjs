@@ -92,3 +92,11 @@ test('every positive path classifier requires a heavy build', () => {
     assert.equal(runGate({}, contradictory), 1, flag);
   }
 });
+
+test('Windows smoke alone requires a successful Windows job', () => {
+  const flags = { 'portability-changed': 'false', 'windows-e2e-changed': 'true' };
+  const result = executeGate({}, flags);
+  assert.equal(result.status, 0);
+  assert.match(result.stdout, /windows-portability=success required=true/);
+  assert.equal(runGate({ 'windows-portability': 'skipped' }, flags), 1);
+});
