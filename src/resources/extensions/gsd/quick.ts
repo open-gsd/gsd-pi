@@ -439,11 +439,18 @@ export function refreshQuickOwner(basePath: string, sessionId: string | undefine
     const read = () => {
       try {
         if (!lstatSync(marker).isFile()) return;
-        const record = JSON.parse(readFileSync(marker, "utf8"));
+        const contents = readFileSync(marker, "utf8");
+        const record = JSON.parse(contents);
         // The session may start at the project root before worktree re-entry.
         if (record.sessionId !== sessionId) return;
         const retry = isolated ? record.retry : record;
-        if (retry?.host === hostname() && retry.pid !== process.pid) return { record, retry };
+        if (retry?.host !== hostname()) return;
+        if (retry.pid === process.pid) {
+          // Reload discarded the in-memory claim, but not the process.
+          if (!isolated) localClaims.set(sessionId, { basePath, marker, contents });
+          return;
+        }
+        return { record, retry, contents };
       } catch { /* missing or unreadable records cannot authorize a retry */ }
     };
     const saved = read();

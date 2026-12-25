@@ -55,6 +55,12 @@ const commands = {
     if (!starts.length) throw new Error("session_start was not registered");
     for (const hook of starts) await hook({ type: "session_start", reason: "startup" }, ctx);
   },
+  // Dispatch from a distinct module so reloaded hooks cannot see its localClaims.
+  beforeReload: async ({ ctx }, description) => {
+    process.env.GSD_HEADLESS = "1";
+    const old = await import(${JSON.stringify(gsdUrl)} + "quick.ts?beforeReload");
+    await old.handleQuick(description, ctx, { sendMessage() {} });
+  },
   headless: async (session, description) => {
     process.env.GSD_HEADLESS = "1";
     await commands.quick(session, description);
@@ -85,7 +91,7 @@ for await (const line of createInterface({ input: process.stdin })) {
 }
 `;
 
-type Command = "start" | "headless" | "quick" | "end" | "reload" | "menu" | "cleanup";
+type Command = "beforeReload" | "start" | "headless" | "quick" | "end" | "reload" | "menu" | "cleanup";
 
 interface Session {
 	pid: number;
@@ -231,6 +237,19 @@ describe("quick task owner (#3307)", { concurrency: 1 }, () => {
 			});
 		}
 	}
+
+	test("a reloaded owner retires its local claim after agent_end", async (t) => {
+		const project = createProject(t);
+		writeFileSync(join(project.dir, ".gsd", "PREFERENCES.md"), "---\ngit:\n  isolation: none\n---\n");
+		const owner = await startSession(t, project.dir, "owner");
+		const marker = join(project.dir, ".git", "gsd-quick-1.json");
+		await owner.run("beforeReload", "add one");
+		assert.ok(existsSync(marker));
+		await owner.run("reload");
+		await owner.run("start");
+		await owner.run("end");
+		assert.equal(existsSync(marker), false);
+	});
 
 	test("a session resumed at the root still owns its subfolder quick task", async (t) => {
 		const project = createProject(t);
