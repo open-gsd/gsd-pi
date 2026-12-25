@@ -26,7 +26,7 @@ const typeOf = (row: Row): string => String(row["artifact_type"] ?? "ASSESSMENT"
 const keyOf = (row: Row): string => `${row["milestone_id"]}/${row["slice_id"]}`;
 const sliceOf = (row: Row) => ({ ":milestone_id": row["milestone_id"], ":slice_id": row["slice_id"] });
 /** The text without its stamp, white space at line ends and empty last lines; "" when there is no text. */
-const textOf = (row: Row | undefined): string =>
+export const textOf = (row: Row | undefined): string =>
   normalizeForHash(comparableProjectionContent(String(row?.["full_content"] ?? ""))).trimEnd();
 
 /**
@@ -52,8 +52,9 @@ export function readOldSliceRows(db: DbAdapter, table: string): Row[] {
  * Move each old text to the slice's own name. When the slice has another text
  * of the type, park the old one as 02-02-TYPE-PRE3237-<hash>.md. A run-uat
  * verdict stays only as the one verdict of its slice, beside the one ASSESSMENT
- * text and with one UAT text. Otherwise remove the sign-off as a reopen does,
- * so that the check runs again. A second run finds nothing to do.
+ * text and with one UAT text, and only if no other assessment row has its path.
+ * Otherwise remove the sign-off as a reopen does, so that the check runs again.
+ * A second run finds nothing to do.
  *
  * `held`: the old and parked artifact rows of a worktree database that an import
  * did not merge, so that their names are decided against both databases.
@@ -118,7 +119,8 @@ export function normalizeSliceArtifactNames(db: DbAdapter, held: Row[] = []): { 
     if (saved.length === 0) continue;
     const ownPath = (verdict: Row): string => (ownStem(verdict) ? `.gsd/${ownStem(verdict)}-ASSESSMENT.md` : String(verdict["path"]));
     const [to, text] = [ownPath(saved[0]!), textOf(saved[0])];
-    if (!unclear.has(key) && text && saved.every((other) => ownPath(other) === to && other["status"] === saved[0]!["status"] && textOf(other) === text)
+    const taken = !saved.some((verdict) => verdict["path"] === to) && db.prepare("SELECT path FROM assessments WHERE path = :to").get({ ":to": to });
+    if (!unclear.has(key) && !taken && text && saved.every((other) => ownPath(other) === to && other["status"] === saved[0]!["status"] && textOf(other) === text)
       && textAt(to.replace(".gsd/", "")) === text && texts(row, "ASSESSMENT").size === 1 && texts(row, "UAT").size <= 1) {
       for (const copy of saved.slice(1)) remove("assessments", copy);
       db.prepare("UPDATE assessments SET path = :to WHERE path = :from").run({ ":to": to, ":from": saved[0]!["path"] });

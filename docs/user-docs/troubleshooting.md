@@ -450,7 +450,7 @@ A file such as `02-02-RESEARCH-PRE3237-1A2B3C4D.md` appears when the slice had t
 
 `M002/S02 had more than one UAT text or verdict from an older release. Its UAT check runs again. The old texts are kept as *-PRE3237-*.md.`
 
-This can also happen when the check was correct, for example when the two UAT texts differ only in the header that GSD writes at slice completion. No text is lost, and the new check replaces the old verdict. If `uat_dispatch` is off, GSD starts only the UAT checks that it always starts. Set it to `true` when you want the other checks to run again too.
+This can also happen when the check was correct, for example when the two UAT texts differ only in the header that GSD writes at slice completion. No text is lost, and the new check replaces the old verdict. The `ASSESSMENT` file of the removed verdict can stay on disk until then. GSD does not count it as evidence. If `uat_dispatch` is off, GSD starts only the UAT checks that it always starts. Set it to `true` when you want the other checks to run again too.
 
 `/worktree import-db` follows the same rule. Its preview shows this line before you confirm the import.
 

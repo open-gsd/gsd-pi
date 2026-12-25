@@ -37,6 +37,7 @@ import {
   setSliceSummaryMd,
 } from "../gsd-db.ts";
 import { comparableProjectionContent, renderAllFromDb } from "../markdown-renderer.ts";
+import { structuredBrowserEvidenceRejection } from "../milestone-validation-evidence.ts";
 import { clearPathCache } from "../paths.ts";
 import { handleReopenMilestone } from "../tools/reopen-milestone.ts";
 import { handleReopenSlice } from "../tools/reopen-slice.ts";
@@ -265,6 +266,8 @@ function importInto(p: Project, worktree: Project): string[] {
   return preview.conflicts.filter((line) => line.includes("check runs again"));
 }
 
+/** An ASSESSMENT with browser evidence, as gsd_uat_result_save writes it. */
+const PASS = "---\nverdict: PASS\n---\n\n| Check | Mode | Result | Evidence |\n| --- | --- | --- | --- |\n| Button | browser | PASS | browser:https://example.test/uat |\n";
 const HEADER = "# S02: Second — UAT\n\n**Milestone:** M002\n**Written:** 2026-09-01T00:00:00.000Z\n\n";
 const UAT = "# UAT\n\n- UAT mode: artifact-driven\n";
 
@@ -365,14 +368,15 @@ const SEQUENCES: Array<{ name: string; run: (p: Project, t: TestContext) => Prom
       p.create(() => {
         setSliceSummaryMd("M002", "S02", "", column);
         p.old("02-UAT.md", "UAT", "S02", UAT);
-        p.signOff();
+        p.signOff("02", PASS);
         uatRunRows();
       });
       assert.deepEqual(openAndReadReruns(p), []);
-      assert.deepEqual(p.verdicts(), ["02-02-ASSESSMENT.md pass pass"]);
+      assert.deepEqual(p.verdicts(), [`02-02-ASSESSMENT.md pass ${PASS.trim()}`]);
       const { liveness: _hash, ...readers } = await p.signOffReaders();
       const live = { gate: "pass", recordedAt: "2026-09-01T00:00:00.000Z", counted: 1, latest: true, dispatch: null, receipt: [1, 1], attempts: 1 };
       assert.deepEqual(readers, live);
+      assert.match(await buildValidateMilestonePrompt("M002", "M002", p.base), /### S02 Assessment[^#]*Verdict:\*\* `PASS/, "before the first render");
       p.texts.delete(UAT.trim()); // the render writes the column with its own white space
       await p.render();
       assert.equal(p.file("02-02-UAT.md")?.replace(/[ \r]+$/gm, ""), UAT.trim());
@@ -396,20 +400,38 @@ const SEQUENCES: Array<{ name: string; run: (p: Project, t: TestContext) => Prom
     },
   })),
   {
-    name: "6: the validation prompt and the files do not show the text of a removed PASS as a result",
+    name: "6: the file of a removed PASS counts nowhere, before and after a render; a file without any saved row counts as before",
     run: async (p) => {
       p.create(() => {
+        _getAdapter()!.exec("UPDATE slices SET demo = 'Open index.html in a browser and click the button'");
         setSliceSummaryMd("M002", "S02", "", UAT);
         p.old("02-UAT.md", "UAT", "S02", "old uat\n");
-        p.signOff("02", "---\nverdict: PASS\n---\n");
-        p.write("02-02-ASSESSMENT.md", "---\nverdict: PASS\n---\n"); // written by an older render
+        p.signOff("02", PASS);
+        p.write("02-02-ASSESSMENT.md", PASS); // the file of the older release
+        p.write("02-03-ASSESSMENT.md", PASS); // S03 has only this file
       });
+      const validation = async () => {
+        const prompt = await buildValidateMilestonePrompt("M002", "M002", p.base);
+        const missing = await structuredBrowserEvidenceRejection(
+          { milestoneId: "M002", verdict: "pass", successCriteriaChecklist: "", verdictRationale: "" }, p.base);
+        return {
+          missing: /Missing: [^.]*/.exec(missing ?? "")?.[0] ?? null,
+          shown: prompt.match(/S0\d Assessment(?= \(excerpt)/g),
+          offered: [...new Set(prompt.match(/02-0\d-ASSESSMENT\.md/g))],
+        };
+      };
+      const onlyS03 = { missing: "Missing: S02", shown: ["S03 Assessment"], offered: ["02-03-ASSESSMENT.md"] };
       p.open();
+      assert.deepEqual(await validation(), onlyS03, "before a render");
       await p.render();
-      assert.equal(p.file(p.parked("ASSESSMENT")[0]!.path), "---\nverdict: PASS\n---");
-      assert.doesNotMatch(await buildValidateMilestonePrompt("M002", "M002", p.base), /S02 Assessment|Verdict:\*\* `PASS/);
-      await p.save("ASSESSMENT", "S02", "new note\n");
-      assert.match(await buildValidateMilestonePrompt("M002", "M002", p.base), /### S02 Assessment/);
+      assert.deepEqual(await validation(), onlyS03, "after a render");
+      assert.equal(p.file("02-02-ASSESSMENT.md"), PASS.trim(), "the old file is still on disk");
+      // Another text of the slice is saved, and the file still has the PASS: the render did not run yet.
+      insertArtifact({ path: `${PHASE}/02-02-ASSESSMENT.md`, artifact_type: "ASSESSMENT", milestone_id: "M002", slice_id: "S02", task_id: null, full_content: "note\n" });
+      assert.deepEqual(await validation(), onlyS03, "beside a saved note");
+      // The new check saves its text in the row and in the file.
+      await p.save("ASSESSMENT", "S02", PASS);
+      assert.deepEqual(await validation(), { missing: null, shown: ["S02 Assessment", "S03 Assessment"], offered: ["02-02-ASSESSMENT.md", "02-03-ASSESSMENT.md"] });
     },
   },
   {
@@ -454,6 +476,32 @@ const SEQUENCES: Array<{ name: string; run: (p: Project, t: TestContext) => Prom
       assert.equal(_getAdapter()!.prepare("SELECT COUNT(*) AS n FROM quality_gates WHERE gate_id = 'UAT'").get()!["n"], 0);
     },
   },
+  ...(["upgrade", "import"] as const).map((action) => ({
+    name: `8: ${action} of an old PASS when an assessment of another scope has the path: it stays, and the check runs again`,
+    run: async (p: Project, t: TestContext) => {
+      const old = action === "upgrade" ? p : project(t);
+      old.create(() => {
+        setSliceSummaryMd("M002", "S02", "", UAT);
+        old.signOff();
+        uatRunRows();
+        insertAssessment({
+          path: `.gsd/${PHASE}/02-02-ASSESSMENT.md`, milestoneId: "M002", sliceId: "S02", taskId: null, status: "pass", scope: "backfill", fullContent: "historical note\n",
+        });
+      });
+      if (action === "upgrade") {
+        assert.deepEqual(openAndReadReruns(p), [RERUN]);
+      } else {
+        p.create(() => setSliceSummaryMd("M002", "S02", "", UAT));
+        p.open();
+        assert.deepEqual(importInto(p, old), [RERUN]);
+        assert.deepEqual(importInto(p, old), [RERUN]);
+      }
+      assert.deepEqual(p.verdicts(), ["02-02-ASSESSMENT.md pass historical note"]);
+      assert.deepEqual(p.parked("ASSESSMENT").map((row) => row.text), ["pass"]);
+      assert.equal(readUatGateVerdict("M002", "S02"), null);
+      assert.equal((await checkNeedsRunUat(p.base, "M002", { uat_dispatch: true }))?.sliceId ?? null, "S02");
+    },
+  })),
   {
     // Accepted limit, the same for every slice on main: a worktree row with the
     // slice's full name replaces the project row, and the PASS beside it stays.

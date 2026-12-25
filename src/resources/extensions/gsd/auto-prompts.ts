@@ -40,6 +40,7 @@ import {
   getPendingGatesForTurn,
   getRoadmapAssessmentForSlice,
   getScopedArtifact,
+  getSliceRunUatAssessment,
   getSlice,
   isDbAvailable,
 } from "./gsd-db.js";
@@ -48,6 +49,7 @@ import {
   readMilestoneCloseoutAuthorization,
   type MilestoneCloseoutAuthorization,
 } from "./db/milestone-closeout-readiness.js";
+import { loadSliceAssessmentFile } from "./milestone-validation-evidence.js";
 import { captureMilestoneVerificationSourceRevision } from "./verification-source-integrity.js";
 import {
   milestoneWorktreeAbsentForValidation,
@@ -1135,10 +1137,7 @@ export async function buildSliceSummaryExcerpt(
   }
 }
 
-export async function buildSliceAssessmentExcerpt(
-  absPath: string | null, relPath: string, sid: string,
-): Promise<string | null> {
-  const content = absPath ? await loadFile(absPath) : null;
+export function buildSliceAssessmentExcerpt(content: string | null, relPath: string, sid: string): string | null {
   if (!content) return null;
 
   const verdict = extractVerdict(content);
@@ -3600,17 +3599,16 @@ export async function buildValidateMilestonePrompt(
     onDemandValidationPaths.push(summaryRel);
     trackPromptContext(contextTelemetry, "slice-summary", "excerpt", summaryExcerpt);
 
-    // Only with its saved row: the file of a removed UAT verdict can still be on disk (#3237).
-    const assessmentPath = sliceNarrative(base, mid, sid, "ASSESSMENT").saved ? resolveSliceFile(base, mid, sid, "ASSESSMENT") : null;
+    const assessment = getSliceRunUatAssessment(mid, sid)?.fullContent || await loadSliceAssessmentFile(base, mid, sid);
     const assessmentRel = relSliceFile(base, mid, sid, "ASSESSMENT");
-    const assessmentExcerpt = await buildSliceAssessmentExcerpt(assessmentPath, assessmentRel, sid);
+    const assessmentExcerpt = buildSliceAssessmentExcerpt(assessment, assessmentRel, sid);
     if (assessmentExcerpt) {
       inlined.push(assessmentExcerpt);
+      onDemandValidationPaths.push(assessmentRel);
       trackPromptContext(contextTelemetry, "slice-assessment", "excerpt", assessmentExcerpt);
     } else {
       trackPromptContext(contextTelemetry, "slice-assessment", "skipped", null, "missing");
     }
-    onDemandValidationPaths.push(assessmentRel);
   }
   if (onDemandValidationPaths.length > 0) {
     const pathList = onDemandValidationPaths.map(p => `- \`${p}\``).join("\n");

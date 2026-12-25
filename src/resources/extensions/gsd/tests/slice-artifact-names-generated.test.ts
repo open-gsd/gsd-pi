@@ -24,7 +24,7 @@ const TAKEN = "RESEARCH-PRE3237-C14C43B3"; // the name that "only-copy" gets
 
 interface Text { path: string; type: string; slice: string | null; text: string }
 interface Verdict { path: string; slice: string; status: string; text: string }
-interface State { rows: Text[]; verdicts: Verdict[]; uat: Record<string, string>; gates: string[] }
+interface State { rows: Text[]; verdicts: Verdict[]; others: Verdict[]; uat: Record<string, string>; gates: string[] }
 type Query = (sql: string) => Array<Record<string, unknown>>;
 
 /** The text that counts: no state stamp, no white space at line ends, no empty last lines. */
@@ -32,13 +32,15 @@ const plain = (text: unknown): string =>
   String(text ?? "").replace(/<!-- gsd:state-version=\S+ -->\s*$/, "").replace(/[ \t]*\r?\n/g, "\n").trimEnd();
 
 function read(query: Query): State {
+  const assessments = (scope: string): Verdict[] => query(`SELECT * FROM assessments WHERE scope ${scope} 'run-uat' ORDER BY path`).map((row) => ({
+    path: String(row["path"]).slice(".gsd/".length), slice: String(row["slice_id"]), status: String(row["status"]), text: plain(row["full_content"]),
+  }));
   return {
     rows: query("SELECT * FROM artifacts ORDER BY path").map((row) => ({
       path: String(row["path"]), type: String(row["artifact_type"]), slice: row["slice_id"] as string | null, text: plain(row["full_content"]),
     })),
-    verdicts: query("SELECT * FROM assessments ORDER BY path").map((row) => ({
-      path: String(row["path"]).slice(".gsd/".length), slice: String(row["slice_id"]), status: String(row["status"]), text: plain(row["full_content"]),
-    })),
+    verdicts: assessments("="),
+    others: assessments("<>"),
     uat: Object.fromEntries(query("SELECT id, full_uat_md FROM slices").map((row) => [String(row["id"]), plain(row["full_uat_md"])])),
     gates: query("SELECT slice_id FROM quality_gates WHERE gate_id = 'UAT' ORDER BY 1").map((row) => String(row["slice_id"])),
   };
@@ -87,6 +89,11 @@ function fill(path: string, rand: () => number, column: Record<string, [string, 
         }
       }
     }
+    // An assessment of another scope can have the path that a verdict needs.
+    if (rand() < 0.15) {
+      db.prepare(`INSERT OR IGNORE INTO assessments (path, milestone_id, slice_id, status, scope, full_content, created_at)
+        VALUES (?, 'M002', 'S02', 'pass', 'backfill', 'historical note', '2026-08-01T00:00:00.000Z')`).run(`.gsd/phases/${pick(DIRS.slice(0, 2))}/02-02-ASSESSMENT.md`);
+    }
     if (rand() < 0.2) {
       artifact.run(`phases/02-m002/02-02-${TAKEN}.md`, TAKEN, "S02", "unrelated recovery text\n");
       db.exec("UPDATE artifacts SET full_content = 'only-copy' WHERE path = 'phases/02-m002/02-RESEARCH.md'");
@@ -108,7 +115,8 @@ const textsOf = (states: State[]) => new Set(states.flatMap((state) => [
  * The verdict of S02 that may stay, from the input only: every verdict of the
  * slice is the same (folder, status, text), the ASSESSMENT text in this folder
  * is its text and the only one, and the slice has at most one UAT text. An old
- * text that an earlier run parked does not come back.
+ * text that an earlier run parked does not come back, and no assessment of
+ * another scope has the path.
  */
 function verdictThatStays(sources: State[], column: string): string | null {
   const verdicts = sources.flatMap((state) => ofSlice(state, "S02").verdicts);
@@ -122,7 +130,8 @@ function verdictThatStays(sources: State[], column: string): string | null {
   const notes = rows.filter((row) => row.type === "ASSESSMENT");
   if (!notes.some((row) => folder(row.path) === folder(first.path)) || notes.some((row) => row.text !== first.text)) return null;
   if (new Set([...rows.filter((row) => row.type === "UAT").map((row) => row.text), column].filter(Boolean)).size > 1) return null;
-  return `phases/${folder(first.path)}/02-02-ASSESSMENT.md ${first.status} ${first.text}`;
+  const path = `phases/${folder(first.path)}/02-02-ASSESSMENT.md`;
+  return sources.some((state) => state.others.some((row) => row.path === path)) ? null : `${path} ${first.status} ${first.text}`;
 }
 
 /** `sources`: every row that the action read, last the ones it moves. `before`: S02 when nothing is to be moved. */
@@ -133,6 +142,8 @@ function checkS02(label: string, sources: State[], before: State, reruns: number
   for (const text of kept) assert.ok(stored.has(text), `${label}: lost ${text}`);
   for (const text of stored) assert.ok(kept.has(text), `${label}: new text ${text}`);
   for (const row of after.rows.filter((parked) => PARKED.test(parked.type))) assert.ok(row.path.endsWith(`/02-02-${row.type}.md`), row.path);
+
+  assert.deepEqual(after.others, before.others, `${label}: an assessment of another scope changed`);
 
   // One slice and type has one file, so an old text that differs from any other needs its own file.
   for (const old of sources.at(-1)!.rows.filter((row) => row.slice === "S02" && row.text && isOld(row.path, row.type))) {
@@ -173,7 +184,7 @@ test(`${PROJECTS} random projects: upgrade and import lose no text and keep only
 
   const rand = generator(SEED);
   const fresh = (path: string) => { for (const suffix of ["-wal", "-shm", ".backup-v51"]) rmSync(path + suffix, { force: true }); copyFileSync(empty, path); };
-  const seen = { kept: 0, rerun: 0, parked: 0, importKept: 0, importRerun: 0, secondDiffers: 0 };
+  const seen = { kept: 0, rerun: 0, parked: 0, importKept: 0, importRerun: 0, occupied: 0, secondDiffers: 0 };
   for (let project = 0; project < PROJECTS; project += 1) {
     const label = `seed ${SEED}, project ${project}`;
     const body = (type: string) => (rand() < 0.5 ? `${type} ${rand() < 0.5 ? "one" : "two"}\n` : "");
@@ -203,6 +214,7 @@ test(`${PROJECTS} random projects: upgrade and import lose no text and keep only
     seen.parked += upgraded.rows.filter((row) => PARKED.test(row.type)).length;
     seen.kept += ofSlice(upgraded, "S02").verdicts.length;
     seen.rerun += upgradeReruns;
+    if (input.verdicts.some((row) => isOld(row.path, "ASSESSMENT") && input.others.some((other) => other.path === row.path.replace("02-ASSESSMENT", "02-02-ASSESSMENT")))) seen.occupied += 1;
 
     // A worktree of an older release, or one that this release opened before.
     fresh(worktree);
@@ -219,9 +231,11 @@ test(`${PROJECTS} random projects: upgrade and import lose no text and keep only
     const own = {
       ...upgraded,
       rows: upgraded.rows.filter((row) => PARKED.test(row.type) || !replaced(incoming.rows.filter((other) => other.slice === "S03" || !isOld(other.path, other.type)), row.path)),
-      verdicts: upgraded.verdicts.filter((row) => !replaced(incoming.verdicts, row.path)),
+      verdicts: upgraded.verdicts.filter((row) => !replaced([...incoming.verdicts, ...incoming.others], row.path)),
+      others: upgraded.others.filter((row) => !replaced([...incoming.verdicts, ...incoming.others], row.path)),
     };
-    const merged = { ...own, verdicts: [...own.verdicts, ...incoming.verdicts].sort((a, b) => (a.path < b.path ? -1 : 1)) };
+    const both = (kind: "verdicts" | "others") => [...own[kind], ...incoming[kind]].sort((a, b) => (a.path < b.path ? -1 : 1));
+    const merged = { ...own, verdicts: both("verdicts"), others: both("others") };
     const first = reconcileWorktreeDb(main, worktree);
     assert.equal(first.error, undefined, label);
     const importReruns = first.conflicts.filter((line) => line.includes("Its UAT check runs again")).length;
