@@ -122,41 +122,42 @@ export function saveActivityLog(
     if (state.lastSnapshotKeyByUnit.get(stem) === key) return null;
 
     const { filePath, fd } = openNextActivityFile(activityDir, state, stem);
+    state.nextSeq += 1;
     // Stream entries to disk line-by-line instead of building one massive string (#611).
     // For large sessions, the single-string approach allocated hundreds of MB.
     try {
-      try {
-        for (const entry of entries) {
-          // Redact secret-shaped substrings before persisting; .gsd/ is skipped by
-          // the secret scanner, so raw LLM/tool content could otherwise leak keys.
-          writeSync(fd, redactSecrets(JSON.stringify(entry)) + "\n");
-        }
-      } finally {
-        closeSync(fd);
+      for (const entry of entries) {
+        // Redact secret-shaped substrings before persisting; .gsd/ is skipped by
+        // the secret scanner, so raw LLM/tool content could otherwise leak keys.
+        writeSync(fd, redactSecrets(JSON.stringify(entry)) + "\n");
       }
-    } catch (error) {
-      try { unlinkSync(filePath); } catch { /* keep the original write error */ }
-      throw error;
+    } finally {
+      closeSync(fd);
     }
-    state.nextSeq += 1;
     state.lastSnapshotKeyByUnit.set(stem, key);
 
     if (isUnifiedAuditEnabled(basePath)) {
-      emitUokAuditEvent(
-        basePath,
-        buildAuditEnvelope({
-          traceId: `activity:${unitType}:${unitId}`,
-          turnId: unitId,
-          category: "execution",
-          type: "activity-log-saved",
-          payload: {
-            unitType,
-            unitId,
-            filePath,
-            entryCount: entries.length,
-          },
-        }),
-      );
+      try {
+        emitUokAuditEvent(
+          basePath,
+          buildAuditEnvelope({
+            traceId: `activity:${unitType}:${unitId}`,
+            turnId: unitId,
+            category: "execution",
+            type: "activity-log-saved",
+            payload: {
+              unitType,
+              unitId,
+              filePath,
+              entryCount: entries.length,
+            },
+          }),
+        );
+      } catch (e) {
+        logWarning("db", redactSecrets(
+          `Activity log saved for ${unitType} ${unitId}, but its audit event was not recorded: ${e instanceof Error ? e.message : String(e)}`,
+        ));
+      }
     }
 
     return filePath;

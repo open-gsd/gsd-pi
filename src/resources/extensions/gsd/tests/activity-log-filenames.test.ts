@@ -1,15 +1,20 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import test from "node:test";
 import type { ExtensionContext } from "@gsd/pi-coding-agent";
 import { saveActivityLog } from "../activity-log.ts";
 import { cleanStaleRuntimeUnits } from "../auto-worktree-runtime-cleanup.ts";
-import { closeDatabase, openDatabase } from "../gsd-db.ts";
+import { _getAdapter, closeDatabase, openDatabase } from "../gsd-db.ts";
 import { findCommitsForUnit } from "../undo.ts";
 import { readUnitRuntimeRecord, unitRuntimeFileName, writeUnitRuntimeRecord } from "../unit-runtime.ts";
-import { setUnifiedAuditSuppressedForBasePath } from "../uok/audit-toggle.ts";
+import {
+  getUnifiedAuditOverride,
+  restoreUnifiedAuditOverride,
+  setUnifiedAuditEnabled,
+  setUnifiedAuditSuppressedForBasePath,
+} from "../uok/audit-toggle.ts";
 import { drainLogs } from "../workflow-logger.ts";
 
 const ctx = {
@@ -67,7 +72,7 @@ test("a failed activity write emits one workflow warning and can be retried", (t
   assert.equal(drainLogs().length, 0);
 });
 
-test("a failure while streaming entries discards the partial activity file", (t) => {
+test("a failure while streaming entries keeps the written entries and can be retried", (t) => {
   const base = mkdtempSync(join(tmpdir(), "gsd-activity-incomplete-"));
   setUnifiedAuditSuppressedForBasePath(base, true);
   t.after(() => {
@@ -75,14 +80,55 @@ test("a failure while streaming entries discards the partial activity file", (t)
     drainLogs();
     rmSync(base, { recursive: true, force: true });
   });
+  drainLogs();
   // The snapshot fingerprint reads only the last three entries.
   const broken = { toJSON() { throw new Error("cannot serialize entry"); } };
   const interrupted = {
     sessionManager: { getEntries: () => [{ first: true }, broken, {}, {}, {}] },
   } as unknown as ExtensionContext;
   assert.equal(saveActivityLog(interrupted, base, "plan-slice", "M001/S01"), null);
-  assert.deepEqual(readdirSync(join(base, ".gsd", "activity")), []);
-  assert.ok(saveActivityLog(ctx, base, "plan-slice", "M001/S01"));
+  const warnings = drainLogs();
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0].message, /could not save activity log.*cannot serialize entry/i);
+  const activityDir = join(base, ".gsd", "activity");
+  const files = readdirSync(activityDir);
+  assert.equal(files.length, 1);
+  const partialPath = join(activityDir, files[0]);
+  assert.equal(readFileSync(partialPath, "utf-8"), '{"first":true}\n');
+
+  const retried = saveActivityLog(ctx, base, "plan-slice", "M001/S01");
+  assert.ok(retried);
+  assert.notEqual(retried, partialPath);
+  assert.equal(readFileSync(partialPath, "utf-8"), '{"first":true}\n');
+  assert.equal(readdirSync(activityDir).length, 2);
+  assert.equal(drainLogs().length, 0);
+});
+
+test("a failed audit insert still returns the saved activity file", (t) => {
+  const base = mkdtempSync(join(tmpdir(), "gsd-activity-audit-"));
+  const auditOverride = getUnifiedAuditOverride();
+  mkdirSync(join(base, ".gsd"));
+  openDatabase(join(base, ".gsd", "gsd.db"));
+  t.after(() => {
+    closeDatabase();
+    restoreUnifiedAuditOverride(auditOverride);
+    drainLogs();
+    rmSync(base, { recursive: true, force: true });
+  });
+  setUnifiedAuditEnabled(true);
+  _getAdapter()!.exec(`CREATE TRIGGER reject_audit BEFORE INSERT ON audit_events
+    BEGIN SELECT RAISE(ABORT, 'audit insert rejected'); END`);
+  drainLogs();
+
+  const file = saveActivityLog(ctx, base, "plan-slice", "M001/S01");
+  assert.ok(file);
+  assert.deepEqual(
+    readFileSync(file, "utf-8").trimEnd().split("\n").map((line) => JSON.parse(line)),
+    ctx.sessionManager.getEntries(),
+  );
+  const warnings = drainLogs();
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0].message, /activity log saved.*audit event was not recorded.*audit insert rejected/i);
 });
 
 test("runtime cleanup uses a hook's unit ID to find its milestone", (t) => {
