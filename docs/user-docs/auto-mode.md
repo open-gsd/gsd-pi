@@ -360,6 +360,8 @@ Three timeout tiers prevent runaway sessions:
 | Idle | 10 min | Detects stalls, intervenes |
 | Hard | 30 min | Starts timeout recovery; pauses auto mode only if recovery cannot make durable progress |
 
+The idle timeout measures time since the unit's last progress. A completed tool call counts as progress, even when it changes no files, so a read-only unit stays alive while it works. For Claude Code, only the first main-turn completion of each distinct call (same tool and input) counts, so a loop of identical calls still reaches idle recovery. Completion progress is kept in memory and is not written to the unit runtime record.
+
 All three tiers supervise a unit that is in flight. `global_idle_timeout_minutes` (#2373) covers the opposite case: auto mode is active but **no unit is in flight at all** — an idle session that no per-unit watchdog observes. When the threshold passes, it emits one notification per idle period (naming the idle time and the active milestone). It is notification-only: nothing is dispatched, retried, repaired, or mutated, and the ADR-047 liveness backstop is unaffected. The default `0` disables it.
 
 Recovery steering nudges the LLM to finish durable output before timing out. When idle or hard timeout recovery is actively writing durable progress, the unit failsafe records fresh runtime progress in `.gsd/runtime/` and defers its final cancellation check for another short recheck window. This prevents auto mode from pausing while a recovered unit is finalizing, but future-dated or stale runtime timestamps are ignored so clock skew cannot keep the unit alive forever.
