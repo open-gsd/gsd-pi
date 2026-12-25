@@ -181,6 +181,20 @@ test("aborting a Claude Code turn leaves no tool process holding the worktree (#
 	await run;
 
 	assert.ok(await waitUntil(() => tree.every((pid) => !isProcessAlive(pid)), 10_000), "no tool process survives the abort");
-	rmSync(worktree, { recursive: true, force: true });
-	assert.equal(existsSync(worktree), false, "the worktree directory can be removed");
+	// Windows lets go of the folder slightly after the last exit code.
+	const started = Date.now();
+	let firstError: unknown;
+	let lastError: unknown;
+	const removed = await waitUntil(() => {
+		try {
+			rmSync(worktree, { recursive: true, force: true });
+			return true;
+		} catch (error) {
+			firstError ??= error;
+			lastError = error;
+			return false;
+		}
+	}, 5_000);
+	t.diagnostic(`worktree ${removed ? "removed" : "still held"} after ${Date.now() - started} ms, first error: ${firstError ?? "none"}`);
+	assert.ok(removed, `the worktree directory can be removed (${lastError})`);
 });
