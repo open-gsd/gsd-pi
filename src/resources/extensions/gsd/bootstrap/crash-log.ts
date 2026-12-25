@@ -29,3 +29,12 @@ export function writeCrashLog(err: Error, source: string): void {
     appendFileSync(logPath, lines.join("\n"));
   } catch { /* never throw from crash handler */ }
 }
+
+/** Print a fatal error before the process exits. Stderr is ungated so a startup crash is visible. */
+export function writeFatalStderr(source: string, err: Error): void {
+  try {
+    process.stderr.write(`[gsd] ${source}: ${err.stack ?? err.message}\n`);
+  } catch {
+    // stderr can be the stream that failed
+  }
+}

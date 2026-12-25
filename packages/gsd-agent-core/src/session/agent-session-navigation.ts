@@ -11,8 +11,7 @@ import type {
 	SessionBeforeTreeResult,
 	TreePreparation,
 } from "@gsd/pi-coding-agent/core/extensions/index.js";
-import type { BranchSummaryEntry, SessionManager } from "@gsd/pi-coding-agent/core/session-manager.js";
-import { CURRENT_SESSION_VERSION, getLatestCompactionEntry, type SessionHeader } from "@gsd/pi-coding-agent/core/session-manager.js";
+import { type BranchSummaryEntry, type SessionManager, CURRENT_SESSION_VERSION, getLatestCompactionEntry, type SessionHeader } from "@gsd/pi-coding-agent";
 import { theme } from "@gsd/pi-coding-agent/theme/theme.js";
 import {
 	calculateContextTokens,
@@ -170,7 +169,7 @@ export class AgentSessionNavigationModule {
 			const defaultThinkingLevel = this.host.settingsManager.getDefaultThinkingLevel() ?? DEFAULT_THINKING_LEVEL;
 
 			if (hasThinkingEntry) {
-				this.host.setThinkingLevel(sessionContext.thinkingLevel as ThinkingLevel);
+				this.host.setThinkingLevel(sessionContext.thinkingLevel as ThinkingLevel, { persist: false });
 			} else {
 				const availableLevels = this.host.getAvailableThinkingLevels();
 				const effectiveLevel = availableLevels.includes(defaultThinkingLevel)

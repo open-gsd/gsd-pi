@@ -498,7 +498,7 @@ test('── markdown-renderer: renderPlanCheckboxes bidirectional ──', asyn
 
 test('── markdown-renderer: renderPlanCheckboxes silently skips a skipped slice ──', async (t) => {
   // Regression (#2335): a skipped slice's tasks are all terminal, so
-  // getActivePlanTasks() legitimately returns an empty list. That is valid
+  // no active task remains. That is valid
   // historical state — nothing to project — not a "no tasks found" diagnostic.
   const tmpDir = makeTmpDir();
   const dbPath = path.join(tmpDir, '.gsd', 'gsd.db');
@@ -524,9 +524,7 @@ test('── markdown-renderer: renderPlanCheckboxes silently skips a skipped sl
   assert.doesNotMatch(stderr, /no tasks found/, 'no "no tasks found" diagnostic for a skipped slice');
 });
 
-test('── markdown-renderer: renderPlanCheckboxes still warns on a non-skipped slice with no tasks ──', async (t) => {
-  // Control for #2335: a non-skipped slice with a genuinely empty task list
-  // keeps the existing diagnostic.
+test('── markdown-renderer: empty plans are quiet only for existing open or skipped slices (#3082) ──', async (t) => {
   const tmpDir = makeTmpDir();
   const dbPath = path.join(tmpDir, '.gsd', 'gsd.db');
   openDatabase(dbPath);
@@ -541,14 +539,22 @@ test('── markdown-renderer: renderPlanCheckboxes still warns on a non-skippe
   t.after(() => { process.stderr.write = originalWrite; });
   t.after(() => { closeDatabase(); cleanupDir(tmpDir); });
 
-  scaffoldDirs(tmpDir, 'M001', ['S01']);
+  scaffoldDirs(tmpDir, 'M001', ['S01', 'S02']);
   insertMilestone({ id: 'M001', title: 'Test', status: 'active' });
-  insertSlice({ id: 'S01', milestoneId: 'M001', title: 'Slice', status: 'pending' });
-  // No tasks inserted — genuinely empty.
+  insertSlice({ id: 'S01', milestoneId: 'M001', title: 'Unplanned', status: 'pending' });
+  insertSlice({ id: 'S02', milestoneId: 'M001', title: 'Finished', status: 'complete' });
 
-  const ok = await renderPlanCheckboxes(tmpDir, 'M001', 'S01');
-  assert.ok(!ok, 'returns false when there is nothing to project');
-  assert.match(stderr, /no tasks found/, 'diagnostic preserved for a non-skipped empty slice');
+  // Resume can project the same roadmap more than once before plan-slice runs.
+  const plan = path.join(tmpDir, 'unplanned-PLAN.md');
+  assert.equal(await renderPlanCheckboxes(tmpDir, 'M001', 'S01', plan), false);
+  assert.equal(await renderPlanCheckboxes(tmpDir, 'M001', 'S01', plan), false);
+  assert.equal(fs.existsSync(plan), false);
+  assert.doesNotMatch(stderr, /no tasks found/);
+
+  assert.equal(await renderPlanCheckboxes(tmpDir, 'M001', 'S02'), false);
+  assert.match(stderr, /no tasks found for M001\/S02/);
+  assert.equal(await renderPlanCheckboxes(tmpDir, 'M001', 'S03'), false);
+  assert.match(stderr, /no tasks found for M001\/S03/);
 });
 
 test('── markdown-renderer: renderPlanCheckboxes warns when every task is skipped but the slice is not ──', async (t) => {
@@ -577,7 +583,7 @@ test('── markdown-renderer: renderPlanCheckboxes warns when every task is sk
 
   const ok = await renderPlanCheckboxes(tmpDir, 'M001', 'S01');
   assert.ok(!ok, 'returns false when there is nothing to project');
-  assert.match(stderr, /no tasks found/, 'slice status, not task content, controls suppression');
+  assert.match(stderr, /no tasks found/, 'skipped tasks on an open slice still warrant a diagnostic');
 });
 
 test('── markdown-renderer: renderPlanFromDb creates parse-compatible slice plan + task plan files ──', { skip: true }, async () => {

@@ -1,0 +1,254 @@
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { join, resolve } from "node:path";
+import test, { type TestContext } from "node:test";
+import { SessionManager } from "@gsd/pi-coding-agent";
+import { RpcClient } from "@gsd/agent-modes/modes/rpc/rpc-client.js";
+import { buildSubagentProcessArgs, buildSubagentProcessEnv } from "../../resources/extensions/subagent/launch.js";
+import { getProjectSessionsDir } from "../../project-sessions.js";
+import { createTempDir, runGsd } from "./cli-process.ts";
+
+type ProviderRequest = { model: string; reasoning_effort?: string };
+
+async function setup(t: TestContext) {
+  const home = createTempDir("gsd-session-overrides-");
+  const cwd = join(home, "project");
+  const gsdHome = join(home, ".gsd");
+  const agentDir = join(gsdHome, "agent");
+  mkdirSync(join(cwd, ".gsd", "milestones"), { recursive: true });
+  mkdirSync(agentDir, { recursive: true });
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+
+  const requests: ProviderRequest[] = [];
+  const server = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const { model, reasoning_effort } = JSON.parse(Buffer.concat(chunks).toString());
+    requests.push({ model, reasoning_effort });
+    if (reasoning_effort === "none") {
+      res.writeHead(400, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: { message: "This model always engages in thinking and cannot be disabled" } }));
+      return;
+    }
+    res.writeHead(200, { "Content-Type": "text/event-stream" });
+    res.end([
+      `data: ${JSON.stringify({ id: "local", model, choices: [{ index: 0, delta: { content: "OK" }, finish_reason: "stop" }] })}`,
+      "data: [DONE]",
+      "",
+      "",
+    ].join("\n\n"));
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => {
+    server.closeAllConnections();
+    return new Promise<void>((done) => server.close(() => done()));
+  });
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+
+  const provider = (id: string) => ({
+    api: "openai-completions",
+    apiKey: "fake-local-key",
+    baseUrl: `http://127.0.0.1:${address.port}/v1`,
+    models: [{
+      id,
+      name: id,
+      reasoning: true,
+      thinkingLevelMap: { off: "none" },
+      compat: { supportsReasoningEffort: true },
+    }],
+  });
+  const modelsPath = join(agentDir, "models.json");
+  const models = {
+    providers: { "local-default": provider("saved"), "local-override": provider("selected") },
+  };
+  writeFileSync(modelsPath, JSON.stringify(models));
+  const settingsPath = join(agentDir, "settings.json");
+  const original = JSON.stringify({
+    defaultProvider: "local-default",
+    defaultModel: "saved",
+    defaultThinkingLevel: "high",
+    quietStartup: true,
+    collapseChangelog: true,
+  }, null, 2) + "\n";
+  writeFileSync(settingsPath, original);
+
+  const childEnv = {
+    HOME: home,
+    USERPROFILE: home,
+    GSD_HOME: gsdHome,
+    GSD_RTK_DISABLED: "1",
+  };
+  const sessionsDir = getProjectSessionsDir(realpathSync(cwd), join(gsdHome, "sessions"));
+  return {
+    cwd,
+    childEnv,
+    sessionsDir,
+    requests,
+    removeOverrideModel: () => writeFileSync(modelsPath, JSON.stringify({
+      providers: { "local-default": models.providers["local-default"] },
+    })),
+    settings: () => readFileSync(settingsPath, "utf8"),
+    checkUnchanged: () => assert.equal(readFileSync(settingsPath, "utf8"), original),
+    run: (args: string[], child: NodeJS.ProcessEnv = childEnv, timeoutMs = 35_000) => runGsd(args, timeoutMs, child, cwd),
+  };
+}
+
+function createClient(fixture: Awaited<ReturnType<typeof setup>>, args: string[]) {
+  return new RpcClient({
+    cliPath: resolve("dist/loader.js"),
+    cwd: fixture.cwd,
+    env: fixture.childEnv,
+    args,
+  });
+}
+
+async function createSavedSession(fixture: Awaited<ReturnType<typeof setup>>, model?: string) {
+  const args = ["--session-dir", fixture.sessionsDir, "--thinking", "medium"];
+  if (model) args.push("--model", model);
+  const client = createClient(fixture, args);
+  try {
+    await client.start();
+    await client.promptAndWait(prompt);
+    const { sessionFile, sessionId } = await client.getState();
+    assert.ok(sessionFile);
+    return { sessionFile, sessionId };
+  } finally {
+    await client.stop();
+  }
+}
+
+const prompt = "Reply with the single word OK.";
+
+for (const { name, flags, model, effort, refused } of [
+  { name: "thinking", flags: ["--thinking", "low"], model: "saved", effort: "low", refused: false },
+  { name: "model", flags: ["--model", "local-override/selected"], model: "selected", effort: "high", refused: false },
+  { name: "refused thinking", flags: ["--thinking", "off"], model: "saved", effort: "none", refused: true },
+]) {
+  test(`print startup preserves settings with ${name}`, async (t) => {
+    const fixture = await setup(t);
+    const result = await fixture.run([...flags, "--no-session", "-p", prompt]);
+    assert.equal(result.timedOut, false, result.stderr);
+    if (refused) {
+      assert.match(result.stderr + result.stdout, /This model always engages in thinking and cannot be disabled/);
+    } else {
+      assert.equal(result.code, 0, result.stderr);
+      assert.equal(result.stdout.trim(), "OK");
+    }
+    assert.deepEqual(fixture.requests, [{ model, reasoning_effort: effort }]);
+    fixture.checkUnchanged();
+  });
+}
+
+test("two subagent children use their own overrides and preserve shared settings", async (t) => {
+  const fixture = await setup(t);
+  // Install the bundled resources before both children open the same home.
+  const warmup = await fixture.run(["--list-models"]);
+  assert.equal(warmup.code, 0, warmup.stderr);
+  const agent = {
+    name: "worker",
+    description: "Test worker",
+    systemPrompt: "",
+    source: "project" as const,
+    filePath: "worker.md",
+  };
+  const childEnv = buildSubagentProcessEnv(fixture.childEnv);
+  const results = await Promise.all([
+    fixture.run(buildSubagentProcessArgs(agent, prompt, null, "local-override/selected", "low"), childEnv),
+    fixture.run(buildSubagentProcessArgs(agent, prompt, null, "local-default/saved", "medium"), childEnv),
+  ]);
+  for (const result of results) {
+    assert.equal(result.timedOut, false, result.stderr);
+    assert.equal(result.code, 0, result.stderr);
+  }
+  assert.deepEqual(fixture.requests.sort((a, b) => a.model.localeCompare(b.model)), [
+    { model: "saved", reasoning_effort: "medium" },
+    { model: "selected", reasoning_effort: "low" },
+  ]);
+  fixture.checkUnchanged();
+});
+
+test("headless startup preserves settings while selecting a model and thinking level", async (t) => {
+  const fixture = await setup(t);
+  const result = await fixture.run([
+    "headless", "--max-restarts", "0", "--model", "local-override/selected", "--thinking", "low", "status",
+  ], fixture.childEnv, 60_000);
+  assert.equal(result.timedOut, false, result.stderr);
+  assert.equal(result.code, 0, result.stderr);
+  fixture.checkUnchanged();
+});
+
+test("headless resume preserves settings while applying startup overrides", async (t) => {
+  const fixture = await setup(t);
+  const saved = await createSavedSession(fixture);
+  fixture.checkUnchanged();
+  const result = await fixture.run([
+    "headless", "--max-restarts", "0", "--resume", saved.sessionId,
+    "--model", "local-override/selected", "--thinking", "low", "status",
+  ], fixture.childEnv, 60_000);
+  assert.equal(result.timedOut, false, result.stderr);
+  assert.equal(result.code, 0, result.stderr);
+  const context = SessionManager.open(saved.sessionFile).buildSessionContext();
+  assert.deepEqual(context.model, { provider: "local-override", modelId: "selected" });
+  assert.equal(context.thinkingLevel, "low");
+  fixture.checkUnchanged();
+});
+
+test("RPC session switch restores the saved thinking level without changing settings", async (t) => {
+  const fixture = await setup(t);
+  const saved = await createSavedSession(fixture);
+  fixture.checkUnchanged();
+  const client = createClient(fixture, ["--session-dir", fixture.sessionsDir]);
+  try {
+    await client.start();
+    const initial = await client.getState();
+    assert.notEqual(initial.sessionId, saved.sessionId);
+    assert.equal(initial.thinkingLevel, "high");
+    assert.deepEqual(await client.switchSession(saved.sessionFile), { cancelled: false });
+    const restored = await client.getState();
+    assert.equal(restored.sessionId, saved.sessionId);
+    assert.equal(restored.thinkingLevel, "medium");
+  } finally {
+    await client.stop();
+  }
+  fixture.checkUnchanged();
+});
+
+test("startup resume falls back from a removed model without changing settings", async (t) => {
+  const fixture = await setup(t);
+  const saved = await createSavedSession(fixture, "local-override/selected");
+  fixture.checkUnchanged();
+  fixture.removeOverrideModel();
+
+  const result = await fixture.run(["--session", saved.sessionFile, "--thinking", "low", "-p", prompt]);
+  assert.equal(result.timedOut, false, result.stderr);
+  assert.equal(result.code, 0, result.stderr);
+  assert.deepEqual(fixture.requests, [
+    { model: "selected", reasoning_effort: "medium" },
+    { model: "saved", reasoning_effort: "low" },
+  ]);
+  fixture.checkUnchanged();
+});
+
+test("explicit model and thinking changes while a session is running still save", async (t) => {
+  const fixture = await setup(t);
+  const client = createClient(fixture, ["--no-session", "--model", "local-override/selected", "--thinking", "low"]);
+  try {
+    await client.start();
+    const state = await client.getState();
+    assert.equal(state.model?.id, "selected");
+    assert.equal(state.thinkingLevel, "low");
+    fixture.checkUnchanged();
+    await client.setModel("local-override", "selected");
+    await client.setThinkingLevel("medium");
+  } finally {
+    await client.stop();
+  }
+  const settings = JSON.parse(fixture.settings());
+  assert.equal(settings.defaultProvider, "local-override");
+  assert.equal(settings.defaultModel, "selected");
+  assert.equal(settings.defaultThinkingLevel, "medium");
+});

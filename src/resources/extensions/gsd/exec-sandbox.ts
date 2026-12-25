@@ -25,7 +25,7 @@ import {
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { getShellConfig, killProcessTree, SIGKILL_GRACE_MS, HARD_DEADLINE_MS } from "@gsd/pi-coding-agent";
+import { getShellConfig, killProcessTree, SHELL_COMMAND_ENV_VAR, SIGKILL_GRACE_MS, HARD_DEADLINE_MS } from "@gsd/pi-coding-agent";
 import { DEFAULT_COMMAND_TIMEOUT_MS } from "./constants.js";
 import { redactSecrets } from "./redact-secrets.js";
 
@@ -219,12 +219,12 @@ function clampTimeout(request: ExecSandboxRequest, opts: ExecSandboxOptions): nu
   return requested;
 }
 
-function resolveCommand(runtime: ExecSandboxRequest["runtime"]): { cmd: string; args: string[] } {
+function resolveCommand(runtime: ExecSandboxRequest["runtime"]): { cmd: string; args: string[]; scriptInEnv?: boolean } {
   switch (runtime) {
     case "bash":
       try {
-        const { shell, args } = getShellConfig();
-        return { cmd: shell, args };
+        const { shell, args, commandTransport } = getShellConfig();
+        return { cmd: shell, args, scriptInEnv: commandTransport === "env" };
       } catch {
         return { cmd: "bash", args: ["-c"] };
       }
@@ -276,8 +276,8 @@ export function runExecSandbox(
 
     const timeoutMs = clampTimeout(request, opts);
     const invocation = request.runtime === "bash" ? request.invocation : undefined;
-    const { cmd, args } = invocation
-      ? { cmd: invocation.program, args: invocation.args }
+    const { cmd, args, scriptInEnv } = invocation
+      ? { cmd: invocation.program, args: invocation.args, scriptInEnv: false }
       : resolveCommand(request.runtime);
     const script = request.runtime === "bash" && !invocation
       ? sanitizeBashScriptForWindows(request.script)
@@ -325,9 +325,9 @@ export function runExecSandbox(
           ...(useProcessGroup ? { detached: true } : {}),
         });
       } else {
-        child = spawn(cmd, [...args, script], {
+        child = spawn(cmd, scriptInEnv ? [...args] : [...args, script], {
           cwd: opts.baseDir,
-          env,
+          env: scriptInEnv ? { ...env, [SHELL_COMMAND_ENV_VAR]: script } : env,
           stdio: ["ignore", "pipe", "pipe"],
           ...(useProcessGroup ? { detached: true } : {}),
         });

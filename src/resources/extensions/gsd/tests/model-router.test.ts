@@ -7,10 +7,11 @@ import test, { describe } from "node:test";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 
-import type { Api, Model } from "@gsd/pi-ai";
+import { getModels, type Api, type Model } from "@gsd/pi-ai";
 
 import type { ClassificationResult } from "../complexity-classifier.js";
 import { getLegacyTelemetry, resetLegacyTelemetry } from "../legacy-telemetry.js";
+import { lookupModelCost } from "../model-cost-table.js";
 import {
   canonicalizeModelId,
   computeTaskRequirements,
@@ -40,15 +41,33 @@ const AVAILABLE_MODELS = [
   "gpt-4o-mini",
 ];
 
+for (const [id, tier, inputPer1k, outputPer1k] of [
+  ["claude-opus-5-6", "heavy", 0.004, 0.02],
+  ["claude-sonnet-5-6", "standard", 0.002, 0.01],
+] as const) {
+  test(`routes ${id} with a known profile and published API cost`, () => {
+    const model = `claude-code/${id}`;
+    const predecessor = model.replace(/-5-6$/, "-5-5");
+    const config = { ...defaultRoutingConfig(), enabled: true };
+    assert.equal(getModelProfileConfidence(model), "curated");
+    assert.deepEqual(getEligibleModels(tier, [model, predecessor], config), [model, predecessor]);
+    const cost = lookupModelCost(model);
+    assert.ok(cost);
+    assert.equal(cost.id, id);
+    assert.equal(cost.inputPer1k, inputPer1k);
+    assert.equal(cost.outputPer1k, outputPer1k);
+  });
+}
+
 test("routes MAI Code 1.1 Flash as a light-tier model", () => {
   const result = resolveModelForComplexity(
     makeClassification("light"),
     { primary: "claude-opus-4-6", fallbacks: [] },
     { ...defaultRoutingConfig(), enabled: true },
-    ["claude-opus-4-6", "mai-code-1.1-flash"],
+    ["claude-opus-4-6", "mai-code-2-flash"],
   );
 
-  assert.equal(result.modelId, "mai-code-1.1-flash");
+  assert.equal(result.modelId, "mai-code-2-flash");
   assert.equal(result.wasDowngraded, true);
 });
 
@@ -959,7 +978,7 @@ test("computeTaskRequirements returns base vector for known unit type", () => {
 });
 
 test("computeTaskRequirements boosts instruction for docs-tagged tasks", () => {
-  const reqs = computeTaskRequirements("execute-task", { tags: ["docs"] });
+  const reqs = computeTaskRequirements("execute-task", { tags: ["docs"], fileCount: 1 });
   assert.ok((reqs.instruction ?? 0) >= 0.8);
   assert.ok((reqs.coding ?? 1) <= 0.4);
 });
@@ -1120,14 +1139,14 @@ describe("computeTaskRequirements", () => {
   });
 
   test("execute-task with tags:['docs'] adjusts requirements", () => {
-    const req = computeTaskRequirements("execute-task", { tags: ["docs"] });
+    const req = computeTaskRequirements("execute-task", { tags: ["docs"], fileCount: 1 });
     assert.equal(req.instruction, 0.9);
     assert.equal(req.coding, 0.3);
     assert.equal(req.speed, 0.7);
   });
 
   test("execute-task with tags:['config'] adjusts requirements", () => {
-    const req = computeTaskRequirements("execute-task", { tags: ["config"] });
+    const req = computeTaskRequirements("execute-task", { tags: ["config"], fileCount: 1 });
     assert.equal(req.instruction, 0.9);
   });
 
@@ -1691,9 +1710,7 @@ describe("model-router registry keys", () => {
   });
 
   test("all bundled GitHub Copilot chat models have router tier and capability profiles", () => {
-    const catalogPath = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..", "..", "packages", "pi-ai", "src", "models.generated.json");
-    const catalog = JSON.parse(readFileSync(catalogPath, "utf8"))["github-copilot"] as Record<string, Model<Api>>;
-    const missing = Object.values(catalog)
+    const missing = getModels("github-copilot")
       .filter((model) => model.api === "openai-completions" || model.api === "openai-responses" || model.api === "anthropic-messages")
       .map((model) => canonicalizeModelId(model.id))
       .filter((modelId) => MODEL_CAPABILITY_TIER[modelId] === undefined || MODEL_CAPABILITY_PROFILES[modelId] === undefined)

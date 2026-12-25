@@ -86,7 +86,7 @@ skill_rules:
 
 Create your own skill by adding a directory with a `SKILL.md` file:
 
-```
+```text
 ~/.agents/skills/my-skill/
   SKILL.md           — instructions for the AI
   references/        — optional reference files
@@ -100,7 +100,7 @@ use a folded block (`description: >`) for longer trigger descriptions.
 
 Place skills in your project root for project-specific guidance:
 
-```
+```text
 .agents/skills/my-project-skill/
   SKILL.md
 ```
@@ -111,7 +111,7 @@ Project-local skills can be committed to git so team members share the same skil
 
 Track skill performance:
 
-```
+```text
 /gsd skill-health              # overview table
 /gsd skill-health rust-core    # detailed view for one skill
 /gsd skill-health --stale 30   # skills unused for 30+ days

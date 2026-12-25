@@ -40,7 +40,7 @@ git commit -m "chore: enable GSD team workflow"
 3. 在 `.gsd/PREFERENCES.md` 中添加 `unique_milestone_ids: true`
 4. 如有需要，重命名现有 milestones 以使用唯一 ID：
 
-   ```
+   ```text
    I have turned on unique milestone ids, please update all old milestone
    ids to use this new format e.g. M001-abc123 where abc123 is a random
    6 char lowercase alpha numeric string. Update all references in all

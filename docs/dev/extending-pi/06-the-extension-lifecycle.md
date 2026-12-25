@@ -1,6 +1,6 @@
 # The Extension Lifecycle
 
-```
+```text
 pi starts
   │
   └─► Extension default function runs

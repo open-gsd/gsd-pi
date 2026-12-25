@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import { tmpdir } from "node:os";
 
 import {
@@ -12,6 +12,7 @@ import {
   GSD_WORKFLOW_MCP_SERVER_NAME,
   resolveBundledGsdBrowserCliPath,
 } from "../mcp-project-config.ts";
+import { stableNodeExecPath } from "../../shared/stable-node-exec-path.ts";
 
 test("ensureProjectWorkflowMcpConfig creates .mcp.json with workflow and browser servers", () => {
   const projectRoot = mkdtempSync(join(tmpdir(), "gsd-mcp-init-"));
@@ -42,7 +43,8 @@ test("ensureProjectWorkflowMcpConfig creates .mcp.json with workflow and browser
     const browserArgs = browserServer?.args ?? [];
     const mcpArgIndex = browserArgs.indexOf("mcp");
     assert.ok(mcpArgIndex >= 0, "gsd-browser args should include mcp");
-    if (browserServer?.command === process.execPath) {
+    if (mcpArgIndex > 0) {
+      assert.equal(browserServer?.command, stableNodeExecPath());
       assert.match(browserArgs[0] ?? "", /@opengsd[\/\\]gsd-browser[\/\\]bin[\/\\]gsd-browser/);
     } else {
       assert.equal(browserServer?.command, "gsd-browser");
@@ -78,38 +80,44 @@ test("ensureProjectWorkflowMcpConfig creates .mcp.json with workflow and browser
   }
 });
 
-test("ensureProjectWorkflowMcpConfig preserves existing mcp servers", () => {
+test("ensureProjectWorkflowMcpConfig saves the stable Homebrew path and preserves existing settings", () => {
   const projectRoot = mkdtempSync(join(tmpdir(), "gsd-mcp-init-"));
-  mkdirSync(join(projectRoot, ".gsd"), { recursive: true });
   const configPath = join(projectRoot, ".mcp.json");
-
-  writeFileSync(
-    configPath,
-    `${JSON.stringify({
-      mcpServers: {
-        railway: {
-          command: "npx",
-          args: ["railway-mcp"],
-        },
-      },
-    }, null, 2)}\n`,
-    "utf-8",
-  );
+  const brewPrefix = posix.join(projectRoot.replaceAll("\\", "/"), "homebrew");
+  const staleCommand = posix.join(brewPrefix, "Cellar/node/24.0.0/bin/node");
+  const optBin = posix.join(brewPrefix, "opt/node/bin");
+  const stableCommand = posix.join(optBin, "node");
+  const railway = { command: "npx", args: ["railway-mcp"] };
+  const extraSettings = { enabled: true };
+  const originalExecPath = process.execPath;
+  const launchEnv = { GSD_BROWSER_PATH_VERSION: "0.0.1" };
 
   try {
-    const result = ensureProjectWorkflowMcpConfig(projectRoot);
+    const distDir = join(projectRoot, "packages", "mcp-server", "dist");
+    mkdirSync(distDir, { recursive: true });
+    writeFileSync(join(distDir, "cli.js"), "");
+    mkdirSync(optBin, { recursive: true });
+    writeFileSync(stableCommand, "");
+    writeFileSync(configPath, JSON.stringify({
+      extraSettings,
+      mcpServers: { railway, [GSD_WORKFLOW_MCP_SERVER_NAME]: { command: staleCommand } },
+    }));
+    process.execPath = staleCommand;
+
+    const result = ensureProjectWorkflowMcpConfig(projectRoot, launchEnv);
     assert.equal(result.status, "updated");
 
-    const parsed = JSON.parse(readFileSync(configPath, "utf-8")) as {
-      mcpServers?: Record<string, { command?: string; args?: string[] }>;
-    };
-    assert.deepEqual(parsed.mcpServers?.railway, {
-      command: "npx",
-      args: ["railway-mcp"],
-    });
-    assert.ok(parsed.mcpServers?.[GSD_WORKFLOW_MCP_SERVER_NAME]);
-    assert.ok(parsed.mcpServers?.[GSD_BROWSER_MCP_SERVER_NAME]);
+    const saved = readFileSync(configPath, "utf-8");
+    const parsed = JSON.parse(saved);
+    assert.equal(parsed.mcpServers[GSD_WORKFLOW_MCP_SERVER_NAME].command, stableCommand);
+    assert.deepEqual(parsed.mcpServers.railway, railway);
+    assert.deepEqual(parsed.extraSettings, extraSettings);
+    assert.ok(parsed.mcpServers[GSD_BROWSER_MCP_SERVER_NAME]);
+
+    assert.equal(ensureProjectWorkflowMcpConfig(projectRoot, launchEnv).status, "unchanged");
+    assert.equal(readFileSync(configPath, "utf-8"), saved);
   } finally {
+    process.execPath = originalExecPath;
     rmSync(projectRoot, { recursive: true, force: true });
   }
 });
@@ -195,7 +203,7 @@ test("buildProjectBrowserMcpServerConfig selects the runnable browser when PATH 
 
     const bundledBrowser = resolveBundledGsdBrowserCliPath();
     if (bundledBrowser) {
-      assert.equal(config?.command, process.execPath);
+      assert.equal(config?.command, stableNodeExecPath());
       assert.equal(config?.args?.[0], bundledBrowser);
       assert.equal(config?.args?.[1], "mcp");
     } else {

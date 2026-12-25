@@ -577,8 +577,12 @@ function renderSlicePlanMarkdown(slice: SliceRow, tasks: TaskRow[], gates: GateR
   return `${lines.join("\n").trimEnd()}\n`;
 }
 
+function isActivePlanTask(task: TaskRow): boolean {
+  return task.status !== "skipped";
+}
+
 function getActivePlanTasks(milestoneId: string, sliceId: string): TaskRow[] {
-  return getSliceTasks(milestoneId, sliceId).filter((task) => task.status !== "skipped");
+  return getSliceTasks(milestoneId, sliceId).filter(isActivePlanTask);
 }
 
 function planProjectionPath(
@@ -1117,15 +1121,19 @@ export async function renderPlanCheckboxes(
   sliceId: string,
   outputPath?: string,
 ): Promise<boolean> {
-  const tasks = getActivePlanTasks(milestoneId, sliceId);
-  if (tasks.length === 0) {
+  const tasks = getSliceTasks(milestoneId, sliceId);
+  if (!tasks.some(isActivePlanTask)) {
     if (!isDbAvailable()) {
       throw new Error(`database unavailable while rendering plan checkboxes for ${milestoneId}/${sliceId}`);
     }
-    // A skipped slice's tasks are all terminal (filtered by getActivePlanTasks),
-    // so an empty active list is valid historical state — nothing to project (#2335).
-    if (toStatus(getSlice(milestoneId, sliceId)?.status ?? "") === "skipped") {
-      return false;
+    const slice = getSlice(milestoneId, sliceId);
+    if (slice) {
+      const status = toStatus(slice.status);
+      // Skipped slices (#2335) and open slices awaiting their first plan (#3082)
+      // have nothing to project. Existing skipped task rows still warrant a warning.
+      if (status === "skipped" || (tasks.length === 0 && !isClosedStatus(status))) {
+        return false;
+      }
     }
     process.stderr.write(
       `markdown-renderer: no tasks found for ${milestoneId}/${sliceId}\n`,

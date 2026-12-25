@@ -1,6 +1,6 @@
 # The Architecture — How Everything Fits Together
 
-```
+```text
 ┌─────────────────────────────────────────────────────────────────────────┐
 │                           Pi Runtime                                    │
 │                                                                         │

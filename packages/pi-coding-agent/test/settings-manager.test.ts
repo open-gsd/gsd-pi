@@ -2,9 +2,9 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { homedir } from "os";
 import { join } from "path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { CONFIG_DIR_NAME } from "../src/config.ts";
-import { DEFAULT_HTTP_IDLE_TIMEOUT_MS } from "../src/core/http-dispatcher.ts";
-import { SettingsManager } from "../src/core/settings-manager.ts";
+import { CONFIG_DIR_NAME } from "../src/config.js";
+import { DEFAULT_HTTP_IDLE_TIMEOUT_MS } from "../src/core/http-dispatcher.js";
+import { SettingsManager } from "../src/core/settings-manager.js";
 
 describe("SettingsManager", () => {
 	const testDir = join(process.cwd(), "test-settings-tmp");
@@ -110,6 +110,25 @@ describe("SettingsManager", () => {
 			// In-memory change should win
 			const savedSettings = JSON.parse(readFileSync(settingsPath, "utf-8"));
 			expect(savedSettings.defaultThinkingLevel).toBe("high");
+		});
+	});
+
+	describe("radiusIntroShown", () => {
+		it("is recorded in global settings and resets when the key is removed", async () => {
+			const settingsPath = join(agentDir, "settings.json");
+			writeFileSync(settingsPath, JSON.stringify({ theme: "dark" }));
+			const manager = SettingsManager.create(projectDir, agentDir);
+			expect(manager.getRadiusIntroShown()).toBe(false);
+
+			manager.setRadiusIntroShown();
+			await manager.flush();
+
+			expect(manager.getRadiusIntroShown()).toBe(true);
+			expect(JSON.parse(readFileSync(settingsPath, "utf-8"))).toEqual({ theme: "dark", radiusIntroShown: true });
+			expect(SettingsManager.create(projectDir, agentDir).getRadiusIntroShown()).toBe(true);
+
+			writeFileSync(settingsPath, JSON.stringify({ theme: "dark" }));
+			expect(SettingsManager.create(projectDir, agentDir).getRadiusIntroShown()).toBe(false);
 		});
 	});
 
@@ -280,6 +299,27 @@ describe("SettingsManager", () => {
 			const manager = SettingsManager.create(projectDir, agentDir);
 
 			expect(() => manager.getHttpIdleTimeoutMs()).toThrow("Invalid httpIdleTimeoutMs setting");
+		});
+	});
+
+	describe("timestamp and gitignore picker", () => {
+		it("defaults the clock to ISO and the picker to gitignore-aware", () => {
+			const manager = SettingsManager.create(projectDir, agentDir);
+			expect(manager.getTimestampFormat()).toBe("date-time-iso");
+			expect(manager.getRespectGitignoreInPicker()).toBe(true);
+		});
+
+		it("persists timestamp format and gitignore picker settings", async () => {
+			const manager = SettingsManager.create(projectDir, agentDir);
+			manager.setTimestampFormat("date-time-us");
+			manager.setRespectGitignoreInPicker(false);
+			expect(manager.getTimestampFormat()).toBe("date-time-us");
+			expect(manager.getRespectGitignoreInPicker()).toBe(false);
+			await manager.flush();
+
+			const reloaded = SettingsManager.create(projectDir, agentDir);
+			expect(reloaded.getTimestampFormat()).toBe("date-time-us");
+			expect(reloaded.getRespectGitignoreInPicker()).toBe(false);
 		});
 	});
 

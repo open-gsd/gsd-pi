@@ -1,0 +1,152 @@
+# Approve and squash auto-merge Dependabot PRs once required CI is green.
+# Patch/minor/npm security and github-actions updates only; semver-major stays manual.
+#
+# pnpm-lockfile sync runs on the same pull_request events so security-only manifest
+# bumps (open-pull-requests-limit: 0 on npm) still get a matching lockfile before CI.
+name: Dependabot automation
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+  check_suite:
+    types: [completed]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dependabot-automation-${{ github.event.pull_request.number || github.event.check_suite.pull_requests[0].number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  pnpm-lockfile-sync:
+    name: dependabot-pnpm-lockfile-sync
+    if: |
+      github.repository == 'open-gsd/gsd-pi' &&
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      startsWith(github.event.pull_request.head.ref, 'dependabot/')
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    permissions:
+      contents: write
+    steps:
+      - name: Require release token to push lockfile fixes
+        env:
+          RELEASE_PAT: ${{ secrets.RELEASE_PAT }}
+        run: |
+          set -euo pipefail
+          if [ -z "${RELEASE_PAT}" ]; then
+            echo "::warning::RELEASE_PAT is unset — cannot push pnpm-lock.yaml fixes to Dependabot branches"
+            exit 0
+          fi
+          echo "RELEASE_PAT=present" >> "$GITHUB_ENV"
+
+      - name: Checkout Dependabot head
+        if: env.RELEASE_PAT == 'present'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.pull_request.head.ref }}
+          fetch-depth: 0
+          token: ${{ secrets.RELEASE_PAT }}
+
+      - name: Setup pnpm
+        if: env.RELEASE_PAT == 'present'
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5.0.0
+        with:
+          version: 10.12.1
+
+      - name: Setup Node.js
+        if: env.RELEASE_PAT == 'present'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          cache: pnpm
+
+      - name: Regenerate pnpm-lock.yaml when manifests changed
+        if: env.RELEASE_PAT == 'present'
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+          GSD_SKIP_RTK_INSTALL: "1"
+          DEPENDABOT_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: |
+          set -euo pipefail
+          pnpm install --lockfile-only --ignore-scripts
+          if [ -z "$(git status --porcelain pnpm-lock.yaml)" ]; then
+            echo "pnpm-lock.yaml already matches manifests"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add pnpm-lock.yaml
+          git commit -m "chore(deps): sync pnpm-lock.yaml for Dependabot manifest bump"
+          git push origin "HEAD:${DEPENDABOT_HEAD_REF}"
+
+  auto-merge:
+    name: dependabot-auto-merge
+    if: |
+      github.repository == 'open-gsd/gsd-pi' &&
+      github.event_name == 'check_suite' &&
+      github.event.check_suite.conclusion == 'success' &&
+      github.event.check_suite.pull_requests[0].user.login == 'dependabot[bot]'
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Fetch Dependabot metadata
+        id: metadata
+        uses: dependabot/fetch-metadata@08eff52bf64351f401fb50d4972fa95b9f2c2d1b # v2.4.0
+        with:
+          github-token: "${{ secrets.GITHUB_TOKEN }}"
+          skip-commit-verification: true
+
+      - name: Decide auto-merge eligibility
+        id: gate
+        env:
+          UPDATE_TYPE: ${{ steps.metadata.outputs.update-type }}
+          DEPENDENCY_TYPE: ${{ steps.metadata.outputs.dependency-type }}
+          PACKAGE_ECOSYSTEM: ${{ steps.metadata.outputs.package-ecosystem }}
+        run: |
+          set -euo pipefail
+          echo "update-type=${UPDATE_TYPE}"
+          echo "dependency-type=${DEPENDENCY_TYPE}"
+          echo "package-ecosystem=${PACKAGE_ECOSYSTEM}"
+
+          eligible=false
+          case "${UPDATE_TYPE}" in
+            version-update:semver-patch|version-update:semver-minor|security-update)
+              eligible=true
+              ;;
+          esac
+
+          if [ "${DEPENDENCY_TYPE}" = "github-actions" ]; then
+            eligible=true
+          fi
+
+          if echo "${UPDATE_TYPE}" | grep -Eiq 'security'; then
+            eligible=true
+          fi
+
+          if [ "${UPDATE_TYPE}" = "version-update:semver-major" ]; then
+            eligible=false
+          fi
+
+          echo "eligible=${eligible}" >> "$GITHUB_OUTPUT"
+
+      - name: Approve and enable squash auto-merge
+        if: steps.gate.outputs.eligible == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.check_suite.pull_requests[0].number }}
+        run: |
+          set -euo pipefail
+          if ! gh pr checks "$PR_NUMBER" --required --watch --fail-fast --interval 20; then
+            echo "::error::Required checks did not pass — skipping auto-merge"
+            exit 1
+          fi
+          gh pr review "$PR_NUMBER" --approve --body "Dependabot automation: eligible dependency update with green required checks."
+          if ! gh pr merge "$PR_NUMBER" --auto --squash; then
+            echo "::warning::gh pr merge --auto failed (branch protection or auto-merge disabled in repo settings)"
+            exit 0
+          fi

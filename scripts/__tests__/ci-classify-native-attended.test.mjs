@@ -66,3 +66,20 @@ test('classifier emits native-attended-changed=false for docs-only changes', () 
   const kv = classify(['docs/README.md']);
   assert.equal(kv['native-attended-changed'], 'false');
 });
+
+for (const file of [
+  'scripts/install/rtk-archive.js',
+  'scripts/install/rtk-archive.d.ts',
+  'scripts/install/rtk-release.js',
+  'scripts/install/rtk-release.d.ts',
+  'scripts/install/deps.js',
+  'src/tests/rtk-archive.test.ts',
+]) {
+  test(`classifier emits portability-changed=true for ${file} alone`, () => {
+    assert.equal(classify([file])['portability-changed'], 'true');
+  });
+}
+
+test('classifier emits portability-changed=false for an unrelated installer change', () => {
+  assert.equal(classify(['scripts/install/unrelated.js'])['portability-changed'], 'false');
+});

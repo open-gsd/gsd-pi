@@ -25,6 +25,7 @@ import { InteractiveMode } from "../interactive/interactive-mode.js";
 import { type Theme, theme } from "@gsd/pi-coding-agent/theme/theme.js";
 import { createDefaultCommandContextActions } from "../shared/command-context-actions.js";
 import { attachJsonlLineReader, serializeJsonLine } from "./jsonl.js";
+import { rpcSessionEvent, waitForDrain } from "./rpc-output.js";
 import { RemoteTerminal } from "./remote-terminal.js";
 import type {
 	RpcBindingSnapshot,
@@ -292,7 +293,7 @@ export async function runRpcMode(session: AgentSession): Promise<never> {
 		for (const [key, widget] of widgetState.entries()) {
 			ui.setWidget(key, widget.content as any, widget.options);
 		}
-		ui.setWorkingMessage(workingMessageState);
+		ui.setWorkingMessage(workingMessageState ?? undefined);
 		if (titleState) {
 			ui.setTitle(titleState);
 		}
@@ -382,8 +383,18 @@ export async function runRpcMode(session: AgentSession): Promise<never> {
 	 */
 	const createExtensionUIContext = (): ExtensionUIContext => ({
 		select: (title, options, opts) =>
-			createDialogPromise(opts, undefined, { method: "select", title, options, timeout: opts?.timeout, allowMultiple: opts?.allowMultiple }, (r) =>
-				"cancelled" in r && r.cancelled ? undefined : "values" in r ? r.values : "value" in r ? r.value : undefined,
+			createDialogPromise(
+				opts,
+				undefined,
+				{ method: "select", title, options, timeout: opts?.timeout, allowMultiple: opts?.allowMultiple },
+				(r) =>
+					"cancelled" in r && r.cancelled
+						? undefined
+						: "values" in r
+							? (r.values?.[0] as string | undefined)
+							: "value" in r
+								? (r.value as string | undefined)
+								: undefined,
 			),
 
 		confirm: (title, message, opts) =>
@@ -443,7 +454,7 @@ export async function runRpcMode(session: AgentSession): Promise<never> {
 			workingMessageState = message;
 			emitExtensionUiSnapshot();
 			void withEmbeddedUiContext((ui) => {
-				ui.setWorkingMessage(message);
+				ui.setWorkingMessage(message ?? undefined);
 			});
 		},
 
@@ -681,16 +692,13 @@ export async function runRpcMode(session: AgentSession): Promise<never> {
 		}
 
 		// Apply event filter (v2 only, applies to agent session events only)
-		if (protocolVersion === 2 && eventFilter && !eventFilter.has(event.type)) {
-			return;
+		if (protocolVersion !== 2 || !eventFilter || eventFilter.has(event.type)) {
+			const wireEvent = rpcSessionEvent(event);
+			output(protocolVersion === 2 && currentRunId ? { ...wireEvent, runId: currentRunId } : wireEvent);
 		}
 
-		// Emit the regular event, with runId injection in v2 mode
-		if (protocolVersion === 2 && currentRunId) {
-			output({ ...event, runId: currentRunId });
-		} else {
-			output(event);
-		}
+		// Synthesized events can fill stdout even when the regular event was filtered out.
+		return waitForDrain(process.stdout);
 	});
 
 	// Handle a single command
@@ -841,7 +849,7 @@ export async function runRpcMode(session: AgentSession): Promise<never> {
 				if (!model) {
 					return error(id, "set_model", `Model not found: ${command.provider}/${command.modelId}`);
 				}
-				await session.setModel(model);
+				await session.setModel(model, { persist: command.persist });
 				return success(id, "set_model", model);
 			}
 
@@ -863,7 +871,7 @@ export async function runRpcMode(session: AgentSession): Promise<never> {
 			// =================================================================
 
 			case "set_thinking_level": {
-				session.setThinkingLevel(command.level);
+				session.setThinkingLevel(command.level, { persist: command.persist });
 				return success(id, "set_thinking_level");
 			}
 
@@ -1007,7 +1015,7 @@ export async function runRpcMode(session: AgentSession): Promise<never> {
 						name: template.name,
 						description: template.description,
 						source: "prompt",
-						location: template.source as RpcSlashCommand["location"],
+						location: template.sourceInfo.scope as RpcSlashCommand["location"],
 						path: template.filePath,
 					});
 				}
@@ -1018,7 +1026,7 @@ export async function runRpcMode(session: AgentSession): Promise<never> {
 						name: `skill:${skill.name}`,
 						description: skill.description,
 						source: "skill",
-						location: skill.source as RpcSlashCommand["location"],
+						location: skill.sourceInfo.scope as RpcSlashCommand["location"],
 						path: skill.filePath,
 					});
 				}

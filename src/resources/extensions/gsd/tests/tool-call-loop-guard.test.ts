@@ -326,6 +326,45 @@ console.log('\n── Loop guard: durable workflow mutations count as progress (
   assert.ok(blocked.reason?.includes('identical args'), 'identical saves should be caught by Guard 1');
 }
 
+test('distinct memory captures can finish milestone closeout beyond the per-tool cap (#3116)', () => {
+  for (const tool of ['capture_thought', 'gsd_capture_thought', 'mcp__gsd__gsd_capture_thought']) {
+    resetToolCallLoopGuard();
+    for (let i = 1; i <= 20; i++) {
+      const result = checkToolCallLoop(tool, { category: 'pattern', content: `Lesson ${i}` });
+      assert.equal(result.block, false, `${tool} call ${i} should be allowed`);
+      recordToolCallLoopMutation(tool, { operation: 'memory_capture', id: `MEM${i}` });
+    }
+  }
+});
+
+test('failed or unconfirmed memory captures still hit Guard 2 (#3116)', () => {
+  resetToolCallLoopGuard();
+  const results = [
+    { operation: 'memory_capture', error: 'db_unavailable' },
+    { operation: 'memory_capture', id: '' },
+    { operation: 'memory_capture', id: 1 },
+    { operation: 'save_requirement', id: 'R001' },
+    { operation: 'memory_capture', id: 'MEM001', error: 'create_failed' },
+    undefined,
+  ];
+  for (const [i, details] of results.entries()) {
+    assert.equal(checkToolCallLoop('capture_thought', { content: `Lesson ${i}` }).block, false);
+    recordToolCallLoopMutation('capture_thought', details);
+  }
+  const blocked = checkToolCallLoop('capture_thought', { content: 'Another lesson' });
+  assert.match(blocked.reason ?? '', /repeated tool/);
+});
+
+test('successful memory captures with identical arguments still hit Guard 1 (#3116)', () => {
+  resetToolCallLoopGuard();
+  const input = { category: 'pattern', content: 'Same lesson' };
+  for (let i = 1; i <= 4; i++) {
+    assert.equal(checkToolCallLoop('capture_thought', input).block, false);
+    recordToolCallLoopMutation('capture_thought', { operation: 'memory_capture', id: `MEM${i}` });
+  }
+  assert.match(checkToolCallLoop('capture_thought', input).reason ?? '', /identical args/);
+});
+
 // ═══════════════════════════════════════════════════════════════════════════
 // Successful shell/exec progress decays per-tool counts (#1206)
 // ═══════════════════════════════════════════════════════════════════════════

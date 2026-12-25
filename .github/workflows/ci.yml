@@ -245,7 +245,7 @@ jobs:
         run: pnpm run test:packages:compiled
 
       - name: Run pi-ai vitest suite
-        run: pnpm --filter @gsd/pi-ai test
+        run: pnpm --filter @gsd/pi-ai run test
 
       - name: Run daemon package tests
         run: pnpm run test:daemon
@@ -403,6 +403,7 @@ jobs:
           node --import ./src/resources/extensions/gsd/tests/resolve-ts.mjs
           --experimental-strip-types --test
           src/tests/windows-portability.test.ts
+          src/tests/rtk-archive.test.ts
           src/resources/extensions/gsd/tests/validate-directory.test.ts
           src/tests/integration/web-mode-windows-hide.test.ts
 
@@ -468,6 +469,7 @@ jobs:
       - name: Setup Node.js 22 (engines floor)
         uses: actions/setup-node@v7
         with:
+          # undici@8 (pi-coding-agent) requires >=22.19.0
           node-version: '22.19.0'
           cache: 'pnpm'
 

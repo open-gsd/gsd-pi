@@ -45,7 +45,7 @@ same-stem test file.
 | `src/` + GSD extension | `node --test` on compiled `dist-test/` | `test:unit` | Primary app unit tests; compile via `test:compile` |
 | Extension integration suites | `node --test` + `resolve-ts.mjs` | `test:integration` | ollama, async-jobs, browser-tools, search-the-web, bg-shell, slash-commands |
 | `packages/*` | `node --test` (compiled to dist-test) | `test:packages` | Every linkable package must have ≥1 test (`verify:workspace-coverage`) |
-| `@gsd/pi-ai` vitest | `vitest --run` | `pnpm --filter @gsd/pi-ai test` | Wired into CI `build` and `verify:merge`; not covered by `test:packages` |
+| `@gsd/pi-ai` vitest | `vitest run` | `pnpm --filter @gsd/pi-ai run test` | Wired into CI `build` and `verify:merge`. `run test` fails when the script is missing; the lifecycle form `pnpm test` does not. Not covered by `test:packages`. |
 | Extensions with ≥5 source files | `tests/*.test.*` required | `verify:extension-coverage` | Enforced in `verify:merge` |
 | `scripts/__tests__` | `node --test` | `verify:fast` | CI contract/policy regressions |
 | `tests/e2e/` | `node --test` against built binary | `test:e2e` | Requires `GSD_SMOKE_BINARY=dist/loader.js` |

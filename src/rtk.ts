@@ -1,12 +1,13 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, chmodSync, readdirSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, chmodSync } from "node:fs";
 import { createWriteStream } from "node:fs";
 import { arch as osArch } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { finished } from "node:stream/promises";
-import extractZip from "extract-zip";
+import { extractRtkBinary, moveRtkBinary } from "../scripts/install/rtk-archive.js";
+import { resolveRtkReleaseAsset, RTK_VERSION } from "../scripts/install/rtk-release.js";
 import {
   GSD_RTK_DISABLED_ENV,
   GSD_RTK_PATH_ENV,
@@ -22,7 +23,6 @@ import {
   resolveSystemRtkPath,
 } from "./rtk-shared.js";
 
-const RTK_VERSION = "0.33.1";
 export const GSD_SKIP_RTK_INSTALL_ENV = "GSD_SKIP_RTK_INSTALL";
 export {
   GSD_RTK_DISABLED_ENV,
@@ -32,7 +32,6 @@ export {
   prependPathEntry,
 };
 
-const RTK_REPO = "rtk-ai/rtk";
 const RTK_REWRITE_TIMEOUT_MS = 5_000;
 
 export interface EnsureRtkOptions {
@@ -66,36 +65,7 @@ export function resolveRtkAssetName(
   version: string = RTK_VERSION,
 ): string | null {
   void version;
-  if (platform === "darwin" && arch === "arm64") return "rtk-aarch64-apple-darwin.tar.gz";
-  if (platform === "darwin" && arch === "x64") return "rtk-x86_64-apple-darwin.tar.gz";
-  if (platform === "linux" && arch === "arm64") return "rtk-aarch64-unknown-linux-gnu.tar.gz";
-  if (platform === "linux" && arch === "x64") return "rtk-x86_64-unknown-linux-musl.tar.gz";
-  if (platform === "win32" && arch === "x64") return "rtk-x86_64-pc-windows-msvc.zip";
-  return null;
-}
-
-function getReleaseBaseUrl(version: string): string {
-  return `https://github.com/${RTK_REPO}/releases/download/v${version}`;
-}
-
-function getChecksumsUrl(version: string): string {
-  return `${getReleaseBaseUrl(version)}/checksums.txt`;
-}
-
-function buildAssetUrl(version: string, assetName: string): string {
-  return `${getReleaseBaseUrl(version)}/${assetName}`;
-}
-
-function parseChecksums(content: string): Map<string, string> {
-  const checksums = new Map<string, string>();
-  for (const rawLine of content.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line) continue;
-    const match = line.match(/^([a-f0-9]{64})\s+(.+)$/i);
-    if (!match) continue;
-    checksums.set(match[2], match[1].toLowerCase());
-  }
-  return checksums;
+  return resolveRtkReleaseAsset(platform, arch)?.name ?? null;
 }
 
 function sha256File(path: string): string {
@@ -119,50 +89,6 @@ async function downloadToFile(url: string, destination: string): Promise<void> {
   const output = createWriteStream(destination);
   await finished(Readable.fromWeb(response.body as never).pipe(output));
 }
-
-function findBinaryRecursively(rootDir: string, binaryName: string): string | null {
-  const stack: string[] = [rootDir];
-  while (stack.length > 0) {
-    const current = stack.pop();
-    if (!current) continue;
-    const entries = readdirSync(current, { withFileTypes: true });
-    for (const entry of entries) {
-      const fullPath = join(current, entry.name);
-      if (entry.isFile() && entry.name === binaryName) {
-        return fullPath;
-      }
-      if (entry.isDirectory()) {
-        stack.push(fullPath);
-      }
-    }
-  }
-  return null;
-}
-
-function extractArchive(assetName: string, archivePath: string, extractDir: string): void {
-  if (!assetName.endsWith(".tar.gz")) {
-    throw new Error(`unsupported RTK archive format: ${assetName}`);
-  }
-
-  mkdirSync(extractDir, { recursive: true });
-  const result = spawnSync("tar", ["xzf", archivePath, "-C", extractDir], {
-    encoding: "utf-8",
-    timeout: 30_000,
-  });
-  if (result.error || result.status !== 0) {
-    throw new Error(result.error?.message ?? result.stderr?.trim() ?? `tar extraction failed for ${assetName}`);
-  }
-}
-
-async function extractArchiveAsync(assetName: string, archivePath: string, extractDir: string): Promise<void> {
-  if (assetName.endsWith(".zip")) {
-    mkdirSync(extractDir, { recursive: true });
-    await extractZip(archivePath, { dir: extractDir });
-    return;
-  }
-  extractArchive(assetName, archivePath, extractDir);
-}
-
 
 export interface ResolveRtkBinaryPathOptions {
   binaryPath?: string;
@@ -301,8 +227,7 @@ export async function ensureRtkAvailable(options: EnsureRtkOptions = {}): Promis
   }
 
   const version = options.releaseVersion ?? RTK_VERSION;
-  const assetName = resolveRtkAssetName(process.platform, osArch(), version);
-  if (!assetName) {
+  if (!resolveRtkAssetName(process.platform, osArch())) {
     return {
       enabled: true,
       supported: false,
@@ -316,48 +241,32 @@ export async function ensureRtkAvailable(options: EnsureRtkOptions = {}): Promis
     return { enabled: true, supported: true, available: false, source: "missing", reason: "download disabled" };
   }
 
-  mkdirSync(targetDir, { recursive: true });
+  const asset = resolveRtkReleaseAsset(process.platform, osArch(), version);
+  if (!asset) {
+    return { enabled: true, supported: true, available: false, source: "missing", reason: `No pinned checksum for RTK ${version}` };
+  }
 
-  const tempRoot = join(targetDir, `.rtk-install-${randomUUID().slice(0, 8)}`);
-  const archivePath = join(tempRoot, assetName);
-  const extractDir = join(tempRoot, "extract");
-
-  mkdirSync(tempRoot, { recursive: true });
-
+  let tempRoot: string | undefined;
   try {
-    const checksumsUrl = getChecksumsUrl(version);
-    const checksumsResponse = await fetch(checksumsUrl, { headers: { "User-Agent": "gsd-pi-rtk" } });
-    if (!checksumsResponse.ok) {
-      throw new Error(`failed to fetch RTK checksums (${checksumsResponse.status})`);
-    }
-    const checksums = parseChecksums(await checksumsResponse.text());
-    const expectedSha = checksums.get(assetName);
-    if (!expectedSha) {
-      throw new Error(`missing checksum for ${assetName}`);
+    mkdirSync(targetDir, { recursive: true });
+    tempRoot = mkdtempSync(join(targetDir, ".rtk-install-"));
+    const archivePath = join(tempRoot, asset.name);
+    const extractDir = join(tempRoot, "extract");
+    await downloadToFile(asset.url, archivePath);
+    if (sha256File(archivePath) !== asset.sha256) {
+      throw new Error(`checksum mismatch for ${asset.name}`);
     }
 
-    await downloadToFile(buildAssetUrl(version, assetName), archivePath);
-    const actualSha = sha256File(archivePath);
-    if (actualSha !== expectedSha) {
-      throw new Error(`checksum mismatch for ${assetName}`);
-    }
-
-    await extractArchiveAsync(assetName, archivePath, extractDir);
-    const extractedBinary = findBinaryRecursively(extractDir, getRtkBinaryName(process.platform));
-    if (!extractedBinary) {
-      throw new Error(`RTK binary not found in ${assetName}`);
-    }
-
-    copyFileSync(extractedBinary, managedPath);
+    const extractedBinary = extractRtkBinary(archivePath, extractDir, getRtkBinaryName(process.platform));
     if (process.platform !== "win32") {
-      chmodSync(managedPath, 0o755);
+      chmodSync(extractedBinary, 0o755);
     }
 
-    const downloadedValidation = validateRtkBinary(managedPath, { env });
+    const downloadedValidation = validateRtkBinary(extractedBinary, { env });
     if (!downloadedValidation.valid) {
-      rmSync(managedPath, { force: true });
       throw new Error(`downloaded RTK binary failed validation: ${downloadedValidation.error}`);
     }
+    await moveRtkBinary(extractedBinary, managedPath);
 
     options.log?.(`installed RTK ${version} to ${managedPath}`);
     return { enabled: true, supported: true, available: true, source: "downloaded", binaryPath: managedPath };
@@ -373,7 +282,9 @@ export async function ensureRtkAvailable(options: EnsureRtkOptions = {}): Promis
   } finally {
     // best-effort: on Windows the extracted files can be held briefly by
     // AV/indexers; EPERM here must not escape over the real result
-    try { rmSync(tempRoot, { recursive: true, force: true }); } catch { /* best-effort */ }
+    try {
+      if (tempRoot) rmSync(tempRoot, { recursive: true, force: true, maxRetries: 3 });
+    } catch { /* best-effort */ }
   }
 }
 

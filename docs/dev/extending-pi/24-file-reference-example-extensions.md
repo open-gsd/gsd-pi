@@ -130,7 +130,7 @@ All paths relative to `<pi-install-dir>/examples/extensions/`.
 
 *This document was generated from the Pi extension documentation and examples. Source docs are at:*
 
-```
+```text
 <pi-install-dir>/docs/
 <pi-install-dir>/examples/extensions/
 ```

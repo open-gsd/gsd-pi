@@ -18,10 +18,10 @@ import { tmpdir } from 'node:os'
 
 // ─── Helpers (reused from provider.test.ts pattern) ────────────────────────
 
-function withEnv(
+async function withEnv(
   vars: Record<string, string | undefined>,
-  fn: () => void,
-): void {
+  fn: () => void | Promise<void>,
+): Promise<void> {
   const originals: Record<string, string | undefined> = {}
   for (const key of Object.keys(vars)) {
     originals[key] = process.env[key]
@@ -32,7 +32,7 @@ function withEnv(
     }
   }
   try {
-    fn()
+    await fn()
   } finally {
     for (const key of Object.keys(originals)) {
       if (originals[key] === undefined) {
@@ -213,7 +213,7 @@ test('direct arg "auto" sets preference and notifies', async (t) => {
 // 4. No arg — shows select UI, user picks one
 // ═══════════════════════════════════════════════════════════════════════════
 
-test('no arg shows select UI with 3 options, user picks brave', async () => {
+test('no arg shows select UI with 6 options, user picks brave', async () => {
   const cmd = await loadCommand()
 
   await withEnv({ TAVILY_API_KEY: 'tvly-test', BRAVE_API_KEY: 'BSA-test' }, async () => {
@@ -222,14 +222,15 @@ test('no arg shows select UI with 3 options, user picks brave', async () => {
 
     // Select UI shown
     assert.equal(ctx.ui.selectCalls.length, 1, 'should show select UI')
-    assert.equal(ctx.ui.selectCalls[0].options.length, 5)
+    assert.equal(ctx.ui.selectCalls[0].options.length, 6)
 
     // Options show key status
     assert.match(ctx.ui.selectCalls[0].options[0], /tavily \(key: ✓\)/)
     assert.match(ctx.ui.selectCalls[0].options[1], /brave \(key: ✓\)/)
     assert.match(ctx.ui.selectCalls[0].options[2], /ollama \(key:/)
     assert.match(ctx.ui.selectCalls[0].options[3], /firecrawl \(key:/)
-    assert.equal(ctx.ui.selectCalls[0].options[4], 'auto')
+    assert.match(ctx.ui.selectCalls[0].options[4], /specstream \(key:/)
+    assert.equal(ctx.ui.selectCalls[0].options[5], 'auto')
 
     // Title shows current preference
     assert.match(ctx.ui.selectCalls[0].title, /current:/)
@@ -289,16 +290,16 @@ test('invalid arg "google" falls back to interactive select', async () => {
 // 7. Tab completion — all 3 options when prefix is empty
 // ═══════════════════════════════════════════════════════════════════════════
 
-test('tab completion returns all 5 options when prefix is empty', async () => {
+test('tab completion returns all 6 options when prefix is empty', async () => {
   const cmd = await loadCommand()
 
-  withEnv({ TAVILY_API_KEY: 'tvly-test', BRAVE_API_KEY: 'BSA-test' }, () => {
+  await withEnv({ TAVILY_API_KEY: 'tvly-test', BRAVE_API_KEY: 'BSA-test' }, () => {
     const items = cmd.getArgumentCompletions!('')
     assert.ok(items, 'completions should not be null')
-    assert.equal(items!.length, 5)
+    assert.equal(items!.length, 6)
 
     const values = items!.map((i: any) => i.value)
-    assert.deepEqual(values, ['tavily', 'brave', 'ollama', 'firecrawl', 'auto'])
+    assert.deepEqual(values, ['tavily', 'brave', 'ollama', 'firecrawl', 'specstream', 'auto'])
 
     // Each item has label and description
     assert.ok(items!.every((i: any) => i.label), 'every item should have a label')
@@ -313,7 +314,7 @@ test('tab completion returns all 5 options when prefix is empty', async () => {
 test('tab completion filters by prefix: "t" returns only tavily', async () => {
   const cmd = await loadCommand()
 
-  withEnv({ TAVILY_API_KEY: 'tvly-test', BRAVE_API_KEY: undefined }, () => {
+  await withEnv({ TAVILY_API_KEY: 'tvly-test', BRAVE_API_KEY: undefined }, () => {
     const items = cmd.getArgumentCompletions!('t')
     assert.ok(items)
     assert.equal(items!.length, 1)

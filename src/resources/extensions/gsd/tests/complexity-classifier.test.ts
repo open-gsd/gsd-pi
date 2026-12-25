@@ -1,8 +1,10 @@
-import test, { describe } from "node:test";
+import test, { afterEach, beforeEach, describe } from "node:test";
 import assert from "node:assert/strict";
 
 import { classifyUnitComplexity, tierLabel, tierOrdinal, extractTaskMetadata } from "../complexity-classifier.js";
 import type { ComplexityTier, TaskMetadata } from "../complexity-classifier.js";
+import { closeDatabase, insertMilestone, insertSlice, insertTask, openDatabase } from "../gsd-db.js";
+import { defaultRoutingConfig, resolveModelForComplexity } from "../model-router.js";
 
 // ─── tierLabel ───────────────────────────────────────────────────────────────
 
@@ -95,10 +97,10 @@ test("execute-task with large estimated lines classifies as heavy", () => {
   assert.match(result.reason, /lines/);
 });
 
-test("execute-task with docs tags classifies as light", () => {
+test("execute-task with docs tags and no listed file classifies as standard", () => {
   const metadata: TaskMetadata = { tags: ["docs"] };
   const result = classifyUnitComplexity("execute-task", "M001/S01/T01", "/tmp/fake", undefined, metadata);
-  assert.equal(result.tier, "light");
+  assert.equal(result.tier, "standard");
 });
 
 test("execute-task with single file modification classifies as light", () => {
@@ -224,4 +226,55 @@ test("subagent/security-auditor is NOT light (stays at standard default)", () =>
   // Deliberate: analysis agents must not be silently downgraded to haiku.
   const result = classifyUnitComplexity("subagent/security-auditor", "M001", "/tmp/fake");
   assert.notEqual(result.tier, "light", "security-auditor requires reasoning - must not be light");
+});
+
+// ─── Saved task rows (#3310) ─────────────────────────────────────────────────
+
+describe("execute-task classification from the task row", () => {
+  const saveTask = (title: string, files: string[], expectedOutput: string[] = [], description = "Adjust it.", id = "T01") =>
+    insertTask({ milestoneId: "M001", sliceId: "S01", id, title, status: "pending", planning: { description, files, expectedOutput } });
+
+  beforeEach(() => {
+    openDatabase(":memory:");
+    insertMilestone({ id: "M001", title: "Milestone", status: "active" });
+    insertSlice({ milestoneId: "M001", id: "S01", title: "Slice", status: "active" });
+  });
+  afterEach(() => closeDatabase());
+
+  test("counts distinct entries of both lists", () => {
+    const six = ["a", "b", "c", "d", "e", "f"];
+    const cases: Array<[files: string[], expectedOutput: string[], count: number | undefined, tier: ComplexityTier]> = [
+      [["src/a.ts"], ["./src/a.ts", "src\\a.ts", " `src/a.ts` "], 1, "light"],
+      [["src/a.ts", "none", "N/A", "-", "TBD", "{{filePath}}", " "], [], 1, "light"],
+      [["none"], ["`n/a`"], undefined, "standard"],
+      [["src/a.ts"], ["src/b.ts"], 2, "standard"],
+      [["src/a.ts"], ["src/*.ts"], undefined, "standard"],
+      [["src/{a,b}.ts"], [], undefined, "standard"],
+      [["src/file[0-9].ts"], [], undefined, "standard"],
+      [[], ["app/[slug]/page.tsx"], undefined, "standard"],
+      [["."], [], undefined, "standard"],
+      [[...six, "src/lib/"], [], 7, "heavy"],
+    ];
+    for (const [index, [files, expectedOutput, count, tier]] of cases.entries()) {
+      saveTask("Adjust handler", files, expectedOutput, undefined, `T0${index}`);
+      const result = classifyUnitComplexity("execute-task", `M001/S01/T0${index}`, "/tmp/fake");
+      assert.equal(result.taskMetadata?.fileCount, count, JSON.stringify(files));
+      assert.equal(result.tier, tier, JSON.stringify(files));
+    }
+  });
+
+  test("a config task with a heavier word is not scored as simple work", () => {
+    saveTask("Adjust config", ["src/config.ts"], [], "Keep backward compat.");
+    const result = classifyUnitComplexity("execute-task", "M001/S01/T01", "/tmp/fake");
+    assert.equal(result.tier, "standard");
+    const decision = resolveModelForComplexity(
+      result,
+      { primary: "claude-opus-4-6", fallbacks: [] },
+      { ...defaultRoutingConfig(), enabled: true, capability_routing: true },
+      ["claude-opus-4-6", "gpt-4o", "claude-sonnet-4-6"],
+      "execute-task",
+      result.taskMetadata,
+    );
+    assert.equal(decision.modelId, "claude-sonnet-4-6");
+  });
 });

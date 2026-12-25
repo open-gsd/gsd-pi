@@ -1,6 +1,7 @@
 // Project/App: gsd-pi
 // File Purpose: Adapts shared GSD workflow handlers for MCP executor calls.
 
+import { extractBlockerCategory, OUT_OF_SURFACE_TOOL_BLOCKER } from "../out-of-surface-blocker.js";
 import { dbOpenFailureForObservation, ensureDbOpen, type DatabaseOpenFailureObservation } from "../bootstrap/dynamic-tools.js";
 import { sanitizeCompleteMilestoneParams } from "../bootstrap/sanitize-complete-milestone.js";
 import { loadWriteGateSnapshot, shouldBlockContextArtifactSaveInSnapshot, shouldBlockRootArtifactSaveInSnapshot } from "../bootstrap/write-gate.js";
@@ -1122,6 +1123,26 @@ export interface SaveGateResultParams {
 
 export type { UatResultSaveParams };
 
+// A plain blocker means the plan cannot run as written: `plan-invalid` selects
+// one agent-owned replan. A question or a missing tool needs a person. The
+// rationale is stored on the route and shown to that person when auto-mode stops.
+export function classifyBlocker(
+  params: Pick<TaskCompleteParams, "oneLiner" | "narrative" | "knownIssues" | "deviations"> & { escalation?: unknown },
+): { failureKind: "plan-invalid" | "fatal"; rationale: string } {
+  if (params.escalation) {
+    return { failureKind: "fatal", rationale: "The task asks for a decision that only you can make." };
+  }
+  const category = extractBlockerCategory(
+    params.oneLiner,
+    params.narrative,
+    params.knownIssues,
+    params.deviations,
+  );
+  return category === OUT_OF_SURFACE_TOOL_BLOCKER
+    ? { failureKind: "fatal", rationale: "The task needs a tool that it is not allowed to use." }
+    : { failureKind: "plan-invalid", rationale: "The task plan cannot run as written." };
+}
+
 export async function executeTaskComplete(
   params: TaskCompleteParams,
   basePath: string = process.cwd(),
@@ -1296,6 +1317,7 @@ export async function executeTaskComplete(
         }
         if (!recoveryRoute) {
           try {
+            const { failureKind, rationale } = classifyBlocker(params);
             recordFailureAndSelectRecovery({
               invocation: internalExecutionInvocation(
                 `pi:gsd_task_complete:blocker-route:${staged.resultId}`,
@@ -1303,14 +1325,17 @@ export async function executeTaskComplete(
               attemptId: staged.attemptId,
               resultId: staged.resultId,
               owner: "agent",
-              classification: { failureKind: "fatal" },
+              classification: { failureKind },
               summary: params.oneLiner ?? "A blocker was discovered during task execution.",
-              evidence: { source: "executor", blockerDiscovered: true },
-              rationale: "Route the recorded blocker through durable recovery policy.",
+              evidence: {
+                source: "executor", blockerDiscovered: true, narrative: params.narrative,
+                knownIssues: params.knownIssues ?? "None.", deviations: params.deviations ?? "None.",
+              },
+              rationale,
             });
             recoveryRoute = readTaskRecoveryRoute(staged.attemptId);
-          } catch {
-            recoveryRoute = null;
+          } catch (err) {
+            logWarning("tool", `complete_task could not route the blocker of ${params.milestoneId}/${params.sliceId}/${params.taskId}: ${(err as Error).message}`);
           }
         }
       }
@@ -1328,7 +1353,7 @@ export async function executeTaskComplete(
               stagedText,
               `Escalation decision required: ${escalation.question}`,
               `Recommendation: ${escalation.recommendation}${recommended ? ` (${recommended.label})` : ""} — ${escalation.recommendationRationale}`,
-              `Resolve with: /gsd escalate resolve ${params.taskId} <${escalation.options.map((option) => option.id).join("|")}|accept|reject-blocker> [rationale...]`,
+              `Resolve with: /gsd escalate resolve ${params.sliceId}/${params.taskId} <${escalation.options.map((option) => option.id).join("|")}|accept|reject-blocker> [rationale...]`,
             ].join("\n")
             : stagedText,
         }],

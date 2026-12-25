@@ -4,7 +4,7 @@ GSD uses a three-level hierarchy to break projects into manageable pieces that a
 
 ## The Hierarchy
 
-```
+```text
 Milestone  →  a shippable version (4-10 slices)
   Slice    →  one demoable vertical feature (1-7 tasks)
     Task   →  one context-window-sized unit of work
@@ -46,7 +46,7 @@ GSD keeps authoritative runtime state in the project-root SQLite database and re
 
 The `.gsd/` directory looks like this:
 
-```
+```text
 .gsd/
   gsd.db              — authoritative runtime database (local, gitignored)
   PROJECT.md          — living description of what the project is
@@ -86,7 +86,7 @@ GSD may also create sibling runtime directories next to `.gsd/`. `.gsd-worktrees
 
 Each slice flows through phases:
 
-```
+```text
 Plan → Execute (per task) → Complete → Reassess Roadmap → Next Slice
 ```
 
@@ -102,7 +102,7 @@ After all slices complete, a **milestone validation** gate checks that success c
 
 GSD maintains a knowledge base that persists across sessions. Add rules, patterns, or lessons:
 
-```
+```text
 /gsd knowledge rule "Always use parameterized queries for database access"
 /gsd knowledge pattern "Service classes go in src/services/"
 /gsd knowledge lesson "The OAuth flow requires the redirect URL to match exactly"

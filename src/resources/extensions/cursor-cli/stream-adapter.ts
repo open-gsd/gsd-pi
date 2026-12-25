@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { terminateProcessTree } from "@gsd/pi-coding-agent";
 import type {
 	Api,
 	AssistantMessage,
@@ -82,7 +83,12 @@ function messageToText(message: Message): string {
 		return `Assistant:\n${text}`;
 	}
 
-	return `Tool result (${message.toolName}):\n${textBlocks(message.content)}`;
+	if (message.role === "toolResult") {
+		const content = typeof message.content === "string" ? message.content : textBlocks(message.content);
+		return `Tool result (${message.toolName}):\n${content}`;
+	}
+
+	return `System:\n${typeof message.content === "string" ? message.content : textBlocks(message.content)}`;
 }
 
 export function buildCursorPrompt(context: Context): string {
@@ -223,7 +229,7 @@ function runCursorAgent(
 			fn();
 		};
 		const onAbort = () => {
-			child.kill("SIGTERM");
+			terminateProcessTree(child, "SIGTERM");
 			settle(() => reject(new Error("Request was aborted")));
 		};
 
@@ -240,7 +246,7 @@ function runCursorAgent(
 			try {
 				emitCompleteLines(chunk, pendingStdout, onLine);
 			} catch (error) {
-				child.kill("SIGTERM");
+				terminateProcessTree(child, "SIGTERM");
 				settle(() => reject(error));
 			}
 		});

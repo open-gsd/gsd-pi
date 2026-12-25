@@ -435,7 +435,9 @@ function buildSpawnSpec(
 
   return {
     command: getSpawnCommandForSourceHost(platform),
-    args: ['run', 'dev', '--', '--hostname', host, '--port', String(port)],
+    // Next 16 `next dev` defaults to Turbopack, which rejects web/next.config.mjs's
+    // webpack config (extensionAlias). Builds already use --webpack; match it (#3280).
+    args: ['run', 'dev', '--', '--webpack', '--hostname', host, '--port', String(port)],
     cwd: resolution.hostRoot,
   }
 }

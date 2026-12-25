@@ -430,7 +430,7 @@ export interface PhaseSkipPreferences {
 // ─── ADR-011 Phase 2 Escalation ──────────────────────────────────────────
 
 export interface EscalationOption {
-  /** Short identifier, e.g. "A", "B". Used as the `choice` value in `/gsd escalate resolve <taskId> <id>`. */
+  /** Short identifier, e.g. "A", "B". Used as the `choice` value in `/gsd escalate resolve <Sxx/Tyy> <id>`. */
   id: string;
   /** One-line label for the option. */
   label: string;

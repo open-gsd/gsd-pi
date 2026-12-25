@@ -132,3 +132,37 @@ test('collectQuickTaskResult fails when branchless execution leaves new changes 
   assert.equal(result.ok, false)
   assert.match(result.error ?? '', /left repository changes uncommitted/)
 })
+
+test('a committed branchless task may leave only its own untracked summary (#3234)', (t) => {
+  const repo = mkdtempSync(join(tmpdir(), 'gsd-headless-quick-summary-'))
+  t.after(() => rmSync(repo, { recursive: true, force: true }))
+  git(repo, 'init', '-b', 'main')
+  git(repo, 'config', 'user.email', 'test@example.com')
+  git(repo, 'config', 'user.name', 'Test User')
+  writeFileSync(join(repo, 'README.md'), 'base\n')
+  git(repo, 'add', 'README.md')
+  git(repo, 'commit', '-m', 'chore: initial')
+  writeFileSync(join(repo, 'pre-existing.txt'), 'leave alone\n')
+  const before = captureQuickTaskGitState(repo)
+  const metadata = parseQuickTaskNotification(
+    'Quick task 3: fix typo\nDirectory: .gsd/quick/3-fix-typo\nBranch: main',
+  )!
+  mkdirSync(join(repo, '.gsd/quick/3-fix-typo'), { recursive: true })
+  writeFileSync(join(repo, metadata.artifact), '# Summary\n')
+  assert.equal(collectQuickTaskResult(repo, before, metadata).ok, false)
+
+  writeFileSync(join(repo, 'README.md'), 'fixed\n')
+  git(repo, 'add', 'README.md')
+  git(repo, 'commit', '-m', 'fix: typo')
+  const result = collectQuickTaskResult(repo, before, metadata)
+  assert.equal(result.ok, true, result.error)
+  assert.deepEqual(result.details.commits, [git(repo, 'rev-parse', 'HEAD')])
+  assert.deepEqual(result.details.artifacts, [metadata.artifact])
+
+  writeFileSync(join(repo, 'README.md'), 'changed after commit\n')
+  assert.match(collectQuickTaskResult(repo, before, metadata).error ?? '', /left repository changes uncommitted/)
+  writeFileSync(join(repo, 'README.md'), 'fixed\n')
+
+  writeFileSync(join(repo, '.gsd/quick/3-fix-typo/extra.md'), 'uncommitted\n')
+  assert.match(collectQuickTaskResult(repo, before, metadata).error ?? '', /left repository changes uncommitted/)
+})

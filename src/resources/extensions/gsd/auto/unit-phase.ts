@@ -338,7 +338,7 @@ export async function runUnitPhase(
     finalPrompt = `${capped}\n\n---\n\n${finalPrompt}`;
     s.pendingCrashRecovery = null;
   } else if (nextDispatchCount > 1) {
-    const diagnostic = deps.getDeepDiagnostic(s.basePath);
+    const diagnostic = deps.getDeepDiagnostic(s.basePath, { type: unitType, id: unitId });
     if (diagnostic) {
       const cappedDiag =
         diagnostic.length > MAX_RECOVERY_CHARS

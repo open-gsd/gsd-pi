@@ -376,7 +376,8 @@ function database() {
 function seedCanonicalTaskFixture(): { basePath: string; dispatchId: number } {
   const dir = mkdtempSync(join(tmpdir(), "gsd-task-phase-recovery-"));
   tempDirs.add(dir);
-  assert.equal(openDatabase(join(dir, "gsd.db")), true);
+  mkdirSync(join(dir, ".gsd"), { recursive: true });
+  assert.equal(openDatabase(join(dir, ".gsd", "gsd.db")), true);
   database().exec(`
     INSERT INTO milestones (id, title, status, created_at)
     VALUES ('M001', 'Task recovery', 'active', '2026-07-12T00:00:00.000Z');
@@ -2857,3 +2858,345 @@ test("failed Task execution cannot publish after host verification", async () =>
 
   assert.equal(published, false);
 });
+
+// ── Plain blocker → agent-owned replan, without stopping auto-mode ──────────
+
+const NEXT = { action: "next", data: {} } as const;
+const REPLAN_RETRY = { action: "retry", reason: "task-recovery-replan" } as const;
+const USER_PAUSE = { action: "break", reason: "paused" } as const;
+const ABORTED_PAUSE = { action: "break", reason: "unit-aborted-pause" } as const;
+const PROVIDER_PAUSE = { action: "break", reason: "provider-pause" } as const;
+const COOLDOWN = { action: "retry", reason: "credential-cooldown", data: { retryAfterMs: 1000 } } as const;
+
+for (const [action, phase, expected] of [
+  ["replan", NEXT, REPLAN_RETRY],
+  ["replan", "throw", REPLAN_RETRY],
+  ["replan", USER_PAUSE, USER_PAUSE],
+  ["replan", ABORTED_PAUSE, ABORTED_PAUSE],
+  ["replan", PROVIDER_PAUSE, PROVIDER_PAUSE],
+  ["replan", COOLDOWN, COOLDOWN],
+  ["abort", NEXT, NEXT],
+  ["abort", "throw", NEXT],
+] as const) {
+  const label = phase === "throw" ? phase : `${phase.action} ${"reason" in phase ? phase.reason : ""}`.trim();
+  test(`recorded blocker with ${action} route and phase result "${label}" returns ${expected.action}`, async () => {
+    const { runWithTaskExecutionAttempt } = await subject();
+    const domain = fakeDomain();
+    const deps: CutoverDeps = {
+      ...domain.deps,
+      readTaskRecoveryRoute() {
+        return { recoveryActionId: "recovery-action-1", recoveryOwner: "agent", action };
+      },
+    };
+
+    const result = await runWithTaskExecutionAttempt(input(), async () => {
+      domain.completeBlocked("attempt-1");
+      if (phase === "throw") throw new Error("provider disconnected after blocker completion");
+      return phase as UnitPhaseResult;
+    }, deps);
+
+    assert.deepEqual(result, expected);
+    assert.equal(domain.routes.length, 0, "the completion tool already routed this blocker");
+  });
+}
+
+test("a plain blocker replans and re-executes without a pause; a second blocker aborts", async () => {
+  const { runWithTaskExecutionAttempt } = await subject();
+  const { handleReplanTask } = await import("../tools/replan-task.js");
+  const { basePath, dispatchId: firstDispatchId } = seedCanonicalTaskFixture();
+  const task = { milestoneId: "M001", sliceId: "S01", taskId: "T01" };
+  const deps = canonicalDeps();
+
+  const { executeTaskComplete } = await import("../tools/workflow-tool-executors.js");
+  const recordBlocker = async (key: string) => {
+    const running = readLatestTaskAttempt(task);
+    assert.ok(running && running.state === "running");
+    const receipt = await executeTaskComplete({
+      ...task,
+      oneLiner: "The Verify command cannot pass as written",
+      narrative: "The grep also matches the class this plan creates.",
+      blockerDiscovered: true,
+    }, basePath, { idempotencyKey: `blocker/${key}`, sourceTransport: "pi-tool", actorType: "agent", traceId: key });
+    assert.ok(!receipt.isError, JSON.stringify(receipt.content));
+    return running.attemptId;
+  };
+
+  let firstAttemptId = "";
+  const first = await runWithTaskExecutionAttempt(input({ dispatchId: firstDispatchId }), async () => {
+    firstAttemptId = await recordBlocker("1");
+    return { action: "next", data: {} };
+  }, deps);
+  assert.deepEqual(first, { action: "retry", reason: "task-recovery-replan" });
+  assert.equal(readTaskRecoveryRoute(firstAttemptId)?.action, "replan");
+
+  const taskDir = join(basePath, ".gsd", "milestones", "M001", "slices", "S01", "tasks");
+  mkdirSync(taskDir, { recursive: true });
+  writeFileSync(join(taskDir, "T01-PLAN.md"), "# T01: Classify failure\n\nOld plan with a defective Verify.\n");
+  const replanned = await handleReplanTask({
+    milestoneId: "M001",
+    sliceId: "S01",
+    taskId: "T01",
+    title: "Classify failure",
+    description: "Same work; the Verify no longer matches names the plan itself creates.",
+    estimate: "1h",
+    files: ["src/recovery.ts"],
+    verify: "pnpm test",
+    inputs: ["blocker evidence"],
+    expectedOutput: ["durable recovery"],
+    triggerReason: "durable recovery replan",
+  }, basePath, { idempotencyKey: "blocker/replan", sourceTransport: "internal", actorType: "agent" });
+  assert.ok(!("error" in replanned), `the Task replan must persist: ${JSON.stringify(replanned)}`);
+
+  const secondDispatchId = insertClaimedDispatch(2);
+  let reExecuted = false;
+  const second = await runWithTaskExecutionAttempt(input({ dispatchId: secondDispatchId }), async () => {
+    reExecuted = true;
+    await recordBlocker("2");
+    return { action: "next", data: {} };
+  }, deps);
+  assert.equal(reExecuted, true, "the successor Attempt must run without an operator resume");
+  const successor = readLatestTaskAttempt(task);
+  assert.equal(successor?.attemptNumber, 2);
+  assert.equal(successor?.retryOfAttemptId, firstAttemptId);
+  assert.equal(
+    readTaskRecoveryRoute(successor!.attemptId)?.action,
+    "abort",
+    "the one replan is spent; a second blocker goes to the operator",
+  );
+  assert.deepEqual(second, { action: "next", data: {} }, "an abort-routed blocker passes through to the pause");
+});
+
+// ── A saved blocker without a recovery route: the next /gsd auto routes it ──
+
+const TASK: TaskIdentity = { milestoneId: "M001", sliceId: "S01", taskId: "T01" };
+type LostRoute = "route write fails" | "process dies";
+
+/** Run one Attempt that reports a blocker. `lost` says how its recovery route gets lost. */
+async function runBlockedAttempt(
+  basePath: string,
+  dispatchId: number,
+  lost: LostRoute | null,
+  completion: Record<string, unknown> = {},
+): Promise<{ result: UnitPhaseResult; attemptId: string }> {
+  const { runWithTaskExecutionAttempt } = await subject();
+  const { executeTaskComplete } = await import("../tools/workflow-tool-executors.js");
+  const { stageTaskCompletion } = await import("../task-completion-compatibility-adapter.js");
+  const report = {
+    oneLiner: "The Verify command cannot pass as written",
+    narrative: "The grep also matches the class this plan creates.",
+    deviations: "None.",
+    knownIssues: "None.",
+    blockerDiscovered: true,
+    ...completion,
+  };
+  const invocation = {
+    idempotencyKey: `blocker/${dispatchId}`, sourceTransport: "pi-tool", actorType: "agent", traceId: `blocker-${dispatchId}`,
+  } as const;
+  let attemptId = "";
+  const result = await runWithTaskExecutionAttempt(input({ dispatchId }), async () => {
+    attemptId = readLatestTaskAttempt(TASK)!.attemptId;
+    if (lost === "process dies") {
+      await stageTaskCompletion({
+        invocation, basePath, task: TASK,
+        completion: { ...report, verification: "", keyFiles: [], keyDecisions: [], verificationEvidence: [] },
+      });
+      return { action: "next", data: {} };
+    }
+    if (lost) {
+      database().exec(`CREATE TRIGGER test_lose_route BEFORE INSERT ON workflow_recovery_actions
+        BEGIN SELECT RAISE(ABORT, 'injected route write failure'); END`);
+    }
+    try {
+      const receipt = await executeTaskComplete({ ...TASK, ...report } as never, basePath, invocation);
+      assert.ok(!receipt.isError, JSON.stringify(receipt.content));
+      assert.equal((receipt.details as Record<string, unknown>).nextStage, "route");
+    } finally {
+      database().exec("DROP TRIGGER IF EXISTS test_lose_route");
+    }
+    return { action: "next", data: {} };
+  }, canonicalDeps());
+  if (lost) assert.equal(readTaskRecoveryRoute(attemptId), null, "the fixture must leave the blocker without a route");
+  return { result, attemptId };
+}
+
+/** The next /gsd auto step after a blocked Attempt. It must not run the unchanged plan. */
+async function nextAutoStep(attemptNumber: number): Promise<UnitPhaseResult> {
+  const { runWithTaskExecutionAttempt } = await subject();
+  let ran = false;
+  const dispatchId = insertClaimedDispatch(attemptNumber);
+  const result = await runWithTaskExecutionAttempt(input({ dispatchId }), async () => {
+    ran = true;
+    return { action: "next", data: {} };
+  }, canonicalDeps());
+  // The auto loop closes the dispatch row of a step that claimed no Attempt.
+  database().prepare("UPDATE unit_dispatches SET status = 'failed' WHERE id = ?").run(dispatchId);
+  assert.equal(ran, false, "the unchanged plan must not run again");
+  return result;
+}
+
+async function replanDispatch(basePath: string): Promise<{ action: string; unitType?: string; unitId?: string; prompt?: string } | null> {
+  const { DISPATCH_RULES } = await import("../auto-dispatch.js");
+  const rule = DISPATCH_RULES.find(({ name }) => name === "executing → replan-task recovery");
+  assert.ok(rule);
+  return await rule.match({
+    mid: "M001", midTitle: "Task recovery", basePath,
+    state: {
+      phase: "executing",
+      activeMilestone: { id: "M001", title: "Task recovery" },
+      activeSlice: { id: "S01", title: "Recovery" },
+      activeTask: { id: "T01", title: "Classify failure" },
+    },
+  } as never) as never;
+}
+
+async function replanTask(basePath: string): Promise<void> {
+  const { handleReplanTask } = await import("../tools/replan-task.js");
+  const replanned = await handleReplanTask({
+    ...TASK,
+    title: "Classify failure", description: "Same work with a corrected Verify.", estimate: "1h",
+    files: ["src/recovery.ts"], verify: "pnpm test", inputs: ["blocker evidence"], expectedOutput: ["durable recovery"],
+    triggerReason: "durable recovery replan",
+  }, basePath, { idempotencyKey: "blocker/replan", sourceTransport: "internal", actorType: "agent" });
+  assert.ok(!("error" in replanned), JSON.stringify(replanned));
+}
+
+function countReplans(): number {
+  return Number(database().prepare("SELECT COUNT(*) AS n FROM workflow_recovery_actions WHERE action = 'replan'").get()!.n);
+}
+
+function assertStopsForPerson(result: UnitPhaseResult, attemptId: string, reason: string): void {
+  const route = readTaskRecoveryRoute(attemptId);
+  assert.equal(route?.action, "abort");
+  assert.equal(result.action, "break");
+  assert.ok(result.action === "break" && result.reason.startsWith("task-recovery-abort"), JSON.stringify(result));
+  assert.ok(result.reason.includes(`/gsd recover ${route.recoveryActionId}`), result.reason);
+  assert.ok(result.reason.endsWith(`Why it stopped: ${reason}`), result.reason);
+}
+
+for (const lost of ["route write fails", "process dies"] as const) {
+  for (const oneLiner of ["The Verify command cannot pass as written", "The plan changes the wrong schema file"]) {
+    test(`${lost}: the next /gsd auto step replans once ("${oneLiner}")`, async () => {
+      const { basePath, dispatchId } = seedCanonicalTaskFixture();
+      const { attemptId } = await runBlockedAttempt(basePath, dispatchId, lost, { oneLiner });
+
+      assert.deepEqual(await nextAutoStep(2), { action: "retry", reason: "task-recovery-replan" });
+
+      const route = readTaskRecoveryRoute(attemptId);
+      assert.equal(route?.action, "replan");
+      assert.equal(route?.recoveryOwner, "agent");
+      assert.equal(readLatestTaskAttempt(TASK)?.attemptId, attemptId, "no new Attempt before the replan");
+      const dispatch = await replanDispatch(basePath);
+      assert.equal(dispatch?.unitType, "replan-task");
+      assert.equal(dispatch?.unitId, "M001/S01/T01");
+      assert.equal(countReplans(), 1);
+    });
+  }
+}
+
+for (const lost of [null, "route write fails", "process dies"] as const) {
+  test(`the replan prompt carries the worker's report; a different second blocker still stops (${lost ?? "routed"})`, async () => {
+    const { basePath, dispatchId } = seedCanonicalTaskFixture();
+    const report = {
+      oneLiner: "Task T01 blocked",
+      narrative: "The Verify grep also counts the class ReplanMarker.",
+      knownIssues: "grep -c needs the path src/recovery.ts.",
+      deviations: "Skipped the rename step.",
+    };
+    await runBlockedAttempt(basePath, dispatchId, lost, report);
+    if (lost) assert.equal((await nextAutoStep(2)).action, "retry");
+
+    const prompt = (await replanDispatch(basePath))?.prompt ?? "";
+    for (const text of [report.narrative, report.knownIssues, report.deviations]) {
+      assert.ok(prompt.includes(text), `the replan prompt must contain: ${text}`);
+    }
+
+    await replanTask(basePath);
+    const second = await runBlockedAttempt(basePath, insertClaimedDispatch(3), lost, {
+      oneLiner: "Task T01 blocked again",
+      narrative: "The fixture directory does not exist.",
+      knownIssues: "The plan must create the fixture first.",
+    });
+    assert.equal((await nextAutoStep(4)).action, "break");
+    assert.equal(readTaskRecoveryRoute(second.attemptId)?.action, "abort");
+    assert.equal(countReplans(), 1);
+  });
+}
+
+test("gsd_task_complete logs a lost recovery route", async () => {
+  const { drainLogs } = await import("../workflow-logger.js");
+  const { basePath, dispatchId } = seedCanonicalTaskFixture();
+  drainLogs();
+  await runBlockedAttempt(basePath, dispatchId, "route write fails");
+  const warnings = drainLogs().filter((entry) => entry.message.includes("injected route write failure"));
+  assert.equal(warnings.length, 1);
+  assert.ok(warnings[0]!.message.includes("M001/S01/T01"));
+});
+
+for (const [first, second] of [
+  ["process dies", null],
+  [null, "process dies"],
+  ["route write fails", "route write fails"],
+] as const) {
+  test(`the one replan counts for both paths (first: ${first ?? "routed"}, second: ${second ?? "routed"})`, async () => {
+    const { basePath, dispatchId } = seedCanonicalTaskFixture();
+    await runBlockedAttempt(basePath, dispatchId, first);
+    if (first) assert.equal((await nextAutoStep(2)).action, "retry");
+    assert.equal(countReplans(), 1);
+    await replanTask(basePath);
+
+    const blockedAgain = await runBlockedAttempt(basePath, insertClaimedDispatch(3), second);
+    assert.deepEqual(blockedAgain.result, NEXT, "the second blocker goes to the operator pause");
+    const next = await nextAutoStep(4);
+
+    assert.equal(readTaskRecoveryRoute(blockedAgain.attemptId)?.action, "abort");
+    assert.equal(countReplans(), 1);
+    if (second) {
+      assertStopsForPerson(next, blockedAgain.attemptId,
+        "The task plan was already replanned once automatically, and the new plan is blocked too.");
+    } else {
+      assert.equal(next.action, "break");
+    }
+  });
+}
+
+test("a blocker without a route stops for a person when its escalation is open", async () => {
+  const { buildEscalationArtifact, openTaskEscalation } = await import("../escalation.js");
+  const { basePath, dispatchId } = seedCanonicalTaskFixture();
+  openTaskEscalation(basePath, buildEscalationArtifact({
+    ...TASK,
+    question: "Which Verify should the task use?",
+    options: [
+      { id: "A", label: "Scope the grep", tradeoffs: "Keeps the check." },
+      { id: "B", label: "Drop the grep", tradeoffs: "Loses the check." },
+    ],
+    recommendation: "A",
+    recommendationRationale: "Keeps the absence check.",
+    continueWithDefault: true,
+  }), { idempotencyKey: "blocker/escalation", sourceTransport: "internal", actorType: "agent" });
+  const { attemptId } = await runBlockedAttempt(basePath, dispatchId, "process dies");
+
+  assertStopsForPerson(await nextAutoStep(2), attemptId, "The task asks for a decision that only you can make.");
+  assert.equal(countReplans(), 0);
+});
+
+test("a blocker without a route stops for a person when it names a tool outside the contract", async () => {
+  const { basePath, dispatchId } = seedCanonicalTaskFixture();
+  const { attemptId } = await runBlockedAttempt(basePath, dispatchId, "process dies", {
+    knownIssues: "blocker category: out-of-surface-tool",
+  });
+
+  assertStopsForPerson(await nextAutoStep(2), attemptId, "The task needs a tool that it is not allowed to use.");
+  assert.equal(countReplans(), 0);
+});
+
+for (const saved of ["{not json", "null", "{}"]) {
+  test(`a blocker without a route stops for a person when its saved Result is ${saved}`, async () => {
+    const { basePath, dispatchId } = seedCanonicalTaskFixture();
+    const { attemptId } = await runBlockedAttempt(basePath, dispatchId, "process dies");
+    database().exec("DROP TRIGGER trg_workflow_attempt_results_immutable_update");
+    database().prepare("UPDATE workflow_attempt_results SET output_json = ? WHERE attempt_id = ?").run(saved, attemptId);
+
+    assertStopsForPerson(await nextAutoStep(2), attemptId, "The saved report of the blocker cannot be read.");
+    assert.equal(countReplans(), 0);
+  });
+}

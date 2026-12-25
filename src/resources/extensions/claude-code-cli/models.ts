@@ -5,8 +5,7 @@
  * subscription. The SDK's `result` message still provides token counts
  * for display in the TUI.
  *
- * Context windows and max tokens match the Anthropic API definitions
- * in models.generated.ts.
+ * Context windows and output limits follow the Claude Platform model specs.
  *
  * The hardcoded list is merged with the pi-ai anthropic catalog at
  * registration time (#2437) so new Claude releases register without a code
@@ -17,8 +16,19 @@ import { getModels } from "@gsd/pi-ai";
 
 const ZERO_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 
+/** Metadata used by the Claude Code SDK adapter. */
+export interface ClaudeCodeModelMetadata {
+	thinkingLevelMap?: Record<string, string | null>;
+	compat?: {
+		forceAdaptiveThinking?: boolean;
+		strictRequestParams?: boolean;
+		thinkingOffMode?: "between_tools" | "low_effort";
+		rejectsTemperature?: boolean;
+	};
+}
+
 /** Structural model shape accepted by `registerProvider` for this provider. */
-export interface ClaudeCodeModelDefinition {
+export interface ClaudeCodeModelDefinition extends ClaudeCodeModelMetadata {
 	id: string;
 	name: string;
 	reasoning: boolean;
@@ -26,13 +36,6 @@ export interface ClaudeCodeModelDefinition {
 	cost: { input: number; output: number; cacheRead: number; cacheWrite: number };
 	contextWindow: number;
 	maxTokens: number;
-	thinkingLevelMap?: Record<string, string | null>;
-	compat?: {
-		forceAdaptiveThinking?: boolean;
-		strictRequestParams?: boolean;
-		thinkingOffMode?: "between_tools";
-		rejectsTemperature?: boolean;
-	};
 }
 
 export const CLAUDE_CODE_MODELS: ClaudeCodeModelDefinition[] = [
@@ -137,12 +140,100 @@ export const CLAUDE_CODE_MODELS: ClaudeCodeModelDefinition[] = [
 		// umbrella (#2701). Curated entries win the catalog merge (#2437).
 		compat: { forceAdaptiveThinking: true, rejectsTemperature: true },
 	},
+	// Claude Platform Docs: Claude Opus 5.6 and Claude Sonnet 5.6 model overviews.
+	// Ship the Claude Code entries independently of the generated catalog refresh.
+	...(["Opus", "Sonnet"] as const).map((family): ClaudeCodeModelDefinition => ({
+		id: `claude-${family.toLowerCase()}-5-6`,
+		name: `Claude ${family} 5.6 (via Claude Code)`,
+		reasoning: true,
+		input: ["text", "image"],
+		cost: ZERO_COST,
+		contextWindow: 1_000_000,
+		maxTokens: 128_000,
+		thinkingLevelMap: { off: null, minimal: null, xhigh: "xhigh", max: "max" },
+		compat: { forceAdaptiveThinking: true, thinkingOffMode: "low_effort" },
+	})),
 ];
 
 // Durable first-party release ids only: dated snapshot aliases
 // (claude-opus-4-5-20251101) are excluded — the local CLI resolves aliases
 // itself and GSD should surface one entry per release line.
 const CATALOG_MODEL_PATTERN = /^claude-(opus|sonnet|fable|haiku)-\d+(-\d{1,2})?$/;
+
+function isClaude55StrictRequestModel(modelId: string): boolean {
+	return (
+		modelId.includes("sonnet-5-5")
+		|| modelId.includes("sonnet-5.5")
+		|| modelId.includes("opus-5-5")
+		|| modelId.includes("opus-5.5")
+		|| modelId.includes("fable-5-1")
+		|| modelId.includes("fable-5.1")
+	);
+}
+
+function isFable5BaseModel(modelId: string): boolean {
+	return (
+		(modelId.includes("fable-5") || modelId.includes("fable.5"))
+		&& !modelId.includes("fable-5-1")
+		&& !modelId.includes("fable-5.1")
+	);
+}
+
+/**
+ * v1.6.1 pi-ai catalogs expose granular Anthropic compat flags; the Claude Code
+ * stream adapter still keys off the legacy strictRequestParams umbrella (#2437).
+ */
+function normalizeCatalogCompat(
+	compat: ClaudeCodeModelDefinition["compat"] | undefined,
+	modelId: string,
+): ClaudeCodeModelDefinition["compat"] | undefined {
+	if (!compat && !isClaude55StrictRequestModel(modelId)) return undefined;
+	const normalized = { ...(compat ?? {}) };
+	if (
+		normalized.strictRequestParams !== true
+		&& !isFable5BaseModel(modelId)
+		&& isClaude55StrictRequestModel(modelId)
+	) {
+		normalized.strictRequestParams = true;
+	}
+	return Object.keys(normalized).length > 0 ? normalized : undefined;
+}
+
+const CLAUDE_CODE_COMPAT_KEYS = new Set([
+	"forceAdaptiveThinking",
+	"strictRequestParams",
+	"thinkingOffMode",
+	"rejectsTemperature",
+]);
+
+function toClaudeCodeCompat(
+	compat: ClaudeCodeModelDefinition["compat"] | undefined,
+	modelId: string,
+): ClaudeCodeModelDefinition["compat"] | undefined {
+	const normalized = normalizeCatalogCompat(compat, modelId);
+	if (!normalized) return undefined;
+	const out: NonNullable<ClaudeCodeModelDefinition["compat"]> = {};
+	for (const [key, value] of Object.entries(normalized)) {
+		if (CLAUDE_CODE_COMPAT_KEYS.has(key)) {
+			(out as Record<string, unknown>)[key] = value;
+		}
+	}
+	return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/** Inherit effort maps that matter to Claude Code: aliases and explicit xhigh tiers. */
+function catalogThinkingLevelOverrides(
+	map: Record<string, string | null>,
+): Record<string, string | null> {
+	const out: Record<string, string | null> = {};
+	for (const [level, mapped] of Object.entries(map)) {
+		if (mapped === null) continue;
+		if (mapped !== level || level === "xhigh") {
+			out[level] = mapped;
+		}
+	}
+	return out;
+}
 
 function loadAnthropicCatalogModels(): ClaudeCodeModelDefinition[] {
 	return getModels("anthropic") as unknown as ClaudeCodeModelDefinition[];
@@ -170,12 +261,20 @@ export function buildClaudeCodeModelList(
 		if (!CATALOG_MODEL_PATTERN.test(entry.id)) continue;
 		const curated = merged.get(entry.id);
 		if (curated) {
+			const catalogMap = entry.thinkingLevelMap
+				? catalogThinkingLevelOverrides(entry.thinkingLevelMap)
+				: {};
+			const thinkingLevelMap = {
+				...catalogMap,
+				...(curated.thinkingLevelMap ?? {}),
+			};
 			merged.set(entry.id, {
 				...curated,
-				...(entry.compat ? { compat: { ...entry.compat, ...curated.compat } } : {}),
-				...(entry.thinkingLevelMap
-					? { thinkingLevelMap: { ...entry.thinkingLevelMap, ...curated.thinkingLevelMap } }
-					: {}),
+				compat: toClaudeCodeCompat(
+					{ ...entry.compat, ...curated.compat },
+					entry.id,
+				),
+				...(Object.keys(thinkingLevelMap).length > 0 ? { thinkingLevelMap } : {}),
 			});
 			continue;
 		}
@@ -187,8 +286,12 @@ export function buildClaudeCodeModelList(
 			cost: ZERO_COST,
 			contextWindow: entry.contextWindow,
 			maxTokens: entry.maxTokens,
-			...(entry.compat ? { compat: entry.compat } : {}),
-			...(entry.thinkingLevelMap ? { thinkingLevelMap: entry.thinkingLevelMap } : {}),
+			...(entry.compat || isClaude55StrictRequestModel(entry.id)
+				? { compat: toClaudeCodeCompat(entry.compat, entry.id) }
+				: {}),
+			...(entry.thinkingLevelMap
+				? { thinkingLevelMap: catalogThinkingLevelOverrides(entry.thinkingLevelMap) }
+				: {}),
 		});
 	}
 	return [...merged.values()];

@@ -1626,7 +1626,7 @@ async function configureIntegrations(ctx: ExtensionCommandContext, prefs: Record
     ctx,
     "Search provider",
     prefs.search_provider,
-    ["auto", "brave", "tavily", "ollama", "native"],
+    ["auto", "brave", "tavily", "ollama", "specstream", "native"],
     "auto",
   );
   if (search !== undefined) prefs.search_provider = search;

@@ -6,7 +6,7 @@ GSD is an AI-powered development agent that turns project ideas into working sof
 
 GSD breaks your project into manageable pieces and works through them systematically:
 
-```
+```text
 You describe your project
     ↓
 GSD creates a milestone with slices (features)

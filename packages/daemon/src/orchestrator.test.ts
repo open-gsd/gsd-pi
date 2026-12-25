@@ -264,22 +264,35 @@ describe('Orchestrator', () => {
   // ---- Tool definitions ----
 
   describe('tool definitions', () => {
-    it('passes 5 tools to the Anthropic API', async () => {
+    it('preserves the input schemas sent to the Anthropic API', async () => {
       const { orchestrator, mockClient } = makeOrchestrator();
       const msg = makeMessage({ content: 'what can you do?' });
       await orchestrator.handleMessage(msg);
 
       assert.ok(mockClient.lastCreateParams);
-      const tools = mockClient.lastCreateParams.tools as Array<{ name: string }>;
-      assert.equal(tools.length, 5);
-
-      const names = tools.map((t) => t.name).sort();
-      assert.deepEqual(names, [
-        'get_session_detail',
-        'get_status',
-        'list_projects',
-        'start_session',
-        'stop_session',
+      const tools = mockClient.lastCreateParams.tools as Array<{ name: string; input_schema: unknown }>;
+      // This is the wire contract from before the Zod 4 update.
+      assert.deepEqual(tools.map(({ name, input_schema }) => [name, input_schema]), [
+        ['list_projects', { type: 'object', properties: {}, required: [] }],
+        ['start_session', {
+          type: 'object',
+          properties: {
+            projectPath: { type: 'string', description: 'Absolute path to the project directory' },
+            command: { type: 'string', description: 'Optional command to send instead of "/gsd auto"' },
+          },
+          required: ['projectPath'],
+        }],
+        ['get_status', { type: 'object', properties: {}, required: [] }],
+        ['stop_session', {
+          type: 'object',
+          properties: { identifier: { type: 'string', description: 'Session ID or project name to match' } },
+          required: ['identifier'],
+        }],
+        ['get_session_detail', {
+          type: 'object',
+          properties: { sessionId: { type: 'string', description: 'The session ID to inspect' } },
+          required: ['sessionId'],
+        }],
       ]);
     });
   });
@@ -575,6 +588,32 @@ describe('Orchestrator', () => {
   // ---- Tool execution direct tests ----
 
   describe('tool execution (via agent loop)', () => {
+    for (const { name, input, field } of [
+      { name: 'start_session', input: {}, field: 'projectPath' },
+      { name: 'start_session', input: { projectPath: '/p', command: 42 }, field: 'command' },
+      { name: 'stop_session', input: { identifier: 42 }, field: 'identifier' },
+      { name: 'get_session_detail', input: { sessionId: null }, field: 'sessionId' },
+    ]) {
+      it(`returns a validation error for invalid ${name} input (${field})`, async () => {
+        const mockClient = new MockAnthropicClient(
+          MockAnthropicClient.toolThenTextHandler(name, input, 'Invalid input'),
+        );
+        const { orchestrator, sessionManager } = makeOrchestrator({ client: mockClient });
+        await orchestrator.handleMessage(makeMessage({ content: 'run the tool' }));
+
+        const messages = mockClient.lastCreateParams?.messages as Array<{
+          content: Array<{ type: string; content: string }>;
+        }>;
+        const result = messages.at(-1)?.content[0];
+        assert.equal(result?.type, 'tool_result');
+        assert.match(result.content, /^Error:/);
+        assert.ok(result.content.includes(JSON.stringify(field)));
+        assert.deepEqual(sessionManager.startSessionCalls, []);
+        assert.deepEqual(sessionManager.cancelSessionCalls, []);
+        assert.deepEqual(sessionManager.getResultCalls, []);
+      });
+    }
+
     it('list_projects returns empty message when no projects', async () => {
       const mockClient = new MockAnthropicClient(
         MockAnthropicClient.toolThenTextHandler('list_projects', {}, 'No projects'),

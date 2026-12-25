@@ -81,7 +81,7 @@ GSD tracks routing outcomes in the project database. If a tier's failure rate ex
 
 Use `/gsd rate` to submit feedback:
 
-```
+```text
 /gsd rate over    # too powerful — use cheaper next time
 /gsd rate ok      # just right
 /gsd rate under   # too weak — use stronger next time

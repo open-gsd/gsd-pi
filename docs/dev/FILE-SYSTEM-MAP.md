@@ -527,6 +527,7 @@
 | gsd/worktree-manager.ts | Worktree | Higher-level worktree orchestration |
 | gsd/worktree-resolver.ts | Worktree | Worktree path and reference resolution |
 | gsd/unit-runtime.ts | Auto Engine | Unit-level execution runtime |
+| gsd/unit-file-name.ts | Auto Engine, GSD Workflow | Portable filename stems for unit activity logs and runtime records |
 | gsd/activity-log.ts | GSD Workflow | Activity tracking and logging |
 | gsd/debug-logger.ts | GSD Workflow | Debug output and verbose logging |
 | gsd/commands.ts | Commands | Main command dispatcher |

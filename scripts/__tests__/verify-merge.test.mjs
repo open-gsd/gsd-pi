@@ -29,7 +29,7 @@ test("verify:merge mirrors CI portability gating for native package tests", () =
 });
 
 test("verify:merge preserves pre-existing required checks", () => {
-  assert.match(verifyMergeScript, /pnpm --filter @gsd\/pi-ai test/);
+  assert.match(verifyMergeScript, /pnpm --filter @gsd\/pi-ai run test/);
   assert.match(verifyMergeScript, /pnpm run test:integration/);
   assert.match(verifyMergeScript, /pnpm run test:e2e/);
   assert.match(verifyMergeScript, /pnpm run validate-pack/);

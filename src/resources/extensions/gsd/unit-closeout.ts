@@ -86,7 +86,7 @@ export interface UnitCloseoutDeps {
    * milestone boundary under `isolation: none` — production resolves to the
    * Publication module's push-if-ahead.
    */
-  pushIfAhead?(basePath: string, milestoneId: string): void;
+  pushIfAhead?(basePath: string, milestoneId: string): string | void;
 }
 
 /**
@@ -98,14 +98,14 @@ export interface UnitCloseoutDeps {
  * path): a plain, never-forced `git push <remote> <branch>` of the
  * integration branch only when it is ahead of its upstream, journal-logged.
  */
-function pushIfAheadAtCloseout(basePath: string, milestoneId: string): void {
+function pushIfAheadAtCloseout(basePath: string, milestoneId: string): string | undefined {
   // A surviving milestone worktree must not be published by a solo push even
   // when the preferences now say isolation none — its branch belongs to the
   // worktree merge flow (same guard as milestoneCloseoutEffects).
   if (isInAutoWorktree(basePath)) return;
   const git = loadEffectiveGSDPreferences(basePath)?.preferences?.git ?? {};
   try {
-    pushIntegrationBranchIfAhead({
+    return pushIntegrationBranchIfAhead({
       basePath,
       branch: getCurrentBranch(basePath),
       milestoneId,
@@ -114,7 +114,7 @@ function pushIfAheadAtCloseout(basePath: string, milestoneId: string): void {
         autoPr: git.auto_pr === true,
         remote: typeof git.remote === "string" ? git.remote : undefined,
       },
-    });
+    }).pushError;
   } catch (err) {
     // The closeout already committed; a push problem must not fail it.
     logWarning("engine", `auto_push at milestone closeout failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -179,7 +179,11 @@ export function closeUnit(request: UnitCloseoutRequest, deps: UnitCloseoutDeps =
       // #2874: solo mode has no merge or publication step, so this commit is
       // the one point auto_push can still honor. Non-fatal, journal-logged;
       // worktree/branch flows keep owning publication.
-      (deps.pushIfAhead ?? pushIfAheadAtCloseout)(request.basePath, request.unitId);
+      const error = (deps.pushIfAhead ?? pushIfAheadAtCloseout)(request.basePath, request.unitId);
+      if (error) {
+        notice = `Milestone ${request.unitId} was not pushed. ${error}`;
+        deps.notify(notice, "warning");
+      }
     }
   }
 

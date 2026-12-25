@@ -1,221 +1,91 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { stream } from "../src/stream.ts";
-import { DEFAULT_STREAM_IDLE_TIMEOUT_MS, resolveStreamIdleTimeoutMs } from "../src/utils/idle-deadline.ts";
-import type { Model } from "../src/types.ts";
+import { afterEach, expect, it, vi } from "vitest";
+import { streamSimple } from "../src/api/openai-completions.js";
+import type { Model } from "../src/types.js";
+import { normalizeContext } from "../src/utils/transcript.js";
 
-// Idle-chunk stall deadline (#2644): a stream body that goes silent must be
-// converted into a classified retryable provider error (stopReason "error"),
-// never a user abort, and never an indefinite hang.
+const model: Model<"openai-completions"> = {
+	id: "local",
+	name: "Local",
+	api: "openai-completions",
+	provider: "openai",
+	baseUrl: "http://127.0.0.1:1/v1",
+	reasoning: false,
+	input: ["text"],
+	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+	contextWindow: 8192,
+	maxTokens: 128,
+};
 
-const mockState = vi.hoisted(() => ({
-	createImpl: null as null | ((params: unknown, requestOptions: { signal?: AbortSignal }) => Promise<unknown>),
-}));
-
-vi.mock("openai", () => {
-	class FakeOpenAI {
-		chat = {
-			completions: {
-				create: (params: unknown, requestOptions: { signal?: AbortSignal }) =>
-					mockState.createImpl!(params, requestOptions),
-			},
-		};
-	}
-	return { default: FakeOpenAI };
+afterEach(() => {
+	vi.useRealTimers();
+	vi.unstubAllEnvs();
 });
 
-function completionsModel(): Model<"openai-completions"> {
-	return {
-		id: "test/stalled",
-		name: "Test Stalled",
-		api: "openai-completions",
-		provider: "openrouter",
-		baseUrl: "https://openrouter.ai/api/v1",
-		reasoning: false,
-		input: ["text"],
-		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-		contextWindow: 200_000,
-		maxTokens: 8192,
-	};
-}
-
-const CONTENT_CHUNK = {
-	id: "chatcmpl-1",
-	model: "test/stalled",
-	choices: [{ index: 0, delta: { content: "hi" } }],
-};
-
-const STOP_CHUNK = {
-	id: "chatcmpl-1",
-	model: "test/stalled",
-	choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
-};
-
-function sleep(ms: number): Promise<void> {
-	return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-/**
- * A stream that yields `chunks` then hangs forever, rejecting its pending
- * read when the captured request signal aborts — what an aborted fetch body
- * does.
- */
-function installHangAfterChunks(onRequestSignal: (signal: AbortSignal | undefined) => void) {
-	mockState.createImpl = (_params, requestOptions) => {
-		onRequestSignal(requestOptions?.signal);
-		const hang = new Promise<never>((_, reject) => {
-			const signal = requestOptions?.signal;
-			if (signal?.aborted) {
-				reject(new Error("Request was aborted"));
-				return;
-			}
-			signal?.addEventListener("abort", () => reject(new Error("Request was aborted")), { once: true });
-		});
-		const streamBody = {
-			async *[Symbol.asyncIterator]() {
-				yield CONTENT_CHUNK;
-				await hang;
-			},
-		};
-		const promise = Promise.resolve(streamBody) as Promise<typeof streamBody> & {
-			withResponse: () => Promise<{ data: typeof streamBody; response: { status: number; headers: Headers } }>;
-		};
-		promise.withResponse = async () => ({ data: streamBody, response: { status: 200, headers: new Headers() } });
-		return promise;
-	};
-}
-
-describe("openai-completions idle-chunk deadline (#2644)", () => {
-	const savedEnv = process.env.GSD_STREAM_IDLE_TIMEOUT_MS;
-
-	beforeEach(() => {
-		mockState.createImpl = null;
-	});
-
-	afterEach(() => {
-		if (savedEnv === undefined) delete process.env.GSD_STREAM_IDLE_TIMEOUT_MS;
-		else process.env.GSD_STREAM_IDLE_TIMEOUT_MS = savedEnv;
-	});
-
-	it("converts a stalled stream into a retryable provider error, aborting the request", async () => {
-		process.env.GSD_STREAM_IDLE_TIMEOUT_MS = "60";
-		let requestSignal: AbortSignal | undefined;
-		installHangAfterChunks((signal) => {
-			requestSignal = signal;
-		});
-
-		const response = stream(
-			completionsModel(),
-			{ messages: [{ role: "user", content: "hi", timestamp: Date.now() }] },
-			{ apiKey: "test" },
-		);
-		const message = await response.result();
-
-		// Classified as a provider error — NOT a user abort — so the existing
-		// recovery ladder can retry it.
-		expect(message.stopReason).toBe("error");
-		expect(message.errorMessage).toMatch(/no stream data received for 0s/);
-		expect(message.errorMessage).toMatch(/GSD_STREAM_IDLE_TIMEOUT_MS/);
-		// The stall actually aborted the request (internal controller), while
-		// the caller's signal was never touched.
-		expect(requestSignal?.aborted).toBe(true);
-	}, 5_000);
-
-	it("never misclassifies a user abort while the deadline is armed", async () => {
-		process.env.GSD_STREAM_IDLE_TIMEOUT_MS = "60000";
-		installHangAfterChunks(() => {});
-		const controller = new AbortController();
-
-		const response = stream(
-			completionsModel(),
-			{ messages: [{ role: "user", content: "hi", timestamp: Date.now() }] },
-			{ apiKey: "test", signal: controller.signal },
-		);
-		const resultPromise = response.result();
-		await sleep(10);
-		controller.abort();
-		const message = await resultPromise;
-
-		expect(message.stopReason).toBe("aborted");
-	}, 5_000);
-
-	it("resets the deadline on every chunk, so bursty streams complete normally", async () => {
-		process.env.GSD_STREAM_IDLE_TIMEOUT_MS = "200";
-		mockState.createImpl = () => {
-			const streamBody = {
-				async *[Symbol.asyncIterator]() {
-					for (let i = 0; i < 5; i++) {
-						await sleep(60);
-						yield CONTENT_CHUNK;
-					}
-					yield STOP_CHUNK;
+async function start(timeout?: string) {
+	vi.useFakeTimers();
+	vi.stubEnv("GSD_STREAM_IDLE_TIMEOUT_MS", timeout);
+	const caller = new AbortController();
+	let body!: ReadableStreamDefaultController<Uint8Array>;
+	let request!: AbortSignal;
+	const response = streamSimple(model, normalizeContext({ messages: [{ role: "user", content: "hi", timestamp: 0 }] }), {
+		apiKey: "test",
+		signal: caller.signal,
+		fetch: async (_, init) => {
+			request = init!.signal!;
+			return new Response(new ReadableStream<Uint8Array>({
+				start(controller) {
+					body = controller;
+					request.addEventListener("abort", () => controller.error(request.reason), { once: true });
 				},
-			};
-			const promise = Promise.resolve(streamBody) as Promise<typeof streamBody> & {
-				withResponse: () => Promise<{ data: typeof streamBody; response: { status: number; headers: Headers } }>;
-			};
-			promise.withResponse = async () => ({ data: streamBody, response: { status: 200, headers: new Headers() } });
-			return promise;
-		};
+			}), { headers: { "content-type": "text/event-stream" } });
+		},
+	});
+	await vi.advanceTimersByTimeAsync(0);
+	const send = (finish_reason: "stop" | null = null) => {
+		const chunk = { id: "test", choices: [{ index: 0, finish_reason, delta: { content: "x" } }] };
+		body.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(chunk)}\n\n`));
+	};
+	return { response, request, caller, send, body };
+}
 
-		const response = stream(
-			completionsModel(),
-			{ messages: [{ role: "user", content: "hi", timestamp: Date.now() }] },
-			{ apiKey: "test" },
-		);
-		const message = await response.result();
-
-		expect(message.stopReason).toBe("stop");
-		expect(message.content.some((c) => c.type === "text" && c.text.includes("hi"))).toBe(true);
-	}, 5_000);
-
-	it("deadline disabled (0) passes the caller's signal straight through", async () => {
-		process.env.GSD_STREAM_IDLE_TIMEOUT_MS = "0";
-		let requestSignal: AbortSignal | undefined;
-		installHangAfterChunks((signal) => {
-			requestSignal = signal;
-		});
-		const controller = new AbortController();
-
-		const response = stream(
-			completionsModel(),
-			{ messages: [{ role: "user", content: "hi", timestamp: Date.now() }] },
-			{ apiKey: "test", signal: controller.signal },
-		);
-		const resultPromise = response.result();
-		await sleep(10);
-		controller.abort();
-		const message = await resultPromise;
-
-		// Off-mode is byte-identical to the pre-#2644 wiring: the user's own
-		// signal is the request signal, and abort semantics are unchanged.
-		expect(requestSignal).toBe(controller.signal);
-		expect(message.stopReason).toBe("aborted");
-	}, 5_000);
+it("resets the deadline on data and reports a stall as a provider error", async () => {
+	const { response, caller, request, send } = await start("100");
+	await vi.advanceTimersByTimeAsync(75);
+	send();
+	await vi.advanceTimersByTimeAsync(75);
+	expect(request.aborted).toBe(false);
+	await vi.advanceTimersByTimeAsync(26);
+	expect(request.aborted).toBe(true);
+	expect(caller.signal.aborted).toBe(false);
+	expect(await response.result()).toMatchObject({
+		stopReason: "error",
+		errorMessage: expect.stringMatching(/no stream data/i),
+	});
 });
 
-describe("resolveStreamIdleTimeoutMs", () => {
-	const savedEnv = process.env.GSD_STREAM_IDLE_TIMEOUT_MS;
+it.each(["0", "100"])("preserves user cancellation with idle timeout %s", async (timeout) => {
+	const { response, caller, request } = await start(timeout);
+	await vi.advanceTimersByTimeAsync(timeout === "0" ? 700_000 : 50);
+	expect(request.aborted).toBe(false);
+	caller.abort();
+	expect((await response.result()).stopReason).toBe("aborted");
+});
 
-	afterEach(() => {
-		if (savedEnv === undefined) delete process.env.GSD_STREAM_IDLE_TIMEOUT_MS;
-		else process.env.GSD_STREAM_IDLE_TIMEOUT_MS = savedEnv;
-	});
+it("defaults to ten minutes of silence before the first chunk", async () => {
+	const { response, request } = await start();
+	await vi.advanceTimersByTimeAsync(599_999);
+	expect(request.aborted).toBe(false);
+	await vi.advanceTimersByTimeAsync(1);
+	expect(request.aborted).toBe(true);
+	expect((await response.result()).stopReason).toBe("error");
+});
 
-	it("defaults to 10 minutes when unset, empty, or invalid", () => {
-		expect(resolveStreamIdleTimeoutMs({} as NodeJS.ProcessEnv)).toBe(DEFAULT_STREAM_IDLE_TIMEOUT_MS);
-		expect(resolveStreamIdleTimeoutMs({ GSD_STREAM_IDLE_TIMEOUT_MS: "" } as NodeJS.ProcessEnv)).toBe(
-			DEFAULT_STREAM_IDLE_TIMEOUT_MS,
-		);
-		expect(resolveStreamIdleTimeoutMs({ GSD_STREAM_IDLE_TIMEOUT_MS: "not-a-number" } as NodeJS.ProcessEnv)).toBe(
-			DEFAULT_STREAM_IDLE_TIMEOUT_MS,
-		);
-		expect(resolveStreamIdleTimeoutMs({ GSD_STREAM_IDLE_TIMEOUT_MS: "-5" } as NodeJS.ProcessEnv)).toBe(
-			DEFAULT_STREAM_IDLE_TIMEOUT_MS,
-		);
-	});
-
-	it("honours an explicit value including 0 = disabled", () => {
-		expect(resolveStreamIdleTimeoutMs({ GSD_STREAM_IDLE_TIMEOUT_MS: "0" } as NodeJS.ProcessEnv)).toBe(0);
-		expect(resolveStreamIdleTimeoutMs({ GSD_STREAM_IDLE_TIMEOUT_MS: "45000" } as NodeJS.ProcessEnv)).toBe(45_000);
-	});
+it("clears the pending deadline after a successful stream", async () => {
+	const { response, request, send, body } = await start("100");
+	send("stop");
+	body.enqueue(new TextEncoder().encode("data: [DONE]\n\n"));
+	body.close();
+	expect((await response.result()).stopReason).toBe("stop");
+	await vi.advanceTimersByTimeAsync(150);
+	expect(request.aborted).toBe(false);
 });

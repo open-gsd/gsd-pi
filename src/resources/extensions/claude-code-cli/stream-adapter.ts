@@ -28,7 +28,9 @@ import { homedir } from "node:os";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { PartialMessageBuilder, ZERO_USAGE, mapUsage } from "./partial-builder.js";
+import type { ClaudeCodeModelMetadata } from "./models.js";
 import { createLegacySkillGuardHook, isLegacySkillGuardDisabled } from "./legacy-skill-guard.js";
+import { createTreeTerminatingClaudeCodeSpawn } from "./windows-process-spawn.js";
 import { PROJECTION_WRITE_GUARD_MATCHER, projectionWriteGuardHook } from "./projection-write-guard.js";
 import {
 	attachExternalResultsToToolBlocks,
@@ -125,6 +127,7 @@ interface ClaudeCodeStreamOptions extends SimpleStreamOptions {
 	onExternalToolCall?: (toolCall: ToolCall) => Promise<void> | void;
 	onExternalToolResult?: (event: { toolCall: ToolCall; result: ExternalToolResultPayload }) => Promise<void> | void;
 	_findConcurrentClaudeCodeProcessesForTest?: (cwd: string) => ConcurrentClaudeCodeProcess[];
+	_concurrentProcessSettleMsForTest?: number;
 	_sdkQueryForTest?: (args: {
 		prompt: string | AsyncIterable<unknown>;
 		options?: Record<string, unknown>;
@@ -161,6 +164,14 @@ export interface ConcurrentClaudeCodeProcess {
 }
 
 const warnedConcurrentClaudeCodeCwds = new Set<string>();
+/**
+ * How long a process found by the concurrency scan gets to exit before it counts
+ * as concurrent. Each turn closes its CLI's input and the next turn starts without
+ * waiting for the exit, which takes about 0.6 s, so the previous turn's own CLI is
+ * routinely still there. One kept alive by a background task stays past this.
+ */
+const CONCURRENT_PROCESS_SETTLE_MS = 3_000;
+const CONCURRENT_PROCESS_POLL_MS = 100;
 
 function hasArgValue(argv: string[], flag: string, value: string): boolean {
 	return argv.some((arg, index) =>
@@ -993,13 +1004,32 @@ export function pushWorkflowMcpReadinessProgressEvent(input: {
 	stream.push({ type: "text_delta", contentIndex, delta });
 }
 
-function emitConcurrentClaudeCodeProcessWarning(input: {
+/** The processes of `found` still running after the settle window; none once the turn is aborted. */
+async function settleConcurrentClaudeCodeProcesses(input: {
+	found: ConcurrentClaudeCodeProcess[];
+	rescan: () => ConcurrentClaudeCodeProcess[];
+	settleMs: number;
+	signal: AbortSignal | undefined;
+}): Promise<ConcurrentClaudeCodeProcess[]> {
+	const deadline = Date.now() + input.settleMs;
+	let remaining = input.found;
+	while (remaining.length > 0 && Date.now() < deadline && !input.signal?.aborted) {
+		await new Promise((resolve) => setTimeout(resolve, Math.min(CONCURRENT_PROCESS_POLL_MS, input.settleMs)));
+		const alive = new Set(input.rescan().map((processInfo) => processInfo.pid));
+		remaining = remaining.filter((processInfo) => alive.has(processInfo.pid));
+	}
+	return input.signal?.aborted ? [] : remaining;
+}
+
+async function emitConcurrentClaudeCodeProcessWarning(input: {
 	cwd: string;
 	stream: Pick<AssistantMessageEventStream, "push">;
 	partial: AssistantMessage;
 	uiContext: ExtensionUIContext | undefined;
 	findProcesses: (cwd: string) => ConcurrentClaudeCodeProcess[];
-}): void {
+	settleMs: number;
+	signal: AbortSignal | undefined;
+}): Promise<void> {
 	let resolvedCwd: string;
 	try {
 		resolvedCwd = realpathSync(input.cwd);
@@ -1008,7 +1038,15 @@ function emitConcurrentClaudeCodeProcessWarning(input: {
 	}
 	if (warnedConcurrentClaudeCodeCwds.has(resolvedCwd)) return;
 
-	const processes = input.findProcesses(input.cwd);
+	const found = input.findProcesses(input.cwd);
+	if (found.length === 0) return;
+
+	const processes = await settleConcurrentClaudeCodeProcesses({
+		found,
+		rescan: () => input.findProcesses(input.cwd),
+		settleMs: input.settleMs,
+		signal: input.signal,
+	});
 	if (processes.length === 0) return;
 
 	warnedConcurrentClaudeCodeCwds.add(resolvedCwd);
@@ -2099,22 +2137,6 @@ function mapThinkingLevelToAnthropicEffort(level: ThinkingLevel | undefined, mod
 
 const ANTHROPIC_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 
-/**
- * Model metadata the adapter consults in addition to id heuristics (#2437).
- * Mirrors the pi-ai `Model` fields needed for adaptive-thinking decisions so
- * this extension stays typecheck-stable even when the published @gsd/pi-ai
- * barrel lags behind monorepo source exports.
- */
-export interface ClaudeCodeModelMetadata {
-	compat?: {
-		forceAdaptiveThinking?: boolean;
-		strictRequestParams?: boolean;
-		thinkingOffMode?: "between_tools";
-		rejectsTemperature?: boolean;
-	} | undefined;
-	thinkingLevelMap?: Partial<Record<string, string | null>> | undefined;
-}
-
 /** Return the catalog effort for a thinking level when it is a valid Anthropic effort value. */
 function resolveCatalogEffort(
 	thinkingLevelMap: ClaudeCodeModelMetadata["thinkingLevelMap"],
@@ -2414,6 +2436,9 @@ export function buildSdkOptions(
 	modelMetadata?: ClaudeCodeModelMetadata,
 ): Record<string, unknown> {
 	const { reasoning, cwd, gsdPhase, env: extraEnv, stderr: extraStderr, hooks: extraHooks, ...sdkExtraOptions } = extraOptions;
+	const sdkStderr = typeof extraStderr === "function"
+		? extraStderr as (data: string) => void
+		: logClaudeCodeSdkStderr;
 	const sdkCwd = typeof cwd === "string" && cwd.trim().length > 0 ? cwd : process.cwd();
 	// Claude Code runs in the milestone worktree for file/shell work, but workflow MCP
 	// config (.mcp.json) and server discovery live at the project root.
@@ -2579,8 +2604,13 @@ export function buildSdkOptions(
 	// thinkingLevelMap entry wins over the legacy id-based effort map.
 	const supportsAdaptive = modelMetadata?.compat?.forceAdaptiveThinking === true
 		|| modelSupportsAdaptiveThinking(modelId);
-	const effort =
-		reasoning && supportsAdaptive
+	// Always-on models reject both off modes. Use the lowest supported effort
+	// when a caller omits reasoning or carries an older off setting.
+	const useLowestEffort = modelMetadata?.compat?.thinkingOffMode === "low_effort"
+		&& !reasoning;
+	const effort = useLowestEffort
+		? "low"
+		: reasoning && supportsAdaptive
 			? (resolveCatalogEffort(modelMetadata?.thinkingLevelMap, reasoning)
 				?? mapThinkingLevelToAnthropicEffort(reasoning, modelId))
 			: undefined;
@@ -2641,11 +2671,16 @@ export function buildSdkOptions(
 		) ? ["context-1m-2025-08-07"] : [],
 		...(thinkingConfig ?? {}),
 		...(effort ? { effort } : {}),
+		// The SDK's own spawn stops the CLI with a kill that, on Windows, leaves
+		// its Bash-tool processes holding the worktree (#3121).
+		...(process.platform === "win32"
+			? { spawnClaudeCodeProcess: createTreeTerminatingClaudeCodeSpawn({ stderr: sdkStderr }) }
+			: {}),
 		...sdkExtraOptions,
 		env: withClaudeCodePrintBgWaitCeiling(
 			isRecord(extraEnv) ? { ...process.env, ...extraEnv as NodeJS.ProcessEnv } : process.env,
 		),
-		stderr: typeof extraStderr === "function" ? extraStderr : logClaudeCodeSdkStderr,
+		stderr: sdkStderr,
 	};
 }
 
@@ -2886,12 +2921,14 @@ async function pumpSdkMessages(
 			claudeOptions?._findConcurrentClaudeCodeProcessesForTest
 			?? (sdkQueryForTest ? undefined : findConcurrentClaudeCodeProcesses);
 		if (findConcurrentClaudeCodeProcessesForCwd) {
-			emitConcurrentClaudeCodeProcessWarning({
+			await emitConcurrentClaudeCodeProcessWarning({
 				cwd,
 				stream,
 				partial: initialPartial,
 				uiContext,
 				findProcesses: findConcurrentClaudeCodeProcessesForCwd,
+				settleMs: claudeOptions?._concurrentProcessSettleMsForTest ?? CONCURRENT_PROCESS_SETTLE_MS,
+				signal: options?.signal,
 			});
 		}
 		const readinessProgressState: WorkflowMcpReadinessProgressState = {};
@@ -3337,7 +3374,13 @@ async function pumpSdkMessages(
 									if (assistantEvent.type === "toolcall_start" && builder) {
 										// Local index — the block lives in the builder's own content.
 										const toolBlock = builder.message.content[localContentIndex];
-										if (toolBlock?.type === "toolCall") {
+										if (toolBlock?.type === "toolCall"
+											// #3061: if the complete `assistant` message for this id
+											// landed before its content_block_start (protocol
+											// reordering), the block was already synthesized and
+											// recorded — a replayed start must not record it twice.
+											&& !intermediateToolBlocks.some((b) => b.type === "toolCall" && b.id === toolBlock.id)
+										) {
 											try {
 												await onExternalToolCall?.(toolBlock);
 											} catch (error) {
@@ -3403,6 +3446,52 @@ async function pumpSdkMessages(
 							};
 							if (builder) backfillToolArguments(builder.message.content);
 							backfillToolArguments(intermediateToolBlocks);
+
+							// #3061 (#2585 follow-up): a parallel tool_use whose
+							// content_block_start arrives after this response's first
+							// synthetic tool-result never finds a builder — the boundary
+							// nulls it and no message_start recreates it mid-response — so
+							// no block exists anywhere and the backfill above has nothing
+							// to patch. The call was really executed, but it never reaches
+							// the activity log or safety evidence, and evidence-xref can
+							// then token-overlap an unrelated failed command into a false
+							// block. Each dropped call still gets its own complete
+							// `assistant` message carrying the full input: synthesize its
+							// block from that message and run it through the same
+							// start/execution/result path as a streamed call. Main-loop
+							// messages only — subagent tool calls flow through their own
+							// recorder.
+							if (sdkAssistant.parent_tool_use_id === null) {
+								for (const block of sdkAssistant.message.content) {
+									if (block.type !== "tool_use" || !block.id) continue;
+									const alreadyTracked =
+										builder?.message.content.some((b) => b.type === "toolCall" && b.id === block.id)
+										|| intermediateToolBlocks.some((b) => b.type === "toolCall" && b.id === block.id);
+									if (alreadyTracked) continue;
+									const toolBlock: ToolCall = {
+										type: "toolCall",
+										id: block.id,
+										name: block.name,
+										arguments: (block.input ?? {}) as Record<string, unknown>,
+									};
+									const contentIndex = nextContentIndexBase();
+									emittedContentCount = Math.max(emittedContentCount, contentIndex + 1);
+									initialPartial.content[contentIndex] = toolBlock;
+									stream.push({ type: "toolcall_start", contentIndex });
+									intermediateToolBlocks.push(markCaptureOrder(toolBlock));
+									// The synthetic partial carries only `.content` — the one
+									// field toolCompletionTargetsById consumers read.
+									toolCompletionTargetsById.set(block.id, {
+										partial: { content: [toolBlock] } as AssistantMessage,
+										contentIndex,
+									});
+									try {
+										await onExternalToolCall?.(toolBlock);
+									} catch (error) {
+										console.warn("[claude-code] onExternalToolCall callback failed:", error);
+									}
+								}
+							}
 
 							// Subagent events carry their own (smaller) context; only
 							// main-loop events (parent_tool_use_id === null) see the

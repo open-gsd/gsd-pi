@@ -56,6 +56,16 @@ test("git.merge_to_main produces deprecation warning", () => {
   }
 });
 
+test("#3110: git.absorb_snapshot_commits preserves the opt-out and validates booleans", () => {
+  const git = { remote: "github", absorb_snapshot_commits: false };
+  const { preferences, errors } = validatePreferences({ git });
+  assert.deepEqual(errors, []);
+  assert.equal(preferences.git?.absorb_snapshot_commits, false);
+
+  const invalid = validatePreferences({ git: { absorb_snapshot_commits: "false" } } as any);
+  assert.ok(invalid.errors.includes("git.absorb_snapshot_commits must be a boolean"));
+});
+
 test("#2888: git.preserve_worktree_on_stop accepts booleans and rejects other types", () => {
   const accepted = validatePreferences({ git: { preserve_worktree_on_stop: true } });
   assert.equal(accepted.errors.length, 0);
