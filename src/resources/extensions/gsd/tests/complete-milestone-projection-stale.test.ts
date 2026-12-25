@@ -253,7 +253,7 @@ test("delayed completion replay cannot resurrect its summary after a newer Miles
     invocation("milestone-reopen/newer-than-completion"),
   );
   assert.ok(!("error" in reopened));
-  assert.equal(statSync(completed.summaryPath, { throwIfNoEntry: false }), undefined);
+  assert.equal(statSync(completed.summaryPath!, { throwIfNoEntry: false }), undefined);
 
   const replay = await handleCompleteMilestone(completionParams(), basePath, stableInvocation);
 
@@ -263,7 +263,7 @@ test("delayed completion replay cannot resurrect its summary after a newer Miles
   assert.equal(replay.replayed, true);
   assert.equal(replay.current, false);
   assert.equal(replay.stale, true);
-  assert.equal(statSync(completed.summaryPath, { throwIfNoEntry: false }), undefined);
+  assert.equal(statSync(completed.summaryPath!, { throwIfNoEntry: false }), undefined);
   assert.deepEqual(completionLineage(), { operations: 1, events: 1 });
 
   const executorReplay = await executeCompleteMilestone(
@@ -316,7 +316,7 @@ test("completion projection cannot publish after a newer Milestone reopen", asyn
   assert.ok(reopenResult && !("error" in reopenResult));
   assert.equal(completion.current, false);
   assert.equal(completion.stale, true);
-  assert.equal(statSync(completion.summaryPath, { throwIfNoEntry: false }), undefined);
+  assert.equal(statSync(completion.summaryPath!, { throwIfNoEntry: false }), undefined);
   assert.equal(getMilestone("M001")?.status, "active");
 });
 
@@ -349,7 +349,7 @@ test("completion removes its summary when ownership is lost during projection fl
   assert.equal(completion.current, false);
   assert.equal(completion.stale, true);
   assert.equal(completion.superseded, true);
-  assert.equal(statSync(completion.summaryPath, { throwIfNoEntry: false }), undefined);
+  assert.equal(statSync(completion.summaryPath!, { throwIfNoEntry: false }), undefined);
   assert.equal(getMilestone("M001")?.status, "active");
 });
 
@@ -433,7 +433,7 @@ test("superseded completion preserves a byte-identical summary owned by a newer 
   assert.equal(completion.superseded, true);
   // The Projection Worker re-renders the newer completion's summary from the
   // DB, which adds the state-version stamp; the content is the newer one.
-  assert.equal(stripProjectionStamp(readFileSync(completion.summaryPath, "utf8")), newerSummary);
+  assert.equal(stripProjectionStamp(readFileSync(completion.summaryPath!, "utf8")), newerSummary);
   assert.equal(getMilestone("M001")?.status, "complete");
 });
 
@@ -478,5 +478,5 @@ test("after the Cutover a superseded completion keeps the summary of a Milestone
   assert.ok(!("error" in completion));
   assert.equal(completion.superseded, true);
   assert.equal(getMilestone("M001")?.status, "active");
-  assert.equal(readFileSync(completion.summaryPath, "utf8"), deliveredSummary);
+  assert.equal(readFileSync(completion.summaryPath!, "utf8"), deliveredSummary);
 });
