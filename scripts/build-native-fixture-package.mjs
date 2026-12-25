@@ -227,5 +227,3 @@ export function buildNativeFixturePackage(sourceRoot = checkout, { engineAddon =
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   console.log(buildNativeFixturePackage());
 }
-
-// Exercise platform checks on the draft pull request.
