@@ -2,9 +2,11 @@
 // Classifies unit complexity for dynamic model routing.
 // Pure heuristics + adaptive learning — no LLM calls. Sub-millisecond classification.
 
+import { posix } from "node:path";
 import { getScopedArtifact, getTask } from "./db/queries.js";
 import { extractInlineTaskPlan } from "./files.js";
-import { normalizeFilePath, shouldValidatePlanningPathReference } from "./pre-execution-checks.js";
+import { splitFencedCode } from "./markdown-fence.js";
+import { shouldValidatePlanningPathReference } from "./pre-execution-checks.js";
 import { getAdaptiveTierAdjustment } from "./routing-history.js";
 import { parseUnitId } from "./unit-id.js";
 import { splitFrontmatter } from "../shared/frontmatter.js";
@@ -229,10 +231,9 @@ function analyzePlanComplexity(unitId: string): TaskAnalysis | null {
   return null; // Use default tier
 }
 
-/** Remove code and file paths: `src/auth/index.ts` says nothing about how hard a task is. */
+/** Remove inline code and file paths: `src/auth/index.ts` says nothing about how hard a task is. */
 function stripCodeAndPaths(text: string): string {
   return text
-    .replace(/^```[\s\S]*?^```/gm, " ")
     .replace(/`[^`\n]*`/g, " ")
     .replace(/\S*[\\/]\S*/g, " ")
     .replace(/\b[\w-]+\.[a-z]\w{0,4}\b/gi, " ");
@@ -255,19 +256,50 @@ function filesFromPlanText(planText: string): string[] {
 }
 
 /** A word with a slash or a dot, or a well-known name that has neither. */
-const FILE_NAME_RE = /[\\/]|\.\w|^(Dockerfile|Makefile|Gemfile|Rakefile|Procfile|Justfile|Jenkinsfile|Vagrantfile|README|LICENSE|CHANGELOG|CODEOWNERS)$/i;
+const KNOWN_FILE_NAME = "(?:Dockerfile|Makefile|Gemfile|Rakefile|Procfile|Justfile|Jenkinsfile|Vagrantfile|README|LICENSE|CHANGELOG|CODEOWNERS)";
+const FILE_NAME_RE = new RegExp(`[\\\\/]|\\.\\w|^${KNOWN_FILE_NAME}$`, "i");
 
-/** A dash or colon note after a path. It ends where the list goes on with another path. */
-const PATH_NOTE_RE = /(?:\s[—–-]|(?<=[`./\\]\S*|\Bfile):)\s.*?(?=[,;]\s*(?:`|\S*[./\\]\w)|$)/gi;
+/** The path at the start of an entry without backticks, up to its dash, colon or bracket note. */
+const PLAIN_PATH_RE = new RegExp(
+  `^([^\`]*?\\.[a-z]\\w*|(?:[^\`]*[\\\\/])?${KNOWN_FILE_NAME}|[^\\s\`]*[\\\\/][^\\s\`]*)(?=\\s+[—–-]\\s|\\s+\\(|:\\s|\\.?\\s*$)`, "i",
+);
 
-/** Count distinct file references. An entry can list several; notes, placeholders and prose are not files. */
-function countFiles(entries: string[]): number | undefined {
-  const files = entries
-    .flatMap(entry => entry.replace(/\s\([^()]*\)/g, " ").replace(PATH_NOTE_RE, "").split(/[`,;]|\sand\s/))
-    .map(word => word.trim().replace(/\.+$/, ""))
-    .filter(word => !/\s/.test(word) && FILE_NAME_RE.test(word) && shouldValidatePlanningPathReference(word))
-    .map(normalizeFilePath);
-  return new Set(files).size || undefined;
+function isFileName(name: string): boolean {
+  // The shared check rejects "n/a" and URLs, but also every path with a space.
+  return FILE_NAME_RE.test(name) && (/\s/.test(name) || shouldValidatePlanningPathReference(name));
+}
+
+function plainPath(entry: string): string | undefined {
+  const path = PLAIN_PATH_RE.exec(entry.trim())?.[1];
+  return path && isFileName(path) ? path : undefined;
+}
+
+/** Names in backticks are complete paths, spaces and all. */
+function quotedPaths(text: string): string[] {
+  return [...text.matchAll(/`([^`]+)`/g)].map(match => match[1]!.trim()).filter(isFileName);
+}
+
+/** The task's own lists name one file per entry. */
+function pathFromListEntry(entry: string): string[] {
+  return [plainPath(entry) ?? quotedPaths(entry)[0] ?? []].flat();
+}
+
+/** An entry in a plan can name several files. Names in a note after a path are not counted. */
+function pathsFromPlanEntry(entry: string): string[] {
+  // Set the quoted names aside, so that only separators between names split the entry.
+  const quoted: string[] = [];
+  return entry
+    .replace(/`([^`]+)`/g, (name) => `\`${quoted.push(name) - 1}\``)
+    .replace(/\s\([^()]*\)/g, " ")
+    .split(/[,;]/)
+    .flatMap(part => part.replace(/(`\d+`)(?:\s+[—–-]|:)\s.*/, "$1").split(/\sand\s/))
+    .flatMap(part => part.includes("`")
+      ? quotedPaths(part.replace(/`(\d+)`/g, (_, index) => quoted[Number(index)]!))
+      : plainPath(part) ?? []);
+}
+
+function countFiles(paths: string[]): number | undefined {
+  return new Set(paths.map(path => posix.normalize(path.replace(/\\/g, "/")))).size || undefined;
 }
 
 /**
@@ -289,12 +321,14 @@ export function extractTaskMetadata(unitId: string): TaskMetadata {
       || getScopedArtifact(mid, sid, tid, "PLAN")?.full_content
       || extractInlineTaskPlan(getScopedArtifact(mid, sid, null, "PLAN")?.full_content ?? "", tid)
       || "";
-    const planText = `${task.description}\n${splitFrontmatter(savedPlan)[1]}`;
+    // Code examples say nothing about the size of the task or how hard it is.
+    const description = splitFencedCode(task.description);
+    const plan = splitFencedCode(splitFrontmatter(savedPlan)[1]);
+    const planText = `${description.text}\n${plan.text}`;
 
-    // The larger count, not the sum: the plan usually names the row's files again.
-    const rowFileCount = countFiles([...task.files, ...task.expected_output]);
-    const planFileCount = countFiles(filesFromPlanText(planText));
-    meta.fileCount = Math.max(rowFileCount ?? 0, planFileCount ?? 0) || undefined;
+    // The task's own lists are structured. Read names from Markdown only without them.
+    meta.fileCount = countFiles([...task.files, ...task.expected_output].flatMap(pathFromListEntry))
+      ?? countFiles(filesFromPlanText(planText).flatMap(pathsFromPlanEntry));
 
     // The title says what kind of work the task is. A description mentions
     // config, docs or tests in passing, so it does not set a tag.
@@ -313,9 +347,9 @@ export function extractTaskMetadata(unitId: string): TaskMetadata {
     const estimates = [...prose.matchAll(/(\d+)\s*lines?\b/gi)].map(match => parseInt(match[1]!, 10));
     if (estimates.length > 0) meta.estimatedLines = Math.max(...estimates);
 
-    // More fenced code blocks (```) mean a more complex implementation. A
-    // rendered plan repeats the description, so only one of them is counted.
-    meta.codeBlockCount = Math.floor(((savedPlan || task.description).match(/^```/gm)?.length ?? 0) / 2);
+    // More code blocks mean a more complex implementation. A rendered plan
+    // repeats the description, so only one of them is counted.
+    meta.codeBlockCount = savedPlan ? plan.blockCount : description.blockCount;
 
     // Detect complexity keywords that suggest harder tasks
     const complexityKeywords: string[] = [];

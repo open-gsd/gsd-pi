@@ -755,17 +755,25 @@ test("selectAndApplyModel routes execute-task by the plan saved in the database 
   openDatabase(":memory:");
   insertMilestone({ id: "M001", title: "Milestone", status: "active" });
   insertSlice({ milestoneId: "M001", id: "S01", title: "Slice", status: "active" });
-  const plan = (id: string, title: string, files: string[]) => insertTask({
-    milestoneId: "M001", sliceId: "S01", id, title, status: "pending", planning: { description: "Do it.", files },
+  const plan = (id: string, title: string, files: string[], extra: { expectedOutput?: string[]; fullPlanMd?: string } = {}) => insertTask({
+    milestoneId: "M001", sliceId: "S01", id, title, status: "pending", planning: { description: "Do it.", files, ...extra },
   });
   plan("T01", "Fix README typo", ["README.md"]);
   plan("T02", "Wire the module", ["src/a.ts", "src/b.ts"]);
   plan("T03", "Wire every module", ["a", "b", "c", "d", "e", "f", "g"].map((name) => `src/${name}.ts`));
+  // Paths with spaces, and file names in a code example (from the task's lists, then from the plan alone).
+  const spaced = ["README.md", ...["a", "b", "c", "d", "e"].map((name) => `src/My App/${name}.ts`)];
+  const spacedPlan = ["## Expected Output", ...spaced.map((path) => `- \`${path}\``)].join("\n");
+  plan("T04", "Implement handler", spaced, { expectedOutput: spaced, fullPlanMd: spacedPlan });
+  plan("T05", "Implement handler", [], { fullPlanMd: spacedPlan });
+  const examplePlan = "Fix README.md\nFiles: README.md\n```md\nFiles: a.ts, b.ts, c.ts, d.ts, e.ts, f.ts\n```";
+  plan("T06", "Update docs", ["README.md"], { fullPlanMd: examplePlan });
+  plan("T07", "Update docs", [], { fullPlanMd: examplePlan });
 
   const availableModels = ["claude-haiku-4-5", "claude-sonnet-4-6", "claude-opus-4-6"]
     .map((id) => ({ id, provider: "anthropic", api: "anthropic-messages" }));
   const routed: Array<[string | undefined, string | undefined]> = [];
-  for (const taskId of ["T01", "T02", "T03", "T99"]) {
+  for (const taskId of ["T01", "T02", "T03", "T04", "T05", "T06", "T07", "T99"]) {
     const result = await selectAndApplyModel(
       {
         modelRegistry: { getAvailable: () => availableModels },
@@ -796,6 +804,10 @@ test("selectAndApplyModel routes execute-task by the plan saved in the database 
     ["light", "claude-haiku-4-5"],
     ["standard", "claude-sonnet-4-6"],
     ["heavy", "claude-opus-4-6"],
+    ["heavy", "claude-opus-4-6"],
+    ["heavy", "claude-opus-4-6"],
+    ["light", "claude-haiku-4-5"],
+    ["light", "claude-haiku-4-5"],
     ["standard", "claude-sonnet-4-6"],
   ]);
 });

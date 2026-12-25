@@ -137,7 +137,7 @@ Everything else is `standard`, including a task with one complexity signal, a re
 
 **Complexity signals:** migration, architecture, security, performance, concurrency, and compatibility. Words inside code and file paths do not count.
 
-The plan is the one the agent gets: the saved task plan, or else the task's section in the slice plan. Capability scoring uses the same judgement of what is simple work.
+The plan is the one the agent gets: the saved task plan, or else the task's section in the slice plan. Capability scoring uses the same judgement of what is simple work. Files are counted from the task's own file lists. File names in the plan are used only when the task has no such list. Text inside code blocks is ignored; only the number of blocks counts.
 
 ### Unit Type Defaults
 

@@ -437,20 +437,91 @@ describe("execute-task classification from the saved task", () => {
     assert.deepEqual(result.taskMetadata?.complexityKeywords, ["migration", "concurrency"]);
   });
 
-  test("a short file list does not hide the files in the full plan", () => {
+  test("the task's own file list is counted, not the file names in its plan", () => {
     planTask("Implement handler", {
-      description: "Implement handler.",
       files: ["src/a.ts"],
       fullPlanMd: "**Files:** `src/a.ts`, `src/b.ts`, `src/c.ts`, `src/d.ts`, `src/e.ts`, `src/f.ts`",
     });
-    assert.equal(classify().tier, "heavy");
+    assert.equal(extractTaskMetadata(UNIT).fileCount, 1);
+  });
+
+  const spacedPaths = ["README.md", ...["a", "b", "c", "d", "e"].map((name) => `src/My App/${name}.ts`)];
+  const spacedOutputs = ["## Expected Output", "", ...spacedPaths.map((path) => `- \`${path}\``)].join("\n");
+
+  test("a path with spaces is one file", () => {
+    const sources: Array<Partial<TaskPlanningRecord>> = [
+      { files: spacedPaths, expectedOutput: spacedPaths, fullPlanMd: spacedOutputs },
+      { files: spacedPaths },
+      { files: [], expectedOutput: spacedPaths.map((path) => `\`${path}\` — updated`) },
+      { files: [], expectedOutput: [], fullPlanMd: spacedOutputs },
+      { files: [], expectedOutput: [], fullPlanMd: `- Files: ${spacedPaths.map((path) => `\`${path}\``).join(", ")}` },
+      { files: [], expectedOutput: [], fullPlanMd: `- Files: ${spacedPaths.join(", ")}` },
+    ];
+    for (const planning of sources) {
+      planTask("Implement handler", { fullPlanMd: "", ...planning });
+      const result = classify();
+      assert.equal(result.taskMetadata?.fileCount, 6, JSON.stringify(planning));
+      assert.equal(result.tier, "heavy");
+    }
+  });
+
+  test("a quoted path keeps its dashes, commas and brackets", () => {
+    const paths = ["src/A - B/a.ts", "src/A - B/b.ts", "src/Terms and Conditions, v2/c.ts", "src/My App (old)/d.ts"];
+    planTask("Implement handler", { files: paths });
+    assert.equal(extractTaskMetadata(UNIT).fileCount, 4);
+    planTask("Implement handler", { files: [], fullPlanMd: `- Files: ${paths.map((path) => `\`${path}\``).join(", ")}` });
+    assert.equal(extractTaskMetadata(UNIT).fileCount, 4);
+  });
+
+  const exampleFiles = "Files: a.ts, b.ts, c.ts, d.ts, e.ts, f.ts\nconst lock = cache;";
+
+  test("a code example adds neither files nor complexity signals", () => {
+    const fences = [
+      ["```md", "```"],
+      ["  ```md", "  ```"],
+      ["    ```md", "    ```"],
+      ["- ```md", "  ```"],
+      ["~~~md", "~~~"],
+      ["````md\n```", "```\n````"],
+      ["Run:\n```npm test```\n```md", "```"],
+    ];
+    for (const files of [["README.md"], []]) {
+      for (const [open, close] of fences) {
+        planTask("Update docs", { files, fullPlanMd: `Fix README.md\nFiles: README.md\n${open}\n${exampleFiles}\n${close}\nDone.` });
+        const result = classify();
+        assert.equal(result.taskMetadata?.fileCount, 1, `${files} ${open}`);
+        assert.deepEqual(result.taskMetadata?.complexityKeywords, [], `${files} ${open}`);
+        assert.equal(result.taskMetadata?.codeBlockCount, 1, `${files} ${open}`);
+        assert.equal(result.tier, "light", `${files} ${open}`);
+      }
+    }
+  });
+
+  test("text after a code example still counts", () => {
+    planTask("Update docs", { fullPlanMd: `\`\`\`md\n${exampleFiles}\n\`\`\`\nMigration with concurrency.\nFiles: README.md` });
+    const meta = extractTaskMetadata(UNIT);
+    assert.equal(meta.fileCount, 1);
+    assert.deepEqual(meta.complexityKeywords, ["migration", "concurrency"]);
+  });
+
+  test("indented code blocks in a slice plan section are counted", () => {
+    planTask("Implement handler", {});
+    saveSlicePlan([
+      "<tasks>",
+      "- [ ] **T01: Implement handler**",
+      "  - Files: `src/a.ts`",
+      ..."12345".split("").flatMap((n) => ["  ```ts", `  step(${n});`, "  ```"]),
+      "</tasks>",
+    ].join("\n"));
+    const result = classify();
+    assert.equal(result.taskMetadata?.codeBlockCount, 5);
+    assert.equal(result.tier, "heavy");
   });
 
   const sixOutputs = ["a", "b", "c", "d", "e", "f"].map((name) => `- \`src/${name}.ts\` — part ${name}, updated`);
 
   test("expected output in the full plan is counted, inputs are not", () => {
     planTask("Implement handler", {
-      files: ["src/a.ts"],
       fullPlanMd: ["# T01", "## Inputs", "- `src/in.ts`", "", "## Expected Output", "", ...sixOutputs, "", "## Verification", "- `src/check.ts`"].join("\n"),
     });
     const result = classify();
@@ -492,7 +563,7 @@ describe("execute-task classification from the saved task", () => {
   });
 
   test("placeholders and prose are not files", () => {
-    for (const placeholder of ["none", "None.", "N/A", "`none`", "none (docs only)"]) {
+    for (const placeholder of ["none", "None.", "N/A", "`none`", "`n/a`", "https://example.com/a.md", "none (docs only)"]) {
       planTask("Adjust config", { fullPlanMd: `# T01\n- Files: ${placeholder}` });
       const result = classify();
       assert.equal(result.taskMetadata?.fileCount, undefined, placeholder);
