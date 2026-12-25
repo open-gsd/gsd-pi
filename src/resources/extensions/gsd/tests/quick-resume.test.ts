@@ -27,8 +27,8 @@ for (const isolation of ["none", "branch"]) {
     git("config", "user.email", "quick@example.invalid");
     mkdirSync(".gsd");
     writeFileSync(".gsd/PREFERENCES.md", `---\ngit:\n  isolation: ${isolation}\n---\n`);
-    writeFileSync(".gitignore", ".gsd/\n");
-    git("add", ".gitignore");
+    writeFileSync(".gitignore", ".gsd/runtime/\n");
+    git("add", ".gitignore", ".gsd/PREFERENCES.md");
     git("commit", "-m", "init");
 
     const sent: string[] = [];
@@ -108,6 +108,12 @@ for (const isolation of ["none", "branch"]) {
     await run(resume);
     assert.equal(sent.length, 1, "HEAD changed");
     git("reset", "--soft", "HEAD~1");
+    writeFileSync(join(task, "1-PLAN.md"), "preserve the plan");
+    writeFileSync(".gsd/unrelated.md", "unrelated");
+    await run(resume);
+    assert.equal(sent.length, 1, "changes outside the task directory block a retry");
+    assert.equal(readFileSync(".gsd/unrelated.md", "utf8"), "unrelated");
+    rmSync(".gsd/unrelated.md");
     writeFileSync("draft", "preserve me");
     await run(resume);
     assert.equal(sent.length, 1);
@@ -126,6 +132,8 @@ for (const isolation of ["none", "branch"]) {
 
     await run(resume);
     assert.equal(sent.length, 2);
+    assert.equal(readFileSync(join(task, "1-PLAN.md"), "utf8"), "preserve the plan");
+    rmSync(join(task, "1-PLAN.md"));
     assert.match(sent[1], /Post-execution verification/);
     assert.match(sent[1], /1-fix-login\/1-SUMMARY.md/);
     assert.match(notices.at(-1)!, /^Quick task 1: fix login/);

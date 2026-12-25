@@ -511,7 +511,13 @@ function claimHeadlessQuick(
       const matches = readdirSync(join(gsdRoot(basePath), "quick")).filter(name => name.startsWith(`${taskNum}-`));
       if (matches.length !== 1) throw new Error("Ambiguous quick task directory.");
       if (lstatSync(join(taskDir, `${taskNum}-SUMMARY.md`), { throwIfNoEntry: false })) throw new Error("A summary already exists.");
-      if (runGit(basePath, ["status", "--porcelain", "--untracked-files=all"])) {
+      const status = ["status", "--porcelain", "--untracked-files=all", "--", ":/"];
+      const top = runGit(basePath, ["rev-parse", "--show-toplevel"]);
+      const taskPath = realpathSync(taskDir);
+      if (isPathInside(top, taskPath)) {
+        status.push(`:(top,exclude,literal)${relative(top, taskPath).replaceAll("\\", "/")}/`);
+      }
+      if (runGit(basePath, status)) {
         throw new Error("Review uncommitted changes before retrying.");
       }
       const { current, owner } = inactiveOwner();
