@@ -2037,8 +2037,8 @@ export async function executeCompleteMilestone(
       return {
         content: [{
           type: "text",
-          text: `Milestone ${result.milestoneId} closeout is prepared. The milestone completes when the system has merged ` +
-            `the milestone branch (pending: ${result.pendingCloseoutEffects.join(", ")}). Do not merge it yourself.`,
+          text: `Milestone ${result.milestoneId} closeout is prepared, but the milestone is not complete and has no summary yet ` +
+            `(pending: ${result.pendingCloseoutEffects.join(", ")}). ${result.pendingNextStep}`,
         }],
         details: {
           operation: "complete_milestone",
@@ -2048,6 +2048,9 @@ export async function executeCompleteMilestone(
       };
     }
     const historical = result.superseded || result.current === false;
+    const recognition = result.recognizedBranch
+      ? `Recognized the merge from Git history and kept ${result.recognizedBranch}. `
+      : "";
     const message = historical
       ? `Milestone completion receipt for ${result.milestoneId} has been superseded; current state was not changed.`
       : result.stale
@@ -2056,7 +2059,10 @@ export async function executeCompleteMilestone(
         ? `Milestone ${result.milestoneId} is already complete. Summary available at ${result.summaryPath}`
         : `Completed milestone ${result.milestoneId}. Summary written to ${result.summaryPath}`;
     return {
-      content: [{ type: "text", text: message }],
+      content: [{
+        type: "text",
+        text: recognition + (result.openEffectsNote && !historical ? `${message.replace(/\.$/, "")}. ${result.openEffectsNote}` : message),
+      }],
       details: {
         operation: "complete_milestone",
         milestoneId: result.milestoneId,

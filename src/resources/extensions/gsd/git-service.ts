@@ -460,6 +460,17 @@ export function readIntegrationBranch(basePath: string, milestoneId: string): st
   return readIntegrationBranchFile(basePath, milestoneId);
 }
 
+/**
+ * True when an integration branch was recorded for the milestone but the
+ * record holds no usable branch name. That is not the same as "never recorded".
+ */
+export function hasUnreadableIntegrationBranchRecord(basePath: string, milestoneId: string): boolean {
+  if (readIntegrationBranch(basePath, milestoneId)) return false;
+  return Boolean(getRecordedIntegrationBranch(milestoneId)) ||
+    existsSync(milestoneMetaPath(basePath, milestoneId)) ||
+    existsSync(legacyMilestoneMetaPath(basePath, milestoneId));
+}
+
 function readIntegrationBranchFile(basePath: string, milestoneId: string): string | null {
   try {
     let metaFile = milestoneMetaPath(basePath, milestoneId);

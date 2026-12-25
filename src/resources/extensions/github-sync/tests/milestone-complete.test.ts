@@ -1,9 +1,10 @@
 import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import {
+  closeMilestoneFromRecord,
   closeMilestoneOnGitHub,
   finalizeMilestoneGitHubSync,
   _resetConfigCache,
@@ -55,6 +56,47 @@ describe("milestone GitHub closeout", () => {
     _resetGhCache();
     _resetConfigCache();
     rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  for (const [repo, mapped, configured] of [
+    ["other/repo", "owner/repo", "owner/repo"],
+    ["owner/repo", "other/repo", "owner/repo"],
+    ["other/repo", "other/repo", "owner/repo"],
+    ["owner/repo", "owner/repo", ""],
+  ]) {
+    it(`refuses a close for record ${repo}, mapping ${mapped}, project ${configured || "unknown"}`, () => {
+      writeFileSync(join(tmpDir, ".gsd", "PREFERENCES.md"),
+        `---\nversion: 1\ngithub:\n  enabled: true\n  repo: "${configured}"\n---\n`);
+      const path = join(tmpDir, ".gsd", "github-sync.json");
+      const mapping = createEmptyMapping(mapped);
+      setMilestoneRecord(mapping, "M001", openMilestoneRecord());
+      const original = JSON.stringify(mapping);
+      writeFileSync(path, original);
+      let calls = 0;
+      _setGhCloseOverridesForTest({
+        detectRepo: () => ({ ok: false, error: "offline" }),
+        closeIssue: () => { calls++; return { ok: true }; },
+        closeMilestone: () => { calls++; return { ok: true }; },
+      });
+      const result = closeMilestoneFromRecord(tmpDir, repo, "M001", openMilestoneRecord());
+      assert.equal(result.closed, false);
+      assert.match(result.warning ?? "", configured ? /Verify github\.repo/ : /gh auth status/);
+      assert.equal(calls, 0);
+      assert.equal(readFileSync(path, "utf8"), original);
+    });
+  }
+
+  it("matches repository names without regard to case", () => {
+    writeFileSync(join(tmpDir, ".gsd", "PREFERENCES.md"), "---\nversion: 1\ngithub:\n  enabled: true\n  repo: Owner/Repo\n---\n");
+    writeFileSync(join(tmpDir, ".gsd", "github-sync.json"), JSON.stringify(createEmptyMapping("owner/REPO")));
+    const calls: string[] = [];
+    _setGhCloseOverridesForTest({
+      closeIssue: (_, repo) => { calls.push(repo); return { ok: true }; },
+      closeMilestone: (_, repo) => { calls.push(repo); return { ok: true }; },
+    });
+    assert.deepEqual(closeMilestoneFromRecord(tmpDir, "OWNER/repo", "M001", openMilestoneRecord()),
+      { closed: true, warning: null });
+    assert.deepEqual(calls, ["owner/REPO", "owner/REPO"]);
   });
 
   it("closeMilestoneOnGitHub marks mapping closed only when both closes succeed", () => {
