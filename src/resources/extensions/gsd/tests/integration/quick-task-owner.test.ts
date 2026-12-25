@@ -13,10 +13,9 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { fileURLToPath } from "node:url";
 
 const BRANCH = "gsd/quick/1-add-one";
-const resolver = fileURLToPath(new URL("../resolve-ts.mjs", import.meta.url));
+const resolver = new URL("../resolve-ts.mjs", import.meta.url).href;
 const gsdUrl = new URL("../../", import.meta.url).href;
 
 const SESSION_SOURCE = `
@@ -109,6 +108,9 @@ interface Session {
 	kill(): Promise<void>;
 }
 
+// Windows keeps the checkout open until every child using it has exited.
+const sessionStops = new WeakMap<TestContext, Array<() => Promise<void>>>();
+
 async function startSession(t: TestContext, cwd: string, sessionId: string): Promise<Session> {
 	const child = spawn(
 		process.execPath,
@@ -129,7 +131,7 @@ async function startSession(t: TestContext, cwd: string, sessionId: string): Pro
 		child.kill("SIGKILL");
 		await exited;
 	};
-	t.after(kill);
+	sessionStops.get(t)!.push(kill);
 	assert.equal(await answer(), "ready");
 	const sibling = (id: string): Pick<Session, "run"> => ({
 		run(name, arg) {
@@ -142,7 +144,12 @@ async function startSession(t: TestContext, cwd: string, sessionId: string): Pro
 
 function createProject(t: TestContext) {
 	const dir = realpathSync(mkdtempSync(join(tmpdir(), "gsd-quick-owner-")));
-	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	if (!sessionStops.has(t)) {
+		const stops: Array<() => Promise<void>> = [];
+		sessionStops.set(t, stops);
+		t.after(async () => { await Promise.all(stops.map(stop => stop())); });
+	}
+	t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 3 }));
 	const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "utf-8" }).trim();
 	const commit = (file: string) => {
 		writeFileSync(join(dir, file), `${file}\n`);
