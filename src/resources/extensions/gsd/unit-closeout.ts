@@ -27,6 +27,7 @@ import { appendNotification, type NotifySeverity } from "./notification-store.js
 import { isInAutoWorktree } from "./auto-worktree-entry.js";
 import { readStringField } from "./auto-unit-tool-scope.js";
 import { MILESTONE_BRANCH_PREFIX } from "./branch-patterns.js";
+import { readMilestone } from "./db/lifecycle-read.js";
 import { hasPendingCloseoutEffect, readSettledMilestoneMerge } from "./milestone-closeout-effects.js";
 import { nativeGetCurrentBranch } from "./native-git-bridge.js";
 import { getIsolationMode, loadEffectiveGSDPreferences } from "./preferences.js";
@@ -51,13 +52,17 @@ export type CloseoutOutcome = "complete" | "failed" | "skipped";
  *                           and surfaced a Needs Attention notice instead of
  *                           completing silently.
  * - `commit-failed`       — the commit attempt threw; surfaced, never thrown.
+ * - `pending`             — the completion tool answered without an error, but
+ *                           the milestone is still open: nothing is committed
+ *                           or pushed.
  */
 export type CloseoutGitVerdict =
   | "committed"
   | "nothing-to-commit"
   | "milestone-branch"
   | "isolation-bypassed"
-  | "commit-failed";
+  | "commit-failed"
+  | "pending";
 
 export interface UnitCloseoutRequest {
   basePath: string;
@@ -140,6 +145,21 @@ export function closeUnit(request: UnitCloseoutRequest, deps: UnitCloseoutDeps =
   let gitVerdict: CloseoutGitVerdict;
   let notice: string | undefined;
 
+  // The database decides, not the plan: a milestone can be open while its merge
+  // receipt already exists, or after an old completion receipt was replayed.
+  // Only a milestone boundary has a milestone as its unit.
+  if (readMilestone(request.unitId)?.closed === false) {
+    const branch = deps.currentBranch(request.basePath);
+    if (branch?.startsWith(MILESTONE_BRANCH_PREFIX) && hasPendingCloseoutEffect(request.unitId)) {
+      // The milestone stays open until the system merge records its receipt; a
+      // manual merge would leave it open.
+      notice = `Milestone ${request.unitId} closeout is prepared on ${branch}. ` +
+        `It completes when the branch is merged: run /gsd dispatch complete-milestone ${request.unitId}.`;
+      deps.notify(notice, "info");
+    }
+    return { gitVerdict: "pending", commitMessage, notice };
+  }
+
   try {
     commitMessage = deps.commit(request.basePath, request.unitType, request.unitId);
     gitVerdict = commitMessage === null ? "nothing-to-commit" : "committed";
@@ -156,15 +176,10 @@ export function closeUnit(request: UnitCloseoutRequest, deps: UnitCloseoutDeps =
       const branch = deps.currentBranch(request.basePath);
       if (branch?.startsWith(MILESTONE_BRANCH_PREFIX)) {
         gitVerdict = "milestone-branch";
-        // A prepared Closeout Plan keeps the milestone open until the system
-        // merge records its receipt; a manual merge would leave it open.
-        notice = hasPendingCloseoutEffect(request.unitId)
-          ? `Milestone ${request.unitId} closeout is prepared on ${branch}. ` +
-            `It completes when the branch is merged: run /gsd dispatch complete-milestone ${request.unitId}.`
-          : `Milestone ${request.unitId} completed on ${branch}. ` +
-            `Merge it to the integration branch with the worktree tooling (/gsd worktree merge).`;
+        notice = `Milestone ${request.unitId} completed on ${branch}. ` +
+          `Merge it to the integration branch with the worktree tooling (/gsd worktree merge).`;
         deps.notify(notice, "info");
-      } else if (!hasPendingCloseoutEffect(request.unitId) && !readSettledMilestoneMerge(request.unitId)) {
+      } else if (!readSettledMilestoneMerge(request.unitId)) {
         gitVerdict = "isolation-bypassed";
         notice =
           `Needs attention: milestone ${request.unitId} completed outside a milestone worktree/branch ` +
