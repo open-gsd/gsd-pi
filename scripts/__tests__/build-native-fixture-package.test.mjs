@@ -127,6 +127,37 @@ test('builder ships the engine addon and compiled @gsd/native as fixture-owned c
   assert.ok(!lstatSync(join(root, 'node_modules', '@gsd', 'native')).isSymbolicLink(), '@gsd/native must be a fixture-owned directory');
 });
 
+test('builder ships built workspace packages as fixture-owned copies and refuses unbuilt ones', t => {
+  const source = sourceFixture(t);
+  const pkg = join(source, 'packages', 'contracts');
+  mkdirSync(pkg, { recursive: true });
+  writeFileSync(join(pkg, 'package.json'), JSON.stringify({ name: '@opengsd/contracts', type: 'module', exports: './dist/index.js' }));
+  assert.throws(() => buildNativeFixturePackage(source, { engineAddon: false }), /@opengsd\/contracts is not built/);
+
+  mkdirSync(join(pkg, 'dist'));
+  writeFileSync(join(pkg, 'dist', 'index.js'), 'export const value = "from the fixture copy";');
+  const root = buildNativeFixturePackage(source, { engineAddon: false });
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const copy = join(root, 'node_modules', '@opengsd', 'contracts');
+  for (const path of [copy, join(copy, 'package.json'), join(copy, 'dist'), join(copy, 'dist', 'index.js')]) {
+    assert.ok(!lstatSync(path).isSymbolicLink(), `${path} must be a real copy`);
+  }
+  symlinkSync(join(pkg, 'package.json'), join(pkg, 'dist', 'link.json'));
+  assert.throws(() => buildNativeFixturePackage(source, { engineAddon: false }), /build output must not contain symlinks/);
+  rmSync(pkg, { recursive: true });
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e',
+    'import { value } from "@opengsd/contracts"; console.log(value);'], { cwd: root, encoding: 'utf8' });
+  assert.equal(result.stdout, 'from the fixture copy\n', result.stderr);
+});
+
+test('builder names a package that the kernel imports and the fixture does not have', t => {
+  const source = sourceFixture(t);
+  const kernel = join(source, 'src', 'resources', 'extensions', 'gsd');
+  mkdirSync(kernel, { recursive: true });
+  writeFileSync(join(kernel, 'coordination-maintenance.ts'), 'import "@gsd/not-copied";');
+  assert.throws(() => buildNativeFixturePackage(source, { engineAddon: false }), /The kernel imports @gsd\/not-copied/);
+});
+
 test('builder fails hard when no prebuilt engine addon exists', t => {
   const source = sourceFixture(t);
   // Replace the shared dependency link with an empty root: no pnpm store, so no addon.

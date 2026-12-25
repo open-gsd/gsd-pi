@@ -92,10 +92,16 @@ jobs:
           GSD_SKIP_DEP_REPAIR: "1"
         run: pnpm install --frozen-lockfile
 
-      - name: Build native package (dependency-first, before tests)
+      # The fixtures load the GSD database code. It imports these workspace
+      # packages from their dist folders, in the checkout and in the fixture package.
+      - name: Build workspace packages (dependency-first, before tests)
         shell: bash
         run: |
           set -euo pipefail
+          pnpm run build:contracts
+          pnpm run build:pi-schema
+          pnpm run build:pi-telemetry
+          pnpm run build:pi-ai
           pnpm run build:native-pkg
           test -f packages/native/dist/directory-sync/index.js
 
@@ -120,10 +126,11 @@ jobs:
         run: |
           set -uo pipefail
           # Capture the real exit code. A failed or cancelled fixture run must fail
-          # this step; it is never converted into a skip or a pass.
+          # this step; it is never converted into a skip or a pass. GitHub runs
+          # bash with -e, so `|| rc=$?` keeps the step alive to print the log.
+          rc=0
           node --import tsx --test --test-concurrency=1 src/tests/coordination-maintenance-attended.test.ts \
-            > native-attended.tap.log 2>&1
-          rc=$?
+            > native-attended.tap.log 2>&1 || rc=$?
           tail -20 native-attended.tap.log
           if [ "$rc" -ne 0 ]; then
             echo "::error::native attended fixtures failed (exit $rc)"
