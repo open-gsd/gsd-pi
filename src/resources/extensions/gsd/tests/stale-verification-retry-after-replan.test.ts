@@ -370,7 +370,7 @@ test("#3089: an unchanged Verify contract keeps its legitimate retry guidance", 
   assert.ok(prompt.includes(VERIFY_A));
 });
 
-test("#3089: a legacy retry row with no stored contract is compared from its recorded failure", async (t) => {
+test("#3089: a legacy retry row with no stored contract keeps its retry guidance after replan", async (t) => {
   const fixture = makeBase();
   t.after(fixture.cleanup);
 
@@ -384,9 +384,10 @@ test("#3089: a legacy retry row with no stored contract is compared from its rec
   await replan(fixture.base, VERIFY_B);
 
   const prompt = await executeTaskPrompt(fixture.base);
-  assert.ok(!prompt.includes(DEFECTIVE_VERIFY_GUIDANCE));
-  assert.ok(prompt.includes("PREVIOUS FAILURE SUPERSEDED"));
-  assert.ok(prompt.includes(VERIFY_B));
+  assert.ok(prompt.includes(DEFECTIVE_VERIFY_GUIDANCE));
+  assert.ok(prompt.includes("VERIFICATION FAILED — AUTO-FIX ATTEMPT 1"));
+  assert.ok(prompt.includes(VERIFY_A));
+  assert.ok(!prompt.includes("PREVIOUS FAILURE SUPERSEDED"));
 });
 
 test("#3089: the superseded decision survives a process restart", async (t) => {
@@ -491,7 +492,7 @@ test("#3089: a retry table predating the contract column keeps its rows and gain
   assert.equal(
     _getAdapter()!.prepare("SELECT verify_contract FROM unit_dispatch_retries LIMIT 1").get()?.verify_contract,
     null,
-    "legacy rows stay NULL and are compared from their recorded failure",
+    "legacy rows stay NULL",
   );
 
   // Writing the contract after the migration works.
@@ -542,7 +543,7 @@ test("#3089: a legacy multi-command Verify keeps its retry when only one adverti
   assert.ok(prompt.includes(DEFECTIVE_VERIFY_GUIDANCE));
 });
 
-test("#3089: timeout rationales annotate the superseded durable recovery block", () => {
+test("#3089: recovery without a stored contract keeps retry guidance even for an old timeout", () => {
   const recovery = {
     recoveryActionId: "action-timeout",
     attemptId: "attempt-timeout",
@@ -567,9 +568,8 @@ test("#3089: timeout rationales annotate the superseded durable recovery block",
   const block = renderTaskRecoveryDispatchContext(recovery as any, {
     currentVerify: VERIFY_B,
   });
-  assert.match(block, /\*\*Verification contract status:\*\* superseded/);
-  assert.ok(block.includes(VERIFY_B));
-  assert.ok(block.includes("not as the current gate result, and do not report it as defective"));
+  assert.doesNotMatch(block, /Verification contract status/);
+  assert.match(block, /Fix the failed verification evidence/);
 });
 
 test("#3089: escaped-space Verify contracts remain distinct after whitespace collapse", async (t) => {

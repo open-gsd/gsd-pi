@@ -38,8 +38,7 @@ export function createUnitDispatchRetrySchema(db: DbAdapter): void {
     "ALTER TABLE unit_dispatch_retries ADD COLUMN signature TEXT",
   );
   // A database that got the table before a retry was tied to its Verify
-  // contract. Existing rows stay NULL so their historical failure context is
-  // preserved; readers derive the contract from the recorded failure instead.
+  // contract. Existing rows stay NULL and keep their retry guidance.
   ensureColumn(
     db,
     "unit_dispatch_retries",

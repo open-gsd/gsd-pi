@@ -59,10 +59,8 @@ export interface PendingVerificationRetry {
   signature?: string;
   attempt: number;
   /**
-   * Normalized identity of the Verify contract that produced this failure.
-   * Verification retry state belongs to a contract, not only to a Task: a
-   * replan that replaces `tasks.verify` supersedes the recorded failure.
-   * Absent on legacy rows and on non-verification retries.
+   * Task Verify field as stored when its commands caused the retry.
+   * Absent on legacy rows and on retries caused by other checks.
    */
   verifyContract?: string;
 }

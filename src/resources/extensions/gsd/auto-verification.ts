@@ -182,7 +182,6 @@ function verificationFailureSummary(
 function recordDurableVerificationRetry(
   session: AutoSession,
   failureContext: string,
-  verifyContract?: string,
 ): VerificationResult {
   const unit = session.currentUnit;
   if (!unit) throw new Error("Task verification retry requires a current unit");
@@ -192,7 +191,6 @@ function recordDurableVerificationRetry(
     unitId: unit.id,
     failureContext,
     attempt,
-    ...(verifyContract ? { verifyContract } : {}),
   });
   return "retry";
 }
@@ -947,7 +945,7 @@ export async function runPostUnitVerification(
         }),
       }, "verification-drift", recordAbort);
       if (recovery === "abort") return "abort";
-      return recordDurableVerificationRetry(s, failureContext, taskPlanVerify);
+      return recordDurableVerificationRetry(s, failureContext);
     }
     let result: VerificationGateResult;
     if (unresolvedExplicitTargets) {
@@ -1472,13 +1470,21 @@ export async function runPostUnitVerification(
       const nextAttempt = attempt + 1;
       const failureContext = postExecFailureSummary || verdict.failureContext || formatFailureContext(result);
       const failureSignature = formatFailureSignature(result);
+      const verifyContract = result.discoverySource === "task-plan"
+        && result.checks.some((check) => check.exitCode !== 0)
+        && !sourceError
+        && !postExecBlockingFailure
+        && !postExecInfrastructureError
+        && !result.runtimeErrors?.some((error) => error.blocking)
+        ? taskPlanVerify
+        : undefined;
       spendUnitBudget(s.unclaimedUnitBudgets, hostVerificationBudget);
       setVerificationRetry(s, s.currentUnit.type, {
         unitId: s.currentUnit.id,
         failureContext,
         ...(failureSignature ? { signature: failureSignature } : {}),
         attempt: nextAttempt,
-        ...(taskPlanVerify ? { verifyContract: taskPlanVerify } : {}),
+        ...(verifyContract ? { verifyContract } : {}),
       });
       const failedCmds = result.checks
         .filter((c) => c.exitCode !== 0)

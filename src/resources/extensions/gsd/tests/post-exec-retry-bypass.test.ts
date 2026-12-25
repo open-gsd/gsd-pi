@@ -20,10 +20,11 @@ import {
   type VerificationContext,
 } from "../auto-verification.ts";
 import { AutoSession } from "../auto/session.ts";
+import { buildExecuteTaskPrompt } from "../auto-prompts.ts";
 import { usedUnitBudget, useUnitBudget } from "./helpers/unit-budgets.ts";
 import { claimTestDispatch } from "./helpers/unit-dispatch.ts";
 import { readStoredUnitRetry } from "../db/unit-dispatch-retries.ts";
-import { openDatabase, closeDatabase, insertMilestone, insertSlice, insertTask, getTaskVerificationEvidence, _getAdapter } from "../gsd-db.ts";
+import { openDatabase, closeDatabase, insertMilestone, insertSlice, insertTask, getTaskVerificationEvidence, upsertTaskPlanning, _getAdapter } from "../gsd-db.ts";
 import { readExecRun, recordExecRun } from "../db/writers/exec-runs.ts";
 import { invalidateAllCaches } from "../cache.ts";
 import { _clearGsdRootCache } from "../paths.ts";
@@ -240,12 +241,13 @@ function createBasicTask(verify = "echo pass"): void {
 }
 
 /** `whileRunning` runs between the claim and the settle, as the executor does. */
-function createCanonicalSucceededTaskAttempt(
+function createCanonicalTaskAttempt(
   whileRunning: () => void = () => {},
   milestoneId = "M001",
   sliceId = "S01",
   claimedCommands: string[] = [],
   retryOfAttemptId?: string,
+  failure?: { failureClass: string; summary: string },
 ): string {
   const unit = `${milestoneId}-${sliceId}${retryOfAttemptId ? "-retry" : ""}`;
   const adapter = _getAdapter();
@@ -321,9 +323,9 @@ function createCanonicalSucceededTaskAttempt(
   settleTaskAttempt({
     invocation: internalExecutionInvocation(`fixture/verification-task-settle/${unit}`),
     attemptId: claimed.attemptId,
-    outcome: "succeeded",
-    failureClass: "none",
-    summary: "executor completed",
+    outcome: failure ? "failed" : "succeeded",
+    failureClass: failure?.failureClass ?? "none",
+    summary: failure?.summary ?? "executor completed",
     output: { changedFiles: [] },
     // The claim of the executor, staged as gsd_task_complete stages it.
     ...(claimedCommands.length > 0 ? {
@@ -975,7 +977,7 @@ describe("Post-execution blocking failure retry bypass", () => {
 
   test("a pre-commit verdict fault propagates and the canonical verify stage retries cleanly", async () => {
     createBasicTask("node -e \"process.exit(1)\"");
-    const attemptId = createCanonicalSucceededTaskAttempt();
+    const attemptId = createCanonicalTaskAttempt();
     const ctx = makeMockCtx();
     const pi = makeMockPi();
     const pauseAutoMock = mock.fn(async () => {});
@@ -1006,7 +1008,7 @@ describe("Post-execution blocking failure retry bypass", () => {
 
   test("an after-commit verdict response loss replays the canonical verdict and route", async () => {
     createBasicTask("node -e \"process.exit(1)\"");
-    const attemptId = createCanonicalSucceededTaskAttempt();
+    const attemptId = createCanonicalTaskAttempt();
     const ctx = makeMockCtx();
     const pi = makeMockPi();
     const pauseAutoMock = mock.fn(async () => {});
@@ -1372,7 +1374,7 @@ describe("Post-execution blocking failure retry bypass", () => {
 
   /** Run host verification on the real authority and return what the database holds after it. */
   async function verifyCanonicalTask(whileRunning?: () => void, retryOfAttemptId?: string) {
-    const attemptId = createCanonicalSucceededTaskAttempt(whileRunning, "M001", "S01", claimedCommands, retryOfAttemptId);
+    const attemptId = createCanonicalTaskAttempt(whileRunning, "M001", "S01", claimedCommands, retryOfAttemptId);
     claimedCommands = [];
     const s = makeMockSession(tempDir, { type: "execute-task", id: "M001/S01/T01" });
     const result = await runPostUnitVerification(
@@ -1388,6 +1390,136 @@ describe("Post-execution blocking failure retry bypass", () => {
       lifecycleStatus: readTaskLifecycleStatus(task),
     };
   }
+
+  test("unchanged Verify keeps recovery guidance for a failure in a parent workspace", async () => {
+    const verify = 'node -e "process.exit(1)"';
+    createBasicTask(verify);
+    upsertTaskPlanning("M001", "S01", "T01", { targetRepositories: ["frontend", "backend"] });
+    for (const id of ["frontend", "backend"]) {
+      const repo = join(tempDir, id);
+      mkdirSync(repo);
+      execFileSync("git", ["init", "-q"], { cwd: repo });
+      execFileSync("git", [
+        "-c", "user.name=Test", "-c", "user.email=test@test.com",
+        "commit", "--allow-empty", "-qm", "fixture",
+      ], { cwd: repo });
+    }
+    writeFileSync(join(tempDir, ".gsd", "PREFERENCES.md"), [
+      "---",
+      "workspace:",
+      "  mode: parent",
+      "  repositories:",
+      "    frontend:",
+      "      path: ./frontend",
+      "    backend:",
+      "      path: ./backend",
+      "---",
+      "",
+    ].join("\n"));
+
+    assert.equal((await verifyCanonicalTask()).result, "retry");
+    const retry = readStoredUnitRetry("execute-task", "M001/S01/T01");
+    assert.equal(retry?.verifyContract, verify);
+    assert.match(retry?.signature ?? "", /\[frontend\]/);
+    assert.match(retry?.signature ?? "", /\[backend\]/);
+
+    const prompt = await buildExecuteTaskPrompt("M001", "S01", "Test Slice", "T01", "Basic task", tempDir);
+    assert.match(prompt, /check \[(?:frontend|backend)\].* observed exit 1/);
+    assert.match(prompt, /Fix the failed verification evidence/);
+    assert.doesNotMatch(prompt, /Verification contract status/);
+  });
+
+  async function assertRecoveryFailureIsCurrent(evidence: RegExp): Promise<void> {
+    const prompt = await buildExecuteTaskPrompt("M001", "S01", "Test Slice", "T01", "Task", tempDir);
+    assert.match(prompt, /## Durable Task Recovery/);
+    assert.match(prompt, evidence);
+    assert.doesNotMatch(prompt, /Verification contract status/);
+  }
+
+  test("#3183: a broken import stays current after Verify changes", async () => {
+    createPostExecFailureTask();
+    writePreferences({ enhanced_verification: true, enhanced_verification_post: true });
+    assert.equal((await verifyCanonicalTask()).result, "retry");
+
+    upsertTaskPlanning("M001", "S01", "T01", { verify: "echo pass-two" });
+
+    await assertRecoveryFailureIsCurrent(/does-not-exist/);
+    const retry = readStoredUnitRetry("execute-task", "M001/S01/T01");
+    assert.match(retry?.failureContext ?? "", /does-not-exist/);
+    assert.equal(retry?.verifyContract, undefined);
+  });
+
+  test("#3183: a failing project command stays current after prose Verify changes", async () => {
+    createBasicTask(PROSE_VERIFY);
+    writePreferences({ verification_commands: ['node -e "process.exit(3)"'] });
+    assert.equal((await verifyCanonicalTask()).result, "retry");
+
+    upsertTaskPlanning("M001", "S01", "T01", { verify: "The saved theme survives a page reload" });
+
+    await assertRecoveryFailureIsCurrent(/check node -e "process\.exit\(3\)" observed exit 3/);
+    const retry = readStoredUnitRetry("execute-task", "M001/S01/T01");
+    assert.match(retry?.signature ?? "", /process\.exit\(3\)/);
+    assert.equal(retry?.verifyContract, undefined);
+  });
+
+  test("#3183: a missing target repository stays current after Verify changes", async () => {
+    createBasicTask("echo pass");
+    upsertTaskPlanning("M001", "S01", "T01", { targetRepositories: ["missing-repository"] });
+    assert.equal((await verifyCanonicalTask()).result, "retry");
+    await assertRecoveryFailureIsCurrent(/check gsd-verification-targets observed exit 1/);
+
+    upsertTaskPlanning("M001", "S01", "T01", { verify: "echo pass-two" });
+
+    await assertRecoveryFailureIsCurrent(/check gsd-verification-targets observed exit 1/);
+    const retry = readStoredUnitRetry("execute-task", "M001/S01/T01");
+    assert.match(retry?.signature ?? "", /gsd-verification-targets/);
+    assert.equal(retry?.verifyContract, undefined);
+  });
+
+  test("#3183: a crash after a Verify change keeps the latest recovery failure current", async () => {
+    const verify = 'node -e "process.exit(1)"';
+    createBasicTask(verify);
+    const first = await verifyCanonicalTask();
+    assert.equal(first.result, "retry");
+    upsertTaskPlanning("M001", "S01", "T01", { verify: "echo pass-two" });
+
+    const attemptId = createCanonicalTaskAttempt(() => {}, "M001", "S01", [], first.attemptId, {
+      failureClass: "transient-execution",
+      summary: "Provider stream closed during attempt 2",
+    });
+    const latest = readLatestTaskAttempt({ milestoneId: "M001", sliceId: "S01", taskId: "T01" });
+    assert.equal(latest?.attemptId, attemptId);
+    assert.ok(latest?.resultId);
+    const route = recordFailureAndSelectRecovery({
+      invocation: internalExecutionInvocation("fixture/verification-task-route/crash"),
+      attemptId,
+      resultId: latest.resultId,
+      owner: "agent",
+      classification: { failureKind: "transient-execution" },
+      summary: "Provider stream closed during attempt 2",
+      evidence: { source: "executor" },
+      rationale: "Provider stream closed during attempt 2",
+    });
+
+    assert.equal(route.action, "retry");
+    assert.equal(readStoredUnitRetry("execute-task", "M001/S01/T01")?.verifyContract, verify);
+    await assertRecoveryFailureIsCurrent(/Failure kind:\*\* transient-execution/);
+  });
+
+  test("a changed Verify makes recovery evidence historical even if it still includes the failed command", async () => {
+    const verify = 'node -e "process.exit(1)"';
+    createBasicTask(verify);
+    assert.equal((await verifyCanonicalTask()).result, "retry");
+    assert.equal(readStoredUnitRetry("execute-task", "M001/S01/T01")?.verifyContract, verify);
+    const currentVerify = `${verify}\necho extra-check`;
+    upsertTaskPlanning("M001", "S01", "T01", { verify: currentVerify });
+
+    const prompt = await buildExecuteTaskPrompt("M001", "S01", "Test Slice", "T01", "Basic task", tempDir);
+    assert.match(prompt, /check node -e "process\.exit\(1\)" observed exit 1/);
+    assert.match(prompt, /Verification contract status:\*\* superseded/);
+    assert.ok(prompt.includes(currentVerify));
+    assert.doesNotMatch(prompt, /Fix the failed verification evidence/);
+  });
 
   const PROSE_VERIFY = "The settings page shows the saved theme after a reload";
 
@@ -1446,7 +1578,7 @@ describe("Post-execution blocking failure retry bypass", () => {
 
   test("a host verdict is refused when its evidence reference does not resolve", async () => {
     createBasicTask();
-    const attemptId = createCanonicalSucceededTaskAttempt();
+    const attemptId = createCanonicalTaskAttempt();
     const record = (durableOutputRef: string) => recordTaskTechnicalVerdict({
       invocation: internalExecutionInvocation(`fixture/unresolved-ref/${durableOutputRef}`),
       attemptId,
@@ -1560,7 +1692,7 @@ describe("Post-execution blocking failure retry bypass", () => {
     let otherAttemptId = "";
 
     const outcome = await verifyCanonicalTask(() => {
-      otherAttemptId = createCanonicalSucceededTaskAttempt(() => {
+      otherAttemptId = createCanonicalTaskAttempt(() => {
         recordHostRun("run-m001", "node check-theme.js", 0, worktree("M001"));
         recordHostRun("run-m002", "node check-theme.js", 1, worktree("M002"));
         recordHostRun("run-project-root", "node check-theme.js", 1);
@@ -1584,7 +1716,7 @@ describe("Post-execution blocking failure retry bypass", () => {
     let otherAttemptId = "";
 
     const outcome = await verifyCanonicalTask(() => {
-      otherAttemptId = createCanonicalSucceededTaskAttempt(() => {
+      otherAttemptId = createCanonicalTaskAttempt(() => {
         recordHostRun("run-s01", "node check-theme.js", 0, worktree("M001-S01"));
         recordHostRun("run-s02", "node check-theme.js", 1, worktree("M001-S02"));
         recordHostRun("run-milestone", "node check-theme.js", 1, worktree("M001"));
@@ -1616,7 +1748,7 @@ describe("Post-execution blocking failure retry bypass", () => {
     let otherAttemptId = "";
 
     const outcome = await verifyCanonicalTask(() => {
-      otherAttemptId = createCanonicalSucceededTaskAttempt(() => {
+      otherAttemptId = createCanonicalTaskAttempt(() => {
         // The workflow MCP server of each worker runs in the project root.
         setLocks("M001", "S01");
         recordHostRun("run-s01", "node check-theme.js");
