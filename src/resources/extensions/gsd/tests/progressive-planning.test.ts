@@ -20,6 +20,7 @@ import { deriveState, deriveStateFromDb, invalidateStateCache } from "../state.t
 import { reconcileBeforeDispatch } from "../state-reconciliation.ts";
 import { resolveDispatch } from "../auto-dispatch.ts";
 import type { DispatchContext } from "../auto-dispatch.ts";
+import { taskPlanVerifyProblem } from "../verification-gate.ts";
 import { saveMilestoneFilesAsArtifacts } from "./narrative-artifact-fixture.ts";
 
 function makeFixtureBase(): string {
@@ -518,6 +519,14 @@ test("ADR-011 P3 #19: refine-slice prompt incorporates prior slice findings + sk
     prompt,
     /S01 Summary/,
     "inlineDependencySummaries must label the injected block with S01's section header",
+  );
+
+  const fallbackVerify = prompt.match(/If no [^\n]*command can verify the output[^\n`"]*[`"]([^`"\n]+)[`"]/)?.[1];
+  assert.ok(fallbackVerify, "refine prompt must give a fallback Verify value");
+  assert.equal(
+    taskPlanVerifyProblem(fallbackVerify),
+    null,
+    "gsd_plan_slice must accept the fallback Verify value that the refine prompt recommends",
   );
 
   // ── Not the stale blank-slate plan-slice framing ───────────────────────

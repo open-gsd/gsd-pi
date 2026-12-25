@@ -1179,10 +1179,7 @@ export function isGsdWorkflowToolInvocation(candidate: string): boolean {
  * rejection (#1628). Returns null when every line is tool-name-free.
  */
 export function findGsdToolInvocationInVerify(verify: string): string | null {
-  return verify
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean)
+  return splitUnquotedLines(verify)
     .find((line) => isGsdWorkflowToolInvocation(line)) ?? null;
 }
 
@@ -1196,7 +1193,7 @@ export function assertVerifyIsShellCheckable(verify: string): void {
   if (toolVerifyLine) {
     throw new Error(
       `verify must be a shell command, not a GSD tool invocation: "${toolVerifyLine}" — ` +
-      "use a shell-checkable command, or describe the tool-verified outcome as prose",
+      "use a shell-checkable command",
     );
   }
   // CJK prose sentence in the verify field would otherwise execute verbatim

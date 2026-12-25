@@ -23,6 +23,7 @@ import { handleReplanTask } from "../tools/replan-task.ts";
 
 const unsafeVerify = 'npm test && npm run lint && test -z "$(git status --porcelain -- src tests)"';
 const safeVerify = "npm test\nnpm run lint";
+const quotedToolNameVerify = "rg -U -q 'first line\ngsd_exec second line' docs/a.md";
 const slice = { milestoneId: "M001", sliceId: "S01" };
 
 function task(taskId: string, verify: string) {
@@ -90,30 +91,30 @@ const writers = [
   {
     name: "gsd_plan_slice",
     taskIds: [],
-    write: (base: string) => handlePlanSlice(
-      plan([task("T01", safeVerify), task("T02", unsafeVerify)]), base, internalPlanningInvocation(),
+    write: (base: string, verify: string) => handlePlanSlice(
+      plan([task("T01", safeVerify), task("T02", verify)]), base, internalPlanningInvocation(),
     ),
   },
   {
     name: "gsd_replan_slice",
     taskIds: ["T01", "T04"],
     blockerTaskId: "T01",
-    write: (base: string) => handleReplanSlice(
-      replan([task("T03", safeVerify), task("T02", unsafeVerify)]), base, internalPlanningInvocation(),
+    write: (base: string, verify: string) => handleReplanSlice(
+      replan([task("T03", safeVerify), task("T02", verify)]), base, internalPlanningInvocation(),
     ),
   },
   {
     name: "gsd_plan_task",
     taskIds: [],
-    write: (base: string) => handlePlanTask(
-      { ...slice, ...task("T02", unsafeVerify) }, base, internalPlanningInvocation(),
+    write: (base: string, verify: string) => handlePlanTask(
+      { ...slice, ...task("T02", verify) }, base, internalPlanningInvocation(),
     ),
   },
   {
     name: "gsd_replan_task",
     taskIds: ["T02"],
-    write: (base: string) => handleReplanTask(
-      { ...slice, ...task("T02", unsafeVerify), reworkBriefRef: "RB-001" }, base, internalPlanningInvocation(),
+    write: (base: string, verify: string) => handleReplanTask(
+      { ...slice, ...task("T02", verify), reworkBriefRef: "RB-001" }, base, internalPlanningInvocation(),
     ),
   },
 ];
@@ -123,12 +124,34 @@ for (const { name, taskIds, blockerTaskId, write } of writers) {
     const base = setup(t, taskIds, blockerTaskId);
     const before = planningState(base);
 
-    const result = await write(base);
+    const result = await write(base, unsafeVerify);
 
     assert.ok("error" in result, `${name} accepted the unsafe Verify command`);
     assert.match(result.error, /T02/);
     assert.match(result.error, /shell control syntax/);
     assert.match(result.error, /one plain (?:shell )?command per line/i);
+    assert.deepEqual(planningState(base), before);
+  });
+
+  test(`${name} saves a quoted operand whose second line starts with a GSD tool name`, async (t) => {
+    const base = setup(t, taskIds, blockerTaskId);
+
+    const result = await write(base, quotedToolNameVerify);
+
+    assert.ok(!("error" in result), "error" in result ? result.error : undefined);
+    const saved = getSliceTasks(slice.milestoneId, slice.sliceId).find(({ id }) => id === "T02");
+    assert.equal(saved?.verify, quotedToolNameVerify);
+  });
+
+  test(`${name} rejects a GSD tool name on its own Verify line without saving any changes`, async (t) => {
+    const base = setup(t, taskIds, blockerTaskId);
+    const before = planningState(base);
+
+    const result = await write(base, "npm test\ngsd_exec second line");
+
+    assert.ok("error" in result, `${name} accepted a GSD tool name as a command`);
+    assert.match(result.error, /T02.*GSD tool invocation/);
+    assert.doesNotMatch(result.error, /as prose/);
     assert.deepEqual(planningState(base), before);
   });
 }
