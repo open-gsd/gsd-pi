@@ -440,12 +440,14 @@ export function refreshQuickOwner(basePath: string, sessionId: string | undefine
       try {
         if (!lstatSync(marker).isFile()) return;
         const record = JSON.parse(readFileSync(marker, "utf8"));
-        if (record.sessionId !== sessionId || (isolated && canonicalQuickPath(record.basePath) !== canonicalQuickPath(basePath))) return;
+        // The session may start at the project root before worktree re-entry.
+        if (record.sessionId !== sessionId) return;
         const retry = isolated ? record.retry : record;
         if (retry?.host === hostname() && retry.pid !== process.pid) return { record, retry };
       } catch { /* missing or unreadable records cannot authorize a retry */ }
     };
-    if (!read()) continue;
+    const saved = read();
+    if (!saved) continue;
     try {
       withFileLockSync(marker, () => {
         const current = read();
@@ -460,7 +462,8 @@ export function refreshQuickOwner(basePath: string, sessionId: string | undefine
     } catch {
       // A failed refresh must never leave a dead PID as permission to retry.
       // Keep the branch return record intact, even if it cannot be replaced.
-      const veto = retryVeto(gitDir, sessionId);
+      const ownerDir = isolated ? runGit(saved.record.basePath, ["rev-parse", "--absolute-git-dir"]) : gitDir;
+      const veto = retryVeto(ownerDir, sessionId);
       if (!existsSync(veto)) writeFileSync(veto, "", { flag: "wx" });
     }
   }

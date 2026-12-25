@@ -214,60 +214,71 @@ for (const isolation of ["branch", "none"]) {
 	});
 }
 
-test("the printed command resumes a killed headless quick task", { skip: skip || process.platform === "win32" }, async (t) => {
-	const { project, git } = createProject();
-	const started = join(project.dir, ".gsd", "started");
-	const quick = gsdAsync(["headless", "--timeout", "120000", "--model", "gsd-fake-model", "quick", "add one"], {
-		cwd: project.dir,
-		env: {
-			GSD_TOOL_APPROVAL: "auto",
-			GSD_FAKE_LLM_TRANSCRIPT: writeTranscript([{
-				turn: 1,
-				emit: { kind: "tool_use", calls: [{
-					name: "bash",
-					input: { command: "touch .gsd/started && sleep 30" },
-				}] },
-			}]),
-		},
-	}, { detached: true });
-	t.after(async () => {
-		await quick.kill();
-		project.cleanup();
-	});
-	await quick.waitFor(() => existsSync(started), 90_000);
-	process.kill(-quick.child.pid!, "SIGKILL");
-	await quick.done();
+for (const isolation of ["branch", "worktree"]) {
+	test(`the printed command resumes a killed headless quick task (${isolation})`, { skip: skip || process.platform === "win32" }, async (t) => {
+		const { project, git } = createProject();
+		const checkout = isolation === "worktree" ? join(project.dir, ".gsd-worktrees", "M001") : project.dir;
+		if (isolation === "worktree") {
+			writeFileSync(join(project.dir, ".gsd", "PREFERENCES.md"), "---\ngit:\n  isolation: worktree\n---\n");
+			git("worktree", "add", "-q", "-b", "milestone/M001", checkout);
+			symlinkSync(join(project.dir, ".gsd"), join(checkout, ".gsd"));
+		}
+		const started = join(project.dir, ".gsd", "started");
+		const quick = gsdAsync(["headless", "--timeout", "120000", "--model", "gsd-fake-model", "quick", "add one"], {
+			cwd: project.dir,
+			env: {
+				GSD_TOOL_APPROVAL: "auto",
+				GSD_FAKE_LLM_TRANSCRIPT: writeTranscript([{
+					turn: 1,
+					emit: { kind: "tool_use", calls: [{
+						name: "bash",
+						input: { command: "touch .gsd/started && sleep 30" },
+					}] },
+				}]),
+			},
+		}, { detached: true });
+		t.after(async () => {
+			await quick.kill();
+			project.cleanup();
+		});
+		await quick.waitFor(() => existsSync(started), 90_000);
+		assert.equal(git("-C", checkout, "branch", "--show-current"), branch);
+		process.kill(-quick.child.pid!, "SIGKILL");
+		await quick.done();
 
-	const refused = headless(project.dir, "quick", "another task");
-	assert.equal(refused.code, 10, refused.stderrClean.slice(-800));
-	const file = /resume it: gsd --session "([^"]+)"/.exec(refused.stderrClean)?.[1];
-	assert.ok(file, refused.stderrClean.slice(-800));
+		const marker = join(project.dir, ".gsd", "runtime", "quick-return.json");
+		const killedPid = JSON.parse(readFileSync(marker, "utf8")).retry.pid;
+		const refused = headless(project.dir, "quick", "another task");
+		assert.equal(refused.code, 10, refused.stderrClean.slice(-800));
+		const file = /resume it: gsd --session "([^"]+)"/.exec(refused.stderrClean)?.[1];
+		assert.ok(file, refused.stderrClean.slice(-800));
 
-	const go = join(project.dir, ".gsd", "go");
-	const resumed = gsdAsync(["--print", "finish", "--model", "gsd-fake-model", "--session", file], {
-		cwd: project.dir,
-		env: {
-			GSD_TOOL_APPROVAL: "auto",
-			GSD_FAKE_LLM_TRANSCRIPT: writeTranscript([
-				{ turn: 1, emit: { kind: "tool_use", calls: [{
-					name: "bash",
-					input: { command: "touch .gsd/resumed && while [ ! -e .gsd/go ]; do sleep 0.2; done"
-						+ " && echo one > one.txt && git add one.txt && git commit -qm 'feat: one'" },
-				}] } },
-				{ turn: 2, emit: { kind: "text", text: "done" } },
-			]),
-		},
+		const go = join(project.dir, ".gsd", "go");
+		const resumed = gsdAsync(["--print", "finish", "--model", "gsd-fake-model", "--session", file], {
+			cwd: project.dir,
+			env: {
+				GSD_TOOL_APPROVAL: "auto",
+				GSD_FAKE_LLM_TRANSCRIPT: writeTranscript([
+					{ turn: 1, emit: { kind: "tool_use", calls: [{
+						name: "bash",
+						input: { command: "touch .gsd/resumed && while [ ! -e .gsd/go ]; do sleep 0.2; done"
+							+ " && if [ -d .gsd-worktrees/M001 ]; then cd .gsd-worktrees/M001; fi && echo one > one.txt && git add one.txt && git commit -qm 'feat: one'" },
+					}] } },
+					{ turn: 2, emit: { kind: "text", text: "done" } },
+				]),
+			},
+		});
+		t.after(async () => { if (existsSync(project.dir)) writeFileSync(go, ""); await resumed.kill(); });
+		await resumed.waitFor(() => existsSync(join(project.dir, ".gsd", "resumed")), 90_000);
+		const before = readFileSync(marker, "utf8");
+		assert.notEqual(JSON.parse(before).retry.pid, killedPid);
+		const retry = headless(project.dir, "quick", "--resume-task", "1", "add one");
+		assert.equal(retry.code, 10, retry.stderrClean.slice(-800));
+		assert.equal(readFileSync(marker, "utf8"), before);
+		writeFileSync(go, "");
+		assert.equal((await resumed.done()).code, 0, resumed.stderr().slice(-800));
+		assert.equal(git("-C", checkout, "branch", "--show-current"), isolation === "worktree" ? "milestone/M001" : "main");
+		assert.equal(git("-C", checkout, "log", "-1", "--format=%s"), "quick(Q1): add-one");
+		assert.equal(git("branch", "--list", branch), "");
 	});
-	t.after(async () => { if (existsSync(project.dir)) writeFileSync(go, ""); await resumed.kill(); });
-	await resumed.waitFor(() => existsSync(join(project.dir, ".gsd", "resumed")), 90_000);
-	const marker = join(project.dir, ".gsd", "runtime", "quick-return.json");
-	const before = readFileSync(marker, "utf8");
-	const retry = headless(project.dir, "quick", "--resume-task", "1", "add one");
-	assert.equal(retry.code, 10, retry.stderrClean.slice(-800));
-	assert.equal(readFileSync(marker, "utf8"), before);
-	writeFileSync(go, "");
-	assert.equal((await resumed.done()).code, 0, resumed.stderr().slice(-800));
-	assert.equal(git("branch", "--show-current"), "main");
-	assert.equal(git("log", "-1", "--format=%s"), "quick(Q1): add-one");
-	assert.equal(git("branch", "--list", branch), "");
-});
+}

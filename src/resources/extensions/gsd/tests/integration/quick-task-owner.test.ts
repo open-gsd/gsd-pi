@@ -232,6 +232,22 @@ describe("quick task owner (#3307)", { concurrency: 1 }, () => {
 		}
 	}
 
+	test("a session resumed at the root still owns its subfolder quick task", async (t) => {
+		const project = createProject(t);
+		const sub = join(project.dir, "sub");
+		mkdirSync(sub);
+		const original = await startSession(t, sub, "original");
+		await original.run("headless", "add one");
+		await original.kill();
+		const resumed = await startSession(t, project.dir, "original");
+		await resumed.run("start");
+		const before = project.snapshot();
+		assert.equal(JSON.parse(before.state!).retry.pid, resumed.pid);
+		const retry = await startSession(t, sub, "other");
+		assert.match((await retry.run("headless", "--resume-task 1 add one"))![0], /did not start:/);
+		assert.deepEqual(project.snapshot(), before);
+	});
+
 	test("a removed task directory does not cause a new task to reuse an old claim", async (t) => {
 		const project = createProject(t);
 		writeFileSync(join(project.dir, ".gsd", "PREFERENCES.md"), "---\ngit:\n  isolation: none\n---\n");
