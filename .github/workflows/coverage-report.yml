@@ -3,7 +3,7 @@ name: Coverage report
 on:
   pull_request:
     branches: [main, dev, test]
-    # No `synchronize`: this is a 90-minute job gated on the `coverage` label.
+    # No `synchronize`: this is a long workflow gated on the `coverage` label.
     # Re-running it on every push to a labeled PR is pure cost — it runs when the
     # label is applied (or the PR reopens), plus the weekly cron below.
     types: [labeled, reopened]
@@ -20,7 +20,11 @@ concurrency:
 
 jobs:
   coverage-report:
-    name: coverage-report
+    name: coverage-report (${{ matrix.task }})
+    strategy:
+      fail-fast: false
+      matrix:
+        task: [thresholds, report]
     timeout-minutes: 90
     if: >-
       github.event_name != 'pull_request' ||
@@ -49,7 +53,7 @@ jobs:
           version: 10.12.1
 
       - name: Setup Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: "24"
           cache: "pnpm"
@@ -85,35 +89,56 @@ jobs:
         run: pnpm run build:native:test
 
       - name: Check test coverage thresholds
+        if: matrix.task == 'thresholds'
         env:
           GSD_NATIVE_PREFER_LOCAL: '1'
         run: pnpm run test:coverage
 
       - name: Install Playwright Chromium
+        if: matrix.task == 'report'
         run: pnpm exec playwright install chromium
 
       # test:coverage:full runs the compiled suites, whose native loader resolves
       # its addon dir relative to dist-test/ — mirror the from-source addon there
       # so the fault-injection tests don't fall back to the stale npm binary.
       - name: Compile test artifacts
+        if: matrix.task == 'report'
         run: pnpm run test:compile
 
       - name: Mirror native addon into dist-test (compiled-test loader path)
+        if: matrix.task == 'report'
         run: |
           mkdir -p dist-test/native/addon
           cp native/addon/*.node dist-test/native/addon/
 
-      - name: Generate merged coverage report
+      - name: Collect unit coverage
+        if: matrix.task == 'report'
         env:
           GSD_NATIVE_PREFER_LOCAL: '1'
-        run: >-
-          pnpm run test:coverage:unit
-          && pnpm run test:coverage:integration
-          && pnpm run test:coverage:packages
-          && pnpm run test:coverage:merge
+        run: pnpm run test:coverage:unit
+
+      - name: Collect integration coverage
+        if: matrix.task == 'report'
+        env:
+          GSD_NATIVE_PREFER_LOCAL: '1'
+        run: pnpm run test:coverage:integration
+
+      - name: Collect packages coverage
+        if: matrix.task == 'report'
+        timeout-minutes: 10
+        env:
+          GSD_NATIVE_PREFER_LOCAL: '1'
+        run: pnpm run test:coverage:packages
+
+      - name: Merge coverage
+        if: matrix.task == 'report'
+        env:
+          GSD_NATIVE_PREFER_LOCAL: '1'
+        run: pnpm run test:coverage:merge
 
       - name: Upload coverage artifacts
-        uses: actions/upload-artifact@v7
+        if: matrix.task == 'report'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: coverage-report
           path: |

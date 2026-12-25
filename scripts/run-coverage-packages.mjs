@@ -10,7 +10,7 @@ import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 const { getLinkablePackages } = require('./lib/workspace-manifest.cjs');
-const { findDistTestFiles } = require('./run-package-tests.cjs');
+const { buildNodeTestArgs, findDistTestFiles } = require('./run-package-tests.cjs');
 
 const __dirname = fileURLToPath(new URL('.', import.meta.url));
 const ROOT = join(__dirname, '..');
@@ -50,8 +50,7 @@ function main() {
       '--all',
       '--',
       process.execPath,
-      '--test',
-      ...testFiles,
+      ...buildNodeTestArgs(testFiles),
     ],
     { cwd: ROOT, stdio: 'inherit' },
   );
