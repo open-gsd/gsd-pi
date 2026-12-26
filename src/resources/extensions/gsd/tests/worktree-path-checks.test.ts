@@ -166,8 +166,8 @@ function assertRefused(fixture: Fixture, name: string, call: () => unknown): voi
 
 // ─── Remove ─────────────────────────────────────────────────────────────────
 
-for (const separator of ["/", "\\"]) {
-  test(`removal refuses a worktree name with the separator ${separator}`, (t) => {
+for (const [index, separator] of ["/", "\\"].entries()) {
+  test(`removal refuses a worktree name with a separator (${index + 1})`, (t) => {
     const fixture = makeFixture(t);
     for (const parts of [
       ["..", "..", "beside"], ["..", "beside"], ["M001", "..", "M002"], ["M001", ".."], ["M001", ""],
@@ -585,8 +585,8 @@ test(
 
 // ─── Slice worktrees ────────────────────────────────────────────────────────
 
-for (const separator of ["/", "\\"]) {
-  test(`a slice id with the separator ${separator} is refused before the clean-up`, (t) => {
+for (const [index, separator] of ["/", "\\"].entries()) {
+  test(`a slice id with a separator is refused (${index + 1})`, (t) => {
     const fixture = makeFixture(t);
     for (const parts of [["S01", "..", "..", "..", "beside"], ["S01", "..", "M002", "nested"], ["S01", ".."]]) {
       mkdirSync(join(fixture.container, "M002", "nested"), { recursive: true });
