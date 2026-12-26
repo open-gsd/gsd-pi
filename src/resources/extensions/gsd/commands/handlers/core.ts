@@ -165,7 +165,7 @@ export function showHelp(ctx: ExtensionCommandContext, args = ""): void {
     "  /gsd mcp            MCP server management  [status|check|discover|test|enable|disable|import|delete|init]",
     "",
     "MAINTENANCE",
-    "  /gsd doctor         Diagnose and repair .gsd/ state  [audit|fix|heal] [scope]",
+    "  /gsd doctor         Diagnose and repair .gsd/ state  [audit|fix|heal|rescue] [scope]",
     "  /gsd forensics      Examine execution logs and post-mortem analysis",
     "  /gsd report         Generate all HTML reports and open browser  [--json|--markdown|--html] [--all]",
     "  /gsd export         Alias for /gsd report",

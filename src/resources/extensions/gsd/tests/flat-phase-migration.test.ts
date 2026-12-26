@@ -347,7 +347,7 @@ test("migrateToFlatPhase creates a backup", async () => {
   assert.ok(backups.length >= 1, "at least one migrate-* backup dir should exist");
 });
 
-test("migrateToFlatPhase removes disposable phases snapshot after successful migration", async () => {
+test("migrateToFlatPhase keeps a copy of phases/ beside the legacy backup", async () => {
   const base = makeTmp();
   const reviewPath = join(base, ".gsd", "phases", "01-foundation", "PLAN-REVIEW.md");
   mkdirSync(join(base, ".gsd", "phases", "01-foundation"), { recursive: true });
@@ -357,12 +357,9 @@ test("migrateToFlatPhase removes disposable phases snapshot after successful mig
 
   const backupRoot = join(base, ".gsd-backups");
   const backups = readdirSync(backupRoot).filter(d => d.startsWith("migrate-"));
-  assert.equal(backups.length, 1, "one migrate backup should exist");
-  assert.equal(
-    existsSync(join(backupRoot, backups[0]!, "__phases")),
-    false,
-    "temporary phases/ recovery snapshot should be removed after success",
-  );
+  assert.equal(backups.length, 2, "one backup for each tree");
+  const kept = backups.filter((name) => existsSync(join(backupRoot, name, "01-foundation", "PLAN-REVIEW.md")));
+  assert.equal(kept.length, 1, "the hand-authored review stays");
 });
 
 test("failed migration restores pre-existing phases projection from backup", async () => {
@@ -435,7 +432,7 @@ test("failed migration restores arbitrary legacy artifact bytes", async () => {
   assert.deepEqual(readFileSync(binaryPath), binary);
 });
 
-test("resumed migration removes disposable phases snapshot after success", async () => {
+test("resumed migration keeps a copy of phases/ beside the legacy backup", async () => {
   const base = makeTmp();
   const milestonesPath = join(base, ".gsd", "milestones");
   const migratingPath = join(base, ".gsd", "milestones.migrating");
@@ -449,12 +446,8 @@ test("resumed migration removes disposable phases snapshot after success", async
   assert.equal(existsSync(migratingPath), false, "resume staging dir should be removed after success");
   const backupRoot = join(base, ".gsd-backups");
   const backups = readdirSync(backupRoot).filter((d) => d.startsWith("migrate-"));
-  assert.equal(backups.length, 1, "resumed migration should create one retained migrate backup");
-  assert.equal(
-    existsSync(join(backupRoot, backups[0]!, "__phases")),
-    false,
-    "temporary phases/ recovery snapshot should be removed after resumed success",
-  );
+  assert.equal(backups.length, 2, "one backup for each tree");
+  assert.ok(backups.some((name) => existsSync(join(backupRoot, name, "01-foundation", "PLAN-REVIEW.md"))));
   assert.equal(
     existsSync(join(migratingPath, "__phases")),
     false,
@@ -581,7 +574,7 @@ test("migrateToFlatPhase is idempotent (second run is a no-op)", async () => {
   assert.equal(backups.length, 1, "should only have one backup");
 });
 
-test("re-fired migration reuses the existing backup instead of leaking a new migrate-* dir (#1292)", async () => {
+test("re-fired migration reuses an equal backup and saves another tree beside it (#1292)", async () => {
   const base = makeTmp();
   await migrateToFlatPhase(base);
   const backupRoot = join(base, ".gsd-backups");
@@ -590,7 +583,7 @@ test("re-fired migration reuses the existing backup instead of leaking a new mig
 
   // Simulate the re-fire: the legacy .gsd/milestones/ layout reappears (e.g. a
   // marker-key mismatch re-imports the whole tree). The DB rows still exist, so
-  // the migration gate proceeds again — it must not snapshot a second backup.
+  // the migration gate proceeds again. An equal tree must not leak a second backup.
   const resurrectedContext = join(base, ".gsd", "milestones", "M001", "slices", "S01", "S01-CONTEXT.md");
   mkdirSync(join(base, ".gsd", "milestones", "M001", "slices", "S01", "tasks", "T01"), { recursive: true });
   writeFileSync(resurrectedContext, "# Resurrected context\n", "utf-8");
@@ -599,11 +592,18 @@ test("re-fired migration reuses the existing backup instead of leaking a new mig
   await migrateToFlatPhase(base);
 
   const afterBackups = readdirSync(backupRoot).filter((d) => d.startsWith("migrate-"));
-  assert.deepEqual(afterBackups, firstBackups, "re-fire must not leak a second migrate-* backup");
-  assert.equal(
-    readFileSync(join(backupRoot, firstBackups[0]!, "M001", "slices", "S01", "S01-CONTEXT.md"), "utf-8"),
-    "# Resurrected context\n",
-    "the retained backup must archive the current legacy tree",
+  assert.equal(afterBackups.length, 3, "another tree gets its own backup, and so does phases/");
+  const [second] = afterBackups.filter((name) => name !== firstBackups[0] && existsSync(join(backupRoot, name, "M001")));
+  const saved = join("M001", "slices", "S01", "S01-CONTEXT.md");
+  assert.equal(readFileSync(join(backupRoot, second!, saved), "utf-8"), "# Resurrected context\n");
+  assert.equal(existsSync(join(backupRoot, firstBackups[0]!, saved)), false, "nothing is written into an older backup");
+
+  cpSync(join(backupRoot, second!), join(base, ".gsd", "milestones"), { recursive: true });
+  await migrateToFlatPhase(base);
+  assert.deepEqual(
+    readdirSync(backupRoot).filter((d) => d.startsWith("migrate-")),
+    afterBackups,
+    "an equal tree must not leak another migrate-* backup",
   );
   assert.equal(existsSync(join(base, ".gsd", "milestones")), false, "legacy milestones/ removed again");
 });
@@ -860,7 +860,7 @@ test("flat migration skips a damaged evidence index when the native lock is off"
   assert.ok(existsSync(join(root, "phases", "01-foundation")));
 });
 
-test("flat migration reuses its backup when a link prevents migration", async () => {
+test("flat migration leaves no backup when a link prevents migration", async () => {
   const base = makeTmp();
   const outside = mkdtempSync(join(tmpdir(), "gsd-mig-outside-"));
   tmpDirs.push(outside);
@@ -870,15 +870,11 @@ test("flat migration reuses its backup when a link prevents migration", async ()
   symlinkSync(outside, link, DIRECTORY_SYMLINK_TYPE);
 
   const backups = join(base, ".gsd-backups");
-  let first: string[] | undefined;
   for (let pass = 0; pass < 2; pass++) {
     await assert.rejects(migrateToFlatPhase(base));
     assert.ok(existsSync(link));
     assert.deepEqual(readdirSync(outside), ["note.txt"]);
     assert.deepEqual(readFileSync(join(outside, "note.txt")), original);
-    const names = readdirSync(backups).filter(name => name.startsWith("migrate-"));
-    assert.equal(names.length, 1);
-    first ??= names;
-    assert.deepEqual(names, first);
+    assert.equal(existsSync(backups), false, "nothing was moved, so there is nothing to keep");
   }
 });

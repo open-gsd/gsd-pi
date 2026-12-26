@@ -99,6 +99,7 @@ export type DoctorIssueCode =
   | "liveness_backstop_schema_missing"
   | "memories_fts_rebuild_missing"
   | "projection_drift"
+  | "layout_rescue_required"
   | "unresolved_projection_evidence"
   | "stale_control_publication_intent"
   // Node the native projection lock structurally rejects (#2648)

@@ -37,6 +37,8 @@ import {
   getSupersedingActiveMilestoneId,
   readStoredPausedSession,
 } from "./interrupted-session.js";
+import { LayoutRescueRequiredError } from "./flat-phase-migration.js";
+import { layoutRescueReason, layoutStuckReason } from "./layout-rescue-gate.js";
 import { deleteUatRetryCounter, listUatRetryCounters, readHookStateJson } from "./db/writers/runtime-control.js";
 
 const MAX_UAT_ATTEMPTS = 3;
@@ -146,7 +148,22 @@ export async function checkRuntimeHealth(
   const gitPrefs = loadEffectiveGSDPreferences(basePath)?.preferences?.git;
   const manageGitignore = gitPrefs?.manage_gitignore;
 
-  if (existsSync(root)) {
+  const stuck = layoutStuckReason(basePath);
+  const rescueReason = stuck ?? layoutRescueReason(basePath);
+  if (rescueReason !== null) {
+    // First in the list, so that no shortened report hides it.
+    issues.unshift({
+      severity: "error",
+      code: "layout_rescue_required",
+      scope: "project",
+      unitId: "project",
+      message: new LayoutRescueRequiredError(rescueReason).message,
+      file: ".gsd",
+      fixable: false,
+    });
+  }
+  // On a stuck project the evidence is part of the rescue: neither replay it nor offer single steps for it.
+  if (stuck === null && existsSync(root)) {
     const listedEvidenceIds = new Set<string>();
     try {
       for (const evidence of loadUnboundProjectionEvidence(basePath)) {

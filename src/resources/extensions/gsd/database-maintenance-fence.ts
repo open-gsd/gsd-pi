@@ -15,6 +15,7 @@ import { basename, dirname, join, resolve } from "node:path";
 
 import { GSDError, GSD_STALE_STATE } from "./errors.js";
 import { getDatabaseReplacementPaths } from "./database-replacement-paths.js";
+import { assertLayoutAllowsWrite } from "./layout-rescue-gate.js";
 import { processStartIdentity } from "./process-start-identity.js";
 import { syncDirectoryEntry } from "@gsd/native/directory-sync";
 
@@ -513,6 +514,7 @@ export function assertDatabaseMaintenanceFenceAllowsWrite(databasePath: string):
 function assertProjectionWriteFencesAllowWrite(databasePath: string): void {
   assertDatabaseMaintenanceFenceAllowsWrite(databasePath);
   assertDatabaseReplacementFenceAllowsWrite(databasePath);
+  assertLayoutAllowsWrite(dirname(dirname(databasePath)));
 }
 
 export function assertProjectionMaintenanceFenceAllowsWrite(filePath: string): void {

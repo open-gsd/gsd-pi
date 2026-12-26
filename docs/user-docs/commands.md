@@ -104,6 +104,7 @@ After writing the file, GSD attempts to open it in a browser using the local pla
 | `/gsd keys` | API key manager — list, add, remove, test, rotate, doctor |
 | `/gsd doctor` | Runtime health checks with auto-fix — issues surface in real time across widget, visualizer, and HTML reports |
 | `/gsd doctor resolve-evidence <evidence-id> --action=<discard\|preserve\|restore> --consent=<printed-consent>` | Resolve retained projection evidence using the exact ID and action-specific consent printed by `/gsd doctor` |
+| `/gsd doctor rescue` | Repair a project that is stuck between the old and the new file layout. The first run changes no project file and prints a plan and a command with `--consent=`; that exact command does the repair. In headless mode use `gsd headless doctor rescue` with the same option. See [Troubleshooting](./troubleshooting.md#project-is-stuck-between-two-file-layouts) |
 | `/gsd inspect` | Show SQLite DB diagnostics |
 | `/gsd show-config` | Show effective configuration, including models, routing, and toggles |
 | `/gsd init` | Project init wizard — detect, configure, bootstrap `.gsd/`; if `.gsd/` already exists, opens an "Already Initialized" menu with `Re-configure preferences`, `Suggest & install skills`, or `Cancel` |

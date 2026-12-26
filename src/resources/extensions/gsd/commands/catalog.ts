@@ -306,6 +306,7 @@ const NESTED_COMPLETIONS: CompletionMap = {
     { cmd: "fix", desc: "Auto-fix detected issues" },
     { cmd: "heal", desc: "AI-driven deep healing" },
     { cmd: "audit", desc: "Run health audit without fixing" },
+    { cmd: "rescue", desc: "Repair a project that is stuck between two file layouts (shows its plan first)" },
     { cmd: "--dry-run", desc: "Show what --fix would change without applying" },
     { cmd: "--json", desc: "Output report as JSON (CI/tooling friendly)" },
     { cmd: "--build", desc: "Include slow build health check (npm run build)" },
