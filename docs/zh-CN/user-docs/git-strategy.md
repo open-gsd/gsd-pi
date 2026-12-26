@@ -93,6 +93,8 @@ GSD-Task: M001/S01/T02
 
 以下特性仅适用于 **worktree 模式**。
 
+如果存放某个 worktree 的目录本身是符号链接或 Windows 目录联接，GSD 会拒绝创建或移除该 worktree。新 worktree 存放在 `.gsd-worktrees` 中，旧 worktree 可能存放在 `.gsd/worktrees` 中。请使用普通目录存放 worktree。如果项目状态保存在其他位置，可以链接整个 `.gsd` 目录。
+
 ### 自动（自动模式）
 
 自动模式会自动创建并管理 worktrees：

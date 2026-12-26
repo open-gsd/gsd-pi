@@ -18,6 +18,10 @@
 
 ## 常见问题
 
+### 移动或复制中断后如何恢复
+
+如果 GSD 1.24.0 或更高版本在移动或复制中断后留下尚未处理完的恢复日志，请使用 1.24.0 或更高版本完成恢复。GSD 1.23.0 及更早版本无法读取新格式的日志，打开项目时会停止。请用更新后的版本重新打开项目。如果仍无法写入，请运行 `/gsd doctor` 查看 GSD 保留的文件。
+
 ### 自动模式在同一个单元上循环
 
 **症状：** 同一个工作单元（例如 `research-slice` 或 `plan-slice`）被反复派发，随后因 artifact 重试耗尽或 liveness wedge 而停止。
@@ -78,6 +82,8 @@ source ~/.zshrc
 - 缺少 workspace packages：已在近期版本 修复
 - Linux 上 `postinstall` 卡住（Playwright `--with-deps` 触发 sudo）：已在近期版本 修复
 - Node.js 版本过低：要求 ≥ 22.18.0
+
+如果 `gsd-browser` 无法从 GitHub 下载对应版本的文件，或无法验证文件的校验和，npm 就会停止整个 `gsd-pi` 的安装。浏览器助手的安装程序不会尝试其他版本。请确认可以从 GitHub 下载该版本的文件，然后重试安装。
 
 ### 自动模式中的 provider 错误
 

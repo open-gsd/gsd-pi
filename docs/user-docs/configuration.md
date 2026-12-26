@@ -1106,6 +1106,8 @@ post_unit_hooks:
 
 **Prompt substitutions:** `{milestoneId}`, `{sliceId}`, `{taskId}` are replaced with current context values.
 
+If a blocking `retry-unit` review returns `needs-rework` after `plan-slice` or `plan-milestone`, auto mode pauses before tasks start, even on unattended runs. Read the reason in the pause message. Revise the plan, then run `/gsd auto` in the same session for another review. Starting a fresh session can skip that review. If you accept the plan as it stands, ask the agent to record a `pass` for the named hook and unit with your reason before resuming.
+
 ### `pre_dispatch_hooks`
 
 Hooks that intercept units before dispatch. Three actions available:
