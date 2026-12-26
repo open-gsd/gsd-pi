@@ -78,6 +78,9 @@ jobs:
       - name: Regenerate model catalog
         run: pnpm --filter @gsd/pi-ai run generate-models
 
+      - name: Refresh Pi catalog overlay
+        run: node scripts/check-pi-overlay-snapshot.cjs --refresh-catalog
+
       - name: Snapshot catalog counts (after)
         id: after
         shell: bash
@@ -123,7 +126,7 @@ jobs:
             exit 0
           fi
 
-          if [ "$SUSPICIOUS_SHRINKAGE" = "true" ] && [ -n "$PR_URL" ]; then
+          if [ -n "$PR_URL" ]; then
             AUTO_MERGE_ENABLED="$(gh pr view "$PR_URL" --json autoMergeRequest --jq '.autoMergeRequest != null')"
             if [ "$AUTO_MERGE_ENABLED" = "true" ]; then
               gh pr merge --disable-auto "$PR_URL"
@@ -137,10 +140,9 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git checkout -B "$BRANCH"
-          git add packages/pi-ai/src/models.generated.ts
-          if [ -d packages/pi-ai/src/providers ]; then
-            git add packages/pi-ai/src/providers
-          fi
+          for src in packages/pi-ai/src scripts/pi-overlay/packages/pi-ai/src; do
+            git add -- "$src/models.generated.ts" "$src/providers/*.models.ts" "$src/providers/data/*.json"
+          done
           git commit -m "chore(models): refresh generated model catalog"
           if [ -n "$REMOTE_BRANCH_SHA" ]; then
             git push --force-with-lease="refs/heads/${BRANCH}:${REMOTE_BRANCH_SHA}" origin "$BRANCH"
@@ -181,7 +183,6 @@ jobs:
           fi
 
           if [ "$SUSPICIOUS_SHRINKAGE" = "true" ]; then
-            echo "Suspicious catalog shrinkage detected; auto-merge disabled and human review required"
-          elif ! gh pr merge --auto --squash "$PR_URL"; then
-            echo "auto-merge unavailable; leaving PR for manual review"
+            echo "::warning::Suspicious catalog shrinkage detected"
           fi
+          echo "Model catalog refresh pending. Human review required."
