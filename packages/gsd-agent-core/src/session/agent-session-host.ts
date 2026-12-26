@@ -71,6 +71,7 @@ export interface AgentSessionHost {
 	_branchSummaryAbortController: AbortController | undefined;
 	_retryAbortController: AbortController | undefined;
 	_retryAttempt: number;
+	_inAutoRetry: boolean;
 	_lastTurnCost: number;
 	_bashAbortController: AbortController | undefined;
 	_pendingBashMessages: BashExecutionMessage[];

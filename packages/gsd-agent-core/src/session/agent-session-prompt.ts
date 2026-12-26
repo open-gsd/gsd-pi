@@ -38,9 +38,7 @@ export class AgentSessionPromptModule {
 		};
 		try {
 			await this.host.agent.prompt(messages);
-			while (await this.handlePostAgentRun()) {
-				await this.host.agent.continue();
-			}
+			await this.continuePendingRuns();
 		} finally {
 			this.host.agent.latencyMark = previousLatencyMark;
 			this.host.flushPendingBashMessages();
@@ -48,6 +46,21 @@ export class AgentSessionPromptModule {
 	}
 
 	async handlePostAgentRun(): Promise<boolean> {
+		return Boolean(await this.nextRun());
+	}
+
+	private async continuePendingRuns(): Promise<void> {
+		for (let next = await this.nextRun(); next; next = await this.nextRun()) {
+			this.host._inAutoRetry = next === "retry";
+			try {
+				await this.host.agent.continue();
+			} finally {
+				this.host._inAutoRetry = false;
+			}
+		}
+	}
+
+	private async nextRun(): Promise<boolean | "retry"> {
 		const msg = this.host._lastAssistantMessage;
 		this.host._lastAssistantMessage = undefined;
 		if (!msg) {
@@ -55,7 +68,7 @@ export class AgentSessionPromptModule {
 		}
 
 		if (this.canPrepareRetry(msg) && (await this.prepareRetry(msg))) {
-			return true;
+			return "retry";
 		}
 
 		if (msg.stopReason === "error" && this.host._retryAttempt > 0) {
@@ -191,9 +204,7 @@ export class AgentSessionPromptModule {
 				try {
 					this.host.markTurnLatency("session.compaction_continue.start");
 					await this.host.agent.continue();
-					while (await this.handlePostAgentRun()) {
-						await this.host.agent.continue();
-					}
+					await this.continuePendingRuns();
 					this.host.markTurnLatency("session.compaction_continue.end");
 				} finally {
 					this.host.flushPendingBashMessages();

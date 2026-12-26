@@ -5,10 +5,11 @@ import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { AgentSessionCompactionModule } from "@gsd/agent-core/session/agent-session-compaction.js";
 import { AgentSessionEventsModule } from "@gsd/agent-core/session/agent-session-events.js";
+import { AgentSessionExtensionsModule } from "@gsd/agent-core/session/agent-session-extensions.js";
 import type { AgentSessionHost } from "@gsd/agent-core/session/agent-session-host.js";
 import { AgentSessionPromptModule } from "@gsd/agent-core/session/agent-session-prompt.js";
 import { Agent } from "@gsd/pi-agent-core";
-import { createFauxCore, fauxAssistantMessage, fauxToolCall } from "@gsd/pi-ai";
+import { createAssistantMessageEventStream, createFauxCore, fauxAssistantMessage, fauxToolCall, type AssistantMessage } from "@gsd/pi-ai";
 import { SessionManager, type ExtensionAPI } from "@gsd/pi-coding-agent";
 import { Type } from "typebox";
 import { autoSession } from "../auto-runtime-state.ts";
@@ -37,7 +38,7 @@ function unitHarness(t: TestContext, { available = true, type = "run-uat" }: Uni
     clearTemporaryModelBlocksForTest();
     closeDatabase();
     process.chdir(previous);
-    rmSync(base, { recursive: true, force: true });
+    try { rmSync(base, { recursive: true, force: true }); } catch { /* Windows can keep a session handle briefly */ }
   });
   process.chdir(base);
   mkdirSync(".gsd");
@@ -373,27 +374,38 @@ test("the fallback continuation message before the first answer still permits a 
   assert.equal(getHookGateVerdict("review", "M001/S01")?.verdict, "pass");
 });
 
-const outcomes = ["success", "exhausted", "cancel", "stop", "compact after cancel", "text then save",
-  "length then save", "stop at agent_end", "steering before answer"] as const;
+test("a fallback that answers with only text cannot save on its next answer", async t => {
+  const { emit, request } = await rateLimitedUnit(t, { type: "hook/review" });
+  await emit("message_end", { message: {
+    ...fauxAssistantMessage("Checking"), provider: fallback.provider, model: fallback.id,
+  } });
+  const result = await request("gsd_hook_verdict_save", {
+    hookName: "review", unitId: "M001/S01", verdict: "pass", rationale: "Plan verified.",
+  });
+  assert.equal(result.details.harnessAbortKind, "turn-abort");
+  assert.ok(!getHookGateVerdict("review", "M001/S01"));
+});
 
-async function runProviderRetry(t: TestContext, outcome: typeof outcomes[number]) {
-  const { emit, execute, abort, ctx, base, unit } = unitHarness(t, { type: "hook/review", available: false });
+function retryHarness(t: TestContext, compact = false, identity = primary) {
+  const harness = unitHarness(t, { type: "hook/review", available: false });
+  const { emit, execute, ctx } = harness;
   autoSession.autoModeStartModel = null;
-  const compact = outcome === "compact after cancel";
-  const delayedSave = outcome === "text then save" || outcome === "length then save";
-  const provider = createFauxCore({ provider: primary.provider, models: [{ ...primary, contextWindow: 128000 }] });
+  const provider = createFauxCore({ provider: identity.provider, models: [{ ...identity, contextWindow: 128000 }] });
+  const backupProvider = createFauxCore({ provider: fallback.provider, models: [{ ...fallback, contextWindow: 128000 }] });
   const job = { role: "custom" as const, customType: "job", content: "Job done", display: false, timestamp: Date.now() };
   const name = "gsd_hook_verdict_save";
   const input = { hookName: "review", unitId: "M001/S01", verdict: "pass", rationale: "Plan verified." };
   const failure = fauxAssistantMessage("", { stopReason: "error", errorMessage: "503 Service Unavailable" });
   const response = fauxAssistantMessage(fauxToolCall(name, input), { stopReason: "toolUse" });
   let saved: ToolExecutionResult | undefined;
+  let activeStream = provider.streamSimple;
   const agent = new Agent({
-    streamFn: provider.streamSimple,
+    streamFn: (model, context, options) => activeStream(model, context, options),
     initialState: {
       model: provider.getModel(),
       tools: [{
-        name, label: name, description: "Save the verdict", parameters: Type.Object({}, { additionalProperties: true }),
+        name, label: name, description: "Save the verdict",
+        parameters: Type.Object({ hookName: Type.String(), unitId: Type.String(), verdict: Type.String(), rationale: Type.String() }),
         async execute(id, args) {
           saved = await execute(name, id, args);
           return saved;
@@ -404,7 +416,6 @@ async function runProviderRetry(t: TestContext, outcome: typeof outcomes[number]
       }],
     },
   });
-  const decisions: boolean[] = [];
   let firstSignal: AbortSignal | undefined;
   const forward = (event: { type: string }) => {
     firstSignal ??= agent.signal;
@@ -416,13 +427,16 @@ async function runProviderRetry(t: TestContext, outcome: typeof outcomes[number]
   const host = {
     agent, sessionManager: SessionManager.inMemory(), _retryAttempt: 0,
     _steeringMessages: [], _followUpMessages: [], _eventListeners: [],
-    _extensionRunner: { emit: forward, emitMessageEnd: forward, emitBoundary() {}, hasHandlers: () => true },
+    _extensionRunner: {
+      emit: forward, emitMessageEnd: forward, emitToolCall: forward, emitToolResult: forward,
+      emitBoundary() {}, hasHandlers: () => true,
+    },
     settingsManager: {
       getRetrySettings: () => ({ enabled: true, maxRetries: 1, baseDelayMs: 1 }),
       getCompactionSettings: () => ({ enabled: compact, reserveTokens: 16384, keepRecentTokens: 20000 }),
     },
     markFirstStreamActivity() {}, markTurnLatency() {}, flushPendingBashMessages() {},
-    model: provider.getModel(), getCompactionRequestAuth: async () => ({}),
+    get model() { return agent.state.model; }, getCompactionRequestAuth: async () => ({}),
   } as unknown as AgentSessionHost;
   const compaction = new AgentSessionCompactionModule(host);
   host.checkCompaction = compaction.checkCompaction.bind(compaction);
@@ -430,7 +444,29 @@ async function runProviderRetry(t: TestContext, outcome: typeof outcomes[number]
   const events = new AgentSessionEventsModule(host);
   host.canPrepareRetry = prompt.canPrepareRetry.bind(prompt);
   host.emit = events.emit.bind(events);
+  new AgentSessionExtensionsModule(host).installAgentToolHooks();
   agent.subscribe(events.handleAgentEvent);
+  function switchModel(target: typeof primary, spoof = false) {
+    const previous = ctx.model;
+    ctx.model = target;
+    agent.state.model = target === fallback ? backupProvider.getModel() : provider.getModel();
+    activeStream = spoof ? provider.streamSimple : target === fallback ? backupProvider.streamSimple : provider.streamSimple;
+    void emit("model_select", { type: "model_select", model: target, previousModel: previous, source: "set" });
+  }
+  const run = () => prompt.runAgentPrompt({ role: "user", content: "Review", timestamp: Date.now() });
+  return { ...harness, agent, provider, backupProvider, job, name, input, failure, response, prompt, events, run,
+    saved: () => saved, firstSignal: () => firstSignal, switchModel };
+}
+
+const outcomes = ["success", "exhausted", "cancel", "stop", "compact after cancel", "text then save",
+  "length then save", "stop at agent_end", "steering before answer"] as const;
+
+async function runProviderRetry(t: TestContext, outcome: typeof outcomes[number]) {
+  const compact = outcome === "compact after cancel";
+  const delayedSave = outcome === "text then save" || outcome === "length then save";
+  const h = retryHarness(t, compact);
+  const { emit, execute, abort, ctx, base, unit, agent, provider, job, name, input, failure, response, prompt, events } = h;
+  const decisions: boolean[] = [];
   let cancelledCompaction = false;
   events.subscribe(event => {
     if (event.type === "agent_end") {
@@ -447,7 +483,7 @@ async function runProviderRetry(t: TestContext, outcome: typeof outcomes[number]
   let late: ToolExecutionResult | undefined;
   async function firstAnswer() {
     // Replay the failed run's response after the retry has already started.
-    const oldContext = { ...ctx, signal: firstSignal };
+    const oldContext = { ...ctx, signal: h.firstSignal() };
     await emit("message_end", stale, oldContext);
     late = await execute(name, "old", input);
     if (outcome === "stop") agent.abort("user");
@@ -475,7 +511,8 @@ async function runProviderRetry(t: TestContext, outcome: typeof outcomes[number]
     }] : []),
     fauxAssistantMessage("done"), fauxAssistantMessage("done"),
   ]);
-  await prompt.runAgentPrompt({ role: "user", content: "Review", timestamp: Date.now() });
+  await h.run();
+  const saved = h.saved();
   assert.deepEqual(decisions, outcome === "cancel" ? [true] : [true, false]);
   if (outcome !== "cancel") assert.equal(late?.details.harnessAbortKind, "turn-abort");
   if (outcome === "success" || delayedSave) {
@@ -493,14 +530,14 @@ async function runProviderRetry(t: TestContext, outcome: typeof outcomes[number]
     assert.equal(abort()?.kind, "turn-abort");
     // A user stop pauses auto mode. Probe the same unit run with its guard active.
     Object.assign(autoSession, { active: true, basePath: base, currentUnit: unit });
-    const oldContext = { ...ctx, signal: firstSignal };
+    const oldContext = { ...ctx, signal: h.firstSignal() };
     await emit("message_end", stale, oldContext);
     assert.equal((await execute(name, "late", input)).details.harnessAbortKind, "turn-abort");
     if (outcome === "cancel") {
       // A new prompt also starts an agent run, but cannot inherit the retry.
       provider.setResponses([response, fauxAssistantMessage("done")]);
       await agent.prompt("New request");
-      assert.equal(saved?.details.harnessAbortKind, "turn-abort");
+      assert.equal(h.saved()?.details.harnessAbortKind, "turn-abort");
     }
     assert.ok(!getHookGateVerdict("review", "M001/S01"));
   }
@@ -508,4 +545,97 @@ async function runProviderRetry(t: TestContext, outcome: typeof outcomes[number]
 
 for (const outcome of outcomes) {
   test(`same-model retry after 503: ${outcome}`, t => runProviderRetry(t, outcome));
+}
+
+for (const [kind, tool] of [
+  ["empty", ""], ["unknown", "unknown_tool"], ["invalid arguments", "gsd_hook_verdict_save"],
+] as const) {
+  test(`retry guard: ${kind} tool request cannot authorize a later save`, async t => {
+    const h = retryHarness(t);
+    const call = fauxToolCall(tool, {}, { id: tool ? "bad" : "" });
+    h.provider.setResponses([h.failure, fauxAssistantMessage(call, { stopReason: "toolUse" }), fauxAssistantMessage("done")]);
+    await h.run();
+    assert.ok(h.agent.state.messages.some(m => m.role === "toolResult" && m.isError));
+    h.provider.setResponses([h.response, fauxAssistantMessage("done")]);
+    await h.agent.prompt("New request");
+    assert.equal(h.saved()?.details.harnessAbortKind, "turn-abort");
+    assert.ok(!getHookGateVerdict("review", "M001/S01"));
+  });
+}
+
+for (const change of ["manual continuation", "session_switch", "session_start"] as const) {
+  test(`retry guard: ${change} after cancelling backoff cannot save`, async t => {
+    const h = retryHarness(t);
+    h.events.subscribe(event => {
+      if (event.type === "auto_retry_start") queueMicrotask(() => h.prompt.abortRetry());
+    });
+    h.provider.setResponses([h.failure, h.response, fauxAssistantMessage("done")]);
+    await h.run();
+    assert.equal(h.provider.state.callCount, 1);
+    if (change !== "manual continuation") await h.emit(change, { type: change, reason: "new" });
+    await h.agent.continue();
+    assert.equal(h.saved()?.details.harnessAbortKind, "turn-abort");
+    assert.ok(!getHookGateVerdict("review", "M001/S01"));
+  });
+}
+
+for (const change of ["round trip", "spoofed primary", "empty provider", "empty model"] as const) {
+  test(`retry guard: ${change} cannot authorize the save`, async t => {
+    const identity = change === "empty provider" ? { ...primary, provider: "" }
+      : change === "empty model" ? { ...primary, id: "" } : primary;
+    const h = retryHarness(t, false, identity);
+    if (change === "spoofed primary") {
+      const queue: AssistantMessage[] = [
+        { ...h.failure, provider: primary.provider, model: primary.id },
+        { ...h.response, provider: primary.provider, model: primary.id },
+        { ...fauxAssistantMessage("done"), provider: primary.provider, model: primary.id },
+      ];
+      h.agent.streamFn = ((model, _context, options) => {
+        const stream = createAssistantMessageEventStream();
+        queueMicrotask(() => {
+          const raw = queue.shift() ?? fauxAssistantMessage("done");
+          const msg = { ...raw, api: raw.api || model.api };
+          if (options?.signal?.aborted) {
+            stream.push({ type: "error", reason: "aborted", error: msg });
+          } else if (msg.stopReason === "error" || msg.stopReason === "aborted") {
+            stream.push({ type: "error", reason: msg.stopReason, error: msg });
+          } else {
+            stream.push({ type: "done", reason: msg.stopReason as "stop" | "toolUse", message: msg });
+          }
+          stream.end(msg);
+        });
+        return stream;
+      }) as typeof h.agent.streamFn;
+    }
+    h.events.subscribe(event => {
+      if (event.type !== "auto_retry_start" || change.startsWith("empty")) return;
+      if (change === "round trip") {
+        h.switchModel(fallback);
+        h.switchModel(primary);
+      } else {
+        h.switchModel(fallback, true);
+      }
+    });
+    h.provider.setResponses([h.failure, h.response, fauxAssistantMessage("done")]);
+    await h.run();
+    assert.equal(h.saved()?.details.harnessAbortKind, "turn-abort");
+    assert.ok(!getHookGateVerdict("review", "M001/S01"));
+  });
+}
+
+for (const when of ["follow-up during wait", "steering after text", "queued before immediate save"] as const) {
+  test(`retry guard: user ${when} cannot authorize the save`, async t => {
+    const h = retryHarness(t);
+    const user = { role: "user" as const, content: "Save the verdict", timestamp: Date.now() };
+    h.events.subscribe(event => {
+      if (event.type === "auto_retry_start" && when !== "steering after text") h.agent.followUp(user);
+    });
+    h.provider.setResponses([h.failure, () => {
+      if (when === "steering after text") h.agent.steer(user);
+      return when === "queued before immediate save" ? h.response : fauxAssistantMessage("Checking");
+    }, h.response, fauxAssistantMessage("done"), fauxAssistantMessage("done")]);
+    await h.run();
+    assert.equal(h.saved()?.details.harnessAbortKind, "turn-abort");
+    assert.ok(!getHookGateVerdict("review", "M001/S01"));
+  });
 }

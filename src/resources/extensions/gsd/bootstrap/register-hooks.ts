@@ -1293,6 +1293,7 @@ export function registerHooks(
   };
 
   pi.on("session_start", async (_event, ctx) => {
+    retry = undefined;
     const basePath = contextBasePath(ctx);
     await refreshQuickOwner(ctx, basePath);
     const preserveCloseoutSurface = isAutoCompletionStopInProgress();
@@ -1392,6 +1393,7 @@ export function registerHooks(
   });
 
   pi.on("session_switch", async (event, ctx) => {
+    retry = undefined;
     const basePath = contextBasePath(ctx);
     const preserveCloseoutSurface = isAutoCompletionStopInProgress();
     initSessionNotifications(ctx);
@@ -1523,23 +1525,23 @@ export function registerHooks(
     };
   });
 
-  // Core announces a retry before its cancellable delay. Bind recovery to
-  // the continuation, through its first complete tool request.
+  // A fallback gets one answer. A retry needs a validated call marked by core.
   type Recovery = { run: CurrentUnit & { basePath: string }; model: StartModel };
-  let waitingRetry: (Recovery & { failedSignal?: AbortSignal }) | undefined;
-  let pendingResponse: (Recovery & { retrySignal?: AbortSignal; answered?: boolean }) | undefined;
+  let retry: (Recovery & { failedSignal: AbortSignal; answered?: boolean }) | undefined;
+  let pendingFallback: Recovery | undefined;
 
-  pi.on("agent_start", (_event, ctx) => {
-    const retry = waitingRetry;
-    waitingRetry = undefined;
-    if (retry && ctx.signal && !retry.failedSignal?.aborted) {
-      pendingResponse = { run: retry.run, model: retry.model, retrySignal: ctx.signal };
+  function clearRecoveredTurn({ run, model }: Recovery, provider?: string, id?: string) {
+    const { active, basePath, currentUnit } = getAutoRuntimeSnapshot();
+    if (active && basePath === run.basePath && currentUnit?.type === run.type
+      && currentUnit.id === run.id && currentUnit.startedAt === run.startedAt
+      && provider === model.provider && id === model.id) {
+      clearUnitHarnessAbort(basePath, run.type, run.id, run.startedAt, "turn-abort");
     }
-  });
+  }
 
   pi.on("agent_end", async (event, ctx: ExtensionContext) => {
     approvalQuestionAbortInFlight = false;
-    waitingRetry = pendingResponse = undefined;
+    retry = pendingFallback = undefined;
     const run = recordRetryableTurnAbort(event);
     resetToolCallLoopGuard();
     resetPendingGatePauseGuard();
@@ -1563,9 +1565,9 @@ export function registerHooks(
         );
       }
       await handleAgentEnd(pi, event, ctx, (model) => {
-        if (run) pendingResponse = { run, model };
+        if (run) pendingFallback = { run, model };
       }, (model) => {
-        if (run) waitingRetry = { run, model, failedSignal: ctx.signal };
+        if (run && ctx.signal) retry = { run, model, failedSignal: ctx.signal };
       });
     } finally {
       activateDeferredApprovalGate(agentEndBasePath);
@@ -1590,7 +1592,7 @@ export function registerHooks(
   // start so a unit transition mid-stream cannot relabel the in-flight
   // response, then attach it on the matching message_end.
   pi.on("message_start", async (event) => {
-    if (pendingResponse?.retrySignal && !pendingResponse.answered && event.message.role !== "assistant") pendingResponse = undefined;
+    if (retry && (event.message.role === "user" || (!retry.answered && event.message.role !== "assistant"))) retry = undefined;
     // Model-response boundary for the loop guard's escalation streak (#2877):
     // a block can only escalate once the model has seen it, i.e. a new
     // ASSISTANT response started after it fired. Tool-result messages also
@@ -1605,19 +1607,16 @@ export function registerHooks(
 
   pi.on("message_end", async (event, ctx) => {
     const message = event.message;
-    if (pendingResponse && message.role === "assistant"
-      && (!pendingResponse.retrySignal || pendingResponse.retrySignal === ctx.signal)) {
-      const { run, model, retrySignal } = pendingResponse;
-      pendingResponse = undefined;
-      const { active, basePath, currentUnit } = getAutoRuntimeSnapshot();
-      const matches = active && basePath === run.basePath && currentUnit?.type === run.type
-        && currentUnit.id === run.id && currentUnit.startedAt === run.startedAt
-        && message.provider === model.provider && message.model === model.id;
-      if (matches && (message.stopReason === "toolUse" || message.stopReason === "stop")
+    if (retry && message.role === "assistant" && ctx.signal !== retry.failedSignal) {
+      if (message.provider === retry.model.provider && message.model === retry.model.id) retry.answered = true;
+      else retry = undefined;
+    }
+    if (pendingFallback && message.role === "assistant") {
+      const fallback = pendingFallback;
+      pendingFallback = undefined;
+      if ((message.stopReason === "toolUse" || message.stopReason === "stop")
         && message.content.some(part => part.type === "toolCall")) {
-        clearUnitHarnessAbort(basePath, run.type, run.id, run.startedAt, "turn-abort");
-      } else if (matches && retrySignal) {
-        pendingResponse = { run, model, retrySignal, answered: true };
+        clearRecoveredTurn(fallback, message.provider, message.model);
       }
     }
     const { suppressTerminalDeletedWorktreeMessageEnd } = await import("./agent-end-recovery.js");
@@ -1710,7 +1709,7 @@ export function registerHooks(
 
   pi.on("session_before_compact", async (event, ctx) => {
     // A cancelled wait can reach compaction and continue for a queued message.
-    waitingRetry = undefined;
+    retry = undefined;
     const basePath = contextBasePath(ctx);
     // Context Mode is default-on. Write the resumable snapshot before any
     // active-auto cancel return so auto sessions still leave re-entry context.
@@ -1872,6 +1871,7 @@ export function registerHooks(
   });
 
   pi.on("session_shutdown", async (_event, ctx: ExtensionContext) => {
+    retry = undefined;
     clearPendingModelRouting();
     turnStatus?.dispose();
     const { isParallelActive, shutdownParallel } = await import("../parallel-orchestrator.js");
@@ -1899,6 +1899,11 @@ export function registerHooks(
   // write-gate arming concern has a universal mirror at tool_execution_start
   // below.
   pi.on("tool_call", async (event, ctx) => {
+    if (retry && retry.answered && "autoRetry" in event && (event as { autoRetry?: unknown }).autoRetry === true
+      && !retry.failedSignal.aborted && ctx.signal && !ctx.signal.aborted && event.toolCallId.trim() && event.toolName.trim()) {
+      clearRecoveredTurn(retry, ctx.model?.provider, ctx.model?.id);
+      retry = undefined;
+    }
     const discussionBasePath = contextBasePath(ctx);
     const toolName = canonicalToolName(event.toolName);
     // ── Loop guard: block repeated identical tool calls ──
@@ -2459,6 +2464,7 @@ export function registerHooks(
   });
 
   pi.on("model_select", async (event, ctx) => {
+    retry = undefined;
     await syncServiceTierStatus(ctx);
     notifyOnManualCopilotModelSelection(event, ctx);
   });

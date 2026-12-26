@@ -833,7 +833,8 @@ export async function handleAgentEnd(
       && shouldDeferTransientErrorToCoreRetry(cls, rawErrorMsg, rawErrorMsg || displayMsg)
     ) {
       if (event.willRetry === true && (!event.abortOrigin || event.abortOrigin === "error")
-        && typeof lastMsg.provider === "string" && typeof lastMsg.model === "string") {
+        && typeof lastMsg.provider === "string" && lastMsg.provider.trim() && ctx.model?.provider === lastMsg.provider
+        && typeof lastMsg.model === "string" && lastMsg.model.trim() && ctx.model.id === lastMsg.model) {
         onCoreRetry?.({ provider: lastMsg.provider, id: lastMsg.model });
       }
       return;
