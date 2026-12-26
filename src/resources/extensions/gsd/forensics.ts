@@ -812,8 +812,8 @@ export function detectStuckLoops(units: UnitMetrics[], anomalies: ForensicAnomal
         unitId: idParts.join("/"),
         summary: `Unit ${key} was dispatched ${count} times`,
         details: sessionBuckets.get("__legacy__")?.size === count
-          ? `Counted ${count} starts in rows without a session id, which can come from several sessions. Verification retries and pauses are included, so read the journal before calling it a loop.`
-          : `Counted ${count} starts within one auto session. Cross-session recovery runs are ignored, but verification retries and pauses are included, so read the journal before calling it a loop.`,
+          ? `Counted in rows without a session id. Verification retries and pauses are included, so read the journal first.`
+          : `Counted within one auto session. Cross-session recovery runs are ignored. Verification retries and pauses are included, so read the journal first.`,
       });
     }
   }
