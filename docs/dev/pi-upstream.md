@@ -156,7 +156,7 @@ Every row must have a matching entry in `scripts/pi-upstream.json` → `patchAll
 | `cacheRetention` passthrough | `packages/pi-agent-core/src/agent.ts` (`AgentOptions.cacheRetention`, `Agent.cacheRetention`, `createLoopConfig`) | Threads a settable prompt-cache TTL preference into `AgentLoopConfig`/`StreamOptions` — previously the field existed on `StreamOptions` but nothing populated it for the `Agent` class (only the separate, unused `AgentHarness` had it) |
 | `cacheRetention` passthrough test | `packages/pi-agent-core/test/agent.test.ts` | Regression coverage for `cacheRetention` reaching `streamFn` options, pattern-matched off the existing `sessionId` passthrough test |
 | `cacheRetention` setting test | `packages/pi-coding-agent/test/settings-manager.test.ts` | Regression coverage for `getCacheRetention`/`setCacheRetention` persistence, pattern-matched off `httpIdleTimeoutMs` |
-| Pi install lock | `packages/pi-coding-agent/install-lock/package-lock.json` | Security update for `ws` only (8.21.0 to 8.23.4). GSD does not install from this file. Remove only when the upstream lock resolves `ws` 8.23.4 or a later patched version (Pi v1.11.0 locks 8.23.1). Otherwise regenerate the overlay against the new pin |
+| Pi install lock | `packages/pi-coding-agent/install-lock/package-lock.json` | Keep `ws` at 8.23.4 and preserve the published agent’s exact minimatch and semver requirements. GSD does not install from this file. Remove only when the upstream lock resolves `ws` 8.23.4 or a later patched version (Pi v1.11.0 locks 8.23.1). Otherwise regenerate the overlay against the new pin |
 | Theme path | `packages/pi-coding-agent/src/theme/` | Shared theme (not under `modes/`) |
 | Copy assets | `packages/pi-coding-agent/scripts/copy-assets.cjs` | Theme + LSP assets |
 | Root staging | `scripts/copy-themes.cjs`, `scripts/copy-export-html.cjs` | Bun binary / pkg layout |
@@ -182,7 +182,7 @@ Docs and extension loader still accept `@mariozechner/pi-*` during transition. N
 
 ## Coding agent dependency patches
 
-The `packages/pi-coding-agent/package.json` overlay and `install-lock/package.json` overrides select minimatch 11.0.10 and semver 7.8.6. Regenerate `install-lock/package-lock.json` with `npm install --package-lock-only --ignore-scripts` in that directory. Mirror all three files under `scripts/pi-overlay/`. Review the full manifest on each sync and retire these pins once upstream includes both fixes. Preserve the existing ws and protobufjs fixes.
+`scripts/apply-gsd-pi-package-json.cjs` pins minimatch 11.0.10 and semver 7.8.6 when generating the workspace coding agent manifest. Keep the release version in the workspace and omit the manifest from the overlay. Retire these pins once upstream includes both fixes. The separate Pi installer lock follows the published agent’s requirements. Update it with the next Pi pin and mirror its lockfile under `scripts/pi-overlay/`.
 
 ## Known limitations after v0.75.5 vendor
 

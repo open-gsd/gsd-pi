@@ -156,9 +156,7 @@ Overlay inventory for Pi v1.10.0. The v1.6.1 labels identify the migration that 
 | `packages/pi-ai/test/openai-responses-compat.test.ts` | keep-overlay | Track catalog-driven OpenAI Responses model IDs in offline compat tests | no |
 | `packages/pi-ai/test/providers.test.ts` | keep-overlay | Bedrock image limit check covers every vision model, not one model ID | no |
 | `packages/pi-ai/test/zai-coding-plan-models.test.ts` | keep-overlay | Lock Z.AI coding-plan catalog cost assertions to refreshed models.dev IDs | no |
-| `packages/pi-coding-agent/package.json` | keep-overlay | Keep minimatch 11.0.10 and semver 7.8.6 until the Pi pin includes both fixes. Review upstream dependencies on each sync. | no |
-| `packages/pi-coding-agent/install-lock/package.json` | keep-overlay | Override the installer’s exact minimatch and semver pins until the published agent includes both fixes. | no |
-| `packages/pi-coding-agent/install-lock/package-lock.json` | keep-overlay | Preserve the minimatch and semver overrides on regeneration. Security update: `ws` 8.23.4 instead of 8.21.0. Remove only when the upstream lock resolves `ws` 8.23.4 or a later patched version (Pi v1.11.0 locks 8.23.1). Otherwise regenerate the overlay against the new pin | no |
+| `packages/pi-coding-agent/install-lock/package-lock.json` | keep-overlay | Security update: `ws` 8.23.4 instead of 8.21.0. Remove only when the upstream lock resolves `ws` 8.23.4 or a later patched version (Pi v1.11.0 locks 8.23.1). Otherwise regenerate the overlay against the new pin | no |
 | `packages/pi-coding-agent/src/config.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
 | `packages/pi-coding-agent/src/core/artifact-manager.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
 | `packages/pi-coding-agent/src/core/auth-storage.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |

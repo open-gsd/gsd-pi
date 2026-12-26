@@ -22,8 +22,8 @@ engineStrict: true
 #                      and @discordjs/rest pin undici 6.24.1; 6.27.0 is the patched
 #                      last-of-6.x. Kept on the 6.x line (they expect 6.x); the safe
 #                      root undici@7.x is untouched.
-#   The MCP SDK brings in Hono and its Node adapter. The Google and AWS SDKs
-#   bring in protobufjs and fast-xml-parser respectively.
+#   The MCP SDK brings in Hono and its Node adapter. The Google SDK uses
+#   protobufjs. Use the AWS XML builder that no longer depends on fast-xml-parser.
 overrides:
   uuid: ^11.1.1
   postcss: ^8.5.10
@@ -37,7 +37,7 @@ overrides:
   protobufjs: "7.6.6"
   hono: "4.13.26"
   "@hono/node-server@2": "2.1.6"
-  "fast-xml-parser@5": "5.12.1"
+  "@aws-sdk/xml-builder@3": "3.972.43"
   "semver@6": "6.3.2"
   "semver@7": "7.8.6"
   "vite@7>esbuild": "0.28.1"

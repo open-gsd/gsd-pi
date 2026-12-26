@@ -26,7 +26,12 @@ test("apply-gsd-pi-package-json writes GSD runtime config for pi-coding-agent", 
       mkdirSync(join(root, "packages", dir), { recursive: true });
       writeFileSync(
         join(root, "packages", dir, "package.json"),
-        `${JSON.stringify({ name: dir, dependencies: {}, devDependencies: {} }, null, 2)}\n`,
+        `${JSON.stringify({
+          name: dir,
+          version: "1.24.0",
+          dependencies: dir === "pi-coding-agent" ? { minimatch: "11.0.9", semver: "7.8.5" } : {},
+          devDependencies: {},
+        }, null, 2)}\n`,
       );
     }
 
@@ -36,6 +41,9 @@ test("apply-gsd-pi-package-json writes GSD runtime config for pi-coding-agent", 
     });
 
     const pkg = JSON.parse(readFileSync(join(root, "packages", "pi-coding-agent", "package.json"), "utf8"));
+    assert.equal(pkg.version, "1.24.0");
+    assert.equal(pkg.dependencies.minimatch, "11.0.10");
+    assert.equal(pkg.dependencies.semver, "7.8.6");
     assert.deepEqual(pkg.piConfig, { name: "gsd", configDir: ".gsd" });
   } finally {
     rmSync(root, { recursive: true, force: true });
