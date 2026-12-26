@@ -21,7 +21,7 @@
 
 import { copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
-import { dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { GSDError, GSD_PARSE_ERROR, GSD_STALE_STATE, GSD_LOCK_HELD, GSD_GIT_ERROR, GSD_MERGE_CONFLICT } from "./errors.js";
 import { logError, logWarning } from "./workflow-logger.js";
 import {
@@ -51,6 +51,7 @@ import {
   resolveWorktreeProjectRoot,
 } from "./worktree-root.js";
 import { MILESTONE_ID_RE } from "./milestone-ids.js";
+import { canonicalPath, isSafePathSegment, isSamePath, isStrictlyBelow } from "./safe-path.js";
 import { canonicalWorktreesDir, worktreePathFor, worktreesDirs } from "./worktree-placement.js";
 
 // ─── Types ─────────────────────────────────────────────────────────────────
@@ -192,36 +193,52 @@ export function worktreeBranchName(name: string): string {
 
 /**
  * Validate that a path is inside a GSD worktrees container (canonical
- * .gsd-worktrees/ or legacy .gsd/worktrees/). Resolves symlinks and
- * normalizes ".." traversals before comparison so that a symlink-resolved
- * or crafted path cannot escape containment.
+ * .gsd-worktrees/ or legacy .gsd/worktrees/). The container itself is not
+ * inside. Resolves symlinks and normalizes ".." traversals before comparison
+ * so that a symlink-resolved or crafted path cannot escape containment.
  *
  * Used as a safety gate before any destructive operation (rmSync,
  * nativeWorktreeRemove --force) to prevent #2365-style data loss.
  */
 export function isInsideWorktreesDir(basePath: string, targetPath: string): boolean {
-  const resolved = existsSync(targetPath) ? realpathSync(targetPath) : resolve(targetPath);
-  return allWorktreesDirs(basePath).some((wtDirPath) => {
-    const wtDir = existsSync(wtDirPath) ? realpathSync(wtDirPath) : resolve(wtDirPath);
-    // The resolved path must start with the worktrees dir followed by a separator,
-    // not merely be a prefix match (e.g. ".gsd/worktrees-extra" must not match).
-    return resolved === wtDir || resolved.startsWith(wtDir + sep);
-  });
+  return allWorktreesDirs(basePath).some((wtDir) => isStrictlyBelow(wtDir, targetPath));
+}
+
+/** True when `targetPath` really is the folder `name` in a worktrees container, not a link to another folder. */
+function isWorktreeFolder(basePath: string, name: string, targetPath: string): boolean {
+  const realPath = canonicalPath(targetPath);
+  return allWorktreesDirs(basePath).some((wtDir) => relative(join(canonicalPath(wtDir), name), realPath) === "");
+}
+
+/** Throws unless `name` can name a new worktree and its folder is free to be cleaned up. Call before any delete. */
+export function assertWorktreeCreatable(basePath: string, name: string): void {
+  // Alphanumeric, hyphens, underscores only
+  if (!/^[a-zA-Z0-9_-]+$/.test(name) || !isSafePathSegment(name)) {
+    throw new GSDError(GSD_PARSE_ERROR, `Invalid worktree name "${name}". Use only letters, numbers, hyphens, and underscores.`);
+  }
+  for (const path of [worktreePath(basePath, name), join(worktreesDir(basePath), name)]) {
+    if (!isWorktreeFolder(basePath, name, path)) {
+      throw new GSDError(GSD_STALE_STATE, `Cannot create worktree "${name}": ${path} leads to another folder. Nothing was deleted.`);
+    }
+  }
+}
+
+/** Git's record `.git/worktrees/<name>`, or null when it does not belong to the worktree at `wtPath`. */
+function ownGitWorktreeRecord(basePath: string, name: string, wtPath: string): string | null {
+  const records = join(basePath, ".git", "worktrees");
+  const record = join(records, name);
+  if (!isStrictlyBelow(records, record)) return null;
+  try {
+    const recordedPath = dirname(resolve(record, readFileSync(join(record, "gitdir"), "utf-8").trim()));
+    return isSamePath(recordedPath, wtPath) ? record : null;
+  } catch {
+    return null; // no readable record; the prune after the removal clears it
+  }
 }
 
 function isRegisteredGitWorktreeAtPath(basePath: string, wtPath: string): boolean {
   try {
-    const normalizedTarget = normalizeWorktreePathForCompare(
-      existsSync(wtPath) ? realpathSync(wtPath) : resolve(wtPath),
-    );
-    const entries = nativeWorktreeList(basePath);
-    return entries.some((entry) => {
-      if (!entry.path) return false;
-      const normalizedEntry = normalizeWorktreePathForCompare(
-        existsSync(entry.path) ? realpathSync(entry.path) : resolve(entry.path),
-      );
-      return normalizedEntry === normalizedTarget;
-    });
+    return nativeWorktreeList(basePath).some((entry) => !!entry.path && isSamePath(entry.path, wtPath));
   } catch {
     return false;
   }
@@ -794,11 +811,7 @@ export function copyWorktreeFilesIntoWorktree(basePath: string, wtPath: string, 
  */
 export function createWorktree(basePath: string, name: string, opts: { branch?: string; startPoint?: string; reuseExistingBranch?: boolean } = {}): WorktreeInfo {
   basePath = normalizeBasePathForWorktreeOps(basePath);
-
-  // Validate name: alphanumeric, hyphens, underscores only
-  if (!/^[a-zA-Z0-9_-]+$/.test(name)) {
-    throw new GSDError(GSD_PARSE_ERROR, `Invalid worktree name "${name}". Use only letters, numbers, hyphens, and underscores.`);
-  }
+  assertWorktreeCreatable(basePath, name);
 
   const existingPath = worktreePath(basePath, name);
   const branch = opts.branch ?? worktreeBranchName(name);
@@ -1117,8 +1130,8 @@ export interface RemoveWorktreeOptions {
  *   - `partial`: the directory is still on disk after every removal attempt.
  *     Windows refuses to delete a directory that is the working directory of
  *     a running process or holds an open file. `cleanupCommand` is absent
- *     when the directory lies outside the worktrees containers, where nothing
- *     is deleted by force (#2365).
+ *     when the name leads to a folder that is not this worktree, where nothing
+ *     is deleted (#2365).
  */
 export type WorktreeRemovalResult =
   | { status: "removed"; path: string }
@@ -1173,6 +1186,9 @@ export function removeWorktreeDetailed(
   opts: RemoveWorktreeOptions = {},
 ): WorktreeRemovalResult {
   basePath = normalizeBasePathForWorktreeOps(basePath);
+  if (!isSafePathSegment(name)) {
+    throw new GSDError(GSD_PARSE_ERROR, `Invalid worktree name "${name}". Nothing was removed.`);
+  }
 
   let wtPath = worktreePath(basePath, name);
   const branch = opts.branch ?? worktreeBranchName(name);
@@ -1189,7 +1205,8 @@ export function removeWorktreeDetailed(
   try {
     const entries = nativeWorktreeList(basePath);
     const entry = entries.find(e => e.branch === branch);
-    if (entry?.path) {
+    // The branch can be checked out in a worktree with another name.
+    if (entry?.path && relative(join(dirname(canonicalPath(entry.path)), name), canonicalPath(entry.path)) === "") {
       gitReportedPath = entry.path;
     }
   } catch (e) { logWarning("worktree", `nativeWorktreeList parse failed: ${(e as Error).message}`); }
@@ -1212,9 +1229,9 @@ export function removeWorktreeDetailed(
 
   const resolvedWtPath = existsSync(wtPath) ? realpathSync(wtPath) : wtPath;
 
-  // Double-check: the resolved path (after symlink resolution) must also be
-  // inside .gsd/worktrees/ — a symlink inside the directory could point out.
-  const resolvedPathSafe = isInsideWorktreesDir(basePath, resolvedWtPath);
+  // Double-check: the resolved path (after symlink resolution) must still be
+  // this worktree — a symlink could point out or at another worktree.
+  const resolvedPathSafe = isWorktreeFolder(basePath, name, resolvedWtPath);
 
   // If we're inside the worktree, move out first — git can't remove an in-use directory
   let cwd: string;
@@ -1223,8 +1240,7 @@ export function removeWorktreeDetailed(
   } catch {
     cwd = basePath;
   }
-  const resolvedCwd = existsSync(cwd) ? realpathSync(cwd) : cwd;
-  if (resolvedCwd === resolvedWtPath || resolvedCwd.startsWith(resolvedWtPath + sep)) {
+  if (isSamePath(cwd, resolvedWtPath) || isStrictlyBelow(resolvedWtPath, cwd)) {
     process.chdir(basePath);
   }
 
@@ -1241,7 +1257,7 @@ export function removeWorktreeDetailed(
   // state, which is especially destructive for submodule directories.
   let hasSubmoduleChanges = false;
   const gitmodulesPath = join(resolvedWtPath, ".gitmodules");
-  if (existsSync(gitmodulesPath)) {
+  if (resolvedPathSafe && existsSync(gitmodulesPath)) {
     try {
       const submoduleStatus = execFileSync(
         "git", ["submodule", "status"], 
@@ -1296,7 +1312,7 @@ export function removeWorktreeDetailed(
   // gitlink entries (mode 160000) without .gitmodules — cleanup would destroy
   // the only copy of the nested object database, causing permanent data loss.
   // Fix: remove the nested .git dirs so git tracks the files as regular content.
-  const nestedGitDirs = findNestedGitDirs(resolvedWtPath);
+  const nestedGitDirs = resolvedPathSafe ? findNestedGitDirs(resolvedWtPath) : [];
   if (nestedGitDirs.length > 0) {
     for (const nestedDir of nestedGitDirs) {
       const nestedGitPath = join(nestedDir, ".git");
@@ -1364,8 +1380,8 @@ export function removeWorktreeDetailed(
     // causes every subsequent `/gsd auto` to re-enter the stale worktree.
     if (existsSync(resolvedWtPath)) {
       try {
-        const wtInternalDir = join(basePath, ".git", "worktrees", name);
-        if (existsSync(wtInternalDir)) {
+        const wtInternalDir = ownGitWorktreeRecord(basePath, name, resolvedWtPath);
+        if (wtInternalDir) {
           rmSync(wtInternalDir, { recursive: true, force: true });
         }
         removeDirectoryTree(resolvedWtPath);
@@ -1383,13 +1399,12 @@ export function removeWorktreeDetailed(
       }
     }
   } else {
-    // Path is outside containment — only do a non-force git worktree remove
-    // (which refuses to delete dirty worktrees) and never fall back to rmSync.
+    // The path leads to a folder that is not this worktree — leave it alone.
     console.error(
-      `[GSD] WARNING: Resolved worktree path is outside .gsd/worktrees/: ${resolvedWtPath}\n` +
-        `  Skipping forced removal to prevent data loss.`,
+      `[GSD] WARNING: Worktree "${name}" resolves to another folder: ${resolvedWtPath}\n` +
+        `  Skipping removal to prevent data loss.`,
     );
-    try { nativeWorktreeRemove(basePath, resolvedWtPath, false); } catch (e) { logWarning("worktree", `non-force worktree remove failed for ${resolvedWtPath}: ${e instanceof Error ? e.message : String(e)}`); }
+    return { status: "partial", path: resolvedWtPath };
   }
 
   // Prune stale entries so git knows the worktree is gone
@@ -1404,7 +1419,7 @@ export function removeWorktreeDetailed(
     return {
       status: "partial",
       path: leftoverPath,
-      ...(resolvedPathSafe ? { cleanupCommand: worktreeManualCleanupCommand(leftoverPath) } : {}),
+      cleanupCommand: worktreeManualCleanupCommand(leftoverPath),
     };
   }
   return { status: "removed", path: resolvedWtPath };

@@ -29,7 +29,8 @@ import {
 import { isAbsolute, join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gsdRoot } from "./paths.js";
-import { createWorktree, worktreePath, removeWorktree } from "./worktree-manager.js";
+import { isStrictlyBelow } from "./safe-path.js";
+import { assertWorktreeCreatable, createWorktree, worktreePath, removeWorktree } from "./worktree-manager.js";
 import { autoWorktreeBranch } from "./auto-worktree-branch-lifecycle.js";
 import { nativeDetectMainBranch, nativeIsAncestor } from "./native-git-bridge.js";
 import { syncGsdStateToWorktreeByScope } from "./auto-worktree-sync.js";
@@ -123,9 +124,7 @@ function isValidSliceWorktreePath(basePath: string, wtPath: string): boolean {
     const rawGitdir = content.slice("gitdir: ".length).trim();
     if (!rawGitdir) return false;
     const resolvedGitdir = isAbsolute(rawGitdir) ? rawGitdir : resolve(wtPath, rawGitdir);
-    const expectedPrefix = join(basePath, ".git", "worktrees").replaceAll("\\", "/");
-    const normalized = resolvedGitdir.replaceAll("\\", "/");
-    return normalized === expectedPrefix || normalized.startsWith(`${expectedPrefix}/`);
+    return isStrictlyBelow(join(basePath, ".git", "worktrees"), resolvedGitdir);
   } catch {
     return false;
   }
@@ -170,6 +169,7 @@ export function _createSliceWorktreeForTest(basePath: string, milestoneId: strin
 function createSliceWorktree(basePath: string, milestoneId: string, sliceId: string): string {
   const wtBranch = `slice/${milestoneId}/${sliceId}`;
   const wtName = `${milestoneId}-${sliceId}`;
+  assertWorktreeCreatable(basePath, wtName);
   const wtPath = worktreePath(basePath, wtName);
 
   if (existsSync(wtPath) && !isValidSliceWorktreePath(basePath, wtPath)) {
