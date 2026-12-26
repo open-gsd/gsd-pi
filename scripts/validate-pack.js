@@ -314,6 +314,8 @@ try {
   const packedFiles = new Set(packEntry.files.map((entry) => entry.path));
 
   const requiredFiles = [
+    'pkg/dist/theme/dark.json',
+    'pkg/dist/theme/light.json',
     'dist/loader.js',
     'packages/pi-coding-agent/dist/index.js',
     // Bundled documentation the system prompt injects as absolute paths

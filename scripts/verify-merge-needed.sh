@@ -1,9 +1,6 @@
 #!/usr/bin/env bash
 # Advisory decision helper for whether verify:merge is worth running locally.
-# Known caveat (pre-existing in scripts/ci-classify-changes.sh, not fixed here):
-# if BASE_REF/HEAD_REF don't resolve, the classifier silently falls back to
-# `HEAD~1`, which can under-report a multi-commit diff. When in doubt, or on a
-# shallow/unusual checkout, just run verify:merge directly.
+# The classifier selects all checks for a missing base, failed diff or empty comparison.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"

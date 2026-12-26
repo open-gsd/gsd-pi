@@ -97,6 +97,7 @@ export function buildE2eEnv(extra: Record<string, string> = {}): NodeJS.ProcessE
 	// (~/.gsd/agent/extensions) cannot race against the runner's real
 	// home. Caller can override via `extra.HOME` if needed.
 	base.HOME = isolatedHome();
+	base.USERPROFILE = base.HOME;
 	return { ...base, ...extra };
 }
 
@@ -160,6 +161,8 @@ export interface AsyncChild {
 	waitFor: (predicate: (out: { stdout: string; stderr: string }) => boolean, timeoutMs?: number) => Promise<void>;
 	/** Send SIGTERM, then SIGKILL after grace period. */
 	kill: (graceMs?: number) => Promise<void>;
+	/** Simulate a crash of a detached POSIX child and its descendants. */
+	killGroup: () => void;
 	/** Resolves when the process exits, returning its result. */
 	done: () => Promise<{ code: number | null; signal: NodeJS.Signals | null }>;
 }
@@ -176,6 +179,7 @@ export function gsdAsync(args: string[], env: E2eEnv, opts: SpawnOptions = {}): 
 		env: buildE2eEnv(env.env),
 		...opts,
 	});
+	const ownsGroup = process.platform !== "win32" && opts.detached === true;
 
 	let stdoutBuf = "";
 	let stderrBuf = "";
@@ -191,6 +195,16 @@ export function gsdAsync(args: string[], env: E2eEnv, opts: SpawnOptions = {}): 
 	const exitPromise = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) => {
 		child.once("exit", (code, signal) => resolve({ code, signal }));
 	});
+	function runningPid(): number {
+		const { pid, exitCode, signalCode } = child;
+		if (exitCode !== null || signalCode !== null || !pid || !Number.isSafeInteger(pid) || pid <= 1) {
+			throw new Error(
+				`Expected a running child (pid=${pid}, code=${exitCode}, signal=${signalCode}).\n`
+				+ `stdout: ${stdoutBuf.slice(-2000)}\nstderr: ${stderrBuf.slice(-2000)}`,
+			);
+		}
+		return pid;
+	}
 
 	return {
 		child,
@@ -200,16 +214,16 @@ export function gsdAsync(args: string[], env: E2eEnv, opts: SpawnOptions = {}): 
 			const start = Date.now();
 			while (Date.now() - start < timeoutMs) {
 				if (predicate({ stdout: stdoutBuf, stderr: stderrBuf })) return;
-				if (child.exitCode !== null) {
-					throw new Error(
-						`process exited (code=${child.exitCode}) before predicate matched.\nstdout: ${stdoutBuf}\nstderr: ${stderrBuf}`,
-					);
-				}
+				runningPid();
 				await new Promise((r) => setTimeout(r, 50));
 			}
 			throw new Error(
 				`waitFor timed out after ${timeoutMs}ms.\nstdout: ${stdoutBuf}\nstderr: ${stderrBuf}`,
 			);
+		},
+		killGroup() {
+			if (!ownsGroup) throw new Error("Only a detached POSIX child owns a process group");
+			process.kill(-runningPid(), "SIGKILL");
 		},
 		async kill(graceMs = 2000) {
 			if (child.exitCode !== null || child.signalCode !== null) return;

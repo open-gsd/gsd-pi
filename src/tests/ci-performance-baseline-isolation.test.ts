@@ -4,7 +4,7 @@
 // src/tests/performance/ (excluded from the ordinary contended test:unit:compiled
 // glob), a dedicated serialized test:unit:compiled:perf script covers it with
 // --test-concurrency=1, CI runs that script before the ordinary "Run unit tests"
-// step in the build job, and the baseline/tolerances/assertions are unchanged.
+// step in the unit job, and the baseline/tolerances/assertions are unchanged.
 // This test is itself in-process and not contention-sensitive, so it stays in
 // the ordinary pool, not under src/tests/performance/.
 
@@ -12,7 +12,7 @@ import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 // Source tests run under src/tests, compiled tests run under dist-test/src/tests;
 // walk ancestors so this guard resolves the real repo root in both layouts
@@ -40,7 +40,7 @@ const REPO_ROOT = findRepoRoot();
 const workflow = readFileSync(
 	resolve(REPO_ROOT, ".github/workflows/ci.yml"),
 	"utf8",
-);
+).replace(/\r\n/g, "\n");
 const pkg = JSON.parse(
 	readFileSync(resolve(REPO_ROOT, "package.json"), "utf8"),
 ) as {
@@ -100,27 +100,27 @@ test("ordinary unit concurrency is unchanged (no --test-concurrency on test:unit
 	);
 });
 
-test("the build job runs the isolated performance gate before the ordinary unit step", () => {
-	const buildJob = workflow.match(
-		/\n {2}build:\n(?<body>[\s\S]*?)(?=\n {2}[a-zA-Z0-9_-]+:\n|\n?$)/,
+test("the unit job runs the isolated performance gate before the ordinary unit step", () => {
+	const unitJob = workflow.match(
+		/\n {2}unit:\n(?<body>[\s\S]*?)(?=\n {2}[a-zA-Z0-9_-]+:\n|\n?$)/,
 	)?.groups?.body;
-	assert.ok(buildJob, "build job must exist in ci.yml");
+	assert.ok(unitJob, "unit job must exist in ci.yml");
 
-	const perfStepIndex = buildJob.indexOf(
+	const perfStepIndex = unitJob.indexOf(
 		"- name: Run performance baseline gate",
 	);
-	const unitStepIndex = buildJob.indexOf("- name: Run unit tests");
+	const unitStepIndex = unitJob.indexOf("- name: Run unit tests");
 	assert.ok(
 		perfStepIndex >= 0,
-		"build job must have a 'Run performance baseline gate' step",
+		"unit job must have a 'Run performance baseline gate' step",
 	);
-	assert.ok(unitStepIndex >= 0, "build job must have a 'Run unit tests' step");
+	assert.ok(unitStepIndex >= 0, "unit job must have a 'Run unit tests' step");
 	assert.ok(
 		perfStepIndex < unitStepIndex,
 		"the isolated performance gate must run before the ordinary (contended) unit step",
 	);
 
-	const perfStepBody = buildJob
+	const perfStepBody = unitJob
 		.slice(perfStepIndex)
 		.match(/- name: Run performance baseline gate[\s\S]*?\n {6}- name:/)?.[0];
 	assert.ok(
@@ -148,7 +148,7 @@ test("Windows portability job's 180000ms MCP package-test budget is unchanged by
 
 test("anti-fake-PASS lock: tolerances and baseline shape are exactly preserved", async () => {
 	const scriptModule = (await import(
-		resolve(REPO_ROOT, "scripts", "workflow-performance-baseline.mjs")
+		pathToFileURL(resolve(REPO_ROOT, "scripts", "workflow-performance-baseline.mjs")).href
 	)) as {
 		P50_TOLERANCE: number;
 		P95_TOLERANCE: number;

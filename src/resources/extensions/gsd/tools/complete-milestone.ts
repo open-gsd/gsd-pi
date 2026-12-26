@@ -17,6 +17,7 @@ import { clearPathCache, resolveMilestoneFile, targetMilestoneFile } from "../pa
 import { resolveCanonicalMilestoneRoot } from "../worktree-manager.js";
 import { saveFile, clearParseCache, loadFile } from "../files.js";
 import { removeProjectionFileSync } from "../atomic-write.js";
+import { comparableProjectionContent } from "../projection-content-hash.js";
 import { invalidateStateCache } from "../state.js";
 import { flushWorkflowProjections } from "../projection-flush.js";
 import { writeManifestAndFlush } from "../workflow-manifest.js";
@@ -25,14 +26,20 @@ import {
   readMilestoneCloseoutAuthorization,
   readMilestoneLifecycleStatus,
 } from "../db/milestone-closeout-readiness.js";
+import { prepareCloseout } from "../closeout-domain-operation.js";
 import {
-  pendingRequiredCloseoutEffects,
-  prepareCloseout,
-} from "../closeout-domain-operation.js";
-import {
+  completeSettledCloseout,
+  describeOpenCloseoutEffects,
   hasPendingCloseoutEffect,
+  MILESTONE_MERGE_EFFECT,
   milestoneCloseoutEffects,
+  readSettledMilestoneMerge,
 } from "../milestone-closeout-effects.js";
+import { recognizeDirectMilestoneMerge } from "../auto-worktree-merge-already-merged.js";
+import { autoWorktreeBranch } from "../auto-worktree-branch-lifecycle.js";
+import { isAutoActive } from "../auto-runtime-state.js";
+import { hasLiveAutoWorkerForProject } from "../db/auto-workers.js";
+import { resolveWorktreeProjectRoot } from "../worktree-root.js";
 import { closeQualityGatesFromEvidence } from "../quality-gate-closure.js";
 import type { ExecutionInvocation } from "../execution-invocation.js";
 import {
@@ -84,12 +91,18 @@ export interface CompleteMilestoneParams {
 
 export interface CompleteMilestoneResult {
   milestoneId: string;
-  summaryPath: string;
+  /** Not set while closeout effects are pending: there is no SUMMARY yet. */
+  summaryPath?: string;
   /**
    * Set when the Closeout Plan is stored and the Milestone is still open: it
    * completes when the host settles these effects (the milestone merge).
    */
   pendingCloseoutEffects?: string[];
+  /** Set with `pendingCloseoutEffects`: what has to happen before the Milestone can complete. */
+  pendingNextStep?: string;
+  /** Set when the Milestone is completed and effects of its Closeout Plan are still open. */
+  openEffectsNote?: string;
+  recognizedBranch?: string;
   stale?: boolean;
   alreadyComplete?: boolean;
   operationId?: string;
@@ -217,6 +230,8 @@ export async function handleCompleteMilestone(
   }
 
   const artifactBasePath = resolveCanonicalMilestoneRoot(basePath, params.milestoneId);
+  const preferences = loadEffectiveGSDPreferences(artifactBasePath)?.preferences;
+  const githubEnabled = preferences?.github?.enabled === true;
 
   const replaySourceRevision = readMilestoneCompletionReplaySourceRevision(invocation.idempotencyKey);
   let currentSourceRevision: string;
@@ -226,7 +241,6 @@ export async function handleCompleteMilestone(
     // Resolve from the artifact's project, not process.cwd(): source-revision
     // exclusions must match what dispatch/doctor/closeout compute for the same
     // milestone (#2873, #2833).
-    const preferences = loadEffectiveGSDPreferences(artifactBasePath)?.preferences;
     const targets = resolveVerificationRepositoryTargets(
       artifactBasePath,
       preferences,
@@ -252,6 +266,8 @@ export async function handleCompleteMilestone(
   // ── Guards + canonical write inside one Domain Operation ────────────────
   let completedAt = new Date().toISOString();
   let alreadyComplete = false;
+  let recognizedBranch: string | undefined;
+  let githubClose: ReturnType<typeof completeSettledCloseout>;
   let canonicalReceipt: MilestoneCompletionReceipt;
 
   try {
@@ -280,8 +296,13 @@ export async function handleCompleteMilestone(
     // (the branch was merged and deleted by hand, or the work now runs on
     // the integration branch) is superseded by a plan with the current
     // effects, so it does not block completion forever.
+    // MCP runs outside the auto process. An interactive dispatch also claims
+    // a worker row, but has no auto exit step to settle its own merge.
+    const needsMerge = effects.some((effect) => effect.effectKind === MILESTONE_MERGE_EFFECT);
+    const autoOwnsMerge = needsMerge && (isAutoActive() ||
+      hasLiveAutoWorkerForProject(resolveWorktreeProjectRoot(basePath), { excludeInteractiveDispatch: true }));
     if (effects.length > 0 || hasPendingCloseoutEffect(params.milestoneId)) {
-      const plan = prepareCloseout({
+      prepareCloseout({
         invocation: { ...invocation, idempotencyKey: `${invocation.idempotencyKey}/closeout.prepare` },
         milestoneId: params.milestoneId,
         sourceRevision: currentSourceRevision,
@@ -289,13 +310,26 @@ export async function handleCompleteMilestone(
         audit,
         effects,
       });
-      const pending = pendingRequiredCloseoutEffects(plan);
-      if (pending.length > 0) {
+      // The merge is the only required effect. It is checked on each call, so
+      // an old receipt does not cover commits the branch got after it.
+      let nextStep: string | null = null;
+      if (autoOwnsMerge) {
+        if (hasPendingCloseoutEffect(params.milestoneId)) {
+          nextStep = "Auto-mode will check and merge the milestone branch. Do not merge it yourself. " +
+            "If auto-mode is paused, run /gsd auto to resume it or /gsd stop before calling this tool again.";
+        }
+      } else if (needsMerge) {
+        nextStep = recognizeDirectMilestoneMerge(artifactBasePath, params.milestoneId);
+        if (!nextStep && readSettledMilestoneMerge(params.milestoneId)?.recognized) {
+          recognizedBranch = autoWorktreeBranch(params.milestoneId);
+        }
+      }
+      if (nextStep) {
         invalidateStateCache();
         return {
           milestoneId: params.milestoneId,
-          summaryPath: milestoneSummaryPath(artifactBasePath, params.milestoneId),
-          pendingCloseoutEffects: pending.map((effect) => effect.effectKind),
+          pendingCloseoutEffects: [MILESTONE_MERGE_EFFECT],
+          pendingNextStep: nextStep,
         };
       }
     }
@@ -306,6 +340,10 @@ export async function handleCompleteMilestone(
       closeout: completionCloseout(params),
       audit,
     });
+    // Without a merge step, even auto has no later settlement for a retained GitHub close.
+    if (!autoOwnsMerge && effects.length > 0 && githubEnabled) {
+      githubClose = completeSettledCloseout(artifactBasePath, params.milestoneId);
+    }
     completedAt = canonicalReceipt.completedAt;
     alreadyComplete = canonicalReceipt.status === "replayed";
   } catch (error) {
@@ -343,12 +381,16 @@ export async function handleCompleteMilestone(
   await projectionInterleaveForTest?.();
 
   // The SUMMARY is a projection of the durable completion closeout: it is
-  // always (re)rendered from the committed row.
+  // rendered from the committed row. A file that already has this content is
+  // left alone, so a repeated call does not strip its state-version stamp.
   let projectionStale = false;
   let superseded = !isCurrent();
   if (!superseded) {
     try {
-      await saveFile(summaryPath, summaryMd);
+      const onDisk = await loadFile(summaryPath);
+      if (onDisk === null || comparableProjectionContent(onDisk) !== comparableProjectionContent(summaryMd)) {
+        await saveFile(summaryPath, summaryMd);
+      }
       if (!isCurrent()) {
         superseded = true;
         projectionStale = true;
@@ -417,9 +459,14 @@ export async function handleCompleteMilestone(
     }
   }
 
+  const openEffectsNote = superseded ? null : describeOpenCloseoutEffects(
+    artifactBasePath, params.milestoneId, githubEnabled, githubClose,
+  );
   return {
     milestoneId: params.milestoneId,
     summaryPath,
+    ...(openEffectsNote ? { openEffectsNote } : {}),
+    ...(recognizedBranch && !superseded ? { recognizedBranch } : {}),
     ...(projectionStale ? { stale: true } : {}),
     ...(alreadyComplete ? { alreadyComplete: true } : {}),
     operationId: canonicalReceipt.operationId,

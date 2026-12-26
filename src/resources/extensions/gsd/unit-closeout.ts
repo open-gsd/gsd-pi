@@ -27,7 +27,7 @@ import { appendNotification, type NotifySeverity } from "./notification-store.js
 import { isInAutoWorktree } from "./auto-worktree-entry.js";
 import { readStringField } from "./auto-unit-tool-scope.js";
 import { MILESTONE_BRANCH_PREFIX } from "./branch-patterns.js";
-import { hasPendingCloseoutEffect } from "./milestone-closeout-effects.js";
+import { hasPendingCloseoutEffect, readSettledMilestoneMerge } from "./milestone-closeout-effects.js";
 import { nativeGetCurrentBranch } from "./native-git-bridge.js";
 import { getIsolationMode, loadEffectiveGSDPreferences } from "./preferences.js";
 import { pushIntegrationBranchIfAhead } from "./publication.js";
@@ -164,7 +164,7 @@ export function closeUnit(request: UnitCloseoutRequest, deps: UnitCloseoutDeps =
           : `Milestone ${request.unitId} completed on ${branch}. ` +
             `Merge it to the integration branch with the worktree tooling (/gsd worktree merge).`;
         deps.notify(notice, "info");
-      } else {
+      } else if (!hasPendingCloseoutEffect(request.unitId) && !readSettledMilestoneMerge(request.unitId)) {
         gitVerdict = "isolation-bypassed";
         notice =
           `Needs attention: milestone ${request.unitId} completed outside a milestone worktree/branch ` +
