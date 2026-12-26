@@ -630,6 +630,8 @@ post_unit_hooks:
 
 **Prompt 占位符：** `{milestoneId}`、`{sliceId}`、`{taskId}` 会自动替换成当前上下文值。
 
+如果 `plan-slice` 或 `plan-milestone` 结束后，阻塞式 `retry-unit` 评审返回 `needs-rework`，自动模式会在执行任务前暂停，即使无人值守也会等待。请查看暂停提示中的原因，修改计划后在同一会话中运行 `/gsd auto` 重新评审。如果决定接受原计划，请先让代理为提示中指定的 hook 和单元记录 `pass` 及你的理由，再恢复运行。
+
 ### `pre_dispatch_hooks`
 
 在 dispatch 前拦截某个单元。支持三种动作：

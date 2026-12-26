@@ -22,6 +22,10 @@ It checks:
 
 ## Common Issues
 
+### Recovery after an interrupted move or copy
+
+If GSD 1.24.0 leaves a recovery journal open after a move or copy stops, keep using 1.24.0 to finish recovery. GSD 1.23.0 and earlier cannot read the new journal and will stop when opening the project. Reopen the project with the updated version. If GSD still blocks writes, run `/gsd doctor` to review the files it kept.
+
 ### Upgrade from older gsd-pi installs
 
 **Symptoms:** `gsd` exits with a version or managed-resource mismatch, or an old global `gsd-pi` install still shadows the new package.
@@ -268,6 +272,8 @@ source ~/.zshrc
 - `postinstall` hangs on Linux (Playwright `--with-deps` triggering sudo) — fixed in a recent release
 - Node.js version too old — requires ≥ 22.18.0
 - `ETARGET: No matching version found` / `notarget` — the `@opengsd/gsd-pi` package has not been published to the npm registry yet for the requested version (see below)
+
+The `gsd-browser` installer stops if it cannot download the release file from GitHub or verify its checksum. It does not try another version. Check that you can reach the GitHub release download, then retry the installation.
 
 **If you see `ETARGET` or `notarget` (package not found on npm):**
 
