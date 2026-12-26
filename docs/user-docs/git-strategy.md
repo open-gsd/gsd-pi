@@ -99,7 +99,7 @@ GSD-Task: M001/S01/T02
 
 These features apply only in **worktree mode**.
 
-GSD refuses to create or remove a worktree if `.gsd-worktrees` or `.gsd/worktrees` is itself a symbolic link or Windows junction. Use a regular directory for the worktrees. If you keep project state elsewhere, you can link the entire `.gsd` directory.
+GSD refuses to create or remove a worktree when the folder that holds it is itself a symbolic link or Windows junction. That folder is `.gsd-worktrees` for new worktrees and may be `.gsd/worktrees` for older ones. Use a regular directory for the worktrees. If you keep project state elsewhere, you can link the entire `.gsd` directory.
 
 ### Automatic (Auto Mode)
 
