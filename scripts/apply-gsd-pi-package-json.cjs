@@ -48,6 +48,7 @@ const GSD_BASE = {
   },
   'pi-coding-agent': {
     name: '@gsd/pi-coding-agent',
+    pins: { minimatch: '11.0.10', semver: '7.8.6' },
     description: 'Coding agent CLI (vendored from earendil-works/pi)',
     exports: {
       '.': { types: './dist/index.d.ts', import: './dist/index.js' },
@@ -150,6 +151,7 @@ for (const dir of Object.keys(GSD_BASE)) {
     },
     dependencies: {
       ...upstream.dependencies,
+      ...base.pins,
       // GSD-only additions (do not override upstream vendor versions)
       ...(headDeps['@gsd/native'] ? { '@gsd/native': headDeps['@gsd/native'] } : {}),
     },
