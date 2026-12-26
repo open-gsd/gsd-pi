@@ -19,11 +19,11 @@ async function assertSecondTry(project: MergeProject): Promise<void> {
 }
 
 /** Stages a repository inside the project, which `git stash` alone does not set aside. */
-function stageInnerRepository(repo: string): void {
-  mkdirSync(join(repo, "sm"));
-  git(join(repo, "sm"), "init", "-b", "main");
-  git(join(repo, "sm"), "-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "--allow-empty", "-m", "inner");
-  git(repo, "add", "sm");
+function stageInnerRepository(repo: string, name = "sm"): void {
+  mkdirSync(join(repo, name));
+  git(join(repo, name), "init", "-b", "main");
+  git(join(repo, name), "-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "--allow-empty", "-m", "inner");
+  git(repo, "add", name);
 }
 
 for (const [r, route] of ROUTES.entries()) {
@@ -56,19 +56,20 @@ for (const [r, route] of ROUTES.entries()) {
     });
   }
 
-  for (const hidden of [false, true]) {
-    test(`${route} stops at a staged inner repository${hidden ? " that the settings hide" : ""}`, async (t) => {
+  for (const [variant, name, hidden] of [["", "sm", false], [" that the settings hide", "sm", true], [" with a name of white space", "\u00a0", true]] as const) {
+    test(`${route} stops at a staged inner repository${variant}`, async (t) => {
       const project = createMergeProject(t, "default", route, ["a.txt"]);
       const { repo } = project;
-      stageInnerRepository(repo);
+      git(repo, "config", "core.quotePath", "false");
+      stageInnerRepository(repo, name);
       if (hidden) git(repo, "config", "diff.ignoreSubmodules", "all");
       const before = status(repo);
 
-      assert.match(await project.merge() ?? "", stopMessage(repo, "still staged after git stash: sm"));
+      assert.match(await project.merge() ?? "", stopMessage(repo, "something is still staged after git stash"));
 
       assert.deepEqual(status(repo), before);
       assert.deepEqual(stashes(repo), []);
-      git(repo, "rm", "-q", "-f", "--cached", "sm");
+      git(repo, "rm", "-q", "-f", "--cached", name);
       await assertSecondTry(project);
     });
   }

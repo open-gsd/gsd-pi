@@ -62,8 +62,8 @@ function remove(path: string): void {
   try { rmSync(path, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); } catch { /* Windows EPERM */ }
 }
 
-export function createProject(t: TestContext, files: string[], autocrlf: boolean): string {
-  const repo = realpathSync(mkdtempSync(join(tmpdir(), "gsd-local-edits-")));
+export function createProject(t: TestContext, files: string[], autocrlf: boolean, name = "gsd-local-edits-"): string {
+  const repo = realpathSync(mkdtempSync(join(tmpdir(), name)));
   t.after(() => remove(repo));
   git(repo, "init", "-b", "main");
   git(repo, "config", "user.email", "test@example.com");
@@ -139,8 +139,8 @@ export function createMergeProject(t: TestContext, layout: Layout, route: Route,
         return (error as Error).message;
       }
     },
-    committed: () => git(repo, "log", "--name-only", "--no-renames", "--ignore-submodules=none", "--format=", `${base}..main`)
-      .split("\n").filter((path) => path && !path.startsWith(".gsd")),
+    committed: () => git(repo, "log", "-z", "--name-only", "--no-renames", "--ignore-submodules=none", "--format=", `${base}..main`)
+      .split("\0").filter((path) => path && !path.startsWith(".gsd")),
   };
 }
 
@@ -158,10 +158,9 @@ export function stashes(repo: string): string[] {
 /** The message of a merge that stopped, with a pattern for Git's own words. */
 export function stopMessage(repo: string, reason: string, stash?: string): RegExp {
   const text = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const command = text(`git -C "${repo}"`);
   return new RegExp(`^Merge not started: Git could not set aside the uncommitted files in ${text(repo)}: ${reason}\n`
-    + `${stash ? `Your files may be partly in Git stash ${stash}\\. ` : ""}Before you try again, check with:\n${command} status`
-    + `${stash ? `\n${command} stash show --include-untracked ${stash}` : ""}$`, "s");
+    + `${stash ? `Your files may be partly in Git stash ${stash}\\. ` : ""}Before you try again, in that folder, check with:\ngit status`
+    + `${stash ? `\ngit stash show --include-untracked ${stash}` : ""}$`, "s");
 }
 
 /** Where Git does not ignore gsd.db, a stash that failed half way has it too. Takes it back, as the user would. */

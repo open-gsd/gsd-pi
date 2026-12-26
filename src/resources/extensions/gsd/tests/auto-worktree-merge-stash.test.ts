@@ -5,7 +5,7 @@ import childProcess, { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { test } from "node:test";
 
 import { createPreMergeStash } from "../auto-worktree-merge-stash.ts";
@@ -19,8 +19,8 @@ function git(cwd: string, args: string[]): string {
   });
 }
 
-function createRepo(t: { after: (fn: () => void) => void }): string {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "gsd-merge-stash-test-")));
+function createRepo(t: { after: (fn: () => void) => void }, name = "gsd-merge-stash-test-"): string {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), name)));
   t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   git(root, ["init", "-b", "main"]);
   git(root, ["config", "user.email", "test@example.com"]);
@@ -207,7 +207,7 @@ for (const autocrlf of [true, false]) {
 }
 
 /** The merge commits another .gsd/STATE.md than the local one, so that Git cannot bring the stash back whole. */
-function restoreBesideStateConflict(root: string, prepare: () => void): void {
+function restoreBesideStateConflict(root: string, prepare: () => void, milestone = () => {}): void {
   mkdirSync(join(root, ".gsd"));
   writeFileSync(join(root, ".gsd/STATE.md"), "base\n");
   git(root, ["add", "."]);
@@ -217,6 +217,7 @@ function restoreBesideStateConflict(root: string, prepare: () => void): void {
   const stash = createPreMergeStash(root, "M013", false);
   stash.stash();
   writeFileSync(join(root, ".gsd/STATE.md"), "milestone\n");
+  milestone();
   git(root, ["commit", "-am", "milestone"]);
   stash.restoreAfterCommit();
   assert.equal(readFileSync(join(root, ".gsd/STATE.md"), "utf8"), "milestone\n");
@@ -230,6 +231,50 @@ test("a stash with a staged version stays when only a .gsd file conflicts", (t) 
     writeFileSync(join(root, "tracked.txt"), "version on disk\n");
   });
   assert.equal(git(root, ["show", `${stashes(root)[0]}^2:tracked.txt`]), "staged version\n");
+});
+
+for (const quoted of ["true", "false"]) {
+  test(`a stash stays when it has an untracked file with a name of white space (core.quotePath ${quoted})`, (t) => {
+    const root = createRepo(t);
+    git(root, ["config", "core.quotePath", quoted]);
+    restoreBesideStateConflict(root, () => writeFileSync(join(root, "\u00a0"), "private\n"), () => {
+      writeFileSync(join(root, "\u00a0"), "from the milestone\n");
+      git(root, ["add", "."]);
+    });
+    assert.equal(git(root, ["show", `${stashes(root)[0]}^3:\u00a0`]), "private\n");
+  });
+}
+
+test("the stop message has no command with the project folder in it", (t) => {
+  const root = createRepo(t, "gsd-$(echo ran)-`echo ran`-");
+  writeFileSync(join(root, "planned.txt"), "plan\n");
+  git(root, ["add", "--intent-to-add", "planned.txt"]);
+
+  const message = stashError(root);
+
+  assert.match(message, stopMessage(root, ".*planned\\.txt.*"));
+  const [sentence, ...commands] = message.split(/^(?=git )/m);
+  assert.ok(sentence!.includes(root));
+  assert.deepEqual(commands, ["git status"]);
+});
+
+test("the stop message shows control and text direction characters as text", (t) => {
+  const root = createHalfWayFailure(t, false);
+  writeFileSync(join(root, "../", `${basename(root)}.sh`), "printf '\\033[31mred\\342\\200\\256\\r\\n\\tnext\\n' >&2; exit 1\n");
+  t.after(() => unlinkSync(join(root, "../", `${basename(root)}.sh`)));
+  git(root, ["config", "filter.hold.smudge", `sh "../${basename(root)}.sh"`]);
+
+  const message = stashError(root);
+
+  assert.ok(message.includes("\\u001b[31mred\\u202e\r\n\tnext\n"), message);
+  assert.doesNotMatch(message, /[\u001b\u202e]/);
+});
+
+test("the first error stays the message when Git cannot list the stashes", (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "gsd-merge-stash-test-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  assert.match(stashError(root), stopMessage(root, "fatal: not a git repository.*"));
 });
 
 test("a stash with only .gsd files is dropped when they conflict", (t) => {
