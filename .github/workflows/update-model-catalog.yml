@@ -126,7 +126,7 @@ jobs:
             exit 0
           fi
 
-          if [ "$SUSPICIOUS_SHRINKAGE" = "true" ] && [ -n "$PR_URL" ]; then
+          if [ -n "$PR_URL" ]; then
             AUTO_MERGE_ENABLED="$(gh pr view "$PR_URL" --json autoMergeRequest --jq '.autoMergeRequest != null')"
             if [ "$AUTO_MERGE_ENABLED" = "true" ]; then
               gh pr merge --disable-auto "$PR_URL"
@@ -183,7 +183,6 @@ jobs:
           fi
 
           if [ "$SUSPICIOUS_SHRINKAGE" = "true" ]; then
-            echo "Suspicious catalog shrinkage detected; auto-merge disabled and human review required"
-          elif ! gh pr merge --auto --squash "$PR_URL"; then
-            echo "auto-merge unavailable; leaving PR for manual review"
+            echo "::warning::Suspicious catalog shrinkage detected"
           fi
+          echo "Model catalog refresh pending. Human review required."

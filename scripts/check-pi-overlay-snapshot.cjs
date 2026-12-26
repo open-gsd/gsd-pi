@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 'use strict'
 
-const { copyFileSync, existsSync, readFileSync, readdirSync, statSync, unlinkSync } = require('fs')
-const { join, relative, dirname } = require('path')
+const { copyFileSync, existsSync, lstatSync, readFileSync, readdirSync, statSync, unlinkSync } = require('fs')
+const { join, relative, dirname, sep } = require('path')
 
 const ROOT = join(__dirname, '..')
 
@@ -89,19 +89,44 @@ function compareSnapshots(root, files, overlayDir) {
   return errors
 }
 
+function catalogFiles(base) {
+  const src = 'packages/pi-ai/src'
+  // Check each parent from the checkout down, including the overlay's own path.
+  let dir = ROOT
+  for (const part of relative(ROOT, join(base, src, 'providers/data')).split(sep)) {
+    dir = join(dir, part)
+    if (part === '..' || !lstatSync(dir).isDirectory()) throw new Error(`expected an ordinary directory: ${dir}`)
+  }
+
+  const files = new Set()
+  for (const pattern of ['models.generated.ts', 'providers/*.models.ts', 'providers/data/*.json']) {
+    const folder = dirname(`${src}/${pattern}`)
+    const matches = globToRegExp(`${src}/${pattern}`)
+    for (const name of readdirSync(join(base, folder))) {
+      const file = `${folder}/${name}`
+      if (!matches.test(file)) continue
+      const path = join(base, file)
+      const stat = lstatSync(path)
+      if (!stat.isFile() || stat.nlink !== 1) throw new Error(`expected an ordinary file: ${path}`)
+      files.add(file)
+    }
+  }
+  return files
+}
+
 function main() {
   const { files, errors, overlayDir } = loadOverlayFiles(ROOT)
   if (process.argv.includes('--refresh-catalog') && !errors.length) {
     const overlay = join(ROOT, overlayDir)
-    for (const path of ['models.generated.ts', 'providers/*.models.ts', 'providers/data/*.json']) {
-      const pattern = `packages/pi-ai/src/${path}`
-      for (const file of expandPattern(ROOT, pattern)) {
-        if (files.includes(file)) copyFileSync(join(ROOT, file), join(overlay, file))
-      }
-      // The generator removes shards and data for retired providers.
-      for (const file of expandPattern(overlay, pattern)) {
-        if (!existsSync(join(ROOT, file))) unlinkSync(join(overlay, file))
-      }
+    // Validate both trees completely before the first write.
+    const sources = catalogFiles(ROOT)
+    const snapshots = catalogFiles(overlay)
+    for (const file of sources) {
+      if (files.includes(file)) copyFileSync(join(ROOT, file), join(overlay, file))
+    }
+    // The generator removes shards and data for retired providers.
+    for (const file of snapshots) {
+      if (!sources.has(file)) unlinkSync(join(overlay, file))
     }
   }
   const compared = compareSnapshots(ROOT, files, overlayDir)

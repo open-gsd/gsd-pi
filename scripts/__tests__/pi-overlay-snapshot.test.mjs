@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, linkSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -53,9 +54,52 @@ test('a missing snapshot fails', () => {
   }
 })
 
+for (const side of ['source', 'overlay']) {
+  for (const kind of ['directory', 'file']) {
+    test(`catalog refresh rejects a linked ${side} ${kind} before any writes`, (t) => {
+      const { root } = fixture()
+      t.after(() => rmSync(root, { recursive: true, force: true }))
+      const src = 'packages/pi-ai/src'
+      const overlay = join(root, 'scripts/pi-overlay')
+      const outside = join(root, 'outside')
+      mkdirSync(outside)
+      copyFileSync(join(import.meta.dirname, '../check-pi-overlay-snapshot.cjs'), join(root, 'scripts/check-pi-overlay-snapshot.cjs'))
+      writeFileSync(join(root, 'scripts/pi-seam.json'), '{}')
+      writeFileSync(join(root, 'scripts/pi-upstream.json'), JSON.stringify({
+        patchAllowlist: [`${src}/models.generated.ts`, `${src}/providers/data/**`],
+      }))
+      for (const base of [root, overlay]) {
+        const linked = (base === root) === (side === 'source')
+        const data = join(base, src, 'providers/data')
+        const content = base === root ? 'new' : 'old'
+        writeFileSync(join(base, src, 'models.generated.ts'), content)
+        if (linked && kind === 'directory') symlinkSync(outside, data, 'junction')
+        else mkdirSync(data)
+        const file = join(data, 'provider.json')
+        if (linked && kind === 'file') {
+          const target = join(outside, 'provider.json')
+          writeFileSync(target, content)
+          if (process.platform === 'win32') linkSync(target, file)
+          else symlinkSync(target, file)
+        } else writeFileSync(file, content)
+      }
+      const retired = join(overlay, src, 'providers/data/retired.json')
+      writeFileSync(retired, 'keep')
+      const result = spawnSync(process.execPath, ['scripts/check-pi-overlay-snapshot.cjs', '--refresh-catalog'], {
+        cwd: root, encoding: 'utf8',
+      })
+      assert.notEqual(result.status, 0)
+      assert.match(result.stderr, /expected an ordinary (file|directory)/)
+      assert.equal(readFileSync(join(overlay, src, 'models.generated.ts'), 'utf8'), 'old')
+      assert.equal(readFileSync(join(overlay, src, 'providers/data/provider.json'), 'utf8'), 'old')
+      assert.equal(readFileSync(retired, 'utf8'), 'keep')
+    })
+  }
+}
+
 test('the repo overlay matches the checked-in engine', () => {
   const repo = join(import.meta.dirname, '..', '..')
-  const code = require('node:child_process').spawnSync(process.execPath, ['scripts/check-pi-overlay-snapshot.cjs'], {
+  const code = spawnSync(process.execPath, ['scripts/check-pi-overlay-snapshot.cjs'], {
     cwd: repo,
     encoding: 'utf8',
   })
