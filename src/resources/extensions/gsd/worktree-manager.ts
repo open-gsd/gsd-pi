@@ -51,6 +51,7 @@ import {
   resolveWorktreeProjectRoot,
 } from "./worktree-root.js";
 import { MILESTONE_ID_RE } from "./milestone-ids.js";
+import { externalProjectsRoot, repoIdentity, validateProjectId } from "./repo-identity.js";
 import { canonicalPath, isSafePathSegment, isSamePath, isStrictlyBelow } from "./safe-path.js";
 import { canonicalWorktreesDir, worktreePathFor, worktreesDirs } from "./worktree-placement.js";
 
@@ -192,6 +193,27 @@ export function worktreeBranchName(name: string): string {
 }
 
 /**
+ * A link above a container, such as `.gsd`, only moves the project's state, but a
+ * container that is a link itself holds folders of someone else.
+ */
+function isOwnContainer(wtDir: string): boolean {
+  try {
+    return !lstatSync(wtDir, { throwIfNoEntry: false })?.isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The container git recorded for older worktrees while `.gsd` was a link to this
+ * project's state folder. Only looks: externalGsdRoot() can move that folder.
+ */
+function stateWorktreesDirs(basePath: string): string[] {
+  const id = repoIdentity(basePath);
+  return validateProjectId(id) ? [join(externalProjectsRoot(), id, "worktrees")] : [];
+}
+
+/**
  * Validate that a path is inside a GSD worktrees container (canonical
  * .gsd-worktrees/ or legacy .gsd/worktrees/). The container itself is not
  * inside. Resolves symlinks and normalizes ".." traversals before comparison
@@ -201,13 +223,17 @@ export function worktreeBranchName(name: string): string {
  * nativeWorktreeRemove --force) to prevent #2365-style data loss.
  */
 export function isInsideWorktreesDir(basePath: string, targetPath: string): boolean {
-  return allWorktreesDirs(basePath).some((wtDir) => isStrictlyBelow(wtDir, targetPath));
+  return allWorktreesDirs(basePath).some((wtDir) => isOwnContainer(wtDir) && isStrictlyBelow(wtDir, targetPath));
 }
 
-/** True when `targetPath` really is the folder `name` in a worktrees container, not a link to another folder. */
-function isWorktreeFolder(basePath: string, name: string, targetPath: string): boolean {
-  const realPath = canonicalPath(targetPath);
-  return allWorktreesDirs(basePath).some((wtDir) => relative(join(canonicalPath(wtDir), name), realPath) === "");
+/** True when `targetPath` really is the folder `name` in one of the containers, not a link to another folder. */
+function isWorktreeFolder(containers: string[], name: string, targetPath: string): boolean {
+  try {
+    const realPath = canonicalPath(targetPath);
+    return containers.some((wtDir) => isOwnContainer(wtDir) && relative(join(canonicalPath(wtDir), name), realPath) === "");
+  } catch {
+    return false; // the path cannot be resolved, for example a link that leads back to itself
+  }
 }
 
 /** Throws unless `name` can name a new worktree and its folder is free to be cleaned up. Call before any delete. */
@@ -217,7 +243,7 @@ export function assertWorktreeCreatable(basePath: string, name: string): void {
     throw new GSDError(GSD_PARSE_ERROR, `Invalid worktree name "${name}". Use only letters, numbers, hyphens, and underscores.`);
   }
   for (const path of [worktreePath(basePath, name), join(worktreesDir(basePath), name)]) {
-    if (!isWorktreeFolder(basePath, name, path)) {
+    if (!isWorktreeFolder(allWorktreesDirs(basePath), name, path)) {
       throw new GSDError(GSD_STALE_STATE, `Cannot create worktree "${name}": ${path} leads to another folder. Nothing was deleted.`);
     }
   }
@@ -1201,37 +1227,25 @@ export function removeWorktreeDetailed(
   // time, so its registered path points to the resolved external location.
   // If a real .gsd/ directory later shadows the symlink, the computed path
   // diverges from git's record.
-  let gitReportedPath: string | null = null;
+  // The branch can also be checked out in a worktree elsewhere (#2365): that one
+  // is never removed here.
+  const containers = allWorktreesDirs(basePath);
+  let branchPath: string | undefined;
   try {
-    const entries = nativeWorktreeList(basePath);
-    const entry = entries.find(e => e.branch === branch);
-    // The branch can be checked out in a worktree with another name.
-    if (entry?.path && relative(join(dirname(canonicalPath(entry.path)), name), canonicalPath(entry.path)) === "") {
-      gitReportedPath = entry.path;
+    branchPath = nativeWorktreeList(basePath).find(e => e.branch === branch)?.path;
+    if (branchPath && isWorktreeFolder(containers, name, branchPath)) {
+      wtPath = branchPath;
+    } else if (branchPath && isWorktreeFolder(stateWorktreesDirs(basePath), name, branchPath)) {
+      // Without force, so that git keeps it when it holds uncommitted work.
+      try { nativeWorktreeRemove(basePath, branchPath, false); } catch (e) { logWarning("worktree", `non-force worktree remove failed for ${branchPath}: ${e instanceof Error ? e.message : String(e)}`); }
     }
   } catch (e) { logWarning("worktree", `nativeWorktreeList parse failed: ${(e as Error).message}`); }
 
-  // Safety gate (#2365): only use the git-reported path if it is actually
-  // inside .gsd/worktrees/.  When .gsd/ was a symlink, git may have resolved
-  // it to an external directory (e.g. a project data folder).  Using that
-  // path for removal would destroy user data.
-  if (gitReportedPath && isInsideWorktreesDir(basePath, gitReportedPath)) {
-    wtPath = gitReportedPath;
-  } else if (gitReportedPath) {
-    console.error(
-      `[GSD] WARNING: git worktree list reported path outside .gsd/worktrees/: ${gitReportedPath}\n` +
-        `  Refusing to use it for removal — falling back to computed path: ${wtPath}`,
-    );
-    // Still tell git to unregister the worktree entry via its reported path,
-    // but do NOT use force and do NOT fall back to rmSync on this path.
-    try { nativeWorktreeRemove(basePath, gitReportedPath, false); } catch (e) { logWarning("worktree", `non-force worktree remove failed for ${gitReportedPath}: ${e instanceof Error ? e.message : String(e)}`); }
-  }
-
-  const resolvedWtPath = existsSync(wtPath) ? realpathSync(wtPath) : wtPath;
+  const resolvedWtPath = existsSync(wtPath) ? canonicalPath(wtPath) : wtPath;
 
   // Double-check: the resolved path (after symlink resolution) must still be
   // this worktree — a symlink could point out or at another worktree.
-  const resolvedPathSafe = isWorktreeFolder(basePath, name, resolvedWtPath);
+  const resolvedPathSafe = isWorktreeFolder(containers, name, resolvedWtPath);
 
   // If we're inside the worktree, move out first — git can't remove an in-use directory
   let cwd: string;
@@ -1244,8 +1258,15 @@ export function removeWorktreeDetailed(
     process.chdir(basePath);
   }
 
-  if (!existsSync(wtPath)) {
+  if (resolvedPathSafe && !existsSync(wtPath)) {
     nativeWorktreePrune(basePath);
+    if (branchPath && existsSync(branchPath)) {
+      console.error(
+        `[GSD] WARNING: Worktree "${name}" has no folder in this project, and its branch ${branch} is checked out at ${branchPath}\n` +
+          `  Nothing was removed.`,
+      );
+      return { status: "partial", path: branchPath };
+    }
     if (deleteBranchAfterRemoval) {
       deleteBranchIfPresent(basePath, branch, "nativeBranchDelete failed");
     }
@@ -1402,7 +1423,7 @@ export function removeWorktreeDetailed(
     // The path leads to a folder that is not this worktree — leave it alone.
     console.error(
       `[GSD] WARNING: Worktree "${name}" resolves to another folder: ${resolvedWtPath}\n` +
-        `  Skipping removal to prevent data loss.`,
+        `  Nothing was removed.`,
     );
     return { status: "partial", path: resolvedWtPath };
   }

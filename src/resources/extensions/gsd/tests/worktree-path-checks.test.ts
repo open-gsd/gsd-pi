@@ -2,8 +2,9 @@
 // worktree. Folders beside it, the other worktrees and the Git folder keep
 // every byte when a name or a path is refused.
 //
-// Every repository lies several folders deep in its own temporary folder, and
-// each name is resolved before it is used, so no call can leave that folder.
+// Every repository lies several folders deep in its own temporary folder. Each
+// name and each link is resolved before it is used, and must stay in there also
+// for a call that checks nothing.
 
 import assert from "node:assert/strict";
 import { execFileSync, execSync } from "node:child_process";
@@ -16,6 +17,7 @@ import { basename, dirname, join, resolve, sep } from "node:path";
 import { test, type TestContext } from "node:test";
 
 import { closeDatabase, getMilestoneSlices, insertMilestone, insertSlice, openDatabase } from "../gsd-db.ts";
+import { externalProjectsRoot, repoIdentity } from "../repo-identity.ts";
 import {
   _createSliceWorktreeForTest,
   resetSliceOrchestrator,
@@ -52,15 +54,30 @@ function removeCage(cage: string): void {
   rmSync(real, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
+/** Sets or clears environment variables; when the test ends they are as before, also if it changed them itself. */
+function setEnv(t: TestContext, values: Record<string, string | undefined>): void {
+  const apply = (entries: Record<string, string | undefined>): void => {
+    for (const [key, value] of Object.entries(entries)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  };
+  const before = Object.fromEntries(Object.keys(values).map((key) => [key, process.env[key]]));
+  t.after(() => apply(before));
+  apply(values);
+}
+
 /** A project with two worktrees, and a folder with content beside the project. */
 function makeFixture(t: TestContext): Fixture {
   const cage = realpathSync.native(mkdtempSync(join(tmpdir(), CAGE_PREFIX)));
+  const parent = join(cage, "d1", "d2", "d3", "d4", "d5");
+  // These variables decide which project and which state folder a call uses.
+  setEnv(t, { GSD_PROJECT_ROOT: undefined, GSD_PROJECT_ID: undefined, GSD_STATE_DIR: undefined, GSD_HOME: join(parent, "home") });
   t.after(() => {
     resetSliceOrchestrator();
     closeDatabase();
     removeCage(cage);
   });
-  const parent = join(cage, "d1", "d2", "d3", "d4", "d5");
   const base = join(parent, "project");
   const beside = join(parent, "beside");
   for (const dir of [beside, join(base, "beside"), join(base, ".gsd")]) {
@@ -105,7 +122,8 @@ function snapshot(root: string): Map<string, string> {
 
 /** The Windows short spelling of `path`, or null when the drive has none. */
 function shortSpelling(path: string): string | null {
-  const short = execSync(`for %I in ("${path}") do @echo %~sI`, { encoding: "utf-8" }).trim();
+  const env = { ...process.env, GSD_TEST_PATH: path };
+  const short = execSync('for %I in ("%GSD_TEST_PATH%") do @echo %~sI', { encoding: "utf-8", env }).trim();
   return short.includes("~") && realpathSync.native(short) === path ? short : null;
 }
 
@@ -114,12 +132,29 @@ function snapshotAround(fixture: Fixture): Map<string, string>[] {
   return [fixture.beside, join(fixture.base, "beside"), fixture.container].map(snapshot);
 }
 
-/** Fails before the call when the name could lead out of the cage. */
-function assertStaysInCage(fixture: Fixture, name: string): void {
-  for (const root of [fixture.container, join(fixture.base, ".gsd", "worktrees"), join(fixture.base, ".git", "worktrees")]) {
-    const target = resolve(root, `./${name.replaceAll("\\", "/")}`);
-    assert.ok(target.startsWith(fixture.cage + sep), `${name} stays in the cage`);
+/** Fails when `path`, or the place its links lead to, is not in the cage. */
+function assertInCage(cage: string, path: string): void {
+  let existing = path;
+  while (!existsSync(existing)) existing = dirname(existing);
+  assert.ok(path.startsWith(cage + sep), `${path} stays in the cage`);
+  assert.ok((realpathSync.native(existing) + sep).startsWith(cage + sep), `${path} leads to a place in the cage`);
+}
+
+/** Fails before the call when the name could lead out of the cage, whichever way a call puts the path together. */
+function assertStaysInCage({ cage, base, container }: Fixture, name: string): void {
+  for (const root of [container, join(base, ".gsd", "worktrees"), join(base, ".git", "worktrees")]) {
+    for (const spelling of [name, name.replaceAll("\\", "/")]) {
+      assertInCage(cage, join(root, spelling));
+      assertInCage(cage, resolve(root, spelling));
+    }
   }
+}
+
+/** Makes a folder link between two places in the cage. */
+function linkFolder({ cage }: Fixture, target: string, path: string): void {
+  assertInCage(cage, target);
+  assertInCage(cage, path);
+  symlinkSync(target, path, "junction");
 }
 
 function assertRefused(fixture: Fixture, name: string, call: () => unknown): void {
@@ -135,7 +170,7 @@ for (const separator of ["/", "\\"]) {
   test(`removal refuses a worktree name with the separator ${separator}`, (t) => {
     const fixture = makeFixture(t);
     for (const parts of [
-      ["..", "..", "beside"], ["..", "beside"], ["M001", "..", "M002"], ["M001", ".."], ["M001", ""], ["", "M001"],
+      ["..", "..", "beside"], ["..", "beside"], ["M001", "..", "M002"], ["M001", ".."], ["M001", ""],
     ]) {
       const name = parts.join(separator);
       assertRefused(fixture, name, () => removeWorktree(fixture.base, name, { deleteBranch: false }));
@@ -169,9 +204,9 @@ test("removal keeps the folders a link in the container leads to", (t) => {
   writeFileSync(join(repository, ".gitmodules"), '[submodule "part"]\n\tpath = part\n\turl = ./part\n');
   git(repository, ["update-index", "--add", "--cacheinfo", `160000,${git(fixture.base, ["rev-parse", "HEAD"])},part`]);
   assert.match(git(repository, ["submodule", "status"]), /^-/, "the submodule is not checked out");
-  symlinkSync(join(fixture.container, "M002"), join(fixture.container, "to-worktree"), "junction");
-  symlinkSync(fixture.beside, join(fixture.container, "to-beside"), "junction");
-  symlinkSync(repository, join(fixture.container, "to-repository"), "junction");
+  linkFolder(fixture, join(fixture.container, "M002"), join(fixture.container, "to-worktree"));
+  linkFolder(fixture, fixture.beside, join(fixture.container, "to-beside"));
+  linkFolder(fixture, repository, join(fixture.container, "to-repository"));
 
   for (const name of ["to-worktree", "to-beside", "to-repository"]) {
     const before = snapshot(fixture.cage);
@@ -218,16 +253,20 @@ test(
   },
 );
 
-test("removal works for an older worktree below a linked .gsd folder", (t) => {
-  const { cage, base } = makeFixture(t);
+test("creation and removal work when .gsd as a whole is a link", (t) => {
+  const fixture = makeFixture(t);
+  const { cage, base } = fixture;
   const state = join(cage, "state");
   renameSync(join(base, ".gsd"), state);
-  symlinkSync(state, join(base, ".gsd"), "junction");
+  linkFolder(fixture, state, join(base, ".gsd"));
   for (const name of ["M004", "M005"]) {
     git(base, ["worktree", "add", "-b", `milestone/${name}`, join(base, ".gsd", "worktrees", name)]);
   }
 
   assert.equal(removeWorktreeDetailed(base, "M004", { branch: "milestone/M004" }).status, "removed");
+  assert.equal(existsSync(createWorktree(base, "M006").path), true);
+  assert.equal(removeWorktreeDetailed(base, "M006").status, "removed");
+  _createSliceWorktreeForTest(base, "M005", "S01");
 
   assert.equal(existsSync(join(state, "worktrees", "M004")), false);
   assert.equal(existsSync(join(state, "worktrees", "M005", ".gitignore")), true);
@@ -246,6 +285,191 @@ test("removal keeps another worktree that has the branch checked out", (t) => {
 
   assert.deepEqual([snapshot(join(container, "M002")), snapshot(checkout)], before);
   assert.match(git(base, ["worktree", "list"]), /checkout[^]*M002|M002[^]*checkout/);
+});
+
+test("removal keeps a worktree elsewhere that has the same folder name and the branch", (t) => {
+  const fixture = makeFixture(t);
+  const { cage, base, beside } = fixture;
+  for (const [name, branch] of [["M003", "worktree/M003"], ["M004", "milestone/M004"]] as const) {
+    const elsewhere = join(beside, name);
+    git(base, ["worktree", "add", "-b", branch, elsewhere]);
+    assertStaysInCage(fixture, name);
+    const before = snapshot(cage);
+
+    const result = removeWorktreeDetailed(base, name, { branch });
+
+    assert.deepEqual(snapshot(cage), before, "every byte is kept, the branch too");
+    assert.equal(result.status, "partial", "it is not reported as removed");
+    assert.equal(realpathSync.native(result.path), elsewhere, "the report names the folder left in place");
+    assert.equal("cleanupCommand" in result, false, "no command to delete it is offered");
+  }
+});
+
+/** A worktree that Git made at `path` on the milestone branch of `name`. */
+function addWorktreeAt({ cage, base }: Fixture, path: string, name: string): string {
+  assertInCage(cage, path);
+  git(base, ["worktree", "add", "-b", `milestone/${name}`, path]);
+  return path;
+}
+
+function assertKept(fixture: Fixture, name: string): void {
+  assertStaysInCage(fixture, name);
+  const before = snapshot(fixture.cage);
+  assert.equal(removeWorktreeDetailed(fixture.base, name, { branch: `milestone/${name}` }).status, "partial", name);
+  assert.deepEqual(snapshot(fixture.cage), before, `every byte is kept for ${name}`);
+}
+
+test("removal works for an older worktree in the state folder of this project and keeps the others there", (t) => {
+  const fixture = makeFixture(t);
+  const { base } = fixture;
+  const container = join(externalProjectsRoot(), repoIdentity(base), "worktrees");
+  const old = addWorktreeAt(fixture, join(container, "M003"), "M003");
+  const other = addWorktreeAt(fixture, join(container, "M004"), "M004");
+  const unsaved = addWorktreeAt(fixture, join(container, "M005"), "M005");
+  writeFileSync(join(unsaved, "work.txt"), "work\n");
+  const leftover = join(base, ".gsd", "worktrees", "M003");
+  mkdirSync(leftover, { recursive: true });
+  const kept = snapshot(other);
+
+  assert.equal(removeWorktreeDetailed(base, "M003", { branch: "milestone/M003" }).status, "removed");
+  assert.equal(existsSync(old), false);
+  assert.equal(existsSync(leftover), false);
+  assert.equal(git(base, ["branch", "--list", "milestone/M003"]), "");
+  assert.deepEqual(snapshot(other), kept);
+  assertKept(fixture, "M005");
+});
+
+test("removal keeps a worktree near the state folder that is not directly in it by name", (t) => {
+  const fixture = makeFixture(t);
+  const state = join(externalProjectsRoot(), repoIdentity(fixture.base));
+  addWorktreeAt(fixture, join(state, "M003"), "M003");
+  addWorktreeAt(fixture, join(state, "worktrees", "deeper", "M004"), "M004");
+  addWorktreeAt(fixture, join(state, "worktrees", "M005-old"), "M005");
+  addWorktreeAt(fixture, join(state, "worktrees", "deeper", "worktrees", "M006"), "M006");
+  for (const name of ["M003", "M004", "M005", "M006"]) assertKept(fixture, name);
+});
+
+test("removal keeps a worktree in the state folder of a clone or of another project", (t) => {
+  const fixture = makeFixture(t);
+  const { base, beside } = fixture;
+  const clone = join(beside, "clone");
+  git(base, ["clone", "-q", base, clone]);
+  assert.notEqual(repoIdentity(clone), repoIdentity(base));
+  addWorktreeAt(fixture, join(externalProjectsRoot(), repoIdentity(clone), "worktrees", "M003"), "M003");
+  addWorktreeAt(fixture, join(externalProjectsRoot(), "another", "worktrees", "M004"), "M004");
+  for (const name of ["M003", "M004"]) assertKept(fixture, name);
+
+  // Same id and same folder, but the worktree belongs to the clone.
+  const own = join(externalProjectsRoot(), repoIdentity(base), "worktrees", "M005");
+  assertInCage(fixture.cage, own);
+  git(clone, ["worktree", "add", "-b", "milestone/M005", own]);
+  const before = snapshot(own);
+  removeWorktree(base, "M005", { branch: "milestone/M005" });
+  assert.deepEqual(snapshot(own), before);
+});
+
+test("a worktrees folder in the state folder that is a link itself is not cleaned through", (t) => {
+  const fixture = makeFixture(t);
+  const state = join(externalProjectsRoot(), repoIdentity(fixture.base));
+  const target = join(fixture.beside, "target");
+  mkdirSync(target);
+  mkdirSync(state, { recursive: true });
+  linkFolder(fixture, target, join(state, "worktrees"));
+  addWorktreeAt(fixture, join(target, "M003"), "M003");
+  assertKept(fixture, "M003");
+});
+
+test("a project id with a separator or two dots names no state folder", (t) => {
+  const fixture = makeFixture(t);
+  for (const [index, id] of ["../../beside", "..\\..\\beside", "..", "a/b", "."].entries()) {
+    const name = `M10${index}`;
+    addWorktreeAt(fixture, join(externalProjectsRoot(), id, "worktrees", name), name);
+    process.env.GSD_PROJECT_ID = id;
+    assertKept(fixture, name);
+  }
+});
+
+test("a GSD home with two dots leads only to the state folder of this project below it", (t) => {
+  const fixture = makeFixture(t);
+  const { base, beside } = fixture;
+  process.env.GSD_HOME = `${beside}/nested/../../beside`;
+  const old = addWorktreeAt(fixture, join(beside, "projects", repoIdentity(base), "worktrees", "M003"), "M003");
+  addWorktreeAt(fixture, join(beside, "worktrees", "M004"), "M004");
+  addWorktreeAt(fixture, join(beside, "projects", "worktrees", "M005"), "M005");
+
+  assert.equal(removeWorktreeDetailed(base, "M003", { branch: "milestone/M003" }).status, "removed");
+  assert.equal(existsSync(old), false);
+  for (const name of ["M004", "M005"]) assertKept(fixture, name);
+});
+
+test("removal of a leftover folder keeps the worktree elsewhere that has its name", (t) => {
+  const { base, beside } = makeFixture(t);
+  const elsewhere = join(beside, "M003");
+  git(base, ["worktree", "add", "-b", "worktree/M003", elsewhere]);
+  const leftover = join(base, ".gsd", "worktrees", "M003");
+  mkdirSync(leftover, { recursive: true });
+  writeFileSync(join(leftover, "stale.txt"), "stale\n");
+  const before = snapshot(elsewhere);
+
+  removeWorktree(base, "M003");
+
+  assert.equal(existsSync(leftover), false, "the leftover folder is removed");
+  assert.deepEqual(snapshot(elsewhere), before);
+  assert.notEqual(git(base, ["branch", "--list", "worktree/M003"]), "");
+});
+
+test("a removal that finds nothing to remove says so", (t) => {
+  const { base, beside } = makeFixture(t);
+  git(base, ["worktree", "add", "-b", "worktree/M003", join(beside, "M003")]);
+  const messages: string[] = [];
+  t.mock.method(console, "error", (message: string) => messages.push(message));
+
+  removeWorktree(base, "M003");
+
+  assert.match(messages.join("\n"), /"M003".*[^]*Nothing was removed/);
+});
+
+for (const parts of [[".gsd-worktrees"], [".gsd", "worktrees"]]) {
+  test(`a ${parts.join("/")} folder that is a link itself is not cleaned through`, (t) => {
+    const fixture = makeFixture(t);
+    const { cage, base, beside } = fixture;
+    const container = join(base, ...parts);
+    const target = join(beside, "target");
+    for (const name of ["M007", "M007-S01", "M009"]) {
+      mkdirSync(join(target, name), { recursive: true });
+      writeFileSync(join(target, name, "keep.txt"), "keep\n");
+    }
+    if (existsSync(container)) renameSync(container, join(cage, "moved"));
+    linkFolder(fixture, target, container);
+    const kept = snapshot(target);
+
+    assertRefused(fixture, "M007", () => createWorktree(base, "M007"));
+    assertRefused(fixture, "M007-S01", () => _createSliceWorktreeForTest(base, "M007", "S01"));
+    assertStaysInCage(fixture, "M009");
+    assert.equal(removeWorktreeDetailed(base, "M009").status, "partial");
+    assert.equal(isInsideWorktreesDir(base, join(container, "M009")), false);
+
+    assert.deepEqual(snapshot(target), kept);
+    assert.equal(lstatSync(container).isSymbolicLink(), true);
+  });
+}
+
+test("a link that leads back to itself is refused and kept", (t) => {
+  const fixture = makeFixture(t);
+  const [first, second] = [join(fixture.container, "M003"), join(fixture.container, "M004")];
+  linkFolder(fixture, second, first);
+  linkFolder(fixture, first, second);
+  assertRefused(fixture, "M003", () => createWorktree(fixture.base, "M003"));
+
+  const before = snapshot(fixture.cage);
+  assert.equal(removeWorktreeDetailed(fixture.base, "M003").status, "partial");
+  assert.deepEqual(snapshot(fixture.cage), before);
+
+  const state = join(fixture.base, ".gsd");
+  renameSync(state, join(fixture.cage, "state"));
+  linkFolder(fixture, second, state);
+  assert.equal(isInsideWorktreesDir(fixture.base, fixture.beside), false);
+  assert.equal(isInsideWorktreesDir(fixture.base, join(fixture.container, "M001")), true);
 });
 
 test("removal keeps the Git record of a worktree elsewhere with the same folder name", (t) => {
@@ -267,13 +491,14 @@ test("removal keeps the Git record of a worktree elsewhere with the same folder 
 });
 
 test("removal keeps a Git record that is a link", (t) => {
-  const { base, beside } = makeFixture(t);
+  const fixture = makeFixture(t);
+  const { base, beside } = fixture;
   const own = createWorktree(base, "M003");
   git(base, ["worktree", "lock", own.path]);
   const record = join(base, ".git", "worktrees", "M003");
   const target = join(beside, "record");
   renameSync(record, target);
-  symlinkSync(target, record, "junction");
+  linkFolder(fixture, target, record);
   // Without its pointer file the worktree is damaged, so the directory fallback runs.
   rmSync(join(own.path, ".git"));
   const before = snapshot(target);
@@ -334,7 +559,7 @@ test("removal works for a damaged worktree", (t) => {
 
 test("creation refuses a link in place of the worktree folder and keeps it", (t) => {
   const fixture = makeFixture(t);
-  symlinkSync(fixture.beside, join(fixture.container, "M003"), "junction");
+  linkFolder(fixture, fixture.beside, join(fixture.container, "M003"));
   assertRefused(fixture, "M003", () => createWorktree(fixture.base, "M003"));
 });
 
@@ -343,7 +568,7 @@ test("creation checks both containers before it cleans one of them", (t) => {
   const legacy = join(fixture.base, ".gsd", "worktrees", "M003");
   mkdirSync(legacy, { recursive: true });
   writeFileSync(join(legacy, "keep.txt"), "keep\n");
-  symlinkSync(fixture.beside, join(fixture.container, "M003"), "junction");
+  linkFolder(fixture, fixture.beside, join(fixture.container, "M003"));
   assertRefused(fixture, "M003", () => createWorktree(fixture.base, "M003"));
 });
 
@@ -363,13 +588,15 @@ test(
 for (const separator of ["/", "\\"]) {
   test(`a slice id with the separator ${separator} is refused before the clean-up`, (t) => {
     const fixture = makeFixture(t);
-    for (const parts of [["", "..", "..", "..", "beside"], ["", "..", "M002", "nested"], ["", ".."]]) {
+    for (const parts of [["S01", "..", "..", "..", "beside"], ["S01", "..", "M002", "nested"], ["S01", ".."]]) {
       mkdirSync(join(fixture.container, "M002", "nested"), { recursive: true });
       const sliceId = parts.join(separator);
+      assertStaysInCage(fixture, sliceId);
       assertRefused(fixture, `M001-${sliceId}`, () => _createSliceWorktreeForTest(fixture.base, "M001", sliceId));
     }
     const milestoneId = ["..", "..", "beside", "nested", "..", "x"].join(separator);
     mkdirSync(join(fixture.beside, "x-S01"));
+    assertStaysInCage(fixture, milestoneId);
     assertRefused(fixture, `${milestoneId}-S01`, () => _createSliceWorktreeForTest(fixture.base, milestoneId, "S01"));
   });
 }
@@ -383,7 +610,7 @@ test("a slice id that cannot name a new worktree keeps the folder that has the n
 
 test("a link in place of a slice worktree is refused and kept", (t) => {
   const fixture = makeFixture(t);
-  symlinkSync(fixture.beside, join(fixture.container, "M001-S01"), "junction");
+  linkFolder(fixture, fixture.beside, join(fixture.container, "M001-S01"));
   assertRefused(fixture, "M001-S01", () => _createSliceWorktreeForTest(fixture.base, "M001", "S01"));
 });
 
@@ -412,11 +639,12 @@ test("a slice worktree whose pointer names the record folder itself is replaced"
 });
 
 test("a live slice worktree is kept when the project path is spelled another way", (t) => {
-  const { cage, base } = makeFixture(t);
+  const fixture = makeFixture(t);
+  const { cage, base } = fixture;
   const wtPath = _createSliceWorktreeForTest(base, "M001", "S01");
   writeFileSync(join(wtPath, "work.txt"), "work\n");
   const alias = join(cage, "alias");
-  symlinkSync(base, alias, "junction");
+  linkFolder(fixture, base, alias);
   const spellings = process.platform === "win32" ? [alias, base.toUpperCase(), base.replaceAll("\\", "/")] : [alias];
 
   for (const spelling of spellings) {
@@ -430,7 +658,7 @@ test("a live slice worktree is kept when the project path is spelled another way
 test("a project with an unusual stored slice id opens, and only that slice is refused", async (t) => {
   const fixture = makeFixture(t);
   const dbPath = join(fixture.base, ".gsd", "gsd.db");
-  const sliceId = "/../../../beside";
+  const sliceId = "S01/../../../beside";
   assertStaysInCage(fixture, `M001-${sliceId}`);
   openDatabase(dbPath);
   insertMilestone({ id: "M001", title: "First", status: "active" });
@@ -453,7 +681,7 @@ test("a project with an unusual stored slice id opens, and only that slice is re
 
 test("a saved worker with an unusual id is dropped and every folder is kept", (t) => {
   const fixture = makeFixture(t);
-  for (const sliceId of ["/../../../beside", "\\..\\..\\..\\beside", "/..", "\\.."]) {
+  for (const sliceId of ["S01/../../../beside", "S01\\..\\..\\..\\beside", "S01/..", "S01\\.."]) {
     assertStaysInCage(fixture, `M001-${sliceId}`);
     writeFileSync(join(fixture.base, ".gsd", "slice-orchestrator.json"), JSON.stringify({
       active: true,

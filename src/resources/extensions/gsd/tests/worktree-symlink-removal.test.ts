@@ -24,6 +24,7 @@ import {
   listWorktrees,
   worktreePath,
 } from "../worktree-manager.ts";
+import { externalProjectsRoot, repoIdentity } from "../repo-identity.ts";
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -40,17 +41,22 @@ test('worktree-symlink-removal removes the git-registered symlink target safely'
   // Resolve tmpdir to handle macOS /tmp -> /private/var/... symlink.
   const realTmp = realpathSync(tmpdir());
   const base = mkdtempSync(join(realTmp, "gsd-wt-symlink-test-"));
-  const externalState = mkdtempSync(join(realTmp, "gsd-wt-symlink-ext-"));
+  const stateRoot = mkdtempSync(join(realTmp, "gsd-wt-symlink-ext-"));
+  const savedStateDir = process.env.GSD_STATE_DIR;
+  process.env.GSD_STATE_DIR = stateRoot;
   t.after(() => {
+    if (savedStateDir === undefined) delete process.env.GSD_STATE_DIR;
+    else process.env.GSD_STATE_DIR = savedStateDir;
     rmSync(base, { recursive: true, force: true });
-    rmSync(externalState, { recursive: true, force: true });
+    rmSync(stateRoot, { recursive: true, force: true });
   });
 
   run("git init -b main", base);
   run('git config user.name "Test"', base);
   run('git config user.email "test@example.com"', base);
 
-  // Create external state directory structure
+  // Create external state directory structure where GSD keeps it for this project
+  const externalState = join(externalProjectsRoot(), repoIdentity(base));
   mkdirSync(join(externalState, "worktrees"), { recursive: true });
 
   // Create .gsd as a symlink to the external state directory

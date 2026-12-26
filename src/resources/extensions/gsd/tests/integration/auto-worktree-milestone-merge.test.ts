@@ -27,6 +27,7 @@ import {
 import { getAutoWorktreeOriginalBase } from "../../auto-worktree-session-registry.ts";
 import { getSliceBranchName } from "../../worktree.ts";
 import { nativeMergeSquash } from "../../native-git-bridge.ts";
+import { externalProjectsRoot, repoIdentity } from "../../repo-identity.ts";
 import { drainLogs, setStderrLoggingEnabled } from "../../workflow-logger.ts";
 import {
   closeDatabase,
@@ -74,15 +75,18 @@ function createTempRepo(): string {
   }).root;
 }
 
-function createTempRepoWithExternalGsd(): { repo: string; externalState: string } {
+/** The state folder lies where GSD keeps it for the project; the caller restores GSD_STATE_DIR. */
+function createTempRepoWithExternalGsd(): { repo: string; stateRoot: string; externalState: string } {
   const realTmp = realpathSync(tmpdir());
   const repo = realpathSync(mkdtempSync(join(realTmp, "wt-ms-merge-ext-test-")));
-  const externalState = realpathSync(mkdtempSync(join(realTmp, "wt-ms-merge-ext-state-")));
+  const stateRoot = realpathSync(mkdtempSync(join(realTmp, "wt-ms-merge-ext-state-")));
+  process.env.GSD_STATE_DIR = stateRoot;
 
   run("git init", repo);
   run("git config user.email test@test.com", repo);
   run("git config user.name Test", repo);
 
+  const externalState = join(externalProjectsRoot(), repoIdentity(repo));
   mkdirSync(join(externalState, "worktrees"), { recursive: true });
   symlinkSync(externalState, join(repo, ".gsd"));
 
@@ -98,7 +102,7 @@ function createTempRepoWithExternalGsd(): { repo: string; externalState: string 
   run("git commit -m init", repo);
   run("git branch -M main", repo);
 
-  return { repo, externalState };
+  return { repo, stateRoot, externalState };
 }
 
 /** Minimal roadmap content for mergeMilestoneToMain. */
@@ -136,6 +140,7 @@ function addSliceToMilestone(
 
 describe("auto-worktree-milestone-merge", { timeout: 300_000 }, () => {
   const savedCwd = process.cwd();
+  const savedStateDir = process.env.GSD_STATE_DIR;
   const tempDirs: string[] = [];
 
   function freshRepo(): string {
@@ -145,13 +150,15 @@ describe("auto-worktree-milestone-merge", { timeout: 300_000 }, () => {
   }
 
   function freshRepoWithExternalGsd(): { repo: string; externalState: string } {
-    const { repo, externalState } = createTempRepoWithExternalGsd();
-    tempDirs.push(repo, externalState);
+    const { repo, stateRoot, externalState } = createTempRepoWithExternalGsd();
+    tempDirs.push(repo, stateRoot);
     return { repo, externalState };
   }
 
   afterEach(() => {
     process.chdir(savedCwd);
+    if (savedStateDir === undefined) delete process.env.GSD_STATE_DIR;
+    else process.env.GSD_STATE_DIR = savedStateDir;
     closeDatabase();
     for (const d of tempDirs) {
       if (existsSync(d)) rmSync(d, { recursive: true, force: true });
