@@ -7058,6 +7058,36 @@ mod tests {
         assert_eq!(fs::read(target.join(&name)).unwrap(), b"later");
     }
 
+    #[cfg(all(windows, feature = "test-fault-injection"))]
+    #[test]
+    fn windows_folder_publication_survives_a_stop_after_rename() {
+        let root = TestRoot::new("replay");
+        let source = root.path().join("staging");
+        fs::create_dir(&source).unwrap();
+        root.write("staging/reviewed", b"content");
+        let identity = node_identity(&source);
+        let digest = windows_projection_content_digest_open(
+            &source, &open_windows_node(&source, false).unwrap(), true,
+        ).unwrap();
+        let empty = root.path().join(format!(".gsd-publication-claim-{}", "a".repeat(32)));
+        let occupied = root.path().join(format!(".gsd-publication-claim-{}", "b".repeat(32)));
+        fs::create_dir(&empty).unwrap();
+        fs::create_dir(&occupied).unwrap();
+        fs::write(occupied.join("saved"), b"mine").unwrap();
+        let lock = open_lock(&root);
+        let publish = || lock.restore_quarantined_tree_exact(
+            "staging".into(), "live".into(), identity.clone(), digest.clone(),
+        );
+        lock.set_mutation_boundary_fault_for_test(Some("publish-tree-post-rename-crash".into())).unwrap();
+        assert!(publish().unwrap_err().to_string().contains("simulated"));
+        assert!(!source.exists());
+        publish().unwrap();
+        assert_eq!(root.identity("live"), identity);
+        assert_eq!(fs::read(root.path().join("live/reviewed")).unwrap(), b"content");
+        assert!(!empty.exists());
+        assert_eq!(fs::read(occupied.join("saved")).unwrap(), b"mine");
+    }
+
     #[cfg(windows)]
     #[test]
     fn windows_folder_publication_refusals_leave_both_names_intact() {
