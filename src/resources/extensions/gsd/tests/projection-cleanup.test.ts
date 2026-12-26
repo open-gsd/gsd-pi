@@ -17,10 +17,11 @@ import fs, {
 } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 
 import { internalExecutionInvocation } from "../execution-invocation.ts";
+import { atomicWriteSync } from "../atomic-write.ts";
 import { closeDatabase, insertMilestone, insertSlice, insertTask, openDatabase } from "../gsd-db.ts";
 import { clearPathCache } from "../paths.ts";
 import {
@@ -34,6 +35,7 @@ import { handleReopenMilestone } from "../tools/reopen-milestone.ts";
 import { handleReopenSlice } from "../tools/reopen-slice.ts";
 import { handleValidateMilestone } from "../tools/validate-milestone.ts";
 import { executeMilestoneReopen, executeSliceReopen } from "../tools/workflow-tool-executors.ts";
+import { _resetLogs, peekLogs } from "../workflow-logger.ts";
 import { seedSliceCompletionAuthority } from "./slice-completion-fixture.ts";
 
 test("operation-fenced cleanup removes a projection while the operation stays current", (t) => {
@@ -340,5 +342,87 @@ for (const kind of ["folder", "link"] as const) {
     assert.equal(readFileSync(join(artifactPath, "note.md"), "utf8"), "# Not a summary\n");
     assert.equal(lstatSync(tombstonePath, { throwIfNoEntry: false }), undefined);
     assert.deepEqual(quarantinedFiles(base), []);
+  });
+}
+
+// A junction needs no extra rights on Windows; Linux and macOS ignore the type and make a symlink.
+function linkFolder(target: string, path: string): void {
+  mkdirSync(dirname(path), { recursive: true });
+  symlinkSync(target, path, "junction");
+}
+
+const NOT_KEPT = /01-SUMMARY\.md was left in place because no copy could be kept/;
+
+for (const linked of ["quarantine", "quarantine/projections"]) {
+  test(`cleanup keeps the summary in place when .gsd/${linked} leads out of the project`, (t) => {
+    const { base, artifactPath, tombstonePath } = editedSummary(t, "# Edited summary\n");
+    const elsewhere = mkdtempSync(join(tmpdir(), "gsd-projection-cleanup-elsewhere-"));
+    t.after(() => rmSync(elsewhere, { recursive: true, force: true }));
+    linkFolder(elsewhere, join(base, ".gsd", linked));
+    const input = { artifactPath, operationId: "operation-1", isCurrent: () => true };
+
+    assert.throws(() => removeProjectionIfCurrent(input), NOT_KEPT);
+    assert.equal(readFileSync(artifactPath, "utf8"), "# Edited summary\n");
+    assert.equal(existsSync(tombstonePath), false);
+    assert.deepEqual(readdirSync(elsewhere), []);
+
+    assert.throws(() => atomicWriteSync(artifactPath, "# Generated summary\n"), NOT_KEPT);
+    assert.equal(readFileSync(artifactPath, "utf8"), "# Edited summary\n");
+    assert.deepEqual(readdirSync(elsewhere), []);
+  });
+}
+
+test("cleanup keeps the summary in place when the quarantine folder leads nowhere", (t) => {
+  const { base, artifactPath } = editedSummary(t, "# Edited summary\n");
+  const gone = join(base, "gone");
+  mkdirSync(gone);
+  linkFolder(gone, join(base, ".gsd", "quarantine"));
+  rmSync(gone, { recursive: true });
+
+  assert.throws(
+    () => removeProjectionIfCurrent({ artifactPath, operationId: "operation-1", isCurrent: () => true }),
+    NOT_KEPT,
+  );
+
+  assert.equal(readFileSync(artifactPath, "utf8"), "# Edited summary\n");
+  assert.equal(existsSync(gone), false);
+});
+
+test("cleanup keeps the copy in the real folder of a linked .gsd", (t) => {
+  const { base, artifactPath } = editedSummary(t, "# Edited summary\n");
+  const project = mkdtempSync(join(tmpdir(), "gsd-projection-cleanup-linked-"));
+  t.after(() => rmSync(project, { recursive: true, force: true }));
+  linkFolder(join(base, ".gsd"), join(project, ".gsd"));
+
+  assert.equal(removeProjectionIfCurrent({
+    artifactPath: join(project, ".gsd", MILESTONE_SUMMARY),
+    operationId: "operation-1",
+    isCurrent: () => true,
+  }), true);
+
+  assert.equal(existsSync(artifactPath), false);
+  assert.deepEqual(quarantinedFiles(base).map((path) => readFileSync(path, "utf8")), ["# Edited summary\n"]);
+});
+
+for (const scope of ["milestone", "slice"] as const) {
+  test(`${scope} reopen keeps the edited summary and says so once when no copy can stay in the project`, async (t) => {
+    const base = await completedProject(t, scope);
+    const summaryPath = join(base, ".gsd", scope === "milestone" ? MILESTONE_SUMMARY : SLICE_SUMMARY);
+    writeFileSync(summaryPath, "# Edited summary\n");
+    const elsewhere = mkdtempSync(join(tmpdir(), "gsd-projection-cleanup-elsewhere-"));
+    t.after(() => rmSync(elsewhere, { recursive: true, force: true }));
+    rmSync(join(base, ".gsd", "quarantine"), { recursive: true, force: true });
+    linkFolder(elsewhere, join(base, ".gsd", "quarantine"));
+    _resetLogs();
+
+    const invocation = internalExecutionInvocation(`test/projection-cleanup/no-copy-${scope}`);
+    const result = scope === "milestone"
+      ? await executeMilestoneReopen({ milestoneId: "M001", reason: "Redo" }, base, invocation)
+      : await executeSliceReopen({ milestoneId: "M001", sliceId: "S01", reason: "Redo" }, base, invocation);
+
+    assert.equal(result.details.stale, true, JSON.stringify(result));
+    assert.equal(readFileSync(summaryPath, "utf8"), "# Edited summary\n");
+    assert.deepEqual(readdirSync(elsewhere), []);
+    assert.equal(peekLogs().filter((entry) => NOT_KEPT.test(entry.message)).length, 1);
   });
 }

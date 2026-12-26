@@ -1,8 +1,8 @@
 // Project/App: gsd-pi
 // File Purpose: Preserve externally changed managed projections before mutation.
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { basename, dirname, extname, join, relative, resolve } from "node:path";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import { classifyGsdLogicalPath } from "./projection-path-policy.js";
 import { computeProjectionSha } from "./projection-content-hash.js";
@@ -74,6 +74,30 @@ function uniqueQuarantinePath(gsdDir: string, rootName: ProjectionRoot, relPath:
 }
 
 /**
+ * A copy stays in the state directory of its project. The state directory can
+ * be a link itself, so the real locations are compared. The nearest folder that
+ * exists decides, so a refused copy creates nothing.
+ */
+function assertQuarantineInStateDir(gsdDir: string, quarantineDir: string, relPath: string): void {
+  if (!existsSync(gsdDir)) return;
+  let inside = false;
+  try {
+    let existing = quarantineDir;
+    while (!lstatSync(existing, { throwIfNoEntry: false })) existing = dirname(existing);
+    const fromStateDir = relative(realpathSync.native(gsdDir), realpathSync.native(existing));
+    inside = !isAbsolute(fromStateDir) && fromStateDir.split(sep)[0] !== "..";
+  } catch {
+    // A folder that cannot be resolved is not a safe place for the copy.
+  }
+  if (!inside) {
+    throw new Error(
+      `${relPath} was left in place because no copy could be kept: ` +
+      ".gsd/quarantine/projections is not a folder inside this project's .gsd folder.",
+    );
+  }
+}
+
+/**
  * Copy the observed bytes of an externally edited managed projection into
  * quarantine before its caller mutates it, returning whether evidence was kept.
  *
@@ -106,6 +130,7 @@ export function preserveManagedProjectionBeforeMutation(
   if (currentSha === baselineSha(location.gsdDir, location.rootName, location.relPath)) return false;
 
   const target = uniqueQuarantinePath(location.gsdDir, location.rootName, location.relPath);
+  assertQuarantineInStateDir(location.gsdDir, dirname(target), location.relPath);
   mkdirSync(dirname(target), { recursive: true });
   writeFileSync(target, current);
   return true;
