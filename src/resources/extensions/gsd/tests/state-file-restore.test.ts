@@ -243,7 +243,7 @@ test("batch restore takes literal names in both the comparison and the checkout"
   assert.doesNotMatch(messages.join("\n"), /git show/);
 });
 
-for (const failure of ["a Git error", "a missing file", "an unchanged tracked file"]) {
+for (const failure of ["a Git error", "a partial Git error", "a missing file", "an unchanged tracked file"]) {
   test("batch restore keeps the stash and warns on " + failure, (t) => {
     const { root, state } = repository(t);
     const tracked = failure === "an unchanged tracked file";
@@ -255,8 +255,10 @@ for (const failure of ["a Git error", "a missing file", "an unchanged tracked fi
     for (const name of ["a", "b"]) writeFileSync(join(state, name), name);
     const pre = preflightCleanRoot(root, "M001", () => {});
     assert.ok(pre.stashPushed);
+    const id = git(root, "rev-parse", "stash@{0}");
     observeGit(t, options => {
-      if (failure === "a Git error") throw new Error("checkout failed");
+      if (failure === "a partial Git error") writeFileSync(join(state, "a"), "a");
+      if (failure.endsWith("Git error")) throw new Error("checkout failed");
       options.input = ".gsd/a\0";
     });
     const warnings: string[] = [];
@@ -265,6 +267,8 @@ for (const failure of ["a Git error", "a missing file", "an unchanged tracked fi
     });
     assert.equal(result.needsManualRecovery, true);
     assert.match(warnings.join("\n"), /kept.*stash|stash.*kept/i);
+    const firstFailed = failure === "a Git error" ? ".gsd/a" : ".gsd/b";
+    assert.ok(warnings.some(msg => msg.includes(firstFailed) && msg.includes("git stash apply " + id)), result.message);
     assert.equal(git(root, "show", tracked ? "stash@{0}:.gsd/b" : "stash@{0}^3:.gsd/b"), "b");
   });
 }
@@ -299,7 +303,11 @@ test("batch restore keeps a stored link in the stash instead of writing its targ
 
 test("batch restore omits only the merged milestone's tracked planning artifacts from the notice", (t) => {
   const { root, state } = repository(t);
-  const plans = ["milestones/M001/M001-ROADMAP.md", "milestones/M001/slices/S01/S01-PLAN.md", "phases/01-first/01-01-PLAN.md"];
+  const plans = [
+    "milestones/M001/M001-ROADMAP.md", "milestones/M001/slices/S01/S01-PLAN.md",
+    "phases/01-first/01-01-PLAN.md", "phases/01-first/01-CONTEXT.md",
+    "phases/01-first/S01-T01-SUMMARY.md", "phases/01-first/S01-PLAN.md",
+  ];
   const other = ["milestones/M001/notes.md", "milestones/M002/M002-ROADMAP.md", "milestones/M001/M001-CONTEXT.md"];
   const file = (name: string) => join(state, name);
   for (const name of [...plans, ...other]) {
@@ -322,4 +330,23 @@ test("batch restore omits only the merged milestone's tracked planning artifacts
   assert.match(notices[0], /3 files/);
   assert.ok(other.some(name => notices[0].includes(name)), notices[0]);
   assert.equal(git(root, "stash", "list"), "");
+});
+
+test("batch restore bypasses post-checkout hooks only during the state checkout", (t) => {
+  const { root, state } = repository(t);
+  writeFileSync(join(state, "notes"), "local");
+  const pre = preflightCleanRoot(root, "M001", () => {});
+  assert.ok(pre.stashPushed);
+  const hooks = join(root, "hooks");
+  mkdirSync(hooks);
+  git(root, "config", "core.hooksPath", hooks);
+  writeFileSync(join(hooks, "post-checkout"), "#!/bin/sh\necho ran > hook-ran\nexit 1\n", { mode: 0o755 });
+  const result = postflightPopStash(root, "M001", pre.stashMarker, () => {});
+  const marker = join(root, "hook-ran");
+  assert.equal(existsSync(marker), false);
+  assert.equal(result.needsManualRecovery, false);
+  assert.equal(readFileSync(join(state, "notes"), "utf8"), "local");
+  assert.equal(git(root, "stash", "list"), "");
+  assert.throws(() => git(root, "restore", "--worktree", "--", ".gsd/PROJECT.md"));
+  assert.equal(existsSync(marker), true);
 });

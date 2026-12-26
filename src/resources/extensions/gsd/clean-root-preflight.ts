@@ -15,10 +15,10 @@
 
 import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, readFileSync } from "node:fs";
-import { basename, join, matchesGlob } from "node:path";
+import { join, matchesGlob } from "node:path";
 import { GSD_RUNTIME_PATTERNS } from "./gitignore.js";
 import { milestoneIdToPhaseNum } from "./layout-policy.js";
-import { phaseDirMatchesMilestoneId, PLANNING_ARTIFACT_NAME_RE, PLANNING_ARTIFACT_SUFFIXES } from "./paths.js";
+import { phaseDirMatchesMilestoneId, PLANNING_ARTIFACT_SUFFIXES } from "./paths.js";
 import { isSafePathSegment, isStrictlyBelow, nonPlainStatePath } from "./safe-path.js";
 import { GIT_NO_PROMPT_ENV } from "./git-constants.js";
 import { logWarning } from "./workflow-logger.js";
@@ -482,16 +482,10 @@ function safeRestorePath(root: string, path: string): boolean {
 }
 
 function mergedPlanningFile(path: string, milestoneId: string): boolean {
-  const [, layout, dir] = path.split("/");
-  const name = basename(path);
-  if (layout === "milestones" && dir === milestoneId) {
-    if (name.startsWith(milestoneId + "-")) return PLANNING_ARTIFACT_SUFFIXES.some(s => name === `${milestoneId}-${s}.md`);
-    return /^[ST]/.test(name) && PLANNING_ARTIFACT_NAME_RE.test(name);
-  }
-  const phase = milestoneIdToPhaseNum(milestoneId);
-  if (layout !== "phases" || !dir || !phaseDirMatchesMilestoneId(dir, milestoneId, phase)) return false;
-  const match = /^(\d+)-(?:[A-Z]?\d+-)?(.+)\.md$/.exec(name);
-  return !!match && Number(match[1]) === phase && PLANNING_ARTIFACT_SUFFIXES.includes(match[2]);
+  const [, layout, dir = ""] = path.split("/");
+  const own = layout === "milestones" ? dir === milestoneId
+    : layout === "phases" && phaseDirMatchesMilestoneId(dir, milestoneId, milestoneIdToPhaseNum(milestoneId));
+  return own && PLANNING_ARTIFACT_SUFFIXES.some(s => path.endsWith(`-${s}.md`));
 }
 
 /**
@@ -588,20 +582,23 @@ export function postflightPopStash(
             else paths.push(path);
           }
           if (!paths.length) continue;
+          let checkoutFailed = false;
           try {
-            gitText(basePath, ["--literal-pathspecs", "restore", "--worktree", `--source=${source}`,
+            gitText(basePath, ["-c", "core.hooksPath=/dev/null", "--literal-pathspecs", "restore",
+              "--worktree", `--source=${source}`,
               "--pathspec-from-file=-", "--pathspec-file-nul"], paths.join("\0") + "\0");
           } catch {
-            failed.push(...paths);
-            continue;
+            checkoutFailed = true;
           }
-          for (const path of paths) {
+          const missing = paths.find(path => {
             const stamp = version(path);
-            if (!stamp || stamp === before.get(path)) failed.push(path);
-          }
+            return !stamp || stamp === before.get(path);
+          });
+          if (missing || checkoutFailed) failed.push(missing ?? paths[0]);
         }
         if (failed.length) {
-          const message = `Could not restore all state files after milestone ${milestoneId} merge. Kept ${stashRef} for manual recovery.`;
+          const message = `Could not restore ${JSON.stringify(failed[0])} after milestone ${milestoneId} merge. ` +
+            `Kept ${stashRef} for manual recovery. Run "git stash apply ${id}".`;
           logWarning("preflight", message);
           notify(message, "warning");
           return { restored: false, needsManualRecovery: true, message, stashRef, resolution: "manual-recovery" };
