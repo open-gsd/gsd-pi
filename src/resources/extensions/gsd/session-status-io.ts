@@ -17,9 +17,11 @@ import {
   readdirSync,
   mkdirSync,
   existsSync,
+  lstatSync,
 } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { gsdRoot } from "./paths.js";
+import { isSamePath, isStrictlyBelow } from "./safe-path.js";
 import { loadJsonFileOrNull, writeJsonFileAtomic } from "./json-persistence.js";
 import { dropPendingCommands, enqueueCommand, takeNextCommand } from "./db/command-queue.js";
 import { getDbOrNull } from "./gsd-db.js";
@@ -67,23 +69,47 @@ function isSessionStatus(data: unknown): data is SessionStatus {
 
 // ─── Helpers ───────────────────────────────────────────────────────────────
 
+const told = new Map<string, Set<string>>();
+function tellOnce(basePath: string, name: string, text = `"${name}" is not inside this project's parallel folder.`): void {
+  const seen = told.get(gsdRoot(basePath)) ?? new Set<string>();
+  told.set(gsdRoot(basePath), seen);
+  if (!seen.has(name)) { seen.add(name); logWarning("parallel", text); }
+}
+
 function parallelDir(basePath: string): string {
   return join(gsdRoot(basePath), PARALLEL_DIR);
 }
 
-function statusPath(basePath: string, milestoneId: string): string {
-  return join(parallelDir(basePath), `${milestoneId}${STATUS_SUFFIX}`);
+function checkedParallelDir(basePath: string): string | null {
+  const dir = parallelDir(basePath);
+  let linked = false;
+  try { linked = lstatSync(dir).isSymbolicLink(); } catch { /* absent */ }
+  if (isStrictlyBelow(gsdRoot(basePath), dir) && !linked) return dir;
+  tellOnce(basePath, PARALLEL_DIR);
+  return null;
 }
 
-function legacySignalPath(basePath: string, milestoneId: string): string {
-  return join(parallelDir(basePath), `${milestoneId}${LEGACY_SIGNAL_SUFFIX}`);
+function sessionFilePath(basePath: string, milestoneId: unknown, suffix: string): string | null {
+  const dir = checkedParallelDir(basePath);
+  if (!dir) return null;
+  let name: string;
+  try { name = `${milestoneId}`; } catch { tellOnce(basePath, "session"); return null; }
+  const path = join(dir, `${name}${suffix}`), parent = dirname(path);
+  let dangling = false;
+  try { dangling = lstatSync(parent).isSymbolicLink() && !existsSync(parent); } catch { /* absent */ }
+  if (!dangling && (isSamePath(dir, parent) || isStrictlyBelow(dir, parent)) && isStrictlyBelow(dir, path)) return path;
+  tellOnce(basePath, name);
+  return null;
+}
+
+export function sessionFilesReady(basePath: string, milestoneId: unknown): boolean {
+  return sessionFilePath(basePath, milestoneId, STATUS_SUFFIX) !== null;
 }
 
 function ensureParallelDir(basePath: string): void {
-  const dir = parallelDir(basePath);
-  if (!existsSync(dir)) {
-    mkdirSync(dir, { recursive: true });
-  }
+  const dir = checkedParallelDir(basePath);
+  if (!dir) return;
+  if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
 }
 
 function isPidAlive(pid: number): boolean {
@@ -100,12 +126,14 @@ function isPidAlive(pid: number): boolean {
 /** Write session status atomically (write to .tmp, then rename). */
 export function writeSessionStatus(basePath: string, status: SessionStatus): void {
   ensureParallelDir(basePath);
-  writeJsonFileAtomic(statusPath(basePath, status.milestoneId), status);
+  const path = sessionFilePath(basePath, status.milestoneId, STATUS_SUFFIX);
+  if (!path) return;
+  writeJsonFileAtomic(path, status);
 }
 
 /** Read a specific milestone's session status. */
 export function readSessionStatus(basePath: string, milestoneId: string): SessionStatus | null {
-  return loadJsonFileOrNull(statusPath(basePath, milestoneId), isSessionStatus);
+  return loadJsonFileOrNull(join(parallelDir(basePath), `${milestoneId}${STATUS_SUFFIX}`), isSessionStatus);
 }
 
 /** Read all session status files from .gsd/parallel/. */
@@ -129,10 +157,11 @@ export function readAllSessionStatuses(basePath: string): SessionStatus[] {
  * its worker did not take (a row or a legacy signal file) is closed and does
  * not reach the next worker.
  */
-export function removeSessionStatus(basePath: string, milestoneId: string): void {
-  for (const p of [statusPath(basePath, milestoneId), legacySignalPath(basePath, milestoneId)]) {
+export function removeSessionStatus(basePath: string, milestoneId: string): boolean {
+  const statusPath = sessionFilePath(basePath, milestoneId, STATUS_SUFFIX);
+  for (const p of [statusPath, sessionFilePath(basePath, milestoneId, LEGACY_SIGNAL_SUFFIX)]) {
     try {
-      if (existsSync(p)) unlinkSync(p);
+      if (p && existsSync(p)) unlinkSync(p);
     } catch { /* non-fatal */ }
   }
   try {
@@ -140,6 +169,9 @@ export function removeSessionStatus(basePath: string, milestoneId: string): void
   } catch (e) {
     logWarning("parallel", `pending signals for ${milestoneId} were not closed: ${(e as Error).message}`);
   }
+  try { if (!existsSync(statusPath ?? join(parallelDir(basePath), `${milestoneId}${STATUS_SUFFIX}`))) return true; } catch { return false; }
+  tellOnce(basePath, `kept:${milestoneId}`, `"${milestoneId}" stays in this project's parallel folder.`);
+  return false;
 }
 
 // ─── Signal I/O ────────────────────────────────────────────────────────────
@@ -158,7 +190,8 @@ function isLegacySignal(data: unknown): data is { signal: SessionSignal } {
  * its command as a row and remove the file. The file is never read as a command.
  */
 function queueLegacySignalFile(basePath: string, milestoneId: string): void {
-  const p = legacySignalPath(basePath, milestoneId);
+  const p = sessionFilePath(basePath, milestoneId, LEGACY_SIGNAL_SUFFIX);
+  if (!p) return;
   const msg = loadJsonFileOrNull(p, isLegacySignal);
   if (!msg) return;
   sendSignal(milestoneId, msg.signal);
@@ -233,8 +266,7 @@ export function cleanupStaleSessions(
   const statuses = readAllSessionStatuses(basePath);
 
   for (const status of statuses) {
-    if (isSessionStale(status, timeoutMs)) {
-      removeSessionStatus(basePath, status.milestoneId);
+    if (isSessionStale(status, timeoutMs) && removeSessionStatus(basePath, status.milestoneId)) {
       removed.push(status.milestoneId);
     }
   }

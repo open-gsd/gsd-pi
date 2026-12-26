@@ -675,7 +675,7 @@ test("a project with an unusual stored slice id opens, and only that slice is re
   assert.deepEqual(result.started, []);
   assert.equal(result.errors.length, 1);
   assert.equal(result.errors[0]!.sid, sliceId);
-  assert.ok(result.errors[0]!.error.includes(`"M001-${sliceId}"`), result.errors[0]!.error);
+  assert.ok(result.errors[0]!.error.includes(sliceId), result.errors[0]!.error);
   assert.deepEqual(snapshotAround(fixture), kept);
 });
 

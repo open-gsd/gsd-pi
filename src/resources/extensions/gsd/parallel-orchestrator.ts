@@ -36,7 +36,7 @@ import {
   readSessionStatus,
   removeSessionStatus,
   sendSignal,
-  cleanupStaleSessions,
+  cleanupStaleSessions, isSessionStale, sessionFilesReady,
   type SessionStatus,
 } from "./session-status-io.js";
 import {
@@ -61,6 +61,7 @@ export interface WorkerInfo {
   state: "running" | "paused" | "stopped" | "error";
   cost: number;
   cleanup?: () => void;
+  stopRequested?: boolean;
 }
 
 export interface OrchestratorState {
@@ -149,6 +150,8 @@ function removeStateFile(basePath: string): void {
     if (existsSync(p)) unlinkSync(p);
   } catch (e) { logWarning("parallel", `clear parallel state file failed: ${(e as Error).message}`); }
 }
+
+function currentSessionStatuses(basePath: string): SessionStatus[] { return readAllSessionStatuses(basePath).filter((status) => !isSessionStale(status) || !readSessionStatus(basePath, status.milestoneId)); }
 
 function isPidAlive(pid: number): boolean {
   if (!Number.isInteger(pid) || pid <= 0) return false;
@@ -257,7 +260,7 @@ function restoreRuntimeState(basePath: string): boolean {
   // This covers cases where orchestrator.json is missing/corrupt but workers are
   // still running and writing heartbeats under .gsd/parallel/.
   cleanupStaleSessions(basePath);
-  const statuses = readAllSessionStatuses(basePath);
+  const statuses = currentSessionStatuses(basePath);
   if (statuses.length === 0) {
     return false;
   }
@@ -472,6 +475,10 @@ export async function startParallel(
     }
 
     try {
+      if (!sessionFilesReady(basePath, mid)) {
+        errors.push({ mid, error: `"${mid}" cannot be used as a session id.` });
+        continue;
+      }
       // Create the worktree (without chdir — coordinator stays in project root)
       let wtPath: string;
       try {
@@ -913,7 +920,7 @@ export async function stopParallel(
     worker.cleanup = undefined;
 
     // Update in-memory state
-    worker.state = "stopped";
+    worker.state = "stopped"; worker.stopRequested = true;
     worker.process = null;
 
     // Clean up session status file
@@ -994,9 +1001,10 @@ export function refreshWorkerStatuses(
 
   // Clean up stale sessions first
   const staleIds = cleanupStaleSessions(basePath);
+  for (const status of readAllSessionStatuses(basePath)) if (isSessionStale(status) && !staleIds.includes(status.milestoneId)) staleIds.push(status.milestoneId);
   for (const mid of staleIds) {
     const worker = state.workers.get(mid);
-    if (worker) {
+    if (worker && !(worker.stopRequested && readSessionStatus(basePath, mid))) {
       worker.cleanup?.();
       worker.cleanup = undefined;
       worker.state = "error";
@@ -1005,7 +1013,7 @@ export function refreshWorkerStatuses(
   }
 
   // Read all live session statuses from disk
-  const statuses = readAllSessionStatuses(basePath);
+  const statuses = currentSessionStatuses(basePath);
   const statusMap = new Map<string, SessionStatus>();
   for (const s of statuses) {
     statusMap.set(s.milestoneId, s);

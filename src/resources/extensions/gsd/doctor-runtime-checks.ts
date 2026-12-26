@@ -434,8 +434,7 @@ export async function checkRuntimeHealth(
           fixable: true,
         });
 
-        if (shouldFix("stale_parallel_session")) {
-          removeSessionStatus(basePath, status.milestoneId);
+        if (shouldFix("stale_parallel_session") && removeSessionStatus(basePath, status.milestoneId)) {
           fixesApplied.push(`cleaned up stale parallel session for ${status.milestoneId}`);
         }
       }
