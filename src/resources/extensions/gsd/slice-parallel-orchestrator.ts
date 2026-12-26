@@ -39,6 +39,7 @@ import { createWorkspace, scopeMilestone } from "./workspace.js";
 import {
   writeSessionStatus,
   removeSessionStatus,
+  sessionFilesReady,
 } from "./session-status-io.js";
 import { hasFileConflict } from "./slice-parallel-conflict.js";
 import { terminateProcessTree } from "@gsd/pi-coding-agent";
@@ -537,6 +538,10 @@ export async function startSliceParallel(
 
   for (const slice of toSpawn) {
     try {
+      if (!sessionFilesReady(basePath, `${milestoneId}/${slice.id}`)) {
+        errors.push({ sid: slice.id, error: `"${milestoneId}/${slice.id}" cannot be used as a session id.` });
+        continue;
+      }
       const wtName = `${milestoneId}-${slice.id}`;
       const wtPath = createSliceWorktree(basePath, milestoneId, slice.id);
 
