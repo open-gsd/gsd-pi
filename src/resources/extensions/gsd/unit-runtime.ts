@@ -289,12 +289,13 @@ export function recordUnitHarnessAbort(
 ): AutoUnitRuntimeRecord {
   return storeRecord(basePath, unitType, unitId, (prev) => {
     const sameRun = prev?.startedAt === startedAt;
-    if (sameRun && prev?.harnessAbort?.kind === "turn-abort" && abort.kind === "tool-error") {
-      return prev;
-    }
-    // Consecutive failed fallbacks cover the original tool failure only once.
-    const prior = sameRun && abort.kind === "turn-abort" ? prev?.harnessAbort : undefined;
-    const covered = prior?.kind === "turn-abort" ? prior.covered : prior;
+    // A turn abort and a tool failure can arrive in either order. Keep the
+    // turn on top and never replace a loop guard with a retryable tool error.
+    const prior = sameRun ? prev?.harnessAbort : undefined;
+    const turn = prior?.kind === "turn-abort" ? prior : undefined;
+    const tool = turn ? turn.covered : prior;
+    if (prev && tool?.kind === "tool-loop-guard" && abort.kind === "tool-error") return prev;
+    const mark = { ...abort, recordedAt: abort.recordedAt ?? Date.now() };
     return {
       version: 1,
       unitType,
@@ -316,11 +317,9 @@ export function recordUnitHarnessAbort(
       recovery: prev?.recovery,
       recoveryAttempts: prev?.recoveryAttempts ?? 0,
       lastRecoveryReason: prev?.lastRecoveryReason,
-      harnessAbort: {
-        ...abort,
-        ...(covered ? { covered } : {}),
-        recordedAt: abort.recordedAt ?? Date.now(),
-      },
+      harnessAbort: abort.kind === "turn-abort"
+        ? { ...mark, covered: tool }
+        : turn ? { ...turn, covered: mark } : mark,
       unitEnd: sameRun ? prev?.unitEnd : undefined,
     };
   });
@@ -352,6 +351,10 @@ export function clearUnitHarnessAbort(
       };
     }
     if (prev.startedAt !== startedAt) return prev;
+    const active = prev.harnessAbort;
+    if (expectedKind === "tool-error" && active?.kind === "turn-abort" && active.covered?.kind === "tool-error") {
+      return { ...prev, updatedAt: Date.now(), harnessAbort: { ...active, covered: undefined } };
+    }
     if (expectedKind && prev.harnessAbort?.kind !== expectedKind) return prev;
     return {
       ...prev,

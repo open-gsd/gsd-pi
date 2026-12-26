@@ -84,6 +84,14 @@ function unitHarness(t: TestContext, { available = true, type = "run-uat" }: Uni
       blockedTools: ["gsd_exec", "gsd_summary_save", "gsd_save_gate_result"].map(name => ({ name, reason: "forbidden during run-uat" })),
     },
   });
+  async function retryOnPrimary() {
+    await emit("agent_end", { abortOrigin: "error", willRetry: true, messages: [
+      { role: "assistant", stopReason: "error", errorMessage: "503 Service Unavailable" },
+    ] });
+    assert.deepEqual(ctx.model, primary);
+    assert.deepEqual(continuations, []);
+    assert.equal(abort()?.kind, "turn-abort");
+  }
   async function rateLimit(expected = available ? fallback : primary) {
     await emit("agent_end", { abortOrigin: "error", messages: [
       { role: "assistant", stopReason: "error", errorMessage: "429 rate limit exceeded" },
@@ -124,7 +132,7 @@ function unitHarness(t: TestContext, { available = true, type = "run-uat" }: Uni
     openDatabase(join(base, ".gsd", "gsd.db"));
     registerHooks(pi, []);
   }
-  return { emit, save, abort, request, check, base, unit, rateLimit, restart };
+  return { emit, save, abort, request, check, base, unit, rateLimit, restart, retryOnPrimary };
 }
 
 async function rateLimitedUnit(t: TestContext, options: UnitOptions = {}) {
@@ -265,4 +273,78 @@ test("a fallback can save a gate result as its first request", async t => {
   });
   assert.equal(result.isError, undefined, JSON.stringify(result));
   assert.equal(result.details.operation, "save_gate_result");
+});
+
+test("a check timeout during a same-model retry still blocks PASS after fallback", async t => {
+  const { check, retryOnPrimary, rateLimit, save, abort } = unitHarness(t);
+  const good = await check();
+  await retryOnPrimary();
+  await check(true);
+  assert.equal(abort()?.kind, "turn-abort");
+  await rateLimit();
+  const result = await save(good);
+  assert.equal(result.details.harnessAbortKind, "tool-error", JSON.stringify(result));
+  assert.ok(!getAssessment(assessment));
+});
+
+test("a loop guard during a same-model retry stays covered until fallback", async t => {
+  const { emit, retryOnPrimary, rateLimit, request, abort } = unitHarness(t, { type: "hook/review" });
+  await retryOnPrimary();
+  for (let i = 0; i < 5; i++) {
+    await emit("tool_call", { toolName: "read", toolCallId: String(i), input: { path: "review.md" } });
+  }
+  assert.equal(abort()?.kind, "turn-abort");
+  assert.equal(abort()?.covered?.kind, "tool-loop-guard");
+  await rateLimit();
+  const result = await request("gsd_hook_verdict_save", {
+    hookName: "review", unitId: "M001/S01", verdict: "pass", rationale: "Plan verified.",
+  });
+  assert.equal(result.details.harnessAbortKind, "tool-loop-guard");
+  assert.ok(!getHookGateVerdict("review", "M001/S01"));
+});
+
+test("a successful same-model rerun removes only the covered timeout", async t => {
+  const { check, retryOnPrimary, rateLimit, save, abort } = unitHarness(t);
+  await check(true);
+  await retryOnPrimary();
+  assert.equal(abort()?.covered?.kind, "tool-error");
+  const fresh = await check();
+  assert.equal(abort()?.kind, "turn-abort");
+  assert.equal(abort()?.covered, undefined);
+  await rateLimit();
+  assert.equal((await save(fresh)).isError, undefined);
+  assert.equal(getAssessment(assessment)?.status, "pass");
+});
+
+test("every abort state handles each possible next mark, turn clear and successful rerun", t => {
+  const { base, unit } = unitHarness(t);
+  // Each row starts with the visible mark followed by any covered mark.
+  // The six states are closed under all five events, including repeated events.
+  const kinds = { T: "turn-abort", E: "tool-error", G: "tool-loop-guard" } as const;
+  const events = ["T", "E", "G", "clear", "rerun"] as const;
+  const transitions = [
+    // start   T     E     G     clear  rerun
+    ["",      "T",  "E",  "G",  "",    ""],
+    ["E",     "TE", "E",  "G",  "E",   ""],
+    ["G",     "TG", "G",  "G",  "G",   "G"],
+    ["T",     "T",  "TE", "TG", "",    "T"],
+    ["TE",    "TE", "TE", "TG", "E",   "T"],
+    ["TG",    "TG", "TG", "TG", "G",   "TG"],
+  ];
+  let startedAt = unit.startedAt;
+  for (const [start, ...expected] of transitions) {
+    for (const [i, event] of events.entries()) {
+      const run = [base, unit.type, unit.id, ++startedAt] as const;
+      for (const step of [...start].reverse().concat(event)) {
+        if (step === "clear" || step === "rerun") {
+          clearUnitHarnessAbort(...run, step === "clear" ? "turn-abort" : "tool-error");
+        } else {
+          recordUnitHarnessAbort(...run, { kind: kinds[step as keyof typeof kinds], reason: step });
+        }
+      }
+      const mark = readUnitHarnessAbort(...run);
+      const end = [...expected[i]].map(code => kinds[code as keyof typeof kinds]);
+      assert.deepEqual([mark?.kind, mark?.covered?.kind].filter(Boolean), end, `${start || "empty"} + ${event}`);
+    }
+  }
 });
