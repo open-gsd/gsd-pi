@@ -180,6 +180,10 @@ GSD extension tools must pass golden B when sanitized for Claude. Authoring rule
 
 Docs and extension loader still accept `@mariozechner/pi-*` during transition. New code should reference `earendil-works/pi` and `@earendil-works/pi-*`.
 
+## Coding agent dependency patches
+
+The `packages/pi-coding-agent/package.json` overlay and `install-lock/package.json` overrides select minimatch 11.0.10 and semver 7.8.6. Regenerate `install-lock/package-lock.json` with `npm install --package-lock-only --ignore-scripts` in that directory. Mirror all three files under `scripts/pi-overlay/`. Review the full manifest on each sync and retire these pins once upstream includes both fixes. Preserve the existing ws and protobufjs fixes.
+
 ## Known limitations after v0.75.5 vendor
 
 - **Provider discovery** is wired via `ModelRegistry.discoverModels()` + `model-discovery.ts` adapters; cache at `~/.pi/agent/discovery-cache.json`. Static providers (Anthropic, Bedrock) still have no runtime discovery.

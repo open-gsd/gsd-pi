@@ -7,7 +7,9 @@
 		"@earendil-works/pi-coding-agent": "1.10.0"
 	},
 	"overrides": {
-		"protobufjs": "7.6.6"
+		"minimatch": "11.0.10",
+		"protobufjs": "7.6.6",
+		"semver": "7.8.6"
 	},
 	"engines": {
 		"node": ">=22.19.0"
