@@ -60,28 +60,30 @@ PATTERNS=(
 )
 
 # ── Load ignorefile ────────────────────────────────────────────────────
+# One line is one rule. Keep spaces inside a rule; strip CR so CRLF files match.
+IGNORE_PATTERNS=()
+
 load_ignore_patterns() {
-  local ignore_patterns=()
-  if [[ -f "$IGNOREFILE" ]]; then
-    while IFS= read -r line; do
-      # skip blank lines and comments
-      [[ -z "$line" || "$line" =~ ^# ]] && continue
-      ignore_patterns+=("$line")
-    done < "$IGNOREFILE"
-  fi
-  echo "${ignore_patterns[@]+"${ignore_patterns[@]}"}"
+  IGNORE_PATTERNS=()
+  [[ -f "$IGNOREFILE" ]] || return 0
+  local line
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line%$'\r'}"
+    line="${line#"${line%%[![:space:]]*}"}"
+    line="${line%"${line##*[![:space:]]}"}"
+    [[ -z "$line" || "${line:0:1}" == "#" ]] && continue
+    IGNORE_PATTERNS+=("$line")
+  done < "$IGNOREFILE"
 }
 
 is_ignored() {
   local file="$1" line_content="$2"
-  local ignore_patterns
-  read -ra ignore_patterns <<< "$(load_ignore_patterns)"
-
-  for pattern in "${ignore_patterns[@]+"${ignore_patterns[@]}"}"; do
+  local pattern ignore_file ignore_regex
+  for pattern in "${IGNORE_PATTERNS[@]+"${IGNORE_PATTERNS[@]}"}"; do
     # Pattern can be "filepath:pattern" or just "pattern"
     if [[ "$pattern" == *:* ]]; then
-      local ignore_file="${pattern%%:*}"
-      local ignore_regex="${pattern#*:}"
+      ignore_file="${pattern%%:*}"
+      ignore_regex="${pattern#*:}"
       if [[ "$file" == $ignore_file ]] && echo "$line_content" | grep -qiE "$ignore_regex" 2>/dev/null; then
         return 0
       fi
@@ -159,6 +161,7 @@ done
 
 FILES=$(get_files "${FILES_ARG[@]+"${FILES_ARG[@]}"}")
 FINDINGS=0
+load_ignore_patterns
 
 if [[ -z "$FILES" ]]; then
   echo "secret-scan: no files to scan"
