@@ -25,6 +25,11 @@ import { runGSDDoctor } from "../doctor.ts";
 import { checkGitHealth } from "../doctor-git-checks.ts";
 import type { DoctorIssue, DoctorIssueCode } from "../doctor-types.ts";
 import { closeDatabase, insertMilestone, insertSlice, openDatabase } from "../gsd-db.ts";
+import {
+  nativeBranchDelete, nativeBranchForceReset, nativeCheckoutBranch, nativeCheckoutNewBranch, nativeCommitCountBetween, nativeCommitSubject,
+  nativeDiffContent, nativeDiffNameStatus, nativeDiffNumstat, nativeDiffStat, nativeIsAncestor, nativeLastCommitEpoch,
+  nativeLogOneline, nativeMergeRegular, nativeMergeSquash, nativeResetSoft, nativeUnpushedCount, nativeUpdateRef, nativeWorktreeAdd,
+} from "../native-git-bridge.ts";
 import { _createMilestoneWorktree, getWorkerStatuses, resetOrchestrator, startParallel, stopParallel } from "../parallel-orchestrator.ts";
 import { resetSliceOrchestrator, startSliceParallel } from "../slice-parallel-orchestrator.ts";
 import { _resetLogs, peekLogs } from "../workflow-logger.ts";
@@ -46,6 +51,25 @@ interface Project {
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync("git", args, { cwd, encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+}
+
+/** Git as it was before 2.24: it does not know `--end-of-options`. Returns the arguments of every call. */
+function useOlderGit(t: TestContext): string[][] {
+  const calls: string[][] = [];
+  const real = childProcess.execFileSync;
+  t.after(() => {
+    childProcess.execFileSync = real;
+    syncBuiltinESMExports();
+  });
+  childProcess.execFileSync = ((file: string, args: string[], options: object) => {
+    if (file === "git") {
+      calls.push(args);
+      if (args.includes("--end-of-options")) throw new Error("error: unknown option `end-of-options'");
+    }
+    return real(file, args, options);
+  }) as typeof real;
+  syncBuiltinESMExports();
+  return calls;
 }
 
 function setEnv(t: TestContext, values: Record<string, string | undefined>): void {
@@ -580,6 +604,42 @@ test("the clean-up of empty folders keeps a linked container and a linked folder
 
 // ─── Creation ───────────────────────────────────────────────────────────────
 
+test("creation refuses an unusable start point or a branch with a leading dash before it touches a leftover folder", (t) => {
+  const project = makeProject(t);
+  const { base, container } = project;
+  write(project, join(container, "M001", ".bg-shell", "manifest.json"), "[]\n");
+  write(project, join(base, ".gsd", "worktrees", "M001", ".bg-shell", "manifest.json"), "[]\n");
+  const state = (): unknown => [snapshot(container), snapshot(join(base, ".gsd", "worktrees")), git(base, "for-each-ref")];
+  const before = state();
+
+  for (const [opts, named] of [
+    [{ startPoint: "--orphan" }, "--orphan"], [{ startPoint: "-f", branch: "milestone/M001" }, "-f"],
+    [{ startPoint: "no-such-branch" }, "no-such-branch"],
+    [{ branch: "--detach" }, "--detach"], [{ branch: "--detach", startPoint: "main" }, "--detach"], [{ branch: "" }, ""],
+  ] as const) {
+    assert.throws(
+      () => createWorktree(base, "M001", opts),
+      (error: Error) => error.message.includes(`"${named}"`),
+      JSON.stringify(opts),
+    );
+    assert.deepEqual(state(), before, JSON.stringify(opts));
+  }
+});
+
+test("creation accepts a branch, a tag, HEAD~1 and a hash as start point with an older Git", (t) => {
+  const project = makeProject(t);
+  const { base } = project;
+  git(base, "branch", "release/1.2.3");
+  git(base, "tag", "v1");
+  git(base, "commit", "--allow-empty", "-m", "second");
+  useOlderGit(t);
+
+  for (const [index, startPoint] of ["main", "release/1.2.3", "v1", "HEAD~1", git(base, "rev-parse", "HEAD")].entries()) {
+    const { path } = createWorktree(base, `M00${index}`, { branch: `milestone/M00${index}`, startPoint });
+    assert.equal(git(path, "rev-parse", "HEAD"), git(base, "rev-parse", startPoint), startPoint);
+  }
+});
+
 test("creation removes leftover folders that are empty or hold only runtime files", (t) => {
   const project = makeProject(t);
   mkdirSync(join(project.container, "M001"), { recursive: true });
@@ -845,6 +905,24 @@ test("creation stops in the project it is called for, also when GSD_PROJECT_ROOT
   assert.throws(() => createWorktree(project.base, "M001"), /stays where it is/);
 
   assert.deepEqual(everything(project), before);
+});
+
+test("creation stops before the clean-up when the detected main branch cannot be used", (t) => {
+  const project = makeProject(t);
+  const { base, container } = project;
+  git(base, "branch", "milestone/M002");
+  write(project, join(container, "M001", ".bg-shell", "manifest.json"), "[]\n");
+  for (const branch of ["missing", "--list"]) {
+    git(base, "symbolic-ref", "refs/remotes/origin/HEAD", `refs/remotes/origin/${branch}`);
+    const before = everything(project);
+    for (const opts of [{}, { branch: "milestone/M001", reuseExistingBranch: true }]) {
+      assert.throws(() => createWorktree(base, "M001", opts), (error: Error) => error.message.startsWith(`"${branch}" cannot be used as a start point.`));
+    }
+    assert.deepEqual(everything(project), before);
+  }
+
+  const { path } = createWorktree(base, "M002", { branch: "milestone/M002", reuseExistingBranch: true });
+  assert.equal(existsSync(join(path, "README.md")), true, "an existing branch needs no start point");
 });
 
 // ─── The ways into creation ─────────────────────────────────────────────────
@@ -1148,4 +1226,110 @@ test("clean-up works when .gsd as a whole is a link", async (t) => {
   const result = auditOrphanedMilestoneBranches(base, "worktree");
   assert.equal(existsSync(join(cage, "state", "worktrees", "M005")), false);
   assert.deepEqual(result.warnings, []);
+});
+
+// ─── Branch names and start points in Git calls ─────────────────────────────
+
+test("a branch or start point with a leading dash is refused by name and changes nothing", (t) => {
+  const project = makeProject(t);
+  const { base, container } = project;
+  git(base, "checkout", "-b", "topic");
+  write(project, join(base, "topic.txt"));
+  git(base, "add", "topic.txt");
+  git(base, "commit", "-m", "topic");
+  git(base, "checkout", "main");
+  git(base, "branch", "--set-upstream-to=topic"); // what Git merges when it gets no branch name
+  writeFileSync(join(base, "README.md"), "not committed\n");
+  const state = (): unknown => [
+    git(base, "for-each-ref"), git(base, "status", "--porcelain"), git(base, "branch", "--show-current"),
+    git(base, "worktree", "list"), readFileSync(join(base, "README.md"), "utf-8"),
+  ];
+  const before = state();
+  const path = join(container, "M001");
+  const gitCalls = useOlderGit(t);
+  const calls: [string, () => unknown][] = [
+    ["-f", () => nativeCheckoutBranch(base, "-f")],
+    ["--detach", () => nativeCheckoutBranch(base, "--detach")],
+    ["--force", () => nativeBranchDelete(base, "--force")],
+    ["--list", () => nativeBranchForceReset(base, "topic", "--list")],
+    ["--list", () => nativeBranchForceReset(base, "--list", "main")],
+    ["-d", () => nativeUpdateRef(base, "refs/heads/topic", "-d")],
+    ["--stdin", () => nativeUpdateRef(base, "--stdin", "main")],
+    ["--orphan", () => nativeWorktreeAdd(base, path, "milestone/M001", true, "--orphan")],
+    ["--detach", () => nativeWorktreeAdd(base, path, "--detach")],
+    ["--ff", () => nativeMergeSquash(base, "--ff")],
+    ["--ff", () => nativeMergeRegular(base, "--ff")],
+    ["--detach", () => nativeCheckoutNewBranch(base, "--detach")],
+    ["--hard", () => nativeResetSoft(base, "--hard")],
+  ];
+  for (const [value, call] of calls) {
+    assert.throws(call, (error: Error) => error.message.startsWith(`"${value}" cannot be used as `), `${value} in ${call}`);
+    assert.deepEqual(gitCalls.filter((args) => args.includes(value)), [], `${value} in ${call}`);
+    assert.deepEqual(state(), before, `${value} in ${call}`);
+  }
+});
+
+test("reading history with a leading dash finds nothing and asks Git nothing", (t) => {
+  const project = makeProject(t);
+  const { base } = project;
+  const files = readdirSync(base).sort();
+  const gitCalls = useOlderGit(t);
+
+  for (const [from, to] of [["--output=out.txt", "main"], ["main", "--output=out.txt"], ["--all", "main"], ["main", "--all"]] as const) {
+    assert.equal(nativeCommitCountBetween(base, from, to), 0);
+    assert.equal(nativeDiffStat(base, from, to).summary, "");
+    assert.deepEqual(nativeDiffNameStatus(base, from, to), []);
+    assert.deepEqual(nativeDiffNameStatus(base, from, to, undefined, true), []);
+    assert.deepEqual(nativeDiffNumstat(base, from, to), []);
+    assert.deepEqual(nativeDiffNumstat(base, from, to, true), []);
+    assert.equal(nativeDiffContent(base, from, to, undefined, undefined, true), "");
+    assert.deepEqual(nativeLogOneline(base, from, to), []);
+    assert.equal(nativeIsAncestor(base, from, to), false);
+  }
+  for (const value of ["--output=out.txt", "--all"]) {
+    assert.equal(nativeCommitSubject(base, value), "");
+    assert.equal(nativeLastCommitEpoch(base, value), 0);
+    assert.equal(nativeUnpushedCount(base, value), -1);
+  }
+
+  assert.deepEqual(gitCalls, []);
+  assert.deepEqual(readdirSync(base).sort(), files);
+});
+
+test("reading history and changing branches work for ordinary names, also with an older Git", (t) => {
+  const project = makeProject(t);
+  const { base } = project;
+  useOlderGit(t);
+  for (const branch of ["feature/foo", "release/1.2.3", "_foo"]) {
+    git(base, "branch", branch);
+    nativeCheckoutBranch(base, branch);
+    write(project, join(base, "file.txt"), `${branch}\n`);
+    git(base, "add", "file.txt");
+    git(base, "commit", "-m", `work on ${branch}`);
+
+    assert.equal(nativeCommitCountBetween(base, "main", branch), 1);
+    assert.equal(nativeDiffStat(base, "main", branch).filesChanged, 1);
+    assert.deepEqual(nativeDiffNameStatus(base, "main", branch), [{ status: "A", path: "file.txt" }]);
+    assert.deepEqual(nativeDiffNameStatus(base, "main", branch, "file.txt", true), [{ status: "A", path: "file.txt" }]);
+    assert.deepEqual(nativeDiffNumstat(base, "main", branch), [{ added: 1, removed: 0, path: "file.txt" }]);
+    assert.match(nativeDiffContent(base, "main", branch, undefined, ".gsd/", true), /\+/);
+    assert.equal(nativeLogOneline(base, "main", branch).length, 1);
+    assert.equal(nativeCommitSubject(base, branch), `work on ${branch}`);
+    assert.equal(nativeIsAncestor(base, "main", branch), true);
+    assert.equal(nativeIsAncestor(base, branch, "main"), false);
+    assert.ok(nativeLastCommitEpoch(base, branch) > 0);
+    assert.equal(nativeUnpushedCount(base, branch), 2);
+
+    nativeCheckoutBranch(base, "main");
+    assert.equal(nativeMergeSquash(base, branch).success, true);
+    git(base, "reset", "--hard");
+    assert.equal(nativeMergeRegular(base, branch).success, true);
+    git(base, "merge", "--abort");
+    nativeUpdateRef(base, "refs/heads/copy", branch);
+    nativeBranchForceReset(base, "copy", "main");
+    assert.equal(git(base, "rev-parse", "copy"), git(base, "rev-parse", "main"));
+    nativeBranchDelete(base, "copy");
+    nativeBranchDelete(base, branch);
+  }
+  assert.equal(git(base, "branch", "--format=%(refname:short)"), "main");
 });

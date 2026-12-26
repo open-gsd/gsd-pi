@@ -25,6 +25,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { GSDError, GSD_PARSE_ERROR, GSD_STALE_STATE, GSD_LOCK_HELD, GSD_GIT_ERROR, GSD_MERGE_CONFLICT } from "./errors.js";
 import { logError, logWarning } from "./workflow-logger.js";
 import {
+  assertGitOperand,
   nativeBranchList,
   nativeBranchDelete,
   nativeBranchExists,
@@ -888,6 +889,13 @@ export function createWorktree(basePath: string, name: string, opts: { branch?: 
   const existingPath = worktreePath(basePath, name);
   const branch = opts.branch ?? worktreeBranchName(name);
 
+  // Checked before the clean-up, so that a refusal leaves every folder as it is.
+  assertGitOperand(branch, "branch");
+  const startPoint = opts.startPoint ?? nativeDetectMainBranch(basePath);
+  if (!startPoint) throw new GSDError(GSD_GIT_ERROR, "Repository has no commits yet (unborn branch). Make an initial commit before creating worktrees.");
+  // A commit is its own ancestor; anything else is no start point. A reused branch needs none.
+  if (!(opts.reuseExistingBranch && nativeBranchExists(basePath, branch)) && !nativeIsAncestor(basePath, startPoint, startPoint)) throw new GSDError(GSD_GIT_ERROR, `"${startPoint}" cannot be used as a start point. Nothing was changed.`);
+
   if (existsSync(existingPath)) {
     // A valid git worktree is registered in `git worktree list` and has a .git
     // *file* with a gitdir: pointer. Leftover directories (no .git, a standalone
@@ -920,21 +928,6 @@ export function createWorktree(basePath: string, name: string, opts: { branch?: 
   // lingering registration fails loudly here instead of the add failing and
   // the session silently degrading to project-root.
   verifyBranchFreeForWorktreeAdd(basePath, name, branch, wtPath);
-
-  // Use the explicit start point (e.g. integration branch) if provided,
-  // otherwise fall back to the repo's detected main branch.
-  const startPoint = opts.startPoint ?? nativeDetectMainBranch(basePath);
-
-  // Reject early if startPoint resolves to an empty/invalid ref. On an
-  // unborn branch (zero-commit repo) nativeDetectMainBranch returns "",
-  // which would flow into `git worktree add ... ""` and crash with
-  // `fatal: not a valid object name`. (Issue #4980 HIGH-9)
-  if (!startPoint || startPoint.length === 0) {
-    throw new GSDError(
-      GSD_GIT_ERROR,
-      "Repository has no commits yet (unborn branch). Make an initial commit before creating worktrees.",
-    );
-  }
 
   // Check if the branch already exists (leftover from a previous worktree)
   const branchAlreadyExists = nativeBranchExists(basePath, branch);
