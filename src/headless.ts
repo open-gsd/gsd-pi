@@ -1103,6 +1103,12 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): 
     process.stderr.write('[headless] Warning: v2 init failed, falling back to v1 string-matching\n')
   }
 
+  // The RPC child chose the startup profile. Its stderr is otherwise buffered.
+  for (const line of client.getStderr().split(/\r?\n/)) {
+    if (line.startsWith('[gsd] Bedrock profile for ') || line.startsWith('[gsd] Bedrock: ')) {
+      process.stderr.write(`${line}\n`)
+    }
+  }
   clientStarted = true
 
   // --resume: resolve session ID and switch to it

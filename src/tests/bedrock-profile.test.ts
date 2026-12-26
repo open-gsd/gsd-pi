@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -31,11 +32,72 @@ test("startup selects the matching Bedrock profile and keeps saved thinking", t 
   process.env.AWS_DEFAULT_REGION = "us-west-2";
   const warnings = t.mock.method(console, "warn", () => {});
   const settings = SettingsManager.inMemory({ defaultProvider: provider, defaultModel: id, defaultThinkingLevel: "high" });
-  validateConfiguredModel({ getAvailable: () => profiles }, settings);
-  assert.equal(settings.getDefaultModel(), "eu." + id);
+  const result = validateConfiguredModel({ getAvailable: () => profiles }, settings);
+  assert.equal(result.action, "preserved");
+  assert.equal(settings.getDefaultModel(), id);
   assert.equal(warnings.mock.callCount(), 1);
   assert.equal(warnings.mock.calls[0].arguments[0], `[gsd] Bedrock profile for ${id} in eu-west-1: eu.${id}.`);
   assert.equal(settings.getDefaultThinkingLevel(), "high");
+});
+
+// Use separate processes so each start has its own once-per-process notices.
+function savedStarts(t: TestContext, models: typeof profiles, regions: string[]) {
+  const dir = mkdtempSync(join(tmpdir(), "bedrock-start-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "settings.json");
+  const original = JSON.stringify({ defaultProvider: provider, defaultModel: id, defaultThinkingLevel: "high" });
+  writeFileSync(file, original);
+  const starts = regions.map(region => {
+    const child = spawnSync(process.execPath, [
+      "--import", "./src/resources/extensions/gsd/tests/resolve-ts.mjs", "--experimental-strip-types",
+      "--input-type=module", "-e", `
+        import { SettingsManager } from "@gsd/pi-coding-agent/core/settings-manager.js";
+        import { findSessionModel } from "@gsd/agent-core/session/agent-session-model.js";
+        import { validateConfiguredModel } from "./src/startup-model-validation.ts";
+        const settings = SettingsManager.create(process.argv[1], process.argv[1]);
+        const models = JSON.parse(process.argv[2]);
+        const registry = {
+          getAll: () => models, getAvailable: () => models, getProviderAuthMode: () => undefined,
+          hasConfiguredAuth: () => true, getModelRuntime: () => registry,
+          getModel: (provider, id) => models.find(m => m.provider === provider && m.id === id),
+        };
+        const model = await findSessionModel(registry, settings);
+        const { action } = validateConfiguredModel(registry, settings);
+        await settings.flush();
+        console.log(JSON.stringify({ model: model?.id, action }));
+      `, dir, JSON.stringify(models),
+    ], { cwd: new URL("../../", import.meta.url), env: { ...process.env, AWS_REGION: region }, encoding: "utf8" });
+    assert.equal(child.status, 0, child.stderr);
+    return { ...JSON.parse(child.stdout), notice: child.stderr.trim(), saved: readFileSync(file, "utf8") };
+  });
+  return { original, starts };
+}
+
+test("a global-only profile warns on both starts without rewriting the saved name", t => {
+  const { starts, original } = savedStarts(t, [profiles[1]], ["ca-central-1", "ca-central-1"]);
+  for (const start of starts) {
+    assert.equal(start.model, "global." + id);
+    assert.match(start.notice, /Requests may be processed in any region/);
+    assert.doesNotMatch(start.notice, /[\r\n]/);
+  }
+  for (const start of starts) {
+    assert.equal(start.action, "preserved");
+    assert.equal(start.saved, original);
+  }
+});
+
+test("changing region between starts picks a new profile for the same saved name", t => {
+  const { starts, original } = savedStarts(t, profiles, ["eu-west-1", "US-EAST-1"]);
+  assert.deepEqual(starts.map(s => s.model), ["eu." + id, "us." + id]);
+  assert.deepEqual(starts.map(s => s.saved), [original, original]);
+});
+
+test("upper-case GovCloud region excludes commercial profile suggestions", t => {
+  const { starts: [start], original } = savedStarts(t, profiles, ["US-GOV-WEST-1"]);
+  assert.equal(start.model, undefined);
+  assert.match(start.notice, /no GovCloud profile/i);
+  for (const model of profiles) assert.ok(!start.notice.includes(model.id));
+  assert.equal(start.saved, original);
 });
 
 test("global profile notice explains processing geography and how to choose another profile", t => {

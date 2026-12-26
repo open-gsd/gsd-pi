@@ -40,7 +40,7 @@ export function bedrockProfile<T extends { provider: string; id: string }>(
 	}
 	if (!candidates.size) return;
 
-	const region = process.env.AWS_REGION || process.env.AWS_DEFAULT_REGION || "";
+	const region = (process.env.AWS_REGION || process.env.AWS_DEFAULT_REGION || "").toLowerCase();
 	const local = Object.hasOwn(profilesByRegion, region) ? profilesByRegion[region] : undefined;
 	const prefix = local?.find(p => candidates.has(p));
 	// A commercial global profile is not a fallback for a GovCloud region.
