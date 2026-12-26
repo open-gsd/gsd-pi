@@ -141,7 +141,8 @@ test("keeps both incoming and rewritten files and gives one recovery command for
   assert.equal(info.length, 1);
   assert.match(info[0], /\b2\b/);
   assert.doesNotMatch(info[0], /same\.md|notifications|events/);
-  const spec = info[0].match(new RegExp(id + "(?:\\^3)?:\\.gsd/(?:PROJECT|local notes)\\.md"))?.[0];
+  assert.ok(info[0].includes(id));
+  const spec = info[0].match(/git show ([0-9a-f]+)$/)?.[1];
   assert.ok(spec, info[0]);
   assert.equal(git(root, "show", spec), "draft");
 });
@@ -161,7 +162,8 @@ test("a new link at restore time cannot redirect a draft outside the project", (
   assert.equal(result.needsManualRecovery, true);
   assert.equal(existsSync(join(outside, "notes")), false);
   assert.equal(git(root, "show", "stash@{0}^3:.gsd/drafts/notes"), "local");
-  assert.equal(readFileSync(join(state, "other"), "utf8"), "restore");
+  assert.equal(existsSync(join(state, "other")), false);
+  assert.equal(git(root, "show", "stash@{0}^3:.gsd/other"), "restore");
 });
 
 test("batch restore uses Git line endings and compares normalized content", (t) => {
@@ -212,7 +214,8 @@ test("batch restore bounds Git calls by source even with many existing and missi
   const result = postflightPopStash(root, "M001", pre.stashMarker, () => {});
   assert.equal(result.needsManualRecovery, false);
   assert.ok(calls.length <= 16, "Git calls: " + calls.length);
-  assert.equal(calls.filter(args => args.includes("hash-object")).length, 1);
+  const comparisons = calls.filter(args => args.includes("hash-object"));
+  assert.deepEqual(comparisons.map(args => args.includes("--no-filters")), [false, true]);
   assert.equal(calls.filter(args => args.includes("restore")).length, 2);
   for (const name of names) assert.equal(readFileSync(join(state, name), "utf8"), name);
   assert.equal(readFileSync(join(state, "PROJECT.md"), "utf8"), "tracked");
@@ -375,7 +378,7 @@ for (const merge of ["untracked", ".gsd/A.md", ".GSD/a.md"]) {
     const result = postflightPopStash(root, "M001", pre.stashMarker, msg => messages.push(msg));
     assert.equal(readFileSync(current, "utf8"), "newer");
     assert.equal(result.needsManualRecovery, false);
-    if (shared) assert.match(messages.join("\n"), /git show .*\.gsd\/a\.md/);
+    if (shared) assert.match(messages.join("\n"), /\.gsd\/a\.md.*git show [0-9a-f]+/);
     else assert.equal(readFileSync(staged, "utf8"), "staged");
     assert.equal(git(root, "stash", "list"), "");
   });
@@ -523,4 +526,124 @@ test("database family with no existing member returns in one checkout", (t) => {
   assert.equal(result.needsManualRecovery, false);
   assert.equal(writes.length, 1);
   for (const name of names) assert.equal(readFileSync(join(state, name), "utf8"), name);
+});
+
+test("correction shows only a blob ID in the command for a file with an ampersand", (t) => {
+  const { root, state } = repository(t);
+  const name = "draft & notes.md";
+  writeFileSync(join(state, name), "local draft");
+  const pre = preflightCleanRoot(root, "M001", () => {});
+  assert.ok(pre.stashPushed);
+  writeFileSync(join(state, name), "current");
+  const messages: string[] = [];
+  postflightPopStash(root, "M001", pre.stashMarker, msg => messages.push(msg));
+  const notice = messages.find(msg => msg.includes("git show"));
+  assert.ok(notice && notice.includes(name));
+  const command = notice.match(/git show [0-9a-f]{40,64}$/)?.[0];
+  assert.ok(command);
+  assert.equal(process.platform === "win32"
+    ? execFileSync("cmd.exe", ["/d", "/c", command], { cwd: root, encoding: "utf8" })
+    : git(root, "show", command.slice("git show ".length)), "local draft");
+});
+
+test("correction restores an edit over a CRLF base when Git now normalizes text", (t) => {
+  const { root, state } = repository(t);
+  const file = join(state, "notes.md");
+  writeFileSync(file, "base\r\n");
+  git(root, "add", ".");
+  git(root, "commit", "-m", "store CRLF bytes");
+  git(root, "config", "core.autocrlf", "true");
+  writeFileSync(file, "edit\r\n");
+  const pre = preflightCleanRoot(root, "M001", () => {});
+  assert.ok(pre.stashPushed);
+  assert.equal(readFileSync(file, "utf8"), "base\r\n");
+  const messages: string[] = [];
+  const result = postflightPopStash(root, "M001", pre.stashMarker, msg => messages.push(msg));
+  assert.equal(result.needsManualRecovery, false);
+  assert.equal(readFileSync(file, "utf8"), "edit\r\n");
+  assert.doesNotMatch(messages.join("\n"), /git show/);
+});
+
+test("correction writes nothing when a split family already requires manual recovery", (t) => {
+  const { root, state } = repository(t);
+  const project = join(state, "PROJECT.md");
+  writeFileSync(project, "local");
+  writeFileSync(join(state, "local.db"), "base");
+  git(root, "add", ".gsd/local.db");
+  writeFileSync(join(state, "local.db-wal"), "wal");
+  const pre = preflightCleanRoot(root, "M001", () => {});
+  assert.ok(pre.stashPushed);
+  const calls = observeGit(t);
+  const result = postflightPopStash(root, "M001", pre.stashMarker, () => {});
+  assert.ok(result.needsManualRecovery);
+  assert.equal(calls.some(args => args.includes("restore")), false);
+  assert.equal(readFileSync(project, "utf8"), "base\n");
+  git(root, "stash", "apply", git(root, "rev-parse", "stash@{0}"));
+  assert.equal(readFileSync(project, "utf8"), "local");
+  assert.equal(readFileSync(join(state, "local.db-wal"), "utf8"), "wal");
+});
+
+test("correction counts skipped user databases and omits runtime databases", (t) => {
+  const { root, state } = repository(t);
+  writeFileSync(join(state, "notes.db"), "base");
+  git(root, "add", ".");
+  git(root, "commit", "-m", "track notes");
+  const names = ["gsd.db", "unit-claims.db-wal", "notes.db", "other.db"];
+  for (const name of names) writeFileSync(join(state, name), "local");
+  const pre = preflightCleanRoot(root, "M001", () => {});
+  assert.ok(pre.stashPushed);
+  const id = git(root, "rev-parse", "stash@{0}");
+  for (const name of ["gsd.db", "unit-claims.db", "other.db-journal"]) writeFileSync(join(state, name), "current");
+  const messages: string[] = [];
+  const result = postflightPopStash(root, "M001", pre.stashMarker, msg => messages.push(msg));
+  assert.equal(result.needsManualRecovery, false);
+  assert.equal(readFileSync(join(state, "notes.db"), "utf8"), "base");
+  assert.equal(existsSync(join(state, "other.db")), false);
+  const notices = messages.filter(msg => msg.includes("git show"));
+  assert.equal(notices.length, 1);
+  assert.match(notices[0], /2 files/);
+  assert.match(notices[0], /(?:notes|other)\.db/);
+  assert.ok(notices[0].includes(id));
+  assert.equal(git(root, "show", notices[0].split("git show ")[1]), "local");
+});
+
+for (const tracked of [false, true]) {
+  test("correction uses ordinary stash apply from a subfolder with " + (tracked ? "mixed files" : "untracked files"), (t) => {
+    const { root } = repository(t);
+    const app = join(root, "app");
+    const note = join(app, ".gsd", "notes.md");
+    mkdirSync(dirname(note), { recursive: true });
+    if (tracked) {
+      writeFileSync(note, "base");
+      git(root, "add", ".");
+      git(root, "commit", "-m", "track nested note");
+      git(root, "config", "diff.relative", "true");
+    }
+    writeFileSync(note, "local");
+    writeFileSync(join(root, "other.txt"), "outside");
+    const pre = preflightCleanRoot(app, "M001", () => {});
+    assert.ok(pre.stashPushed);
+    assert.equal(existsSync(join(root, "other.txt")), false);
+    const result = postflightPopStash(app, "M001", pre.stashMarker, () => {});
+    assert.equal(result.resolution, "applied");
+    assert.equal(readFileSync(join(root, "other.txt"), "utf8"), "outside");
+    assert.equal(readFileSync(note, "utf8"), "local");
+    assert.equal(git(root, "stash", "list"), "");
+  });
+}
+
+test("correction escapes Git error text when a file disappears before hashing", (t) => {
+  const { root, state } = repository(t);
+  const path = join(state, "draft\u009b31m.md");
+  writeFileSync(path, "local");
+  const pre = preflightCleanRoot(root, "M001", () => {});
+  assert.ok(pre.stashPushed);
+  writeFileSync(path, "current");
+  observeGit(t, undefined, () => rmSync(path));
+  const messages: string[] = [];
+  const result = postflightPopStash(root, "M001", pre.stashMarker, msg => messages.push(msg));
+  assert.ok(result.needsManualRecovery);
+  assert.match(messages.join(""), /draft\\u009b31m\.md/);
+  assert.doesNotMatch(result.message, /[\p{Cc}\p{Bidi_Control}]/u);
+  assert.match(git(root, "stash", "list"), /gsd-preflight-stash/);
 });
