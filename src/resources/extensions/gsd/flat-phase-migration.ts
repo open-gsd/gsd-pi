@@ -155,7 +155,7 @@ function newBackupPath(basePath: string): string {
 function removeOwnCopy(copy: string, restored: string | null): void {
   try {
     // The managed copy does not take every named stream along.
-    if (restored === null || firstMissing(inventory(copy), inventory(restored)) === null) rmSync(copy, RM_RETRY_OPTIONS);
+    if (restored === null || firstMissing(inventory(copy), inventory(restored)) === null) rmSync(copy, { ...RM_RETRY_OPTIONS, force: true });
   } catch (cleanupErr) {
     logWarning("migration", `could not clean backup ${copy}: ${(cleanupErr as Error).message}`);
   }

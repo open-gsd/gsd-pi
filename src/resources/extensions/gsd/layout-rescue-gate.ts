@@ -13,7 +13,9 @@ import { basename, dirname, join } from "node:path";
 
 import { isProjectionRootIdentityLockAvailable } from "@gsd/native/file-identity";
 
-import { getAllMilestones, getDbPath, getMilestoneSlices, isDbAvailable } from "./gsd-db.js";
+// Not from db-workspace.js: the engine loads this module, and that file would load the whole import code with it.
+import { getDbPath, isDbAvailable } from "./db/engine.js";
+import { getAllMilestones, getMilestoneSlices } from "./gsd-db.js";
 import type { MilestoneRow } from "./db-milestone-artifact-rows.js";
 import { dirIsContentBearingLegacyMilestone, resolveMilestonePath } from "./paths.js";
 import { isDiscardedMilestoneStatus, isHiddenFromRoadmap } from "./status-guards.js";
@@ -354,7 +356,8 @@ function stuckReason(basePath: string, options: LayoutCheckOptions): string | nu
     trees.test(String(entry?.["logicalPath"])) || trees.test(String(entry?.["evidencePath"]));
   try {
     const records = join(root, "migration", "unbound-projection-evidence.json");
-    if (existsSync(records) && (JSON.parse(readFileSync(records, "utf8")) as Array<Record<string, unknown>>).some(names)) {
+    // Without a database there is nothing to rescue from: the user reviews each record with `/gsd doctor`.
+    if (existsSync(records) && existsSync(join(root, "gsd.db")) && (JSON.parse(readFileSync(records, "utf8")) as Array<Record<string, unknown>>).some(names)) {
       return "an earlier move left recovery records for the plan folders";
     }
     // This version backs the nested tree up before it finishes its own ("v2-") operations.

@@ -16,9 +16,10 @@ import { syncDirectoryEntry } from "@gsd/native/directory-sync";
 import { createProjectionDirectorySync } from "./atomic-write.js";
 import { getActiveAutoWorkers } from "./db/auto-workers.js";
 import type { DbAdapter } from "./db-adapter.js";
+import { closeWorkflowDatabase, openWorkflowDatabase, openWorkflowDatabasePathOrNull } from "./db-workspace.js";
 import { withFileLock } from "./file-lock.js";
 import { flatPhaseMigrationLockTarget, isNativePartMissing, NATIVE_PART_MISSING } from "./flat-phase-migration.js";
-import { _getAdapter, closeDatabase, getDbPath, isDbAvailable, openExistingDatabase, withDatabaseMaintenanceClaim } from "./gsd-db.js";
+import { _getAdapter, openExistingDatabase, withDatabaseMaintenanceClaim } from "./gsd-db.js";
 import {
   asLayoutOwner, copyFolderStreams, earlierCopies, expectsPlanFiles, fileDigest, findRoadmap, firstMissing, holdsContent, inventory,
   isLayoutMigrationRunning, layoutRescueReason, MIGRATION_LOCK_STALE_MS, readRescueReceipt, RESCUE_RECEIPT, treeContent,
@@ -73,7 +74,7 @@ function readPlan(db: DbAdapter): Plan {
 
 /** Opening a database the normal way can already change it. */
 function readPlanWithoutChange(database: string): Plan {
-  const open = isDbAvailable() ? getDbPath() : null;
+  const open = openWorkflowDatabasePathOrNull();
   if (open !== null && realpathSync.native(open) === database) return readPlan(_getAdapter()!);
   // Without a log beside it, SQLite can read the one file and makes no other.
   const { db } = openSqliteReadOnly(database, { immutable: !existsSync(`${database}-wal`) });
@@ -156,7 +157,7 @@ function closeOnlyConnection(): void {
   } catch { /* busy */ }
   if (changed !== "delete") throw new Error(IN_USE);
   if (before !== "delete") journal(`=${String(before)}`);
-  closeDatabase();
+  closeWorkflowDatabase();
 }
 
 /** Our own connection is closed here, so any open handle belongs to somebody else, even an idle one. */
@@ -292,7 +293,7 @@ export async function handleDoctorRescue(
   let base = basePath;
   let first = "";
   let made = "";
-  const openBefore = isDbAvailable() ? getDbPath() : null;
+  const openBefore = openWorkflowDatabasePathOrNull();
   try {
     if (args.trim() !== "" && !consent) throw new Error(`unknown option. Use ${command}, or the exact command that it prints`);
     base = realpathSync.native(basePath);
@@ -343,7 +344,6 @@ export async function handleDoctorRescue(
     }
 
     // From here on the project may change.
-    const { openWorkflowDatabase } = await import("./db-workspace.js");
     const opened = openWorkflowDatabase(base);
     if (!opened.ok) throw opened.error ?? new Error(`the project database cannot be opened (${opened.reason})`);
     if (getActiveAutoWorkers().length > 0) throw new Error("auto mode is running for this project; stop it with /gsd stop");
@@ -425,9 +425,9 @@ export async function handleDoctorRescue(
       : `The rescue did not start: ${message}. This run moved no project file.${first && !made ? ` An earlier run can have moved files to .gsd/quarantine/${first}.` : ""}${made ? ` ${COPIES}/${made} holds ${existsSync(join(base, COPIES, made, COMPLETE)) ? "a checked copy" : "an unfinished copy"} of this run.` : ""}`, "error");
     return false;
   } finally {
-    if ((isDbAvailable() ? getDbPath() : null) !== openBefore) {
+    if (openWorkflowDatabasePathOrNull() !== openBefore) {
       try {
-        closeDatabase();
+        closeWorkflowDatabase();
         if (openBefore !== null) openExistingDatabase(openBefore);
       } catch { /* the next command reports it */ }
     }
