@@ -1,5 +1,22 @@
-import { spawnSync } from 'node:child_process';
+import { basename, resolve } from 'node:path';
+import { pipeline } from 'node:stream/promises';
+import { run } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { globSync, readFileSync } from 'node:fs';
+
+// Longest files observed in CI run 51840346342. These are scheduling hints only.
+const priority = [
+  'legacy-import-live-restore-fault.test.js',
+  'stream-adapter.test.js',
+  'workflow-authority-baseline.test.js',
+  'legacy-import-application-fault.test.js',
+  'workflow-authority-faults.test.js',
+  'semantic-shadow-capstone.test.js',
+];
+function rank(file) {
+  const index = priority.indexOf(basename(file));
+  return index < 0 ? priority.length : index;
+}
 
 export function shardFiles(patterns, part, total, match = globSync) {
   if (!Number.isSafeInteger(part) || !Number.isSafeInteger(total) || part < 1 || part > total) {
@@ -16,7 +33,8 @@ export function shardFiles(patterns, part, total, match = globSync) {
   }
   const selected = [...files].sort().filter((_, index) => index % total === part - 1);
   if (!selected.length) throw new Error('Empty unit shard');
-  return selected;
+  // Sort only after assigning parts. Unknown files keep their original order.
+  return selected.sort((a, b) => rank(a) - rank(b));
 }
 
 // Keep the same loader, isolation, reporter and file set as the local command.
@@ -38,10 +56,24 @@ if (import.meta.main) {
   const [part, total] = process.argv.slice(2).map(Number);
   const files = shardFiles(patterns, part, total);
   console.log('Unit shard %d/%d: %d files', part, total, files.length);
-  const result = spawnSync(process.execPath, [...args, ...files], {
-    stdio: 'inherit',
-    env: { ...process.env, GSD_UNIT_PART: String(part) },
+  // The CLI re-sorts explicit filenames. run() honors the supplied order.
+  const execArgv = ['--import', new URL('./unit-test-summary.mjs', import.meta.url).href];
+  let concurrency = true; // Node's default parallelism for isolated test files.
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '--import') execArgv.push(arg, args[++i]);
+    else if (/^--test-concurrency=[1-9]\d*$/.test(arg)) concurrency = Number(arg.split('=')[1]);
+    else if (!['--test', '--experimental-test-isolation=process',
+      '--test-reporter=./scripts/test-reporter-compact.mjs'].includes(arg)) {
+      throw new Error('Unsupported unit option: ' + arg);
+    }
+  }
+  const { default: Reporter } = await import(pathToFileURL(resolve('scripts/test-reporter-compact.mjs')));
+  const stream = run({ files: files.map(file => resolve(file)), isolation: 'process', concurrency, execArgv });
+  let success = false;
+  stream.on('test:summary', summary => {
+    if (!summary.file) success = summary.success;
   });
-  if (result.error) throw result.error;
-  process.exitCode = result.status ?? 1;
+  await pipeline(stream, new Reporter({ files, part }), process.stdout, { end: false });
+  process.exitCode = success ? 0 : 1;
 }

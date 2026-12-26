@@ -299,7 +299,7 @@ test('checkForGsdBrowserUpdates checks and caches the browser package independen
 test('checkForGsdBrowserUpdates treats a newer PATH browser as the current version', async (t) => {
   const tmp = mkdtempSync(join(tmpdir(), 'gsd-browser-update-'))
   const cachePath = join(tmp, '.update-check-gsd-browser')
-  const registry = await startMockRegistry({ version: '0.2.2' })
+  const registry = await startMockRegistry({ version: '0.2.3' })
   const originalPathVersion = process.env.GSD_BROWSER_PATH_VERSION
   t.after(async () => {
     if (originalPathVersion === undefined) {
@@ -311,7 +311,7 @@ test('checkForGsdBrowserUpdates treats a newer PATH browser as the current versi
     rmSync(tmp, { recursive: true, force: true })
   });
 
-  process.env.GSD_BROWSER_PATH_VERSION = '0.2.2'
+  process.env.GSD_BROWSER_PATH_VERSION = '0.2.3'
   let called = false
 
   await checkForGsdBrowserUpdates({
@@ -323,7 +323,7 @@ test('checkForGsdBrowserUpdates treats a newer PATH browser as the current versi
   })
 
   assert.equal(called, false, 'startup banner must not fire when PATH already has latest gsd-browser')
-  assert.equal(readUpdateCache(cachePath, GSD_BROWSER_PACKAGE_NAME)?.latestVersion, '0.2.2')
+  assert.equal(readUpdateCache(cachePath, GSD_BROWSER_PACKAGE_NAME)?.latestVersion, '0.2.3')
 })
 
 test('checkForGsdBrowserUpdates does not spawn PATH browser when browser cache is fresh', async (t) => {

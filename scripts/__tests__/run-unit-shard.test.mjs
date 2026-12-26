@@ -58,7 +58,11 @@ test('real shard propagates test failure and rejects a lost file completion', t 
   writeFileSync(join(cwd, 'a.test.mjs'), "import test from 'node:test'; test('a', () => {});");
   writeFileSync(join(cwd, 'b.test.mjs'), `
     import test from 'node:test';
-    test('b', () => { if (process.env.SCENARIO === 'fail') throw Error('fixture failure'); });
+    if (process.env.SCENARIO === 'early') process.exit(0);
+    test('b', () => {
+      if (process.env.SCENARIO === 'fail') throw Error('fixture failure');
+      if (process.env.SCENARIO === 'partial') process.exit(0);
+    });
   `);
   function run(scenario) {
     const env = { ...process.env, SCENARIO: scenario };
@@ -72,10 +76,69 @@ test('real shard propagates test failure and rejects a lost file completion', t 
   const good = run('pass');
   assert.equal(good.status, 0, good.stderr);
   assert.match(good.stdout, /2 passed, 0 failed/);
+  // Both helpers forward all Node arguments and expect exactly one JSON value.
+  writeFileSync(join(cwd, 'leaf.mjs'), 'console.log(JSON.stringify({ ok: true }));');
+  const readChild = `
+    import { execFileSync } from 'node:child_process';
+    function read(file, env = process.env) {
+      return JSON.parse(execFileSync(process.execPath, [...process.execArgv, file], { env }));
+    }
+  `;
+  writeFileSync(join(cwd, 'child.mjs'), readChild + "console.log(JSON.stringify(read('leaf.mjs')));");
+  const hook = new URL('../unit-test-summary.mjs', import.meta.url);
+  writeFileSync(join(cwd, 'a.test.mjs'), readChild + `
+    import test from 'node:test';
+    import assert from 'node:assert/strict';
+    test('helper stdout', () => {
+      assert.deepEqual(read('child.mjs'), { ok: true });
+      assert.deepEqual(read('child.mjs', { ...process.env, NODE_OPTIONS: '--import=${hook.href}' }), { ok: true });
+    });
+  `);
+  const helpers = run('helpers');
+  assert.equal(helpers.status, 0, helpers.stdout + helpers.stderr);
+  writeFileSync(join(cwd, 'a.test.mjs'), "import test from 'node:test'; test('a', () => {});");
   const failed = run('fail');
   assert.match(failed.stdout, /fixture failure/);
   assert.equal(failed.status, 1);
+  for (const scenario of ['early', 'partial']) {
+    const interrupted = run(scenario);
+    assert.equal(interrupted.status, 1, scenario);
+    assert.match(interrupted.stderr, /Missing test summary.*b\.test\.mjs/);
+  }
+  writeFileSync(join(cwd, 'a.test.mjs'), "import assert from 'node:assert/strict'; assert.ok(true);");
+  const standalone = run('pass');
+  assert.equal(standalone.status, 0, standalone.stderr);
+  assert.match(standalone.stdout, /2 passed, 0 failed/);
   const lost = run('lost');
   assert.equal(lost.status, 1);
   assert.match(lost.stderr, /Unit result mismatch.*b\.test\.mjs/);
+});
+
+test('a slow file starts before an unknown file without changing its part', t => {
+  const cwd = mkdtempSync(join(tmpdir(), 'unit-order-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  mkdirSync(join(cwd, 'scripts'));
+  const reporter = new URL('../test-reporter-compact.mjs', import.meta.url);
+  writeFileSync(join(cwd, 'scripts/test-reporter-compact.mjs'),
+    'export { default } from ' + JSON.stringify(reporter.href));
+  writeFileSync(join(cwd, 'hook.mjs'), "process.env.LOADED = 'yes';");
+  const command = 'node --import ./hook.mjs --experimental-test-isolation=process --test-concurrency=1 ' +
+    '--test-reporter=./scripts/test-reporter-compact.mjs --test "*.test.js"';
+  writeFileSync(join(cwd, 'package.json'), JSON.stringify({ scripts: { 'test:unit:compiled': command } }));
+  const slow = 'legacy-import-live-restore-fault.test.js';
+  for (const file of ['a.test.js', 'b.test.js', slow]) {
+    writeFileSync(join(cwd, file), `
+      require('node:test')('record', () => {
+        require('node:assert/strict').equal(process.env.LOADED, 'yes');
+        require('node:fs').appendFileSync('order', '${file} ');
+      });
+    `);
+  }
+  const env = { ...process.env };
+  delete env.NODE_TEST_CONTEXT;
+  delete env.GITHUB_OUTPUT;
+  const result = spawnSync(process.execPath, [resolve('scripts/run-unit-shard.mjs'), '1', '2'],
+    { cwd, env, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(readFileSync(join(cwd, 'order'), 'utf8'), slow + ' a.test.js ');
 });

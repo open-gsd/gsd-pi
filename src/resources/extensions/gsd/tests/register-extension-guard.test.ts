@@ -167,7 +167,9 @@ test("handleRecoverableExtensionProcessError swallows message-only 'write EIO' w
   }
 });
 
-test("handleRecoverableExtensionProcessError swallows write EIO when an output stream is already closed", () => {
+test("handleRecoverableExtensionProcessError swallows write EIO when an output stream is already closed", (t) => {
+  // The guard exits when stdout is gone. Let this file finish its remaining tests.
+  const exit = t.mock.method(process, "exit", () => undefined as never);
   // Fallback evidence path: no stdout-boundary frames in the stack, but the
   // output stream itself is known-closed/broken.
   // `destroyed` is a prototype accessor on Writable; shadow it with an own
@@ -183,6 +185,8 @@ test("handleRecoverableExtensionProcessError swallows write EIO when an output s
       }),
     );
     assert.equal(handled, true);
+    assert.equal(exit.mock.callCount(), 1);
+    assert.deepEqual(exit.mock.calls[0].arguments, [0]);
   } finally {
     delete (process.stdout as unknown as { destroyed?: boolean }).destroyed;
   }

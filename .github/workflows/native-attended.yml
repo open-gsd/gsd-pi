@@ -52,7 +52,7 @@ jobs:
           echo "Testing source SHA: $sha"
 
       - name: Checkout tested SHA
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ steps.sha.outputs.sha }}
           persist-credentials: false
@@ -106,7 +106,12 @@ jobs:
           test -f packages/native/dist/directory-sync/index.js
 
       - name: Test native fixture builder
-        run: node --test scripts/__tests__/build-native-fixture-package.test.mjs
+        shell: bash
+        run: |
+          set -euo pipefail
+          file=scripts/__tests__/build-native-fixture-package.test.mjs
+          node --test --test-reporter=tap "$file" 2>&1 | tee native-builder.tap.log
+          node scripts/assert-test-run.mjs native-builder.tap.log "$file" 11
 
       - name: Build native attended fixture package
         id: fixture
@@ -129,13 +134,15 @@ jobs:
           # this step; it is never converted into a skip or a pass. GitHub runs
           # bash with -e, so `|| rc=$?` keeps the step alive to print the log.
           rc=0
-          node --import tsx --test --test-concurrency=1 src/tests/coordination-maintenance-attended.test.ts \
+          file=src/tests/coordination-maintenance-attended.test.ts
+          node --import tsx --test --test-reporter=tap --test-concurrency=1 "$file" \
             > native-attended.tap.log 2>&1 || rc=$?
           cat native-attended.tap.log
           if [ "$rc" -ne 0 ]; then
             echo "::error::native attended fixtures failed (exit $rc)"
             exit "$rc"
           fi
+          node scripts/assert-test-run.mjs native-attended.tap.log "$file" 50
 
       - name: Record provenance
         if: always()
@@ -151,11 +158,12 @@ jobs:
 
       - name: Upload logs and provenance
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: native-attended-${{ steps.sha.outputs.sha }}
           path: |
             native-attended.tap.log
+            native-builder.tap.log
             native-attended.provenance.txt
           if-no-files-found: warn
 

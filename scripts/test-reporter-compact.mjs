@@ -17,17 +17,24 @@ export function checkResults(expected, reported) {
 
 export default class CompactReporter extends Transform {
   #files = [];
+  #summaries = new Set();
   #pass = 0;
   #fail = 0;
   #skip = 0;
   #failures = [];
 
-  constructor() {
+  #shard;
+
+  constructor(shard) {
     super({ objectMode: true });
+    this.#shard = shard;
   }
 
   _transform(event, _enc, cb) {
     switch (event.type) {
+      case 'test:summary':
+        if (event.data.file) this.#summaries.add(relative(process.cwd(), event.data.file));
+        break;
       case 'test:complete': {
         // The parent runner measures the whole file, including process startup.
         const { file, name, nesting, details, entryFile } = event.data;
@@ -63,11 +70,13 @@ export default class CompactReporter extends Transform {
     }
     const status = this.#fail === 0 ? '✔' : '✖';
     this.push(`\n${status} ${this.#pass} passed, ${this.#fail} failed, ${this.#skip} skipped\n`);
-    const part = process.env.GSD_UNIT_PART;
-    if (part) {
-      // The shard runner passes explicit filenames, never globs.
-      checkResults(process.argv.slice(1).map(file => relative(process.cwd(), file)),
-        this.#files.map(({ file }) => file));
+    if (this.#shard) {
+      const { files, part } = this.#shard;
+      checkResults(files, this.#files.map(({ file }) => file));
+      // A child that calls process.exit(0) still gets a successful file
+      // completion from the parent, but never finishes its own test run.
+      const missing = files.filter(file => !this.#summaries.has(file));
+      if (missing.length) return cb(new Error('Missing test summary: ' + missing.join(', ')));
       if (process.env.GITHUB_OUTPUT) {
         appendFileSync(process.env.GITHUB_OUTPUT, 'part' + part + '=' + this.#pass + ',' + this.#skip + '\n');
       }
