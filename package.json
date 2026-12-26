@@ -180,7 +180,7 @@
     "@mistralai/mistralai": "2.2.1",
     "@aws-sdk/credential-provider-node": "3.972.82",
     "@modelcontextprotocol/sdk": "^1.27.1",
-    "@opengsd/gsd-browser": "0.2.3",
+    "@opengsd/gsd-browser": "0.2.4",
     "@silvia-odwyer/photon-node": "^0.3.4",
     "@sinclair/typebox": "^0.34.41",
     "@smithy/node-http-handler": "^4.7.3",
