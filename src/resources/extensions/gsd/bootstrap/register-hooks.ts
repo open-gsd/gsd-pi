@@ -1426,6 +1426,7 @@ export function registerHooks(
   });
 
   pi.on("before_agent_start", async (event, ctx: ExtensionContext) => {
+    waitingRetry = undefined;
     clearAutoCompletionStopInProgress();
     resetPendingGatePauseGuard();
     resetLoopGuardAbortGuard();
@@ -1523,13 +1524,23 @@ export function registerHooks(
     };
   });
 
-  // Selecting a fallback does not guarantee the continuation will run. Only its
-  // first assistant response may supersede this abort, before any gate tool runs.
-  let pendingFallback: { run: CurrentUnit & { basePath: string }; model: StartModel } | undefined;
+  // Core announces a retry before its cancellable delay. Only continue() starts
+  // a fresh agent run without a new prompt. Bind the response to that run.
+  type Recovery = { run: CurrentUnit & { basePath: string }; model: StartModel };
+  let waitingRetry: (Recovery & { failedSignal: AbortSignal }) | undefined;
+  let pendingResponse: (Recovery & { retrySignal?: AbortSignal }) | undefined;
+
+  pi.on("agent_start", (_event, ctx) => {
+    const retry = waitingRetry;
+    waitingRetry = undefined;
+    if (retry && ctx.signal && ctx.signal !== retry.failedSignal && !retry.failedSignal.aborted) {
+      pendingResponse = { run: retry.run, model: retry.model, retrySignal: ctx.signal };
+    }
+  });
 
   pi.on("agent_end", async (event, ctx: ExtensionContext) => {
     approvalQuestionAbortInFlight = false;
-    pendingFallback = undefined;
+    waitingRetry = pendingResponse = undefined;
     const run = recordRetryableTurnAbort(event);
     resetToolCallLoopGuard();
     resetPendingGatePauseGuard();
@@ -1553,7 +1564,9 @@ export function registerHooks(
         );
       }
       await handleAgentEnd(pi, event, ctx, (model) => {
-        if (run) pendingFallback = { run, model };
+        if (run) pendingResponse = { run, model };
+      }, (model) => {
+        if (run && ctx.signal) waitingRetry = { run, model, failedSignal: ctx.signal };
       });
     } finally {
       activateDeferredApprovalGate(agentEndBasePath);
@@ -1578,6 +1591,7 @@ export function registerHooks(
   // start so a unit transition mid-stream cannot relabel the in-flight
   // response, then attach it on the matching message_end.
   pi.on("message_start", async (event) => {
+    if (pendingResponse?.retrySignal && event.message.role !== "assistant") pendingResponse = undefined;
     // Model-response boundary for the loop guard's escalation streak (#2877):
     // a block can only escalate once the model has seen it, i.e. a new
     // ASSISTANT response started after it fired. Tool-result messages also
@@ -1590,15 +1604,16 @@ export function registerHooks(
     captureAssistantRoutingStart(event.message, autoSession.currentUnitRouting, isAutoActive());
   });
 
-  pi.on("message_end", async (event) => {
+  pi.on("message_end", async (event, ctx) => {
     const message = event.message;
-    if (pendingFallback && message.role === "assistant") {
-      const { run, model } = pendingFallback;
-      pendingFallback = undefined;
+    if (pendingResponse && message.role === "assistant"
+      && (!pendingResponse.retrySignal || pendingResponse.retrySignal === ctx.signal)) {
+      const { run, model, retrySignal } = pendingResponse;
+      pendingResponse = undefined;
       const { active, basePath, currentUnit } = getAutoRuntimeSnapshot();
       const sameRun = active && basePath === run.basePath && currentUnit?.type === run.type
         && currentUnit.id === run.id && currentUnit.startedAt === run.startedAt;
-      if (sameRun && message.provider === model.provider && message.model === model.id
+      if (sameRun && !retrySignal?.aborted && message.provider === model.provider && message.model === model.id
         && (message.stopReason === "toolUse" || message.stopReason === "stop")
         && message.content.some(part => part.type === "toolCall")) {
         clearUnitHarnessAbort(basePath, run.type, run.id, run.startedAt, "turn-abort");

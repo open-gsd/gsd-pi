@@ -3,7 +3,13 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import type { ExtensionAPI } from "@gsd/pi-coding-agent";
+import { AgentSessionEventsModule } from "@gsd/agent-core/session/agent-session-events.js";
+import type { AgentSessionHost } from "@gsd/agent-core/session/agent-session-host.js";
+import { AgentSessionPromptModule } from "@gsd/agent-core/session/agent-session-prompt.js";
+import { Agent } from "@gsd/pi-agent-core";
+import { createFauxCore, fauxAssistantMessage, fauxToolCall } from "@gsd/pi-ai";
+import { SessionManager, type ExtensionAPI } from "@gsd/pi-coding-agent";
+import { Type } from "typebox";
 import { autoSession } from "../auto-runtime-state.ts";
 import { clearTemporaryModelBlocksForTest } from "../blocked-models.ts";
 import { registerDbTools } from "../bootstrap/db-tools.ts";
@@ -69,8 +75,8 @@ function unitHarness(t: TestContext, { available = true, type = "run-uat" }: Uni
   registerHooks(pi, []);
   registerDbTools(pi);
   registerExecTools(pi);
-  async function emit(name: string, event: unknown) {
-    for (const handler of handlers.get(name) ?? []) await handler(event, ctx);
+  async function emit(name: string, event: unknown, context = ctx) {
+    for (const handler of handlers.get(name) ?? []) await handler(event, context);
   }
   const abort = () => readUnitHarnessAbort(base, unit.type, unit.id, unit.startedAt);
   const execute = (name: string, id: string, input: unknown) => tools.get(name)!(id, input, undefined, undefined, ctx);
@@ -132,7 +138,7 @@ function unitHarness(t: TestContext, { available = true, type = "run-uat" }: Uni
     openDatabase(join(base, ".gsd", "gsd.db"));
     registerHooks(pi, []);
   }
-  return { emit, save, abort, request, check, base, unit, rateLimit, restart, retryOnPrimary };
+  return { emit, save, abort, request, check, base, unit, rateLimit, restart, retryOnPrimary, execute, ctx };
 }
 
 async function rateLimitedUnit(t: TestContext, options: UnitOptions = {}) {
@@ -348,3 +354,92 @@ test("every abort state handles each possible next mark, turn clear and successf
     }
   }
 });
+
+async function runProviderRetry(t: TestContext, outcome: "success" | "exhausted" | "cancel" | "stop") {
+  const { emit, execute, abort, ctx, base, unit } = unitHarness(t, { type: "hook/review", available: false });
+  autoSession.autoModeStartModel = null;
+  const provider = createFauxCore({ provider: primary.provider, models: [primary] });
+  const name = "gsd_hook_verdict_save";
+  const input = { hookName: "review", unitId: "M001/S01", verdict: "pass", rationale: "Plan verified." };
+  const failure = fauxAssistantMessage("", { stopReason: "error", errorMessage: "503 Service Unavailable" });
+  const response = fauxAssistantMessage(fauxToolCall(name, input), { stopReason: "toolUse" });
+  let saved: ToolExecutionResult | undefined;
+  const agent = new Agent({
+    streamFn: provider.streamSimple,
+    initialState: {
+      model: provider.getModel(),
+      tools: [{
+        name, label: name, description: "Save the verdict", parameters: Type.Object({}, { additionalProperties: true }),
+        async execute(id, args) {
+          saved = await execute(name, id, args);
+          return saved;
+        },
+      }],
+    },
+  });
+  const decisions: boolean[] = [];
+  let firstSignal: AbortSignal | undefined;
+  const forward = (event: { type: string }) => {
+    firstSignal ??= agent.signal;
+    const context = { ...ctx, signal: agent.signal };
+    return emit(event.type, event, context);
+  };
+  // Use the session's own retry decision, backoff and continuation. Forward
+  // extension events into the same registered hooks as the fallback tests.
+  const host = {
+    agent, sessionManager: SessionManager.inMemory(), _retryAttempt: 0,
+    _steeringMessages: [], _followUpMessages: [], _eventListeners: [],
+    _extensionRunner: { emit: forward, emitMessageEnd: forward, emitBoundary() {} },
+    settingsManager: { getRetrySettings: () => ({ enabled: true, maxRetries: 1, baseDelayMs: 1 }) },
+    markFirstStreamActivity() {}, markTurnLatency() {}, flushPendingBashMessages() {},
+    checkCompaction: async () => false,
+  } as unknown as AgentSessionHost;
+  const prompt = new AgentSessionPromptModule(host);
+  const events = new AgentSessionEventsModule(host);
+  host.canPrepareRetry = prompt.canPrepareRetry.bind(prompt);
+  host.emit = events.emit.bind(events);
+  agent.subscribe(events.handleAgentEvent);
+  events.subscribe(event => {
+    if (event.type === "agent_end") decisions.push(event.willRetry);
+    if (event.type === "auto_retry_start" && outcome === "cancel") queueMicrotask(() => prompt.abortRetry());
+  });
+  const stale = { message: { ...response, provider: primary.provider, model: primary.id } };
+  let late: ToolExecutionResult | undefined;
+  provider.setResponses([failure, async () => {
+    // Replay the failed run's response after the retry has already started.
+    const oldContext = { ...ctx, signal: firstSignal };
+    await emit("message_end", stale, oldContext);
+    late = await execute(name, "old", input);
+    if (outcome === "stop") agent.abort("user");
+    return outcome === "exhausted"
+      ? fauxAssistantMessage("", { stopReason: "error", errorMessage: "429 rate limit exceeded" })
+      : response;
+  }, fauxAssistantMessage("done")]);
+  await prompt.runAgentPrompt({ role: "user", content: "Review", timestamp: Date.now() });
+  assert.deepEqual(decisions, outcome === "cancel" ? [true] : [true, false]);
+  if (outcome !== "cancel") assert.equal(late?.details.harnessAbortKind, "turn-abort");
+  if (outcome === "success") {
+    assert.ok(saved);
+    assert.equal(saved.details.harnessAbortKind, undefined);
+    assert.equal(getHookGateVerdict("review", "M001/S01")?.verdict, "pass");
+  } else {
+    assert.equal(provider.state.callCount, outcome === "cancel" ? 1 : 2);
+    assert.equal(abort()?.kind, "turn-abort");
+    // A user stop pauses auto mode. Probe the same unit run with its guard active.
+    Object.assign(autoSession, { active: true, basePath: base, currentUnit: unit });
+    const oldContext = { ...ctx, signal: firstSignal };
+    await emit("message_end", stale, oldContext);
+    assert.equal((await execute(name, "late", input)).details.harnessAbortKind, "turn-abort");
+    if (outcome === "cancel") {
+      // A new prompt also starts an agent run, but cannot inherit the retry.
+      provider.setResponses([response, fauxAssistantMessage("done")]);
+      await agent.prompt("New request");
+      assert.equal(saved?.details.harnessAbortKind, "turn-abort");
+    }
+    assert.ok(!getHookGateVerdict("review", "M001/S01"));
+  }
+}
+
+for (const outcome of ["success", "exhausted", "cancel", "stop"] as const) {
+  test(`same-model retry after 503: ${outcome}`, t => runProviderRetry(t, outcome));
+}
