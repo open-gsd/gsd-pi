@@ -7,7 +7,7 @@ const path = require('node:path');
 
 const DEFAULT_MAX_CONTENT = 1850;
 const SECTION_LIMITS = Object.freeze([
-  ['Breaking', 4],
+  ['Breaking Changes', 4],
   ['Security', 4],
   ['Added', 4],
   ['Fixed', 4],
@@ -53,7 +53,7 @@ function normalizeHeading(value) {
   const heading = value.trim().replace(/:$/, '');
   const lower = heading.toLowerCase();
 
-  if (lower.includes('breaking')) return 'Breaking';
+  if (lower.includes('breaking')) return 'Breaking Changes';
   if (lower.includes('security')) return 'Security';
   if (lower === 'added' || lower === 'additions' || lower === 'feature' || lower === 'features') return 'Added';
   if (lower === 'fixed' || lower === 'fix' || lower === 'fixes' || lower === 'bug fixes') return 'Fixed';

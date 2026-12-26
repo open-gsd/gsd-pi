@@ -11,10 +11,10 @@ export const DEFAULT_MAX_HIGHLIGHTS = 8;
 const README_HEADING = "## Latest Release Highlights";
 const SECTION_START = "<!-- release-highlights:start -->";
 const SECTION_END = "<!-- release-highlights:end -->";
-const CATEGORY_ORDER = ["Added", "Changed", "Fixed", "Removed"];
+const CATEGORY_ORDER = ["Breaking Changes", "Added", "Changed", "Fixed", "Removed"];
 
 export function buildReadmeReleaseHighlights(releaseNotes, options = {}) {
-  const highlights = collectReleaseHighlights(
+  const highlights = selectHighlights(
     releaseNotes,
     options.maxHighlights ?? DEFAULT_MAX_HIGHLIGHTS,
   );
@@ -30,7 +30,16 @@ export function buildReadmeReleaseHighlights(releaseNotes, options = {}) {
     lines.push(`Latest release: **${version}**`, "");
   }
 
-  lines.push(...highlights, "", SECTION_END);
+  let inBreaking = highlights[0].category === "Breaking Changes";
+  if (inBreaking) lines.push("### Breaking Changes");
+  for (const item of highlights) {
+    if (inBreaking && item.category !== "Breaking Changes") {
+      lines.push("", "### Other highlights");
+      inBreaking = false;
+    }
+    lines.push(item.text);
+  }
+  lines.push("", SECTION_END);
 
   return lines.join("\n");
 }
@@ -55,6 +64,10 @@ export function updateReadmeReleaseHighlights(readme, releaseNotes, options = {}
 }
 
 export function collectReleaseHighlights(releaseNotes, maxHighlights = DEFAULT_MAX_HIGHLIGHTS) {
+  return selectHighlights(releaseNotes, maxHighlights).map((item) => item.text);
+}
+
+function selectHighlights(releaseNotes, maxHighlights) {
   const max = Number(maxHighlights);
 
   if (!Number.isInteger(max) || max <= 0) {
@@ -80,7 +93,6 @@ export function collectReleaseHighlights(releaseNotes, maxHighlights = DEFAULT_M
     if (text) {
       items.push({
         category: currentCategory,
-        order: items.length,
         text,
       });
     }
@@ -96,12 +108,8 @@ export function collectReleaseHighlights(releaseNotes, maxHighlights = DEFAULT_M
       seen.add(key);
       return true;
     })
-    .sort((a, b) => {
-      const categoryDiff = categoryRank(a.category) - categoryRank(b.category);
-      return categoryDiff || a.order - b.order;
-    })
-    .slice(0, max)
-    .map((item) => item.text);
+    .sort((a, b) => categoryRank(a.category) - categoryRank(b.category))
+    .slice(0, max);
 }
 
 function formatHighlight(category, value) {

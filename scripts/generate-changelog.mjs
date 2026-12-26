@@ -30,7 +30,7 @@ if (!stableTag) {
 // ---------------------------------------------------------------------------
 const range = `${stableTag}..HEAD`;
 const rawLog = execSync(
-  `git log ${range} --pretty=format:"%H %s" --no-merges`,
+  `git log ${range} -z --format="%s%x00%B" --no-merges`,
   { cwd: root, encoding: "utf-8" }
 ).trim();
 
@@ -39,24 +39,15 @@ if (!rawLog) {
   process.exit(1);
 }
 
-// Full commit bodies (NUL-separated) so footer-style breaking-change markers
-// like `BREAKING CHANGE:` / `BREAKING-CHANGE:` are detected, not just the `!:`
-// subject convention. A footer marker on a non-`!` commit is still a major bump.
-const rawBodies = execSync(
-  `git log ${range} --pretty=format:"%B%x00" --no-merges`,
-  { cwd: root, encoding: "utf-8" }
-);
-const hasBreakingFooter = rawBodies
-  .split("\0")
-  .some((body) => /^BREAKING[ -]CHANGE:/m.test(body));
+// Pair each subject with its full message, including any breaking footer.
+const fields = rawLog.split("\0");
 
 // ---------------------------------------------------------------------------
 // 3. Parse conventional commits
 // ---------------------------------------------------------------------------
 const CONVENTIONAL_RE = /^(?<type>\w+)(?:\((?<scope>[^)]*)\))?!?:\s*(?<desc>.+)$/;
-const DISPLAY_FILTER = new Set(["ci", "docs", "test", "tests", "style"]);
 
-const groups = { Added: [], Fixed: [], Changed: [], Removed: [] };
+const groups = { "Breaking Changes": [], Added: [], Fixed: [], Changed: [], Removed: [] };
 const TYPE_MAP = {
   feat: "Added",
   fix: "Fixed",
@@ -66,29 +57,17 @@ const TYPE_MAP = {
   revert: "Removed",
 };
 
-let hasBreaking = hasBreakingFooter;
 let hasFeat = false;
 let userFacingCount = 0;
 
-for (const line of rawLog.split("\n")) {
-  const spaceIdx = line.indexOf(" ");
-  const subject = line.slice(spaceIdx + 1);
-
-  if (subject.includes("BREAKING CHANGE") || subject.includes("!:")) {
-    hasBreaking = true;
-  }
-
-  const match = CONVENTIONAL_RE.exec(subject);
-  if (!match) continue;
-
-  const { type, scope, desc } = match.groups;
-
+for (let i = 0; i < fields.length - 1; i += 2) {
+  const subject = fields[i];
+  const breaking = subject.includes("BREAKING CHANGE") || subject.includes("!:")
+    || /^BREAKING[ -]CHANGE:/m.test(fields[i + 1]);
+  const { type, scope, desc = subject } = CONVENTIONAL_RE.exec(subject)?.groups ?? {};
   if (type === "feat") hasFeat = true;
 
-  // Skip display-only types but still count them for bump logic
-  if (DISPLAY_FILTER.has(type)) continue;
-
-  const group = TYPE_MAP[type];
+  const group = breaking ? "Breaking Changes" : TYPE_MAP[type];
   if (!group) continue;
 
   userFacingCount++;
@@ -104,7 +83,7 @@ if (userFacingCount === 0) {
 // ---------------------------------------------------------------------------
 // 4. Determine bump type and new version
 // ---------------------------------------------------------------------------
-const bumpType = hasBreaking ? "major" : hasFeat ? "minor" : "patch";
+let bumpType = groups["Breaking Changes"].length ? "major" : hasFeat ? "minor" : "patch";
 
 // Use the higher of (latest stable tag, package.json version) as the baseline.
 // Tag is the authoritative record of what's already published; package.json can
@@ -135,6 +114,19 @@ switch (bumpType) {
   case "patch":
     newVersion = `${major}.${minor}.${patch + 1}`;
     break;
+}
+
+const override = process.env.PRODUCTION_VERSION;
+if (override) {
+  const parts = override.split(".").map(Number);
+  if (!/^(0|[1-9]\d*)(\.(0|[1-9]\d*)){2}$/.test(override)
+      || !parts.every(Number.isSafeInteger) || cmp(override, baseline) <= 0) {
+    console.error(`PRODUCTION_VERSION must be a stable X.Y.Z greater than ${baseline}.`);
+    process.exit(1);
+  }
+  console.error(`[generate-changelog] Overriding automatic version ${newVersion} with ${override}.`);
+  newVersion = override;
+  bumpType = parts[0] !== major ? "major" : parts[1] !== minor ? "minor" : "patch";
 }
 
 // ---------------------------------------------------------------------------

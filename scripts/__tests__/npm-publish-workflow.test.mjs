@@ -29,6 +29,28 @@ test("npm publish exposes only supported npm channels", () => {
   assert.deepEqual(channel.options, ["dev", "next", "latest"]);
 });
 
+test("latest validates an explicit production version before stamping or publishing dev", () => {
+  const input = workflow.on.workflow_dispatch.inputs.production_version;
+  assert.equal(input.type, "string");
+  assert.equal(input.default, "");
+  assert.equal(input.required, false);
+  const plan = workflow.jobs["prod-release-plan"].steps.find((step) => step.id === "release");
+  assert.equal(plan.env.PRODUCTION_VERSION, "${{ inputs.production_version }}");
+
+  const job = workflow.jobs["prerelease-publish"];
+  assert.equal(job.if, "${{ !inputs.resume_prerelease_run }}");
+  const checks = job.steps.filter((step) => step.env?.PRODUCTION_VERSION !== undefined);
+  assert.equal(checks.length, 1, "only the early version check should receive the override");
+  const [check] = checks;
+  assert.equal(check.if, "${{ inputs.channel == 'latest' && inputs.production_version != '' }}");
+  assert.equal(check.env.PRODUCTION_VERSION, plan.env.PRODUCTION_VERSION);
+  assert.equal(check.run, "node scripts/generate-changelog.mjs > /dev/null");
+  assert.ok(!check["continue-on-error"]);
+  const index = job.steps.indexOf(check);
+  assert.ok(index < job.steps.findIndex((step) => step.id === "stamp"));
+  assert.ok(index < job.steps.findIndex((step) => step.name === prereleasePublishStep));
+});
+
 test("prerelease publish gates through the effective prerelease GitHub Environment", () => {
   assert.equal(workflow.jobs["prerelease-publish"].environment, prereleaseChannel);
 });
