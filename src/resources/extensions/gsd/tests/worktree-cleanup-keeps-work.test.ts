@@ -836,10 +836,11 @@ test("creation stops at a Git pointer to a drive that is not there", { skip: mis
   assert.deepEqual(readdirSync(path), [".git"]);
 });
 
-/** Files, link counts and Git's references of the whole project and everything beside it. The open database is left out. */
+/** Files with their link counts and Git's references of the whole project and everything beside it. The open database is left out. */
 function everything({ base, beside }: Project): unknown {
   const files = Object.entries({ ...snapshot(base), ...snapshot(beside) }).filter(([path]) => !/gsd\.db|[\\/]\.git[\\/]/.test(path));
-  return [files, files.map(([path]) => lstatSync(path).nlink), git(base, "for-each-ref"), git(base, "worktree", "list")];
+  // On Linux a folder counts its subfolders, and Git's prune removes an empty `.git/worktrees`.
+  return [files, files.map(([path, content]) => content === "folder" ? 0 : lstatSync(path).nlink), git(base, "for-each-ref"), git(base, "worktree", "list")];
 }
 
 /** The message names the folder, what is in it and what to do. */
