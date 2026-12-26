@@ -22,6 +22,7 @@ export type UnitBudgetKind =
   | "tool-unavailable"
   | "pre-exec"
   | "verification"
+  | "validation-attention"
   | "git-commit"
   | "timeout-recovery"
   | "exhausted";

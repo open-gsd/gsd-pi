@@ -56,7 +56,9 @@ import {
   setVerificationRetry,
   verificationBudget,
 } from "./auto/verification-retry-state.js";
-import { readUnitBudget, spendUnitBudget } from "./db/unit-dispatch-budgets.js";
+import { readUnitBudget, resetUnitBudget, spendUnitBudget } from "./db/unit-dispatch-budgets.js";
+import { readMilestoneCloseoutReadiness } from "./db/milestone-closeout-readiness.js";
+import { clearLivenessBlockSignatures } from "./db/writers/liveness-backstop.js";
 import { decideVerificationVerdict, describeHostVerificationRationale } from "./verification-verdict.js";
 import { DEFAULT_COMMAND_TIMEOUT_MS } from "./constants.js";
 import type { SliceRow } from "./db-task-slice-rows.js";
@@ -90,6 +92,7 @@ import {
 import { internalExecutionInvocation } from "./execution-invocation.js";
 import {
   captureVerificationSourceSnapshot,
+  readSourceRevisionForRecord,
   resolveVerificationRepositoryTargets,
   verificationSourceChanged,
   verificationSourceSnapshotOptions,
@@ -537,12 +540,25 @@ async function runValidateMilestonePostCheck(
 
   const validationUnit = s.currentUnit;
   const validationBudget = verificationBudget(validationUnit.type, validationUnit.id);
+  // Artifact verification clears "verification" before this check. Preserve
+  // the verdict's one retry across dispatches until resolution or human review.
+  const attentionBudget = { ...validationBudget, kind: "validation-attention" } as const;
+  const releaseAttentionRetry = (): void => {
+    if (!readUnitBudget(s.unclaimedUnitBudgets, attentionBudget)) return;
+    clearLivenessBlockSignatures({
+      scopeId: s.canonicalProjectRoot,
+      guardId: "finalize-retry",
+      unitType: validationUnit.type,
+      unitId: validationUnit.id,
+    });
+    resetUnitBudget(s.unclaimedUnitBudgets, attentionBudget);
+  };
   const clearValidationRetry = (): void => {
     clearVerificationRetry(s, validationUnit.type, validationUnit.id);
   };
 
-  const setToolFailureRetry = (message: string): VerificationResult => {
-    const attempt = spendUnitBudget(s.unclaimedUnitBudgets, validationBudget);
+  const setToolFailureRetry = (message: string, budget = validationBudget): VerificationResult => {
+    const attempt = spendUnitBudget(s.unclaimedUnitBudgets, budget);
     setVerificationRetry(s, validationUnit.type, {
       unitId: validationUnit.id,
       failureContext: message,
@@ -588,28 +604,31 @@ async function runValidateMilestonePostCheck(
     // technical failure. Canonical validation gets one bounded re-validation
     // (the evidence may be stale); when the verdict recurs, pause for human
     // review instead of retrying until the liveness backstop wedges.
-    if (readUnitBudget(s.unclaimedUnitBudgets, validationBudget) < 1) {
+    const findings = `Milestone ${mid} validation returned needs-attention. Review findings in ${mid}-VALIDATION.md or run /gsd status.`;
+    if (readUnitBudget(s.unclaimedUnitBudgets, attentionBudget) < 1) {
+      const sourceRevision = readSourceRevisionForRecord(validationUnit.workspaceRoot ?? s.basePath, prefs);
+      const readiness = readMilestoneCloseoutReadiness({ milestoneId: mid, sourceRevision: sourceRevision ?? undefined });
+      const stale = !readiness.ready && readiness.blockers.some(blocker =>
+        blocker.kind === "validation-stale" || blocker.kind === "validation-source-revision-mismatch" ||
+        (blocker.kind === "source-revision-mismatch" && blocker.testedSourceRevision !== null)
+      );
+      const guidance = stale
+        ? "Validation needs fresh objective evidence. Rerun verification, then call gsd_validate_milestone again."
+        : "Address the findings, then call gsd_validate_milestone again.";
       await persistMilestoneValidationGate(
         "retry",
         "verification",
-        "canonical objective validation needs fresh agent-owned verification",
-        `Milestone ${mid} validation returned needs-attention`,
+        guidance,
+        findings,
         mid,
       );
-      return setToolFailureRetry(
-        `Milestone ${mid} canonical validation needs fresh objective evidence. Repair or rerun verification, then call gsd_validate_milestone again.`,
-      );
+      return setToolFailureRetry(`${findings} ${guidance}`, attentionBudget);
     }
-    clearValidationRetry();
-    ctx.ui.notify(
-      `Milestone ${mid} validation returned verdict=needs-attention. Pausing for human review.`,
-      "error",
-    );
+    const message = `${findings} Pausing for human review. After fixing the issue, run /gsd validate-milestone.`;
+    ctx.ui.notify(message, "error");
     process.stderr.write(
       [
-        `validate-milestone: pausing — verdict=needs-attention for ${mid}.`,
-        `Review details with /gsd status.`,
-        `After fixing the issue, run /gsd validate-milestone.`,
+        message,
         `Canonical validation cannot be overridden; re-validate with current evidence.`,
         `To defer it, run /gsd park ${mid}.`,
         "",
@@ -619,17 +638,21 @@ async function runValidateMilestonePostCheck(
       "manual-attention",
       "manual-attention",
       "needs-attention verdict requires human review",
-      `Milestone ${mid} validation returned needs-attention`,
+      findings,
       mid,
     );
-    await pauseAuto(ctx, pi, "machine_fixable", {
-      message: `Milestone ${mid} validation needs attention.`,
+    releaseAttentionRetry();
+    clearValidationRetry();
+    // The reviewer must decide how to address the outstanding findings.
+    await pauseAuto(ctx, pi, "ambiguous_intent", {
+      message,
       category: "unknown",
     });
     return "pause";
   }
 
   if (verdict !== "needs-remediation") {
+    releaseAttentionRetry();
     await persistMilestoneValidationGate(
       "pass",
       "none",
@@ -646,6 +669,7 @@ async function runValidateMilestonePostCheck(
   // work — proceed normally. The state machine will execute those slices and
   // re-validate per the #3596/#3670 fix.
   if (incompleteSliceCount > 0) {
+    releaseAttentionRetry();
     await persistMilestoneValidationGate(
       "pass",
       "none",

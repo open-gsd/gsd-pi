@@ -2,12 +2,14 @@
 
 import { describe, test, mock, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
 import { runPostUnitVerification, type VerificationContext } from "../auto-verification.ts";
 import { AutoSession } from "../auto/session.ts";
+import { readSourceRevisionForRecord } from "../verification-source-integrity.ts";
 import { readStoredUnitRetry } from "../db/unit-dispatch-retries.ts";
 import { claimTestDispatch } from "./helpers/unit-dispatch.ts";
 import { clearPathCache } from "../paths.ts";
@@ -167,7 +169,7 @@ function adoptMilestone(): void {
   });
 }
 
-function writeCanonicalValidation(verdict: "fail" | "inconclusive"): void {
+function writeCanonicalValidation(verdict: "fail" | "inconclusive", sourceRevision?: string): void {
   adoptMilestone();
   const now = new Date().toISOString();
   validateMilestone({
@@ -177,7 +179,7 @@ function writeCanonicalValidation(verdict: "fail" | "inconclusive"): void {
       actorType: "agent",
     },
     milestoneId: "M001",
-    testedSourceRevision: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    testedSourceRevision: sourceRevision ?? "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     policyId: "test",
     policyVersion: "1",
     verdict,
@@ -247,25 +249,38 @@ describe("validate-milestone stuck-loop guard (#4094)", () => {
     // human pause happens only when the verdict recurs (covered below).
     assert.equal(result, "retry");
     assert.equal(pauseAutoMock.mock.callCount(), 0);
-    assert.match(s.pendingVerificationRetry?.failureContext ?? "", /objective evidence/i);
+    const retry = s.pendingVerificationRetry?.failureContext ?? "";
+    assert.match(retry, /returned needs-attention.*M001-VALIDATION\.md.*\/gsd status/);
+    assert.doesNotMatch(retry, /fresh objective evidence/);
   });
 
-  test("retries adopted objective needs-attention without pausing for a user", async () => {
-    insertMilestone({ id: "M001" });
-    insertSlice({ id: "S01", milestoneId: "M001", title: "Slice 1", status: "complete" });
-    writeCanonicalValidation("inconclusive");
-    writeValidationFile("needs-attention");
-    const ctx = makeMockCtx();
-    const pi = makeMockPi();
-    const pauseAutoMock = mock.fn(async () => {});
-    const s = makeMockSession(tempDir, "validate-milestone", "M001");
+  for (const stale of [false, true]) {
+    test(`#3243: needs-attention with ${stale ? "stale" : "current"} canonical evidence`, async () => {
+      insertMilestone({ id: "M001" });
+      insertSlice({ id: "S01", milestoneId: "M001", title: "Slice 1", status: "complete" });
+      execFileSync("git", ["init", "-q"]);
+      writeFileSync("source.txt", "tested");
+      execFileSync("git", ["add", "source.txt"]);
+      execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "Initial"]);
+      const revision = readSourceRevisionForRecord(tempDir, undefined);
+      assert.ok(revision);
+      writeCanonicalValidation("inconclusive", revision);
+      writeValidationFile("needs-attention");
+      if (stale) writeFileSync("source.txt", "changed");
+      const ctx = makeMockCtx();
+      const pi = makeMockPi();
+      const pauseAutoMock = mock.fn(async () => {});
+      const s = makeMockSession(tempDir, "validate-milestone", "M001");
 
-    const result = await runPostUnitVerification({ s, ctx, pi } as VerificationContext, pauseAutoMock);
+      const result = await runPostUnitVerification({ s, ctx, pi } as VerificationContext, pauseAutoMock);
 
-    assert.equal(result, "retry");
-    assert.equal(pauseAutoMock.mock.callCount(), 0);
-    assert.match(s.pendingVerificationRetry?.failureContext ?? "", /objective evidence/i);
-  });
+      assert.equal(result, "retry");
+      assert.equal(pauseAutoMock.mock.callCount(), 0);
+      const retry = s.pendingVerificationRetry?.failureContext ?? "";
+      assert.match(retry, /returned needs-attention.*M001-VALIDATION\.md.*\/gsd status/);
+      assert.equal(/needs fresh objective evidence/.test(retry), stale);
+    });
+  }
 
   test("a restart does not grant the bounded needs-attention retry again: the count is on the dispatch row", async (t) => {
     insertMilestone({ id: "M001" });
@@ -284,7 +299,7 @@ describe("validate-milestone stuck-loop guard (#4094)", () => {
     );
     const stored = readStoredUnitRetry("validate-milestone", "M001");
     assert.equal(stored?.attempt, 1);
-    assert.match(stored?.failureContext ?? "", /objective evidence/i);
+    assert.match(stored?.failureContext ?? "", /returned needs-attention/);
 
     // The process is killed. The next one has a new session and a new dispatch.
     dispatch.claimNext();
