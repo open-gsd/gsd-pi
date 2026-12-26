@@ -108,6 +108,12 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ github.event.inputs.publish_auth == 'token' && secrets.NPM_TOKEN || '' }}
 
+      - name: Validate production version before publishing @dev
+        if: ${{ inputs.channel == 'latest' && inputs.production_version != '' }}
+        env:
+          PRODUCTION_VERSION: ${{ inputs.production_version }}
+        run: node scripts/generate-changelog.mjs > /dev/null
+
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
