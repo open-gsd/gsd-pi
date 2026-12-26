@@ -14,6 +14,7 @@ import { homedir } from "node:os";
 import { deriveState } from "./state.js";
 import { gsdRoot, resolveGsdPathContract } from "./paths.js";
 import { gsdHome } from "./gsd-home.js";
+import { layoutRescueReason } from "./layout-rescue-gate.js";
 import { appendCapture, hasPendingCaptures, loadPendingCaptures } from "./captures.js";
 import { registerSteerOverride } from "./overrides.js";
 import {
@@ -260,6 +261,12 @@ export async function handleDoctor(args: string, ctx: ExtensionCommandContext, p
     ctx.ui.notify(`Resolved retained projection evidence ${resolution[1]} with ${resolution[2]}.`, "success");
     return;
   }
+  const rescue = /^rescue(?:\s+(.*))?$/su.exec(args.trim());
+  if (rescue) {
+    const { handleDoctorRescue } = await import("./doctor-rescue.js");
+    await handleDoctorRescue(ctx, projectRoot(), rescue[1] ?? "");
+    return;
+  }
   const { jsonMode, dryRun, fixFlag, includeBuild, includeTests, mode, requestedScope } = parseDoctorArgs(args);
   const scope = await selectDoctorScope(projectRoot(), requestedScope);
   const effectiveScope = mode === "audit" ? requestedScope : scope;
@@ -302,7 +309,8 @@ export async function handleDoctor(args: string, ctx: ExtensionCommandContext, p
 
   ctx.ui.notify(fullReport, report.ok ? "info" : "warning");
 
-  if (mode === "heal") {
+  // The report above names the rescue. Only the user may run it.
+  if (mode === "heal" && layoutRescueReason(projectRoot()) === null) {
     const unresolved = filterDoctorIssues(report.issues, {
       scope: effectiveScope,
       includeWarnings: true,

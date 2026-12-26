@@ -20,6 +20,7 @@ import { collectPreferenceDiagnostics, formatPreferenceDiagnosticDetail } from "
 
 import type { DoctorIssue, DoctorIssueCode, DoctorReport } from "./doctor-types.js";
 import { GLOBAL_STATE_CODES } from "./doctor-types.js";
+import { layoutStuckReason } from "./layout-rescue-gate.js";
 import { checkGitHealth, checkRuntimeHealth, checkGlobalHealth, checkEngineHealth } from "./doctor-checks.js";
 import { checkLifecycleShadowObservationLoss } from "./doctor-engine-checks.js";
 import { checkEnvironmentHealth } from "./doctor-environment.js";
@@ -145,7 +146,8 @@ export async function selectDoctorScope(basePath: string, requestedScope?: strin
 export async function runGSDDoctor(basePath: string, options?: { fix?: boolean; dryRun?: boolean; scope?: string; fixLevel?: "task" | "all"; isolationMode?: "none" | "worktree" | "branch"; includeBuild?: boolean; includeTests?: boolean; importFileOverrides?: boolean }): Promise<DoctorReport> {
   const issues: DoctorIssue[] = [];
   const fixesApplied: string[] = [];
-  const fix = options?.fix === true;
+  // A project that is stuck between two layouts is changed only by `/gsd doctor rescue`.
+  const fix = options?.fix === true && layoutStuckReason(basePath) === null;
   const dryRun = options?.dryRun === true;
   const fixLevel = options?.fixLevel ?? "all";
 

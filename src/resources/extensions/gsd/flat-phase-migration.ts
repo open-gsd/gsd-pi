@@ -2,9 +2,9 @@
 // File Purpose: One-time migration from legacy nested .gsd/milestones/ to
 // flat-phase .gsd/phases/. Used by startup and pre-reconciliation layout settlement.
 
-import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { isProjectionRootIdentityLockAvailable } from "@gsd/native/file-identity";
+import { isProjectionRootIdentityLockAvailable, isSqliteFileIdentityLockAvailable } from "@gsd/native/file-identity";
 
 import { renderAllFromDb, renderRoadmapFromDb } from "./markdown-renderer.js";
 import { isDiscardedMilestoneStatus } from "./status-guards.js";
@@ -20,6 +20,10 @@ import { loadUnboundProjectionEvidence } from "./managed-projection-history.js";
 import { countDbHierarchy, scanMarkdownHierarchy } from "./migration-auto-check.js";
 import { logWarning } from "./workflow-logger.js";
 import { LAYOUT_SEGMENTS } from "./layout-policy.js";
+import {
+  asLayoutOwner, classifyNestedTrees, copyFolderStreams, earlierCopies, firstMissing, hasLegacyMilestoneSubdirs, inventory,
+  layoutStuckReason, MIGRATION_LOCK_STALE_MS, treeContent, type TreeEntry,
+} from "./layout-rescue-gate.js";
 import {
   canonicalPhaseDirName,
   dirIsContentBearingLegacyMilestone,
@@ -50,6 +54,32 @@ export class FlatPhaseRecoveryRequiredError extends Error {
     this.name = "FlatPhaseRecoveryRequiredError";
   }
 }
+
+export const NATIVE_PART_MISSING =
+  "The native part of GSD is missing on this computer, and without it GSD cannot write project files. Install GSD again, then run the command again.";
+
+export function isNativePartMissing(): boolean {
+  return process.platform === "win32" && !isSqliteFileIdentityLockAvailable();
+}
+
+/** The project is stuck. Session start goes on, so the operator can run the rescue. */
+export class LayoutRescueRequiredError extends FlatPhaseRecoveryRequiredError {
+  constructor(reason: string) {
+    super();
+    this.name = "LayoutRescueRequiredError";
+    this.message = [
+      `This project is stuck between two file layouts: ${reason}.`,
+      ...(isNativePartMissing() ? [NATIVE_PART_MISSING] : []),
+      "Run /gsd doctor rescue (without a session: gsd headless doctor rescue). It first shows what it will do and asks you.",
+    ].join(" ");
+  }
+}
+
+function assertNotStuck(basePath: string, duringMigrationLock: boolean): void {
+  const reason = layoutStuckReason(basePath, { duringMigrationLock });
+  if (reason !== null) throw new LayoutRescueRequiredError(reason);
+}
+
 const RM_RETRY_OPTIONS = { recursive: true, force: true, maxRetries: 5, retryDelay: 100 } as const;
 type FlatPhaseMigrationStage = "before-remove" | "after-remove" | "before-move" | "after-move";
 let flatPhaseMigrationBoundaryForTest: ((stage: FlatPhaseMigrationStage, path: string) => void) | null = null;
@@ -77,7 +107,7 @@ function ensureMigrationLockDirectory(path: string): void {
   }
 }
 
-function flatPhaseMigrationLockTarget(basePath: string): string {
+export function flatPhaseMigrationLockTarget(basePath: string): string {
   const migrationRoot = join(gsdProjectionRoot(basePath), "migration");
   ensureMigrationLockDirectory(migrationRoot);
   const lockTarget = join(migrationRoot, "flat-phase-migration");
@@ -112,62 +142,59 @@ function expectedPhaseDirs(basePath: string): string[] {
   );
 }
 
+/** A path in .gsd-backups that does not exist yet. */
+function newBackupPath(basePath: string): string {
+  mkdirSync(join(basePath, ".gsd-backups"), { recursive: true });
+  const stem = join(basePath, ".gsd-backups", `migrate-${Date.now()}`);
+  let path = stem;
+  for (let run = 2; existsSync(path); run++) path = `${stem}-${run}`;
+  return path;
+}
+
+/** Remove a copy that this run made. After a roll-back, only when `restored` has everything that it holds. */
+function removeOwnCopy(copy: string, restored: string | null): void {
+  try {
+    // The managed copy does not take every named stream along.
+    if (restored === null || firstMissing(inventory(copy), inventory(restored)) === null) rmSync(copy, RM_RETRY_OPTIONS);
+  } catch (cleanupErr) {
+    logWarning("migration", `could not clean backup ${copy}: ${(cleanupErr as Error).message}`);
+  }
+}
+
+interface SavedTree { readonly dir: string; readonly created: boolean; readonly entries: readonly TreeEntry[] }
+
 /**
- * Return the most-recent existing `.gsd-backups/migrate-<ts>/` snapshot, or null.
- *
- * The flat-phase migration can re-fire when the legacy `.gsd/milestones/`
- * layout reappears (issue #1292). Creating a new snapshot on every startup
- * leaks `migrate-<ts>/` directories. Refresh an existing snapshot in place to
- * retain one recovery copy of the current legacy projection.
+ * Keep a complete copy of a plan tree. The migration can re-fire (#1292), so an equal copy of an earlier
+ * run is used again. Any other copy, also one that cannot be read, stays as it is beside a new one.
  */
-function existingMigrateBackup(basePath: string): string | null {
-  const backupRoot = join(basePath, ".gsd-backups");
-  if (!existsSync(backupRoot)) return null;
-  try {
-    let latest: { path: string; mtimeMs: number } | null = null;
-    for (const entry of readdirSync(backupRoot)) {
-      if (!entry.startsWith("migrate-")) continue;
-      const dirPath = join(backupRoot, entry);
+function saveTree(basePath: string, source: string): SavedTree {
+  const entries = inventory(source);
+  const content = treeContent(entries);
+  const equal = earlierCopies(basePath).filter((name) => name.startsWith("migrate-"))
+    .map((name) => join(basePath, ".gsd-backups", name))
+    .find((path) => {
       try {
-        const st = statSync(dirPath);
-        if (!st.isDirectory()) continue;
-        if (!hasLegacyMilestoneSubdirs(dirPath)) continue;
-        if (!latest || st.mtimeMs > latest.mtimeMs) latest = { path: dirPath, mtimeMs: st.mtimeMs };
+        return treeContent(inventory(path)) === content;
       } catch {
-        // Non-fatal: skip unreadable entries.
+        return false;
       }
-    }
-    return latest?.path ?? null;
-  } catch {
-    return null;
+    });
+  if (equal) {
+    logWarning("migration", `flat-phase migration re-fired; reused existing backup ${equal} instead of creating another (issue #1292)`);
+    return { dir: equal, created: false, entries };
   }
-}
-
-// Re-fired migrations can add files (#1292). An interrupted copy must
-// match the whole snapshot before we can reuse it.
-function canReuseBackup(source: string, backup: string, exact: boolean): boolean {
-  const saved = lstatSync(backup, { throwIfNoEntry: false });
-  if (!saved) return !exact;
-  const current = lstatSync(source);
-  if (current.isSymbolicLink()) return true; // the migration refuses links; do not copy again
-  if (current.isFile()) {
-    return saved.isFile() && current.size === saved.size && readFileSync(source).equals(readFileSync(backup));
-  }
-  if (!current.isDirectory() || !saved.isDirectory()) return false;
-  const names = readdirSync(source);
-  return (!exact || names.length === readdirSync(backup).length)
-    && names.every(name => canReuseBackup(join(source, name), join(backup, name), exact));
-}
-
-function hasLegacyMilestoneSubdirs(dirPath: string): boolean {
-  if (!existsSync(dirPath)) return false;
+  const dir = newBackupPath(basePath);
+  mkdirSync(dir);
   try {
-    return readdirSync(dirPath).some(
-      (e) => statSync(join(dirPath, e)).isDirectory() && dirIsContentBearingLegacyMilestone(join(dirPath, e)),
-    );
-  } catch {
-    return false;
+    cpSync(source, dir, { recursive: true });
+    copyFolderStreams(entries, source, dir);
+    const missing = firstMissing(entries, inventory(dir));
+    if (missing !== null) throw new Error(`${missing || "a named stream"} is not complete in ${dir}`);
+  } catch (err) {
+    removeOwnCopy(dir, null); // The source is untouched.
+    throw err;
   }
+  return { dir, created: true, entries };
 }
 
 function milestoneIdFromLegacyDirName(name: string): string | null {
@@ -263,55 +290,21 @@ function legacyHierarchyContainsUnknownIdentity(basePath: string, legacyRoot: st
   );
 }
 
-function backupFlatProjectionIfPresent(basePath: string, phasesPath: string, backupDir: string): void {
-  if (!existsSync(phasesPath)) return;
-  const phaseBackupDir = join(backupDir, "__phases");
-  try {
-    mkdirSync(backupDir, { recursive: true });
-    if (existsSync(phaseBackupDir)) {
-      rmSync(phaseBackupDir, RM_RETRY_OPTIONS);
-    }
-    cpSync(phasesPath, phaseBackupDir, { recursive: true, force: true });
-  } catch (err) {
-    logWarning("migration", `flat-phase projection backup failed: ${(err as Error).message}`);
-    throw err;
-  }
-}
-
-function isInsideFlatProjectionBackup(backupDir: string, src: string): boolean {
-  const phaseBackupDir = join(backupDir, "__phases");
-  return src === phaseBackupDir || src.startsWith(`${phaseBackupDir}/`) || src.startsWith(`${phaseBackupDir}\\`);
-}
-
-function removeFlatProjectionBackup(backupDir: string): void {
-  const phaseBackupDir = join(backupDir, "__phases");
-  if (!existsSync(phaseBackupDir)) return;
-  try {
-    rmSync(phaseBackupDir, { ...RM_RETRY_OPTIONS, force: true });
-  } catch (err) {
-    logWarning(
-      "migration",
-      `flat-phase migration succeeded but could not remove temporary ${LAYOUT_SEGMENTS.level1}/ backup: ${(err as Error).message}`,
-    );
-  }
-}
-
-function restoreFlatProjectionFromBackup(basePath: string, backupDir: string): void {
-  const phaseBackupDir = join(backupDir, "__phases");
-  if (!existsSync(phaseBackupDir)) return;
-  const phasesPath = join(basePath, ".gsd", LAYOUT_SEGMENTS.level1);
+function restoreFlatProjection(phasesPath: string, phasesCopy: SavedTree | null): void {
+  if (phasesCopy === null || !existsSync(phasesCopy.dir)) return;
   try {
     if (existsSync(phasesPath)) {
       removeManagedPath(phasesPath);
     }
-    mkdirSync(join(basePath, ".gsd"), { recursive: true });
-    copyProjectionTreeSync(phaseBackupDir, phasesPath);
+    copyProjectionTreeSync(phasesCopy.dir, phasesPath);
   } catch (restoreErr) {
     logWarning(
       "migration",
       `rollback: could not restore ${LAYOUT_SEGMENTS.level1}/ from backup: ${(restoreErr as Error).message}`,
     );
     throw restoreErr;
+  } finally {
+    if (phasesCopy.created) removeOwnCopy(phasesCopy.dir, phasesPath); // Also when phases/ was locked and is still there.
   }
 }
 
@@ -331,52 +324,40 @@ function staleFlatPhaseArtifactPaths(basePath: string): string[] {
 function rollbackPartialMigration(
   basePath: string,
   backupDir: string,
-  migratingPath?: string,
-  backupCreatedThisRun = true,
+  migratingPath: string,
+  backupCreatedThisRun: boolean,
+  phasesCopy: SavedTree | null,
 ): void {
   // Remove the partially-written phases/ dir.
+  const phasesPath = join(basePath, ".gsd", LAYOUT_SEGMENTS.level1);
   try {
-    removeManagedPath(join(basePath, ".gsd", LAYOUT_SEGMENTS.level1));
+    removeManagedPath(phasesPath);
   } catch (removeErr) {
     logWarning(
       "migration",
       `rollback: could not remove partial ${LAYOUT_SEGMENTS.level1}/: ${(removeErr as Error).message}`,
     );
   }
-  // Only the standalone .gsd-backups/migrate-<ts>/ copy is disposable once the
-  // restore succeeds. When resuming an interrupted migration, backupDir IS the
-  // preserved migrating tree (the sole surviving data source) and must never be
-  // removed here. Deleting the backup after a successful rollback keeps the gate
-  // from leaking one .gsd-backups/migrate-<ts>/ per session_start.
-  const isDisposableBackup =
-    Boolean(backupDir) && backupDir !== migratingPath && backupCreatedThisRun;
-  const cleanupBackup = (): void => {
-    if (!isDisposableBackup || !existsSync(backupDir)) return;
-    try {
-      rmSync(backupDir, { ...RM_RETRY_OPTIONS, force: true });
-    } catch (cleanupErr) {
-      logWarning(
-        "migration",
-        `rollback: could not clean backup ${backupDir}: ${(cleanupErr as Error).message}`,
-      );
-    }
+  const milestonesPath = join(basePath, ".gsd", "milestones");
+  // Deleting the backup after a successful rollback keeps the gate from leaking
+  // one .gsd-backups/migrate-<ts>/ per session_start. An older one stays.
+  const finishRestore = (): void => {
+    if (backupCreatedThisRun) removeOwnCopy(backupDir, milestonesPath);
+    restoreFlatProjection(phasesPath, phasesCopy);
   };
 
   // Restore milestones/ — prefer renaming the preserved migrating copy back.
-  const milestonesPath = join(basePath, ".gsd", "milestones");
   try {
-    if (migratingPath && existsSync(migratingPath) && !existsSync(milestonesPath)) {
+    if (existsSync(migratingPath) && !existsSync(milestonesPath)) {
       moveManagedTree(migratingPath, milestonesPath);
-      restoreFlatProjectionFromBackup(basePath, backupDir);
-      cleanupBackup();
+      finishRestore();
       return;
     }
     if (existsSync(backupDir)) {
-      copyProjectionTreeSync(backupDir, milestonesPath, src => !isInsideFlatProjectionBackup(backupDir, src));
-      restoreFlatProjectionFromBackup(basePath, backupDir);
-      cleanupBackup();
+      copyProjectionTreeSync(backupDir, milestonesPath);
+      finishRestore();
     }
-    if (migratingPath && existsSync(migratingPath)) {
+    if (existsSync(migratingPath)) {
       removeManagedPath(migratingPath);
     }
   } catch (restoreErr) {
@@ -398,7 +379,9 @@ function rollbackPartialMigration(
 export function needsFlatPhaseMigration(basePath: string): boolean {
   if (hasLegacyMilestoneSubdirs(join(basePath, ".gsd", "milestones"))) return true;
   // Resume an interrupted migration where the legacy tree was renamed aside.
-  return hasLegacyMilestoneSubdirs(legacyMigratingPath(basePath));
+  if (hasLegacyMilestoneSubdirs(legacyMigratingPath(basePath))) return true;
+  // The caller opens the database, which makes a missing one. No other stuck project needs that.
+  return existsSync(join(basePath, ".gsd", "gsd.db")) && layoutStuckReason(basePath) !== null;
 }
 
 /**
@@ -430,6 +413,7 @@ export function isFlatPhaseMigrationInFlight(basePath: string): boolean {
  */
 export async function migrateToFlatPhase(basePath: string): Promise<void> {
   if (!needsFlatPhaseMigration(basePath)) return;
+  assertNotStuck(basePath, false);
 
   // With no milestone rows, every content-bearing legacy milestone is outside
   // database authority. Refuse before creating the persistent lock anchors so
@@ -455,14 +439,15 @@ export async function migrateToFlatPhase(basePath: string): Promise<void> {
         // while this process was waiting, which makes the loser a clean no-op
         // rather than a second destructive pass.
         if (!needsFlatPhaseMigration(basePath)) return;
-        await migrateToFlatPhaseLocked(basePath);
+        assertNotStuck(basePath, true);
+        await asLayoutOwner(basePath, () => migrateToFlatPhaseLocked(basePath));
       },
       // Migration is mostly synchronous fs work, so it blocks the event loop and
       // proper-lockfile's mtime keepalive timer cannot fire while it runs. The
       // stale window therefore has to exceed the whole migration, not the gap
       // between keepalives, or a waiting process declares the lock dead and
       // steals it mid-render.
-      { realpath: false, retries: 30, stale: 600_000 },
+      { realpath: false, retries: 30, stale: MIGRATION_LOCK_STALE_MS },
     );
   } catch (err) {
     // If the lock was stolen anyway, the holder's release() throws even though
@@ -478,8 +463,7 @@ async function migrateToFlatPhaseLocked(basePath: string): Promise<void> {
   const milestonesPath = join(basePath, ".gsd", "milestones");
   const migratingPath = legacyMigratingPath(basePath);
   const phasesPath = join(basePath, ".gsd", LAYOUT_SEGMENTS.level1);
-  const resumingInterrupted =
-    !hasLegacyMilestoneSubdirs(milestonesPath) && hasLegacyMilestoneSubdirs(migratingPath);
+  const resumingInterrupted = classifyNestedTrees(join(basePath, ".gsd")).source === LEGACY_MIGRATING_SEGMENT;
 
   // Markdown is a projection, never startup authority. Refuse the layout
   // conversion before touching disk only when the legacy tree contains identities
@@ -499,29 +483,35 @@ async function migrateToFlatPhaseLocked(basePath: string): Promise<void> {
     return;
   }
 
-  let priorBackup = existingMigrateBackup(basePath);
-  if (priorBackup && !canReuseBackup(legacySource, priorBackup, resumingInterrupted)) priorBackup = null;
-  const backupDir = priorBackup ?? join(basePath, ".gsd-backups", `migrate-${Date.now()}`);
+  let saved: SavedTree[];
+  let phasesCopy: SavedTree | null;
   try {
-    mkdirSync(join(basePath, ".gsd-backups"), { recursive: true });
-    if (!priorBackup && lstatSync(legacySource).isDirectory()) mkdirSync(backupDir);
-    cpSync(legacySource, backupDir, { recursive: true, force: false });
+    saved = [saveTree(basePath, legacySource)];
+    // The other tree goes too. Keep all of it when it has any entry that the source does not have like that.
+    const other = resumingInterrupted ? milestonesPath : migratingPath;
+    if (existsSync(other) && firstMissing(inventory(other), saved[0]!.entries) !== null) saved.push(saveTree(basePath, other));
+    phasesCopy = existsSync(phasesPath) ? saveTree(basePath, phasesPath) : null;
   } catch (err) {
     logWarning("migration", `flat-phase migration backup failed: ${(err as Error).message}`);
     throw err;
   }
-  if (priorBackup) {
-    logWarning(
-      "migration",
-      `flat-phase migration re-fired; reused existing backup ${priorBackup} instead of creating another (issue #1292)`,
-    );
-  }
+  const backupDir = saved[0]!.dir;
 
   // Replay may retire either legacy folder. Back up first and keep that
   // copy through rollback if replay consumed the original milestones.
   if (isProjectionRootIdentityLockAvailable()) loadUnboundProjectionEvidence(basePath);
+  // It can also have changed them, so look again before a tree goes.
+  const kept = saved.flatMap(({ entries }) => entries);
+  for (const tree of [milestonesPath, migratingPath]) {
+    if (existsSync(tree) && firstMissing(inventory(tree), kept) !== null) {
+      throw new Error("an unfinished move changed the plan folders after the backup; start GSD again");
+    }
+  }
   const nestedRemains = hasLegacyMilestoneSubdirs(milestonesPath);
-  const backupCreatedThisRun = !priorBackup && (resumingInterrupted || nestedRemains);
+  const backupCreatedThisRun = saved[0]!.created && (resumingInterrupted || nestedRemains);
+  // phases/ goes too. Replay can finish a write in it, and then the copy from before is not enough.
+  if (!existsSync(phasesPath)) phasesCopy = null;
+  else if (phasesCopy === null || treeContent(inventory(phasesPath)) !== treeContent(phasesCopy.entries)) phasesCopy = saveTree(basePath, phasesPath);
   if (nestedRemains) {
     if (existsSync(migratingPath)) {
       removeManagedPath(migratingPath);
@@ -541,11 +531,10 @@ async function migrateToFlatPhaseLocked(basePath: string): Promise<void> {
   // Clear any stale or partially-rendered flat projection before this run
   // writes. Verification below checks the current DB render, not leftovers.
   try {
-    backupFlatProjectionIfPresent(basePath, phasesPath, backupDir);
     removeManagedPath(phasesPath);
   } catch (err) {
     logWarning("migration", `failed to clear stale phases/ before render: ${(err as Error).message}`);
-    rollbackPartialMigration(basePath, backupDir, migratingPath, backupCreatedThisRun);
+    rollbackPartialMigration(basePath, backupDir, migratingPath, backupCreatedThisRun, phasesCopy);
     throw err;
   }
 
@@ -567,7 +556,7 @@ async function migrateToFlatPhaseLocked(basePath: string): Promise<void> {
     }
   } catch (err) {
     logWarning("migration", `flat-phase render failed: ${(err as Error).message}`);
-    rollbackPartialMigration(basePath, backupDir, migratingPath, backupCreatedThisRun);
+    rollbackPartialMigration(basePath, backupDir, migratingPath, backupCreatedThisRun, phasesCopy);
     throw err;
   }
 
@@ -577,7 +566,7 @@ async function migrateToFlatPhaseLocked(basePath: string): Promise<void> {
       "migration",
       `flat-phase render had ${renderResult.errors.length} error(s): ${renderResult.errors.join("; ")}`,
     );
-    rollbackPartialMigration(basePath, backupDir, migratingPath, backupCreatedThisRun);
+    rollbackPartialMigration(basePath, backupDir, migratingPath, backupCreatedThisRun, phasesCopy);
     throw new Error(
       `flat-phase migration render failed: ${renderResult.errors.slice(0, 3).join("; ")}`,
     );
@@ -590,7 +579,7 @@ async function migrateToFlatPhaseLocked(basePath: string): Promise<void> {
       "migration",
       `flat-phase migration missing ${missingPhaseDirs.length} expected phase dir(s): ${missingPhaseDirs.join(", ")}`,
     );
-    rollbackPartialMigration(basePath, backupDir, migratingPath, backupCreatedThisRun);
+    rollbackPartialMigration(basePath, backupDir, migratingPath, backupCreatedThisRun, phasesCopy);
     throw new Error("flat-phase migration verification failed: missing rendered phase directories");
   }
   if (db.slices > 0 && renderResult.rendered === 0) {
@@ -598,7 +587,7 @@ async function migrateToFlatPhaseLocked(basePath: string): Promise<void> {
       "migration",
       "flat-phase migration verification failed: render produced no artifacts for populated DB",
     );
-    rollbackPartialMigration(basePath, backupDir, migratingPath, backupCreatedThisRun);
+    rollbackPartialMigration(basePath, backupDir, migratingPath, backupCreatedThisRun, phasesCopy);
     throw new Error("flat-phase migration verification failed: no artifacts rendered");
   }
 
@@ -624,7 +613,7 @@ async function migrateToFlatPhaseLocked(basePath: string): Promise<void> {
     );
   } catch (err) {
     logWarning("migration", `flat-phase migration could not prune legacy artifact rows: ${(err as Error).message}`);
-    rollbackPartialMigration(basePath, backupDir, migratingPath, backupCreatedThisRun);
+    rollbackPartialMigration(basePath, backupDir, migratingPath, backupCreatedThisRun, phasesCopy);
     throw err;
   }
 
@@ -637,5 +626,4 @@ async function migrateToFlatPhaseLocked(basePath: string): Promise<void> {
       `flat-phase migration succeeded but could not remove ${LEGACY_MIGRATING_SEGMENT}: ${(err as Error).message}`,
     );
   }
-  removeFlatProjectionBackup(backupDir);
 }

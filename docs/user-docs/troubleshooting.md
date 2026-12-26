@@ -232,6 +232,51 @@ If auto mode then stops with `Task recovery stopped for Attempt <id>`, a differe
 - If the database is damaged or missing and rendered markdown is the state you intentionally want to import, use `/gsd recover` after database access is restored, then approve its exact Preview hash. It preserves existing rows absent from markdown and retains a verified pre-import backup; see [Migration from v1](./migration.md#post-migration) for the recovery contract.
 - Start GSD again after fixing the underlying issue. The migration retries on the next startup and can resume an interrupted run from `.gsd/milestones.migrating/`; keep `.gsd-backups/migrate-*` snapshots until the project starts successfully and `/gsd doctor` passes.
 
+### Project is stuck between two file layouts
+
+**Symptoms:** GSD starts, but shows `This project is stuck between two file layouts`. `/gsd doctor` reports `layout_rescue_required`.
+
+- **It stops:** Commands that write project files say `GSD does not change its files until you run /gsd doctor rescue`. Reading still works.
+- **It only warns:** `/gsd doctor` says that `.gsd/phases` has no roadmap. The start of GSD does not show this, and managed writes continue. GSD can write the roadmap again from the database.
+
+**Cause:** The move to `.gsd/phases/` was interrupted. GSD checks the two old plan folders, `.gsd/milestones/` and `.gsd/milestones.migrating/`. If the folder it would discard contains unique data, it stops and shows the rescue command. It also stops for a link in these folders, for a `.gsd-backups` that is a link, for an unfinished move of an older version, and for an unfinished rescue. Smaller differences, such as an empty file, do not stop it: GSD saves both folders and continues. An unfinished rescue can already have moved files to `.gsd/quarantine/`; the message names the folder.
+
+The message can also name possible copies in `.gsd-backups/`. GSD found them by their folder name and did not check them.
+
+**Fix:**
+
+1. Close all other GSD windows of this project, and stop auto mode.
+2. Run `/gsd doctor rescue` in the main project folder. It changes no project file. It shows the project, the database, the size of the copy, and a command that ends with `--consent=...`. The space it needs is estimated.
+3. Review the plan and run the command it prints. If the plan or files GSD would replace have changed, review the new plan.
+
+The rescue copies `.gsd/` and `.planning/` to `.gsd-backups/rescue-<time>-<id>/` and compares every file, once after the copy and once directly before the first move. Then it moves the old plan folders to `.gsd/quarantine/rescue-<time>-<id>/`, and writes the plan files again from the database. This can replace `.md` files directly in `.gsd/`; the copy has the versions from before.
+
+The copy leaves out `.gsd/worktrees/`, which the rescue does not change, the lock files of GSD, and the shared memory file of the database (`gsd.db-shm`). It also leaves out the record of the rescue, `.gsd/rescue-receipt.json`. This file is kept separately and moves to `.gsd/quarantine/` at the end.
+
+**What is not merged:** The database decides. Plans, notes or changes that exist only in files do not get into the database. To get them back:
+
+1. Read `RESCUE-REPORT.txt`. The last line of the result names the exact file. It names every place.
+2. Make a new, empty folder outside `.gsd/` and `.gsd-backups/`, and copy the files you want into it from `.gsd-backups/rescue-<time>-<id>/.gsd/` and `.gsd-backups/rescue-<time>-<id>/.planning/`. Do not copy the old folders back into `.gsd/`; the project would be stuck again.
+3. Compare them with `.gsd/phases/`, and enter what is missing through GSD.
+
+Keep the copy until you are sure that nothing is missing. GSD never removes it.
+
+**If the rescue stops:** Keep all copies and any `.gsd/rescue-receipt.json`. Correct the cause that the message names, and run `/gsd doctor rescue` again. After a hard stop there can be no message: wait 10 minutes and run the preview again. Follow the latest instructions. If the rescue already finished, look for `RESCUE-REPORT.txt` in the latest successful backup. Every new run makes one more copy, so it needs the space again.
+
+- `another program has the project database open`: close other GSD windows, editors and database tools that use `.gsd/gsd.db`.
+- `is a link` or `is on another disk`: the rescue only works on plain folders. This includes `.gsd-backups/` and the copies in it.
+- `.gsd-backups is a link or a file`: rename it, and make a plain folder with the name `.gsd-backups`. Then start GSD again.
+- `has a line break in its name` or `cannot all be listed`: rename the file or folder that the message names, or a named stream in that folder. If the path is very long, shorten the name of that file or folder.
+- `too long for a network path`: shorten the name of the file or folder that the message names, inside the project. Leave the project folder where it is. GSD refuses a project that was moved.
+- `cannot be listed`: close programs that use the folder and try again. If the message stays, report it with your Windows version.
+- `is not there under exactly this name`: another program may have renamed the folder that the message names. Close it and try again.
+- `is another spelling`: rename the folder to the name in the message. If a folder with that name exists too, move one of them out of `.gsd/` and keep it.
+- `the first copy ... is not complete`: put the file that the message names back into that copy.
+- `rescue-receipt.json is damaged or belongs to another project`: leave the file where it is. GSD cannot tell which copy the earlier rescue made. The message names possible copies that GSD did not check, so compare them with your project before you change anything.
+- `__phases has a name that is reserved for compatibility with older backups`: run `/gsd doctor rescue`. It keeps the file or folder in the copy and in `.gsd/quarantine/`.
+- `Try again in a moment`: another GSD process is moving the plan files. After a hard stop this can take 10 minutes.
+- `The native part of GSD is missing`: install GSD again, then repeat the command.
+
 ### `command not found: gsd` after install
 
 **Symptoms:** `npm install -g @opengsd/gsd-pi@latest` succeeds but `gsd` isn't found.

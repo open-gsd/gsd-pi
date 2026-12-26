@@ -528,6 +528,12 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): 
   // The interactive `/gsd doctor` command lives in the GSD extension; this CLI
   // path lets non-interactive callers (CI, recovery scripts, the live-regression
   // suite) get the same diagnostic without a TTY.
+  if (options.command === 'doctor' && options.commandArgs[0] === 'rescue') {
+    const { handleDoctorRescue } = await import('./resources/extensions/gsd/doctor-rescue.js')
+    const ui = { notify: (message: string) => process.stdout.write(`${message}\n`) }
+    const repaired = await handleDoctorRescue({ ui }, process.cwd(), options.commandArgs.slice(1).join(' '), 'gsd headless doctor rescue')
+    process.exit(repaired ? 0 : 1)
+  }
   if (options.command === 'doctor') {
     const wantsJson = options.json || options.commandArgs.includes('--json')
     const { runGSDDoctor } = await import('./resources/extensions/gsd/doctor.js')
