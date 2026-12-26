@@ -185,6 +185,7 @@ export function acquireProjectionRootIdentityLock(
   path: string,
   expectedDevice: string,
   expectedInode: string,
+  retry: (open: () => ProjectionRootIdentityLock) => ProjectionRootIdentityLock = open => open(),
 ): ProjectionRootIdentityLock {
   // See acquireSqliteFileIdentityLock: detect the throw-on-call proxy via the
   // load state, not just typeof, so the failure reads "unavailable". The latch
@@ -193,7 +194,8 @@ export function acquireProjectionRootIdentityLock(
   if (!isProjectionRootIdentityLockAvailable()) throw new Error("native projection root identity locking is unavailable");
   const Lock = native.ProjectionRootIdentityLock;
   try {
-    const handle = new Lock(path, expectedDevice, expectedInode);
+    // A caller waiting for a busy root reports one health outcome for the whole wait.
+    const handle = retry(() => new Lock(path, expectedDevice, expectedInode) as ProjectionRootIdentityLock);
     // A successful open recovers a prior failing-open streak (the same-op
     // guard leaves any other operation's failure streak untouched).
     recordProjectionRootLockSuccess(PROJECTION_LOCK_OPEN_OP);

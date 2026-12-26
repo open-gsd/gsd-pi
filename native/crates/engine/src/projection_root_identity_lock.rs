@@ -1582,15 +1582,20 @@ impl ProjectionRootIdentityLock {
         #[cfg(windows)]
         {
             let (quarantine, guards) = self.safe_windows_path(&quarantine_path, false)?;
-            let (target, _target_guards) = self.safe_windows_path(&relative_path, false)?;
-            return restore_windows_quarantined_tree_from_private_claim(
-                &quarantine,
-                &target,
+            let (target, target_guards) = self.safe_windows_path(&relative_path, false)?;
+            let root = self
+                .file
+                .as_ref()
+                .ok_or_else(|| projection_error("projection root is closed"))?;
+            let from = guards.last().unwrap_or(root);
+            let to = target_guards.last().unwrap_or(root);
+            move_windows_tree(
+                (&quarantine, from),
+                (&target, to),
                 &identity,
                 &content_digest,
-                &guards,
-                self.file.as_ref(),
-            );
+            )?;
+            return clean_windows_publication_claims(&quarantine, &target, from);
         }
         #[allow(unreachable_code)]
         Err(projection_error(
@@ -1966,6 +1971,7 @@ impl ProjectionRootIdentityLock {
 fn projection_parts(relative_path: &str) -> Result<Vec<&str>> {
     let parts: Vec<_> = relative_path.split('/').collect();
     if parts.is_empty()
+        || (cfg!(windows) && relative_path.contains(':'))
         || parts
             .iter()
             .any(|part| part.is_empty() || *part == "." || *part == ".." || part.contains('\\'))
@@ -2153,20 +2159,38 @@ fn open_windows_directory(path: &Path) -> Result<File> {
 
 #[cfg(windows)]
 fn open_windows_root_directory(path: &Path) -> Result<File> {
-    let file = OpenOptions::new()
-        // DELETE access with no delete sharing keeps the root identity pinned
-        // and excludes a second mutation owner. Read/write sharing remains
-        // available for the lock holder's own directory scans and child
-        // publications.
-        .access_mode(DELETE_ACCESS | FILE_READ_ATTRIBUTES | GENERIC_READ | GENERIC_WRITE)
-        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)
-        .map_err(|error| projection_path_error(path, error))?;
-    if windows_file_information(&file)?.file_attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+    open_windows_pinned_directory(path, false)
+}
+
+#[cfg(windows)]
+fn open_windows_pinned_directory(path: &Path, moving: bool) -> Result<File> {
+    let open = || {
+        OpenOptions::new()
+            // DELETE access with no delete sharing keeps the root identity pinned
+            // and excludes a second mutation owner. Read/write sharing remains
+            // available for the lock holder's own directory scans and child
+            // publications.
+            .access_mode(DELETE_ACCESS | FILE_READ_ATTRIBUTES | GENERIC_READ | GENERIC_WRITE)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+    };
+    let file = if moving {
+        retry_windows_tree_operation(&format!("opening folder {}", path.display()), open)?
+    } else {
+        open().map_err(|error| projection_path_error(path, error))?
+    };
+    let attributes = windows_file_information(&file)?.file_attributes;
+    if attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
         return Err(projection_error(
             unsupported_projection_reparse_point_message(path),
         ));
+    }
+    if attributes & FILE_ATTRIBUTE_DIRECTORY == 0 {
+        return Err(projection_error(format!(
+            "expected a folder at {}",
+            path.display()
+        )));
     }
     Ok(file)
 }
@@ -2288,247 +2312,116 @@ fn open_windows_exclusive_delete_node(path: &Path) -> Result<File> {
 }
 
 #[cfg(windows)]
-fn open_windows_content_guard(path: &Path) -> Result<File> {
-    let file = OpenOptions::new()
-        .access_mode(FILE_READ_ATTRIBUTES | GENERIC_READ | GENERIC_WRITE)
-        .share_mode(0)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)
-        .map_err(|error| projection_path_error(path, error))?;
-    if windows_file_information(&file)?.file_attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-        return Err(projection_error(unsupported_projection_node_message(
-            path,
-            "guarding projection content",
-            "node is a reparse point (symbolic link or junction)",
-        )));
-    }
-    Ok(file)
-}
-
-/// A frozen projection tree: every node is held open with an exclusive
-/// content guard so the tree can be hashed through the guards themselves.
-/// Re-reading any guarded node BY PATH would trip ERROR_SHARING_VIOLATION, so
-/// all listing and hashing goes through the open handles.
-#[cfg(windows)]
-struct WindowsTreeContentGuard {
-    file: File,
-    name: String,
-    directory: bool,
-    children: Vec<WindowsTreeContentGuard>,
-}
-
-#[cfg(windows)]
-impl WindowsTreeContentGuard {
-    /// Drops the descendant guards and returns the root handle so the root
-    /// can be renamed; Windows refuses to rename a directory while descendant
-    /// handles without FILE_SHARE_DELETE are still open.
-    fn into_root(self) -> File {
-        let WindowsTreeContentGuard { file, .. } = self;
-        file
-    }
-}
-
-#[cfg(windows)]
-fn guard_windows_tree_content(
-    name: String,
-    path: &Path,
-    file: File,
-) -> Result<WindowsTreeContentGuard> {
-    let directory =
-        windows_file_information(&file)?.file_attributes & FILE_ATTRIBUTE_DIRECTORY != 0;
-    let mut children = Vec::new();
-    if directory {
-        for (child_name, _child_id, _attributes) in enumerate_windows_children(&file)? {
-            let child_path = path.join(&child_name);
-            let child = open_windows_content_guard(&child_path)?;
-            children.push(guard_windows_tree_content(child_name, &child_path, child)?);
+fn retry_windows_tree_operation<T>(
+    operation: &str,
+    mut run: impl FnMut() -> std::io::Result<T>,
+) -> Result<T> {
+    for delay in [0, 10, 20, 40, 80, 160, 320, 640, 750] {
+        std::thread::sleep(std::time::Duration::from_millis(delay));
+        match run() {
+            Ok(value) => return Ok(value),
+            Err(error) if matches!(error.raw_os_error(), Some(5 | 32)) => continue,
+            Err(error) => return Err(projection_error(format!("while {operation}: {error}"))),
         }
     }
-    Ok(WindowsTreeContentGuard {
-        file,
-        name,
-        directory,
-        children,
-    })
+    Err(projection_error(format!(
+        "while {operation}: another program may have the folder or a file inside it open. Close editors and terminals using it and retry."
+    )))
 }
 
-/// Hashes a guarded tree through the guard handles. The listing is
-/// re-enumerated on every pass and compared against the captured guards so a
-/// tree that changed inside its guards fails closed.
 #[cfg(windows)]
-fn hash_windows_guard_tree(
-    guard: &WindowsTreeContentGuard,
-    relative: &str,
-    hash: &mut Sha256,
+fn move_windows_tree(
+    (source, from): (&Path, &File),
+    (target, to): (&Path, &File),
+    identity: &str,
+    digest: &str,
 ) -> Result<()> {
-    if !guard.directory {
-        hash.update(relative.as_bytes());
-        hash.update(b"\0file\0");
-        hash_windows_open_file(&guard.file, hash)?;
-        hash.update(b"\0");
-        return Ok(());
-    }
-    hash.update(relative.as_bytes());
-    hash.update(b"\0directory\0");
-    let current = enumerate_windows_children(&guard.file)?;
-    if current.len() != guard.children.len() {
-        return Err(projection_error(
-            "projection tree occupants changed inside content guard",
-        ));
-    }
-    for ((name, _child_id, attributes), child) in current.iter().zip(&guard.children) {
-        if *name != child.name || (*attributes & FILE_ATTRIBUTE_DIRECTORY != 0) != child.directory {
-            return Err(projection_error(
-                "projection tree occupants changed inside content guard",
-            ));
+    let verify = |path: &Path, directory: &File| -> Result<()> {
+        require_windows_identity(
+            directory,
+            identity,
+            "projection tree identity changed during publication",
+        )?;
+        if windows_projection_content_digest_open(path, directory, true)? != digest {
+            return Err(projection_error(format!(
+                "projection tree content changed at {}",
+                path.display()
+            )));
         }
-        let child_relative = if relative.is_empty() {
-            name.clone()
-        } else {
-            format!("{relative}/{name}")
-        };
-        hash_windows_guard_tree(child, &child_relative, hash)?;
+        Ok(())
+    };
+    match fs::symlink_metadata(target) {
+        Ok(_) => return verify(target, &open_windows_pinned_directory(target, true)?),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(projection_path_error(target, error)),
+    }
+    // Pin the root throughout both proofs. Descendant handles must close
+    // before the rename, even when they permit delete sharing.
+    let tree = open_windows_pinned_directory(source, true)?;
+    verify(source, &tree)?;
+    let fault = |id| {
+        MUTATION_BOUNDARY_FAULT
+            .compare_exchange(id, 0, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+    };
+    if fault(6) {
+        return Err(projection_error("simulated tree publication crash"));
+    }
+    if fault(3) || fault(8) || fault(13) {
+        let child = source.join(".gsd-racing-descendant");
+        File::create_new(&child)
+            .and_then(|mut file| file.write_all(b"unreviewed\n"))
+            .map_err(|e| projection_path_error(&child, e))?;
+    }
+    rename_windows_handle_impl(&tree, target, Some(to), true)?;
+    let flush = || {
+        from.sync_all()
+            .and_then(|_| to.sync_all())
+            .map_err(projection_error)
+    };
+    flush()?;
+    if fault(15) {
+        return Err(projection_error("simulated post-rename publication crash"));
+    }
+    if let Err(error) = verify(target, &tree) {
+        if let Err(rollback) = rename_windows_handle_impl(&tree, source, Some(from), true) {
+            return Err(projection_error(format!(
+                "{error}; folder retained at {}: {rollback}",
+                target.display()
+            )));
+        }
+        flush()?;
+        return Err(error);
     }
     Ok(())
 }
 
 #[cfg(windows)]
-fn windows_guard_tree_content_digest(guard: &WindowsTreeContentGuard) -> Result<String> {
-    let mut hash = Sha256::new();
-    hash_windows_guard_tree(guard, "", &mut hash)?;
-    Ok(format!("sha256:{:x}", hash.finalize()))
-}
-
-#[cfg(windows)]
-fn restore_windows_quarantined_tree_from_private_claim(
-    quarantine: &Path,
-    target: &Path,
-    identity: &str,
-    content_digest: &str,
-    guards: &[File],
-    root: Option<&File>,
-) -> Result<()> {
-    let claim_hash = format!(
-        "{:x}",
-        Sha256::digest(
-            format!("tree-publication\0{identity}\0{}", target.to_string_lossy()).as_bytes(),
-        )
-    );
-    let claim = quarantine.with_file_name(format!(".gsd-publication-claim-{}", &claim_hash[..32]));
-    let payload = claim.join("payload");
-    if let Some(published) = open_windows_exclusive_delete_node_if_exists(target)? {
-        require_windows_identity(
-            &published,
-            identity,
-            "projection destination identity changed during publication replay",
-        )?;
-        if windows_projection_content_digest_open(target, &published, true)? != content_digest {
-            return Err(projection_error(
-                "projection destination content changed during publication replay",
-            ));
+fn clean_windows_publication_claims(source: &Path, target: &Path, parent: &File) -> Result<()> {
+    for (name, id, attributes) in enumerate_windows_children(parent)? {
+        let Some(token) = name.strip_prefix(".gsd-publication-claim-") else {
+            continue;
+        };
+        if token.len() != 32
+            || !token.bytes().all(|byte| byte.is_ascii_hexdigit())
+            || attributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)
+                != FILE_ATTRIBUTE_DIRECTORY
+        {
+            continue;
         }
-        if let Some(claim_handle) = open_windows_exclusive_delete_node_if_exists(&claim)? {
-            if !enumerate_windows_children(&claim_handle)?.is_empty() {
-                return Err(projection_error(
-                    "projection publication claim has unexpected occupants",
-                ));
-            }
-            delete_windows_handle(claim_handle, true)?;
-            sync_windows_parent(guards, root)?;
+        let path = source.with_file_name(name);
+        if path == target {
+            continue;
         }
-        return Ok(());
-    }
-    match fs::create_dir(&claim) {
-        Ok(()) => sync_windows_parent(guards, root)?,
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-        Err(error) => return Err(projection_path_error(&claim, error)),
-    }
-    reject_windows_reparse(&claim)?;
-    let claim_handle = open_windows_exclusive_delete_node(&claim)?;
-    let directory = match open_windows_exclusive_delete_node_if_exists(&payload)? {
-        Some(payload_handle) => {
-            if open_windows_exclusive_delete_node_if_exists(quarantine)?.is_some() {
-                return Err(projection_error(
-                    "projection publication claim conflicts with its source",
-                ));
-            }
-            payload_handle
-        }
-        None => {
-            let source = open_windows_exclusive_delete_node(quarantine)?;
-            require_windows_identity(
-                &source,
-                identity,
-                "projection quarantine identity changed before publication claim",
-            )?;
-            if windows_projection_content_digest_open(quarantine, &source, true)? != content_digest
+        if let Ok(claim) = open_windows_exclusive_delete_node(&path) {
+            // The kernel checks emptiness on the held directory at removal.
+            if windows_file_identity(&claim)?.1 == id && delete_windows_handle(claim, true).is_ok()
             {
-                return Err(projection_error(
-                    "projection quarantine content changed before publication claim",
-                ));
+                parent.sync_all().map_err(projection_error)?;
             }
-            rename_windows_handle(&source, &payload, Some(&claim_handle))?;
-            claim_handle.sync_all().map_err(projection_error)?;
-            sync_windows_parent(guards, root)?;
-            source
         }
-    };
-    if enumerate_windows_children(&claim_handle)?.len() != 1 {
-        return Err(projection_error(
-            "projection publication claim has unexpected occupants",
-        ));
     }
-    require_windows_identity(
-        &directory,
-        identity,
-        "projection quarantine identity changed inside publication claim",
-    )?;
-    let content_guard = guard_windows_tree_content(String::new(), &payload, directory)?;
-    if windows_guard_tree_content_digest(&content_guard)? != content_digest {
-        return Err(projection_error(
-            "projection quarantine content changed inside publication claim",
-        ));
-    }
-    if MUTATION_BOUNDARY_FAULT
-        .compare_exchange(6, 0, Ordering::SeqCst, Ordering::SeqCst)
-        .is_ok()
-    {
-        return Err(projection_error("simulated tree publication crash"));
-    }
-    if MUTATION_BOUNDARY_FAULT
-        .compare_exchange(8, 0, Ordering::SeqCst, Ordering::SeqCst)
-        .is_ok()
-    {
-        let changed = payload.join(".gsd-final-publication-fault");
-        fs::write(&changed, b"changed at final publication boundary\n")
-            .map_err(|error| projection_path_error(&changed, error))?;
-        open_windows_delete_node(&changed)?
-            .sync_all()
-            .map_err(projection_error)?;
-    }
-    if windows_guard_tree_content_digest(&content_guard)? != content_digest {
-        return Err(projection_error(
-            "projection quarantine content changed at final publication boundary",
-        ));
-    }
-    if MUTATION_BOUNDARY_FAULT
-        .compare_exchange(13, 0, Ordering::SeqCst, Ordering::SeqCst)
-        .is_ok()
-        && fs::write(payload.join(".gsd-racing-descendant"), b"unreviewed\n").is_ok()
-    {
-        return Err(projection_error(
-            "projection quarantine creation fence failed at final publication boundary",
-        ));
-    }
-    // Drop the descendant content guards before renaming the root: Windows
-    // refuses to rename a directory while descendant handles without
-    // FILE_SHARE_DELETE are still open.
-    let directory = content_guard.into_root();
-    rename_windows_handle(&directory, target, guards.last().or(root))?;
-    claim_handle.sync_all().map_err(projection_error)?;
-    sync_windows_parent(guards, root)?;
-    delete_windows_handle(claim_handle, true)?;
-    sync_windows_parent(guards, root)
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -4381,6 +4274,7 @@ fn validate_windows_native_evidence_paths(
     let safe_relative = |relative: &str| -> Result<PathBuf> {
         let path = Path::new(relative);
         if path.as_os_str().is_empty()
+            || relative.contains(':')
             || path
                 .components()
                 .any(|component| !matches!(component, Component::Normal(_)))
@@ -4822,6 +4716,16 @@ fn windows_handle_path(file: &File) -> Result<Vec<u16>> {
 
 #[cfg(windows)]
 fn rename_windows_handle(file: &File, target: &Path, parent: Option<&File>) -> Result<()> {
+    rename_windows_handle_impl(file, target, parent, false)
+}
+
+#[cfg(windows)]
+fn rename_windows_handle_impl(
+    file: &File,
+    target: &Path,
+    parent: Option<&File>,
+    tree: bool,
+) -> Result<()> {
     let source_units = windows_handle_path(file)?;
     let source = String::from_utf16_lossy(&source_units);
     let operation = format!(
@@ -4830,6 +4734,9 @@ fn rename_windows_handle(file: &File, target: &Path, parent: Option<&File>) -> R
     );
     let raw: Vec<u16> = target.as_os_str().encode_wide().collect();
     let (name, root_directory) = windows_rename_target(parent, &raw);
+    if tree && root_directory.is_none() {
+        return Err(projection_error("projection publication parent changed"));
+    }
     let root_offset = (std::mem::size_of::<u32>() + std::mem::align_of::<usize>() - 1)
         & !(std::mem::align_of::<usize>() - 1);
     let length_offset = root_offset + std::mem::size_of::<usize>();
@@ -4845,30 +4752,33 @@ fn rename_windows_handle(file: &File, target: &Path, parent: Option<&File>) -> R
         information[offset..offset + std::mem::size_of::<u16>()]
             .copy_from_slice(&value.to_ne_bytes());
     }
-    retry_windows_projection_operation(
-        &operation,
-        || {
-            let mut status_block = WindowsIoStatusBlock {
-                status: 0,
-                information: 0,
-            };
-            let status = unsafe {
-                NtSetInformationFile(
-                    file.as_raw_handle(),
-                    &mut status_block,
-                    information.as_mut_ptr().cast(),
-                    information.len() as u32,
-                    FILE_RENAME_INFORMATION_NT_CLASS,
-                )
-            };
-            if status < 0 {
-                let code = unsafe { RtlNtStatusToDosError(status) };
-                return Err(std::io::Error::from_raw_os_error(code as i32));
-            }
-            Ok(())
-        },
-        |delay_ms| std::thread::sleep(std::time::Duration::from_millis(delay_ms)),
-    )
+    let rename = || {
+        let mut status_block = WindowsIoStatusBlock {
+            status: 0,
+            information: 0,
+        };
+        let status = unsafe {
+            NtSetInformationFile(
+                file.as_raw_handle(),
+                &mut status_block,
+                information.as_mut_ptr().cast(),
+                information.len() as u32,
+                FILE_RENAME_INFORMATION_NT_CLASS,
+            )
+        };
+        if status < 0 {
+            let code = unsafe { RtlNtStatusToDosError(status) };
+            return Err(std::io::Error::from_raw_os_error(code as i32));
+        }
+        Ok(())
+    };
+    if tree {
+        retry_windows_tree_operation(&operation, rename)
+    } else {
+        retry_windows_projection_operation(&operation, rename, |delay_ms| {
+            std::thread::sleep(std::time::Duration::from_millis(delay_ms))
+        })
+    }
 }
 
 #[cfg(windows)]
@@ -6661,7 +6571,7 @@ mod sharing_violation_tests {
 
     #[cfg(windows)]
     use super::{
-        delete_windows_handle, open_windows_content_guard, open_windows_delete_node,
+        delete_windows_handle, open_windows_delete_node, open_windows_pinned_directory,
         open_windows_root_directory, windows_file_identity, windows_identity_string,
         ProjectionRootIdentityLock, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
     };
@@ -6862,7 +6772,7 @@ mod sharing_violation_tests {
 
     #[cfg(windows)]
     #[test]
-    fn content_guard_sharing_violation_names_the_faulting_path() {
+    fn busy_tree_publication_names_the_faulting_path() {
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -6880,10 +6790,11 @@ mod sharing_violation_tests {
             .open(&path)
             .unwrap();
 
-        let message = open_windows_content_guard(&path).unwrap_err().to_string();
+        let message = open_windows_pinned_directory(&path, true)
+            .unwrap_err()
+            .to_string();
         assert!(message.contains(path.to_string_lossy().as_ref()));
-        assert!(message.contains("another process holds an incompatible handle"));
-        assert!(message.contains("os error 32"));
+        assert!(message.contains("another program"));
 
         drop(held);
         std::fs::remove_dir_all(directory).unwrap();
@@ -7013,14 +6924,23 @@ mod tests {
 
     #[test]
     fn projection_colons_follow_platform_path_rules() {
-        for path in ["D:relative", "dir/c:other", "Q:/name", "name:stream", "x::$DATA"] {
+        for path in [
+            "D:relative",
+            "dir/c:other",
+            "Q:/name",
+            "name:stream",
+            "x::$DATA",
+        ] {
             assert_eq!(projection_parts(path).is_ok(), cfg!(unix), "{path}");
         }
         #[cfg(unix)]
         {
             let root = TestRoot::new("colon");
             let identity = root.write("notes:one", b"review");
-            assert_eq!(open_lock(&root).path_identity("notes:one".into()).unwrap(), identity);
+            assert_eq!(
+                open_lock(&root).path_identity("notes:one".into()).unwrap(),
+                identity
+            );
         }
     }
 
@@ -7039,9 +6959,14 @@ mod tests {
         let identity = windows_identity_string(&shared).unwrap();
         let digest = windows_projection_content_digest_open(&source, &shared, true).unwrap();
         let lock = open_lock(&root);
-        let publish = || lock.restore_quarantined_tree_exact(
-            "in/tree".into(), "out/tree".into(), identity.clone(), digest.clone(),
-        );
+        let publish = || {
+            lock.restore_quarantined_tree_exact(
+                "in/tree".into(),
+                "out/tree".into(),
+                identity.clone(),
+                digest.clone(),
+            )
+        };
         let held = File::open(source.join(&name)).unwrap();
         let release = std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(300));
@@ -7067,23 +6992,39 @@ mod tests {
         root.write("staging/reviewed", b"content");
         let identity = node_identity(&source);
         let digest = windows_projection_content_digest_open(
-            &source, &open_windows_node(&source, false).unwrap(), true,
-        ).unwrap();
-        let empty = root.path().join(format!(".gsd-publication-claim-{}", "a".repeat(32)));
-        let occupied = root.path().join(format!(".gsd-publication-claim-{}", "b".repeat(32)));
+            &source,
+            &open_windows_node(&source, false).unwrap(),
+            true,
+        )
+        .unwrap();
+        let empty = root
+            .path()
+            .join(format!(".gsd-publication-claim-{}", "a".repeat(32)));
+        let occupied = root
+            .path()
+            .join(format!(".gsd-publication-claim-{}", "b".repeat(32)));
         fs::create_dir(&empty).unwrap();
         fs::create_dir(&occupied).unwrap();
         fs::write(occupied.join("saved"), b"mine").unwrap();
         let lock = open_lock(&root);
-        let publish = || lock.restore_quarantined_tree_exact(
-            "staging".into(), "live".into(), identity.clone(), digest.clone(),
-        );
-        lock.set_mutation_boundary_fault_for_test(Some("publish-tree-post-rename-crash".into())).unwrap();
+        let publish = || {
+            lock.restore_quarantined_tree_exact(
+                "staging".into(),
+                "live".into(),
+                identity.clone(),
+                digest.clone(),
+            )
+        };
+        lock.set_mutation_boundary_fault_for_test(Some("publish-tree-post-rename-crash".into()))
+            .unwrap();
         assert!(publish().unwrap_err().to_string().contains("simulated"));
         assert!(!source.exists());
         publish().unwrap();
         assert_eq!(root.identity("live"), identity);
-        assert_eq!(fs::read(root.path().join("live/reviewed")).unwrap(), b"content");
+        assert_eq!(
+            fs::read(root.path().join("live/reviewed")).unwrap(),
+            b"content"
+        );
         assert!(!empty.exists());
         assert_eq!(fs::read(occupied.join("saved")).unwrap(), b"mine");
     }
@@ -7098,17 +7039,28 @@ mod tests {
         root.write("source/file", b"review");
         let id = node_identity(&source);
         let digest = windows_projection_content_digest_open(
-            &source, &open_windows_node(&source, false).unwrap(), true,
-        ).unwrap();
+            &source,
+            &open_windows_node(&source, false).unwrap(),
+            true,
+        )
+        .unwrap();
         let lock = open_lock(&root);
-        let publish = |identity: &str, content: &str| lock.restore_quarantined_tree_exact(
-            "source".into(), "target".into(), identity.into(), content.into(),
-        );
+        let publish = |identity: &str, content: &str| {
+            lock.restore_quarantined_tree_exact(
+                "source".into(),
+                "target".into(),
+                identity.into(),
+                content.into(),
+            )
+        };
         assert!(publish("0:0", &digest).is_err());
         assert!(publish(&id, "wrong").is_err());
         let held = File::open(source.join("file")).unwrap();
         let message = publish(&id, &digest).unwrap_err().to_string();
-        assert!(message.contains("source") && message.contains("another program"), "{message}");
+        assert!(
+            message.contains("source") && message.contains("another program"),
+            "{message}"
+        );
         drop(held);
         assert!(!target.exists());
         assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
