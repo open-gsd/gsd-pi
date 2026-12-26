@@ -130,9 +130,12 @@ describe("builtin providers", () => {
 			images: { maxPerRequest: 100 },
 		});
 		expect(getBuiltinModel("anthropic", "claude-opus-5").inputLimits?.images?.maxPerRequest).toBe(600);
-		expect(getBuiltinModel("amazon-bedrock", "anthropic.claude-haiku-4-5-20251001-v1:0").inputLimits).toMatchObject({
-			images: { maxPerMessage: 20 },
-		});
+		// Checks every Bedrock vision model: single IDs come and go with the weekly catalog refresh.
+		const bedrockVisionModels = getBuiltinModels("amazon-bedrock").filter((model) => model.input.includes("image"));
+		expect(bedrockVisionModels.some((model) => model.id.includes("anthropic.claude-"))).toBe(true);
+		for (const model of bedrockVisionModels) {
+			expect(model.inputLimits, model.id).toMatchObject({ images: { maxPerMessage: 20 } });
+		}
 		expect(getBuiltinModel("openai", "gpt-4o").inputLimits).toMatchObject({
 			maxRequestBytes: 512 * 1024 * 1024,
 			images: { maxPerRequest: 1500 },
