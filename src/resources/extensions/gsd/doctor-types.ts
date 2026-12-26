@@ -101,6 +101,8 @@ export type DoctorIssueCode =
   | "projection_drift"
   | "unresolved_projection_evidence"
   | "stale_control_publication_intent"
+  // Pending projection-journal exchange that failed to converge (R004)
+  | "projection_journal_wedge"
   // Node the native projection lock structurally rejects (#2648)
   | "unsupported_projection_root_node"
   | "validation_source_revision_mismatch"

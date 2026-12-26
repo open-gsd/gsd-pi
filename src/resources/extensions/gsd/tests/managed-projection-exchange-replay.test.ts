@@ -261,6 +261,70 @@ test("deterministic journaled exchange failure retains evidence and retires the 
   assert.equal(loadUnboundProjectionEvidence(fixture.base).length, before);
 });
 
+// M001/S01: a structural native rejection on exchange replay (the bare,
+// path-less wording of pre-#2648 addon builds, or the path-bearing #2648
+// family) never resolves by retrying. The entry must retire with retained
+// evidence on the first managed open instead of wedging every later open.
+test("structural journaled exchange failure retires the entry on first failure", (t) => {
+  for (const fault of [
+    new Error("projection root contains an unsupported node"),
+    new Error("projection root contains an unsupported node while opening projection child for removal at .gsd/notes/x: node is a reparse point (symbolic link or junction)"),
+  ]) {
+    const fixture = prepareExchangeFixture("gsd-exchange-replay-structural-");
+    t.after(() => cleanupFixture(fixture.base));
+    writeExchangeJournal(fixture);
+
+    _recoverManagedProjectionMutationsForTest(
+      () => handleFailingExchangePaths(fixture.rootPath, fault),
+      fixture.base,
+    );
+    assert.equal(existsSync(fixture.journalPath), false);
+    assert.deepEqual(
+      loadUnboundProjectionEvidence(fixture.base).map((entry) => entry.evidencePath).sort(),
+      [fixture.logicalPath, fixture.temporaryPath, fixture.replacementPath, fixture.guardPath].sort(),
+    );
+  }
+});
+
+// M001/S01: a deterministic failure that exchange-path retention does not
+// retire on the spot (neither the identity-contradiction nor the structural
+// family) still feeds the persisted replay bound: three deterministic
+// failures across restarts escalate to retained evidence instead of
+// rethrowing unbounded forever (#2108).
+test("deterministic unclassified exchange failure escalates after three failures across restarts", (t) => {
+  const fixture = prepareExchangeFixture("gsd-exchange-replay-deterministic-escalation-");
+  t.after(() => cleanupFixture(fixture.base));
+  writeExchangeJournal(fixture);
+
+  const fault = new Error("projection root operation failed: access denied (os error 5)");
+  const replay = (): unknown => _recoverManagedProjectionMutationsForTest(
+    () => handleFailingExchangePaths(fixture.rootPath, fault),
+    fixture.base,
+  );
+  assert.throws(replay, (error: unknown) => error === fault);
+  assert.equal(existsSync(fixture.journalPath), true);
+  assert.equal(
+    (JSON.parse(readFileSync(fixture.journalPath, "utf8")) as { replayFailureCount?: number }).replayFailureCount,
+    1,
+  );
+  assert.throws(replay, (error: unknown) => error === fault);
+  assert.equal(existsSync(fixture.journalPath), true);
+  assert.equal(
+    (JSON.parse(readFileSync(fixture.journalPath, "utf8")) as { replayFailureCount?: number }).replayFailureCount,
+    2,
+  );
+
+  // The third failure escalates: participants are retained as reviewable
+  // evidence and the journal entry is removed; the retirement converged the
+  // entry, so recovery finishes the pass instead of throwing (#2879).
+  replay();
+  assert.equal(existsSync(fixture.journalPath), false);
+  assert.deepEqual(
+    loadUnboundProjectionEvidence(fixture.base).map((entry) => entry.evidencePath).sort(),
+    [fixture.logicalPath, fixture.temporaryPath, fixture.replacementPath, fixture.guardPath].sort(),
+  );
+});
+
 test("transient journaled exchange failure keeps the entry and propagates for retry", (t) => {
   const fixture = prepareExchangeFixture("gsd-exchange-replay-transient-");
   t.after(() => cleanupFixture(fixture.base));
