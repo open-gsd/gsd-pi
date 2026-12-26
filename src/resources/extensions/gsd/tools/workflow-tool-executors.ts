@@ -1711,7 +1711,9 @@ export async function executeSliceReopen(
         },
       };
     }
-    const projectionNotice = result.stale ? " The readable status update is pending repair." : "";
+    const projectionNotice = result.stale
+      ? " The readable status update is pending repair."
+      : " Edited summaries are kept under .gsd/quarantine/projections.";
     return {
       content: [{ type: "text", text: `Reopened slice ${result.sliceId} (${result.milestoneId}).${projectionNotice}` }],
       details: {
@@ -1848,7 +1850,7 @@ export async function executeMilestoneReopen(
         type: "text",
         text: historical
           ? `Milestone reopen receipt for ${result.milestoneId} has been superseded; current state was not changed.`
-          : `Reopened milestone ${result.milestoneId}`,
+          : `Reopened milestone ${result.milestoneId}${result.stale ? "" : ". Edited summaries are kept under .gsd/quarantine/projections."}`,
       }],
       details: {
         operation: "reopen_milestone",

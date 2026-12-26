@@ -81,10 +81,14 @@ function uniqueQuarantinePath(gsdDir: string, rootName: ProjectionRoot, relPath:
  * write or journalled removal) owns the on-disk transition, so a mutation that
  * fails after this point leaves the projection readable instead of leaving the
  * quarantine copy as its only surviving form.
+ *
+ * A caller that already moved the file aside passes where it is now as
+ * `bytesPath`; baseline and copy still go by `filePath`.
  */
 export function preserveManagedProjectionBeforeMutation(
   filePath: string,
   nextContent: Buffer | null,
+  bytesPath: string = filePath,
 ): boolean {
   const location = projectionLocation(filePath);
   if (!location || extname(location.relPath).toLocaleLowerCase("en-US") !== ".md") return false;
@@ -94,9 +98,9 @@ export function preserveManagedProjectionBeforeMutation(
   } else if (isPlanningPassthrough(location.relPath)) {
     return false;
   }
-  if (!existsSync(filePath)) return false;
+  if (!existsSync(bytesPath)) return false;
 
-  const current = readFileSync(filePath);
+  const current = readFileSync(bytesPath);
   const currentSha = computeProjectionSha(current.toString("utf-8"));
   if (nextContent && currentSha === computeProjectionSha(nextContent.toString("utf-8"))) return false;
   if (currentSha === baselineSha(location.gsdDir, location.rootName, location.relPath)) return false;

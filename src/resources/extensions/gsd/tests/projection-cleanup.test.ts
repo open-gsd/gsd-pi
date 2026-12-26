@@ -3,16 +3,19 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import {
+import fs, {
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -30,6 +33,7 @@ import { handleCompleteSlice } from "../tools/complete-slice.ts";
 import { handleReopenMilestone } from "../tools/reopen-milestone.ts";
 import { handleReopenSlice } from "../tools/reopen-slice.ts";
 import { handleValidateMilestone } from "../tools/validate-milestone.ts";
+import { executeMilestoneReopen, executeSliceReopen } from "../tools/workflow-tool-executors.ts";
 import { seedSliceCompletionAuthority } from "./slice-completion-fixture.ts";
 
 test("operation-fenced cleanup removes a projection while the operation stays current", (t) => {
@@ -100,9 +104,33 @@ function quarantinedFiles(base: string): string[] {
     .map((entry) => join(entry.parentPath, entry.name));
 }
 
+/** Run `action` directly before the real file system call `name` acts on `path`. */
+function beforeFileCall(t: TestContext, name: "renameSync" | "unlinkSync", path: string, action: () => void): void {
+  const original = fs[name] as (...args: unknown[]) => void;
+  const intercepted = t.mock.method(fs, name, (...args: unknown[]) => {
+    if (args[0] === path) action();
+    return original(...args);
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    intercepted.mock.restore();
+    syncBuiltinESMExports();
+  });
+}
+
+/** A lone managed summary with no recorded baseline, so its text counts as edited. */
+function editedSummary(t: TestContext, text: string) {
+  const base = mkdtempSync(join(tmpdir(), "gsd-projection-cleanup-edited-"));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const artifactPath = join(base, ".gsd", MILESTONE_SUMMARY);
+  mkdirSync(join(artifactPath, ".."), { recursive: true });
+  writeFileSync(artifactPath, text);
+  return { base, artifactPath, tombstonePath: `${artifactPath}.reopen-operation-1.pending` };
+}
+
 /** A real project whose Slice, and for `milestone` also its Milestone, the real tools completed. */
 async function completedProject(t: TestContext, scope: "milestone" | "slice"): Promise<string> {
-  const base = realpathSync(mkdtempSync(join(tmpdir(), "gsd-projection-cleanup-reopen-")));
+  const base = realpathSync.native(mkdtempSync(join(tmpdir(), "gsd-projection-cleanup-reopen-")));
   t.after(() => {
     closeDatabase();
     clearPathCache();
@@ -184,29 +212,24 @@ for (const scope of ["milestone", "slice"] as const) {
 }
 
 test("cleanup that stops after the copy keeps the edited summary and finishes on retry", (t) => {
-  const base = mkdtempSync(join(tmpdir(), "gsd-projection-cleanup-stop-"));
-  const artifactPath = join(base, ".gsd", MILESTONE_SUMMARY);
-  const tombstonePath = `${artifactPath}.reopen-operation-1.pending`;
-  t.after(() => {
-    _setProjectionCleanupInterleaveForTest(null);
-    rmSync(base, { recursive: true, force: true });
+  const { base, artifactPath, tombstonePath } = editedSummary(t, "# Edited summary\n");
+  let stopped = false;
+  beforeFileCall(t, "unlinkSync", tombstonePath, () => {
+    if (stopped) return;
+    stopped = true;
+    throw new Error("stopped before the removal");
   });
-  mkdirSync(join(artifactPath, ".."), { recursive: true });
-  writeFileSync(artifactPath, "# Edited summary\n");
-  // A directory at the tombstone path makes the removal fail after the copy.
-  _setProjectionCleanupInterleaveForTest(() => mkdirSync(tombstonePath));
   const input = { artifactPath, operationId: "operation-1", isCurrent: () => true };
 
-  assert.throws(() => removeProjectionIfCurrent(input));
-  assert.equal(readFileSync(artifactPath, "utf8"), "# Edited summary\n");
+  assert.throws(() => removeProjectionIfCurrent(input), /stopped before the removal/);
+  assert.equal(readFileSync(tombstonePath, "utf8"), "# Edited summary\n");
   const [copy, ...others] = quarantinedFiles(base);
   assert.ok(copy, "the copy was made before the removal");
   assert.deepEqual(others, []);
 
-  rmSync(tombstonePath, { recursive: true });
-  _setProjectionCleanupInterleaveForTest(null);
   assert.equal(removeProjectionIfCurrent(input), true);
   assert.equal(existsSync(artifactPath), false);
+  assert.equal(existsSync(tombstonePath), false);
   assert.equal(readFileSync(copy, "utf8"), "# Edited summary\n");
 });
 
@@ -226,3 +249,96 @@ test("cleanup leaves an edited summary in place when no copy can be made", (t) =
 
   assert.equal(readFileSync(artifactPath, "utf8"), "# Edited summary\n");
 });
+
+for (const [scope, edited] of [["milestone", true], ["slice", false]] as const) {
+  test(`${scope} reopen keeps a save made right before the move of an ${edited ? "edited" : "untouched"} summary`, async (t) => {
+    const base = await completedProject(t, scope);
+    const relPath = scope === "milestone" ? MILESTONE_SUMMARY : SLICE_SUMMARY;
+    const summaryPath = join(base, ".gsd", relPath);
+    if (edited) writeFileSync(summaryPath, "# First edit\n");
+    const before = quarantinedFiles(base);
+    beforeFileCall(t, "renameSync", summaryPath, () => writeFileSync(summaryPath, "# Saved later\n"));
+
+    const invocation = internalExecutionInvocation(`test/projection-cleanup/late-save-${scope}`);
+    const result = scope === "milestone"
+      ? await executeMilestoneReopen({ milestoneId: "M001", reason: "Redo" }, base, invocation)
+      : await executeSliceReopen({ milestoneId: "M001", sliceId: "S01", reason: "Redo" }, base, invocation);
+
+    assert.equal(result.isError, undefined, JSON.stringify(result));
+    assert.equal(existsSync(summaryPath), false, "the reopened unit has no summary");
+    const added = quarantinedFiles(base).filter((path) => !before.includes(path));
+    assert.deepEqual(added.map((path) => readFileSync(path, "utf8")), ["# Saved later\n"]);
+    assert.ok(added[0]!.endsWith(join("gsd", relPath)), added[0]);
+    assert.match(String(result.content[0]?.text), /\.gsd\/quarantine\/projections/);
+  });
+}
+
+test("a retry keeps the bytes of a pending file that changed after the earlier stop", (t) => {
+  const { base, artifactPath, tombstonePath } = editedSummary(t, "# Written after the stop\n");
+  writeFileSync(tombstonePath, "# Changed while pending\n");
+
+  assert.equal(removeProjectionIfCurrent({ artifactPath, operationId: "operation-1", isCurrent: () => true }), true);
+
+  assert.equal(existsSync(artifactPath), false);
+  assert.equal(existsSync(tombstonePath), false);
+  assert.deepEqual(
+    quarantinedFiles(base).map((path) => readFileSync(path, "utf8")).sort(),
+    ["# Changed while pending\n", "# Written after the stop\n"],
+  );
+});
+
+test("a superseded retry keeps a pending file whose place is taken", (t) => {
+  const { base, artifactPath, tombstonePath } = editedSummary(t, "# Newer summary\n");
+  writeFileSync(tombstonePath, "# Pending edit\n");
+
+  assert.equal(removeProjectionIfCurrent({ artifactPath, operationId: "operation-1", isCurrent: () => false }), false);
+
+  assert.equal(readFileSync(artifactPath, "utf8"), "# Newer summary\n");
+  assert.equal(existsSync(tombstonePath), false);
+  assert.deepEqual(quarantinedFiles(base).map((path) => readFileSync(path, "utf8")), ["# Pending edit\n"]);
+});
+
+test("cleanup superseded during the move restores the summary and leaves no copy", (t) => {
+  const { base, artifactPath, tombstonePath } = editedSummary(t, "# Edited summary\n");
+  let current = true;
+  beforeFileCall(t, "renameSync", artifactPath, () => { current = false; });
+
+  assert.equal(removeProjectionIfCurrent({ artifactPath, operationId: "operation-1", isCurrent: () => current }), false);
+
+  assert.equal(readFileSync(artifactPath, "utf8"), "# Edited summary\n");
+  assert.equal(existsSync(tombstonePath), false);
+  assert.deepEqual(quarantinedFiles(base), []);
+});
+
+test("a failed copy puts the summary that was saved last back in place", (t) => {
+  const { base, artifactPath, tombstonePath } = editedSummary(t, "# Edited summary\n");
+  writeFileSync(join(base, ".gsd", "quarantine"), "a file where the folder belongs\n");
+  writeFileSync(tombstonePath, "# Pending edit\n");
+  rmSync(artifactPath);
+
+  assert.throws(() => removeProjectionIfCurrent({ artifactPath, operationId: "operation-1", isCurrent: () => true }));
+
+  assert.equal(readFileSync(artifactPath, "utf8"), "# Pending edit\n");
+  assert.equal(existsSync(tombstonePath), false);
+});
+
+for (const kind of ["folder", "link"] as const) {
+  test(`a pending ${kind} goes back in place unread`, (t) => {
+    const { base, artifactPath, tombstonePath } = editedSummary(t, "# Edited summary\n");
+    rmSync(artifactPath);
+    const target = kind === "folder" ? tombstonePath : join(base, "elsewhere");
+    mkdirSync(target);
+    writeFileSync(join(target, "note.md"), "# Not a summary\n");
+    if (kind === "link") symlinkSync(target, tombstonePath, "junction");
+
+    assert.throws(
+      () => removeProjectionIfCurrent({ artifactPath, operationId: "operation-1", isCurrent: () => true }),
+      /not a regular file/,
+    );
+
+    assert.equal(lstatSync(artifactPath).isSymbolicLink(), kind === "link");
+    assert.equal(readFileSync(join(artifactPath, "note.md"), "utf8"), "# Not a summary\n");
+    assert.equal(lstatSync(tombstonePath, { throwIfNoEntry: false }), undefined);
+    assert.deepEqual(quarantinedFiles(base), []);
+  });
+}
