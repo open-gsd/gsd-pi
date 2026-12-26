@@ -113,6 +113,7 @@ export class AgentSession implements AgentSessionHost {
 
 	_retryAbortController: AbortController | undefined = undefined;
 	_retryAttempt = 0;
+	_inAutoRetry = false;
 	_lastTurnCost = 0;
 
 	_bashAbortController: AbortController | undefined = undefined;

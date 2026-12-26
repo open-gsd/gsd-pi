@@ -7,6 +7,7 @@ import {
 	wrapRegisteredTools,
 	type ReplacedSessionContext,
 	type ToolDefinition,
+	type ToolCallEvent,
 	type ToolInfo,
 } from "@gsd/pi-coding-agent/core/extensions/index.js";
 import { emitSessionShutdownEvent } from "@gsd/pi-coding-agent/core/extensions/runner.js";
@@ -73,7 +74,7 @@ export class AgentSessionExtensionsModule {
 	}
 
 	installAgentToolHooks(): void {
-		this.host.agent.beforeToolCall = async ({ toolCall, args }) => {
+		this.host.agent.beforeToolCall = async ({ toolCall, args, assistantMessage }) => {
 			const runner = this.host._extensionRunner;
 			if (!runner.hasHandlers("tool_call")) {
 				return undefined;
@@ -82,10 +83,16 @@ export class AgentSessionExtensionsModule {
 			try {
 				return await runner.emitToolCall({
 					type: "tool_call",
+					// Only an accepted call in the session's automatic continuation qualifies.
+					...(this.host._inAutoRetry && assistantMessage.provider === this.host.model?.provider
+						&& assistantMessage.model === this.host.model?.id
+						&& !this.host.pendingMessageCount
+						&& !this.host.agent.peekQueuedMessages().some(message => message.role === "user")
+						? { autoRetry: true } : {}),
 					toolName: toolCall.name,
 					toolCallId: toolCall.id,
 					input: args as Record<string, unknown>,
-				});
+				} as ToolCallEvent);
 			} catch (err) {
 				if (err instanceof Error) {
 					throw err;

@@ -1293,6 +1293,7 @@ export function registerHooks(
   };
 
   pi.on("session_start", async (_event, ctx) => {
+    retry = undefined;
     const basePath = contextBasePath(ctx);
     await refreshQuickOwner(ctx, basePath);
     const preserveCloseoutSurface = isAutoCompletionStopInProgress();
@@ -1392,6 +1393,7 @@ export function registerHooks(
   });
 
   pi.on("session_switch", async (event, ctx) => {
+    retry = undefined;
     const basePath = contextBasePath(ctx);
     const preserveCloseoutSurface = isAutoCompletionStopInProgress();
     initSessionNotifications(ctx);
@@ -1523,13 +1525,23 @@ export function registerHooks(
     };
   });
 
-  // Selecting a fallback does not guarantee the continuation will run. Only its
-  // first assistant response may supersede this abort, before any gate tool runs.
-  let pendingFallback: { run: CurrentUnit & { basePath: string }; model: StartModel } | undefined;
+  // A fallback gets one answer. A retry needs a validated call marked by core.
+  type Recovery = { run: CurrentUnit & { basePath: string }; model: StartModel };
+  let retry: (Recovery & { failedSignal: AbortSignal; answered?: boolean }) | undefined;
+  let pendingFallback: Recovery | undefined;
+
+  function clearRecoveredTurn({ run, model }: Recovery, provider?: string, id?: string) {
+    const { active, basePath, currentUnit } = getAutoRuntimeSnapshot();
+    if (active && basePath === run.basePath && currentUnit?.type === run.type
+      && currentUnit.id === run.id && currentUnit.startedAt === run.startedAt
+      && provider === model.provider && id === model.id) {
+      clearUnitHarnessAbort(basePath, run.type, run.id, run.startedAt, "turn-abort");
+    }
+  }
 
   pi.on("agent_end", async (event, ctx: ExtensionContext) => {
     approvalQuestionAbortInFlight = false;
-    pendingFallback = undefined;
+    retry = pendingFallback = undefined;
     const run = recordRetryableTurnAbort(event);
     resetToolCallLoopGuard();
     resetPendingGatePauseGuard();
@@ -1554,6 +1566,8 @@ export function registerHooks(
       }
       await handleAgentEnd(pi, event, ctx, (model) => {
         if (run) pendingFallback = { run, model };
+      }, (model) => {
+        if (run && ctx.signal) retry = { run, model, failedSignal: ctx.signal };
       });
     } finally {
       activateDeferredApprovalGate(agentEndBasePath);
@@ -1578,6 +1592,7 @@ export function registerHooks(
   // start so a unit transition mid-stream cannot relabel the in-flight
   // response, then attach it on the matching message_end.
   pi.on("message_start", async (event) => {
+    if (retry && (event.message.role === "user" || (!retry.answered && event.message.role !== "assistant"))) retry = undefined;
     // Model-response boundary for the loop guard's escalation streak (#2877):
     // a block can only escalate once the model has seen it, i.e. a new
     // ASSISTANT response started after it fired. Tool-result messages also
@@ -1590,18 +1605,18 @@ export function registerHooks(
     captureAssistantRoutingStart(event.message, autoSession.currentUnitRouting, isAutoActive());
   });
 
-  pi.on("message_end", async (event) => {
+  pi.on("message_end", async (event, ctx) => {
     const message = event.message;
+    if (retry && message.role === "assistant" && ctx.signal !== retry.failedSignal) {
+      if (message.provider === retry.model.provider && message.model === retry.model.id) retry.answered = true;
+      else retry = undefined;
+    }
     if (pendingFallback && message.role === "assistant") {
-      const { run, model } = pendingFallback;
+      const fallback = pendingFallback;
       pendingFallback = undefined;
-      const { active, basePath, currentUnit } = getAutoRuntimeSnapshot();
-      const sameRun = active && basePath === run.basePath && currentUnit?.type === run.type
-        && currentUnit.id === run.id && currentUnit.startedAt === run.startedAt;
-      if (sameRun && message.provider === model.provider && message.model === model.id
-        && (message.stopReason === "toolUse" || message.stopReason === "stop")
+      if ((message.stopReason === "toolUse" || message.stopReason === "stop")
         && message.content.some(part => part.type === "toolCall")) {
-        clearUnitHarnessAbort(basePath, run.type, run.id, run.startedAt, "turn-abort");
+        clearRecoveredTurn(fallback, message.provider, message.model);
       }
     }
     const { suppressTerminalDeletedWorktreeMessageEnd } = await import("./agent-end-recovery.js");
@@ -1693,6 +1708,8 @@ export function registerHooks(
   });
 
   pi.on("session_before_compact", async (event, ctx) => {
+    // A cancelled wait can reach compaction and continue for a queued message.
+    retry = undefined;
     const basePath = contextBasePath(ctx);
     // Context Mode is default-on. Write the resumable snapshot before any
     // active-auto cancel return so auto sessions still leave re-entry context.
@@ -1854,6 +1871,7 @@ export function registerHooks(
   });
 
   pi.on("session_shutdown", async (_event, ctx: ExtensionContext) => {
+    retry = undefined;
     clearPendingModelRouting();
     turnStatus?.dispose();
     const { isParallelActive, shutdownParallel } = await import("../parallel-orchestrator.js");
@@ -1881,6 +1899,11 @@ export function registerHooks(
   // write-gate arming concern has a universal mirror at tool_execution_start
   // below.
   pi.on("tool_call", async (event, ctx) => {
+    if (retry && retry.answered && "autoRetry" in event && (event as { autoRetry?: unknown }).autoRetry === true
+      && !retry.failedSignal.aborted && ctx.signal && !ctx.signal.aborted && event.toolCallId.trim() && event.toolName.trim()) {
+      clearRecoveredTurn(retry, ctx.model?.provider, ctx.model?.id);
+      retry = undefined;
+    }
     const discussionBasePath = contextBasePath(ctx);
     const toolName = canonicalToolName(event.toolName);
     // ── Loop guard: block repeated identical tool calls ──
@@ -2441,6 +2464,7 @@ export function registerHooks(
   });
 
   pi.on("model_select", async (event, ctx) => {
+    retry = undefined;
     await syncServiceTierStatus(ctx);
     notifyOnManualCopilotModelSelection(event, ctx);
   });
