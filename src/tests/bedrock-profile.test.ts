@@ -68,7 +68,9 @@ function savedStarts(t: TestContext, models: typeof profiles, regions: string[])
       `, dir, JSON.stringify(models),
     ], { cwd: new URL("../../", import.meta.url), env: { ...process.env, AWS_REGION: region }, encoding: "utf8" });
     assert.equal(child.status, 0, child.stderr);
-    return { ...JSON.parse(child.stdout), notice: child.stderr.trim(), saved: readFileSync(file, "utf8") };
+    const notices = child.stderr.split(/\r?\n/).filter(line => line.startsWith("[gsd] Bedrock"));
+    assert.equal(notices.length, 1, child.stderr);
+    return { ...JSON.parse(child.stdout), notice: notices[0], saved: readFileSync(file, "utf8") };
   });
   return { original, starts };
 }
@@ -78,7 +80,6 @@ test("a global-only profile warns on both starts without rewriting the saved nam
   for (const start of starts) {
     assert.equal(start.model, "global." + id);
     assert.match(start.notice, /Requests may be processed in any region/);
-    assert.doesNotMatch(start.notice, /[\r\n]/);
   }
   for (const start of starts) {
     assert.equal(start.action, "preserved");

@@ -21,10 +21,12 @@ const ROOT = join(__dirname, "..");
 const PI_CORE = join(ROOT, "packages/pi-coding-agent/src/core");
 const AGENT_CORE = join(ROOT, "packages/gsd-agent-core/src");
 const BACKUP = join(ROOT, ".cache/pi-shim-backup");
+const BEDROCK_HELPER = "bedrock-profile.ts";
 
 const SHIMS = [
 	"keybindings.ts",
 	"fallback-resolver.ts",
+	BEDROCK_HELPER, // Local dependency of the resolver, with no permanent Pi shim.
 	"blob-store.ts",
 	"artifact-manager.ts",
 	"lifecycle-hooks.ts",
@@ -42,7 +44,7 @@ function restoreImports(content, file) {
 			'import { getAgentDir } from "../config.js";',
 		);
 	}
-	if (file === "fallback-resolver.ts") {
+	if (file === "fallback-resolver.ts" || file === BEDROCK_HELPER) {
 		c = c.replaceAll("@gsd/pi-coding-agent/core/", "./");
 	}
 	if (file === "lifecycle-hooks.ts") {
@@ -70,16 +72,24 @@ function restoreStaleBackup({
 		"[bootstrap] Found stale .cache/pi-shim-backup from an interrupted run; restoring original shims before building.",
 	);
 
+	restoreShims(piCore, backupDir, shims);
+	return true;
+}
+
+function restoreShims(piCore, backupDir, shims) {
 	for (const file of shims) {
 		const backupPath = join(backupDir, file);
-		if (!existsSync(backupPath)) continue;
 		const shimPath = join(piCore, file);
+		if (file === BEDROCK_HELPER && existsSync(`${backupPath}.absent`)) {
+			rmSync(shimPath, { force: true });
+			continue;
+		}
+		if (!existsSync(backupPath)) continue;
 		mkdirSync(dirname(shimPath), { recursive: true });
 		writeFileSync(shimPath, readFileSync(backupPath, "utf8"));
 	}
 
 	rmSync(backupDir, { recursive: true, force: true });
-	return true;
 }
 
 function writeBackupAtomically(backupDir, file, content) {
@@ -100,6 +110,10 @@ function prepareBackup({
 
 	for (const file of shims) {
 		const shimPath = join(piCore, file);
+		if (file === BEDROCK_HELPER && !existsSync(shimPath)) {
+			writeBackupAtomically(backupDir, `${file}.absent`, "");
+			continue;
+		}
 		writeBackupAtomically(backupDir, file, readFileSync(shimPath, "utf8"));
 	}
 }
@@ -128,13 +142,7 @@ if (require.main === module) {
 			stdio: "inherit",
 		});
 	} finally {
-		for (const file of SHIMS) {
-			writeFileSync(
-				join(PI_CORE, file),
-				readFileSync(join(BACKUP, file), "utf8"),
-			);
-		}
-		rmSync(BACKUP, { recursive: true, force: true });
+		restoreShims(PI_CORE, BACKUP, SHIMS);
 	}
 
 	process.stderr.write("bootstrap-pi-coding-agent-build: done\n");
