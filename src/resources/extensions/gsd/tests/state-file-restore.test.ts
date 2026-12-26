@@ -4,7 +4,7 @@ import {
   existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync,
 } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
-import { tmpdir } from "node:os";
+import { devNull, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 
@@ -182,7 +182,7 @@ test("batch restore uses Git line endings and compares normalized content", (t) 
   assert.equal(git(root, "stash", "list"), "");
 });
 
-function observeGit(t: TestContext, onRestore?: (options: { input: string }) => void) {
+function observeGit(t: TestContext, onRestore?: (options: { input: string }) => void, onHash?: () => void) {
   const calls: string[][] = [];
   const api = childProcess as unknown as { execFileSync: (...args: unknown[]) => unknown };
   const original = api.execFileSync;
@@ -190,6 +190,7 @@ function observeGit(t: TestContext, onRestore?: (options: { input: string }) => 
     if (args[0] === "git") {
       const command = args[1] as string[];
       calls.push(command);
+      if (command.includes("hash-object")) onHash?.();
       if (command.includes("restore")) onRestore?.(args[2] as { input: string });
     }
     return original(...args);
@@ -221,7 +222,7 @@ test("batch restore bounds Git calls by source even with many existing and missi
 test("batch restore takes literal names in both the comparison and the checkout", (t) => {
   const { root, state } = repository(t);
   const names = ["a [bc]", "a b", "a 'quote'", "-\u00fcber"];
-  if (process.platform !== "win32") names.push(":!file", "line\nbreak", 'a "quote"', "a *");
+  if (process.platform !== "win32") names.push(":!file", 'a "quote"', "a *");
   for (const name of names) writeFileSync(join(state, name), name);
   const pre = preflightCleanRoot(root, "M001", () => {});
   assert.ok(pre.stashPushed);
@@ -341,7 +342,9 @@ test("batch restore bypasses post-checkout hooks only during the state checkout"
   mkdirSync(hooks);
   git(root, "config", "core.hooksPath", hooks);
   writeFileSync(join(hooks, "post-checkout"), "#!/bin/sh\necho ran > hook-ran\nexit 1\n", { mode: 0o755 });
+  const calls = observeGit(t);
   const result = postflightPopStash(root, "M001", pre.stashMarker, () => {});
+  assert.ok(calls.some(args => args.includes("restore") && args.includes("core.hooksPath=" + devNull)));
   const marker = join(root, "hook-ran");
   assert.equal(existsSync(marker), false);
   assert.equal(result.needsManualRecovery, false);
@@ -349,4 +352,175 @@ test("batch restore bypasses post-checkout hooks only during the state checkout"
   assert.equal(git(root, "stash", "list"), "");
   assert.throws(() => git(root, "restore", "--worktree", "--", ".gsd/PROJECT.md"));
   assert.equal(existsSync(marker), true);
+});
+
+for (const merge of ["untracked", ".gsd/A.md", ".GSD/a.md"]) {
+  test("safety keeps newer content over a staged addition for " + merge, (t) => {
+    const { root, state } = repository(t);
+    const staged = join(state, "a.md");
+    writeFileSync(staged, "staged");
+    git(root, "add", ".gsd/a.md");
+    const pre = preflightCleanRoot(root, "M001", () => {});
+    assert.ok(pre.stashPushed);
+    const current = merge === "untracked" ? staged : join(root, merge);
+    mkdirSync(dirname(current), { recursive: true });
+    writeFileSync(current, "newer");
+    if (merge !== "untracked") {
+      git(root, "-c", "core.ignorecase=false", "add", merge);
+      git(root, "commit", "-m", "incoming case variant");
+      assert.equal(git(root, "show", "HEAD:" + merge), "newer");
+    }
+    const shared = existsSync(staged);
+    const messages: string[] = [];
+    const result = postflightPopStash(root, "M001", pre.stashMarker, msg => messages.push(msg));
+    assert.equal(readFileSync(current, "utf8"), "newer");
+    assert.equal(result.needsManualRecovery, false);
+    if (shared) assert.match(messages.join("\n"), /git show .*\.gsd\/a\.md/);
+    else assert.equal(readFileSync(staged, "utf8"), "staged");
+    assert.equal(git(root, "stash", "list"), "");
+  });
+}
+
+// Build the untracked tree directly so Windows can inspect names from a POSIX stash.
+function foreignStash(root: string, names: string[], nested: boolean) {
+  const marker = "gsd-preflight-stash:M001:foreign";
+  const tree = (entries: string[]) => execFileSync("git", ["mktree", "-z"], {
+    cwd: root, input: entries.join("\0") + "\0", encoding: "utf8", stdio: "pipe",
+  }).trim();
+  const oid = git(root, "rev-parse", "HEAD:.gsd/PROJECT.md");
+  const files = tree(names.map(name => "100644 blob " + oid + "\t" + name));
+  const state = nested ? tree(["040000 tree " + files + "\tmissing"]) : files;
+  const untracked = git(root, "commit-tree", tree(["040000 tree " + state + "\t.gsd"]), "-m", "drafts");
+  const index = git(root, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "index");
+  const stash = git(root, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-p", index, "-p", untracked, "-m", marker);
+  git(root, "stash", "store", "-m", marker, stash);
+  return marker;
+}
+
+test("safety rejects all unsafe segments below a missing directory before checkout", (t) => {
+  const { root, state } = repository(t);
+  const names = ["a\\..\\..\\outside", "line\nbreak", "return\rname", "next\u0085line", "l\u2028s", "p\u2029s", "escape\x1b[31m"];
+  if (process.platform === "win32") {
+    git(root, "config", "core.protectNTFS", "false");
+    names.push("foo.", "foo ", "NUL", "con.txt", "C:evil", "a:ads");
+  }
+  const marker = foreignStash(root, names, true);
+  const writes: string[] = [];
+  observeGit(t, options => { writes.push(options.input); throw new Error("unexpected checkout"); });
+  const result = postflightPopStash(root, "M001", marker, () => {});
+  assert.deepEqual(writes, []);
+  assert.equal(result.needsManualRecovery, true);
+  assert.equal(existsSync(join(state, "missing")), false);
+  assert.match(git(root, "stash", "list"), /foreign/);
+});
+
+test("safety refuses a backslash path at the state root", (t) => {
+  const { root } = repository(t);
+  const marker = foreignStash(root, ["a\\..\\..\\outside"], false);
+  const calls = observeGit(t, () => { throw new Error("unexpected checkout"); });
+  const result = postflightPopStash(root, "M001", marker, () => {});
+  assert.equal(calls.some(args => args.includes("restore")), false);
+  assert.ok(result.needsManualRecovery);
+  assert.equal(existsSync(join(root, "outside")), false);
+  assert.match(git(root, "stash", "list"), /foreign/);
+});
+
+test("safety escapes terminal and direction controls in a conflict notice", (t) => {
+  const { root, state } = repository(t);
+  const name = "draft\u009b31m\u202e.md";
+  writeFileSync(join(state, name), "local");
+  const pre = preflightCleanRoot(root, "M001", () => {});
+  assert.ok(pre.stashPushed);
+  writeFileSync(join(state, name), "current");
+  const messages: string[] = [];
+  const result = postflightPopStash(root, "M001", pre.stashMarker, msg => messages.push(msg));
+  assert.equal(result.needsManualRecovery, false);
+  const notice = messages.find(msg => msg.includes("git show"));
+  assert.ok(notice);
+  assert.doesNotMatch(notice, /[\p{Cc}\p{Bidi_Control}]/u);
+  assert.match(notice, /draft\\u009b31m\\u202e\.md/i);
+  const blob = notice.match(/git show ([0-9a-f]+)$/)?.[1];
+  assert.ok(blob);
+  assert.equal(git(root, "show", blob), "local");
+  assert.equal(readFileSync(join(state, name), "utf8"), "current");
+});
+
+test("safety escapes terminal and direction controls in a recovery warning", (t) => {
+  const { root } = repository(t);
+  const marker = foreignStash(root, ["bad\x7f\u009d\u2066\u2028name"], false);
+  const messages: string[] = [];
+  const result = postflightPopStash(root, "M001", marker, msg => messages.push(msg));
+  assert.ok(result.needsManualRecovery);
+  assert.doesNotMatch(messages.join(""), /[\p{Cc}\p{Bidi_Control}]/u);
+  assert.match(result.message, /bad\\u007f\\u009d\\u2066\\u2028name/i);
+  assert.match(git(root, "stash", "list"), /foreign/);
+});
+
+for (const [scenario, db, old, live] of [
+  ["rollback journal", "gsd.db", ["", "-journal"], "gsd.db"],
+  ["claims database", "unit-claims.db", ["", "-wal", "-shm"], "unit-claims.db"],
+  ["orphan WAL", "gsd.db", ["", "-wal"], "gsd.db-wal"],
+  ["nested mixed-case sidecar", "runs/queue.Db", ["", "-Shm"], "runs/QUEUE.DB-JOURNAL"],
+] as const) {
+  test("database family protects the " + scenario, (t) => {
+    const { root, state } = repository(t);
+    mkdirSync(dirname(join(state, db)), { recursive: true });
+    for (const suffix of old) writeFileSync(join(state, db + suffix), "stashed");
+    writeFileSync(join(state, "independent.db"), "unrelated");
+    const pre = preflightCleanRoot(root, "M001", () => {});
+    assert.ok(pre.stashPushed);
+    mkdirSync(dirname(join(state, live)), { recursive: true });
+    writeFileSync(join(state, live), "current");
+    const result = postflightPopStash(root, "M001", pre.stashMarker, () => {});
+    assert.equal(result.needsManualRecovery, false);
+    assert.equal(readFileSync(join(state, live), "utf8"), "current");
+    for (const suffix of old) {
+      if (db + suffix !== live) assert.equal(existsSync(join(state, db + suffix)), false, db + suffix);
+    }
+    assert.equal(readFileSync(join(state, "independent.db"), "utf8"), "unrelated");
+    assert.equal(git(root, "stash", "list"), "");
+  });
+}
+
+test("database family is checked again after comparing existing files", (t) => {
+  const { root, state } = repository(t);
+  for (const name of ["notes", "data.db", "data.db-wal"]) writeFileSync(join(state, name), "local");
+  const pre = preflightCleanRoot(root, "M001", () => {});
+  assert.ok(pre.stashPushed);
+  writeFileSync(join(state, "notes"), "local");
+  observeGit(t, undefined, () => writeFileSync(join(state, "data.db-shm"), "live"));
+  const result = postflightPopStash(root, "M001", pre.stashMarker, () => {});
+  assert.equal(result.needsManualRecovery, false);
+  assert.equal(readFileSync(join(state, "data.db-shm"), "utf8"), "live");
+  assert.equal(existsSync(join(state, "data.db")), false);
+  assert.equal(existsSync(join(state, "data.db-wal")), false);
+});
+
+test("database family split across stash sources stays together in the stash", (t) => {
+  const { root, state } = repository(t);
+  writeFileSync(join(state, "local.db"), "db");
+  git(root, "add", ".gsd/local.db");
+  writeFileSync(join(state, "local.db-wal"), "wal");
+  const pre = preflightCleanRoot(root, "M001", () => {});
+  assert.ok(pre.stashPushed);
+  const result = postflightPopStash(root, "M001", pre.stashMarker, () => {});
+  assert.ok(result.needsManualRecovery);
+  assert.equal(existsSync(join(state, "local.db")), false);
+  assert.equal(existsSync(join(state, "local.db-wal")), false);
+  assert.equal(git(root, "show", "stash@{0}:.gsd/local.db"), "db");
+  assert.equal(git(root, "show", "stash@{0}^3:.gsd/local.db-wal"), "wal");
+});
+
+test("database family with no existing member returns in one checkout", (t) => {
+  const { root, state } = repository(t);
+  const names = ["local.db", "local.db-wal", "local.db-shm"];
+  for (const name of names) writeFileSync(join(state, name), name);
+  const pre = preflightCleanRoot(root, "M001", () => {});
+  assert.ok(pre.stashPushed);
+  const writes: string[] = [];
+  observeGit(t, options => writes.push(options.input));
+  const result = postflightPopStash(root, "M001", pre.stashMarker, () => {});
+  assert.equal(result.needsManualRecovery, false);
+  assert.equal(writes.length, 1);
+  for (const name of names) assert.equal(readFileSync(join(state, name), "utf8"), name);
 });

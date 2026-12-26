@@ -14,8 +14,9 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, readFileSync } from "node:fs";
-import { join, matchesGlob } from "node:path";
+import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
+import { devNull } from "node:os";
+import { basename, dirname, join, matchesGlob } from "node:path";
 import { GSD_RUNTIME_PATTERNS } from "./gitignore.js";
 import { milestoneIdToPhaseNum } from "./layout-policy.js";
 import { phaseDirMatchesMilestoneId, PLANNING_ARTIFACT_SUFFIXES } from "./paths.js";
@@ -79,9 +80,8 @@ export interface PostflightResult {
 function gitText(basePath: string, args: string[], input?: string): string {
   return execFileSync("git", args, {
     cwd: basePath,
-    input,
+    input, maxBuffer: 32 * 1024 * 1024,
     stdio: input === undefined ? ["ignore", "pipe", "pipe"] : "pipe",
-    maxBuffer: 32 * 1024 * 1024,
     encoding: "utf-8",
     env: GIT_NO_PROMPT_ENV,
   });
@@ -206,24 +206,13 @@ function hasWindowsReservedBasename(path: string): boolean {
   return WINDOWS_RESERVED_BASENAMES.has(name.toLowerCase());
 }
 
-// An empty id marks a link or submodule. Keep it in the stash even on hosts
-// where checkout would turn a symbolic link into a plain file.
-function stashBlobs(basePath: string, source: string, ...paths: string[]): Map<string, string> {
-  const blobs = new Map<string, string>();
-  for (const entry of readZeroDelimitedPaths(gitText(basePath, ["ls-tree", "-rz", source, "--", ...paths]))) {
-    const tab = entry.indexOf("\t");
-    const [mode, , oid] = entry.slice(0, tab).split(" ");
-    blobs.set(entry.slice(tab + 1), mode.startsWith("100") ? oid : "");
-  }
-  return blobs;
-}
-
-function listStashUntrackedFiles(basePath: string, stashRef: string): Map<string, string> | null {
+function listStashUntrackedPaths(basePath: string, stashRef: string): string[] | null {
   const hasUntrackedParent = hasStashUntrackedParent(basePath, stashRef);
-  if (hasUntrackedParent === false) return new Map();
+  if (hasUntrackedParent === false) return [];
   if (hasUntrackedParent === null) return null;
   try {
-    return stashBlobs(basePath, `${stashRef}^3`);
+    const output = gitText(basePath, ["ls-tree", "-r", "-z", "--name-only", `${stashRef}^3`]);
+    return readZeroDelimitedPaths(output);
   } catch {
     return null;
   }
@@ -268,9 +257,8 @@ function reconcileAlreadyPresentUntrackedStash(
   const collidedPaths = parseAlreadyExistsNoCheckoutPaths(text);
   if (collidedPaths.length === 0) return null;
 
-  const untrackedFiles = listStashUntrackedFiles(basePath, stashRef);
-  if (!untrackedFiles?.size) return null;
-  const untrackedPaths = [...untrackedFiles.keys()];
+  const untrackedPaths = listStashUntrackedPaths(basePath, stashRef);
+  if (!untrackedPaths || untrackedPaths.length === 0) return null;
 
   const trackedPaths = listStashTrackedPaths(basePath, stashRef);
   if (trackedPaths === null || trackedPaths.length > 0) return null;
@@ -470,16 +458,14 @@ export function preflightCleanRoot(
 }
 
 function safeRestorePath(root: string, path: string): boolean {
+  if (!path.split("/").every(part => isSafePathSegment(part)) || /[\u0085\u2028\u2029]/.test(path)) return false;
   const file = join(root, path);
-  if (!isStrictlyBelow(root, file)) return false;
-  if (process.platform === "win32" || !/[\r\n]/.test(path)) return !nonPlainStatePath(root, file);
-  // POSIX Git paths may include line breaks. Check the actual components for
-  // links, allowing just those characters in addition to safe path segments.
-  if (!path.split("/").every(part => isSafePathSegment(part.replace(/[\r\n]/g, "_")))) return false;
-  if (nonPlainStatePath(root, file, "links")) return false;
-  const stat = lstatSync(file, { throwIfNoEntry: false });
-  return !stat || (stat.isFile() && stat.nlink === 1);
+  return !nonPlainStatePath(root, file) && isStrictlyBelow(join(root, ".gsd"), file);
 }
+
+const displayPath = (path: string) => path.replace(/[\p{Cc}\p{Bidi_Control}\p{Zl}\p{Zp}]/gu,
+  c => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+const databaseFamily = (name: string) => /^(.*\.db)(?:-(?:wal|shm|journal))?$/i.exec(name)?.[1].toLowerCase();
 
 function mergedPlanningFile(path: string, milestoneId: string): boolean {
   const [, layout, dir = ""] = path.split("/");
@@ -515,89 +501,81 @@ export function postflightPopStash(
         message: msg,
       };
     }
-    const trackedPaths = listStashTrackedPaths(basePath, stashRef);
-    const untrackedFiles = listStashUntrackedFiles(basePath, stashRef);
-    const untrackedPaths = untrackedFiles ? [...untrackedFiles.keys()] : [];
-    if (trackedPaths && untrackedFiles && [...trackedPaths, ...untrackedPaths].every(isGsdOwnedPath)) {
-      const id = gitText(basePath, ["rev-parse", stashRef]).trim();
-      const diff = (...args: string[]) => readZeroDelimitedPaths(gitText(basePath,
-        ["diff", "--no-renames", "--name-only", "-z", `${id}^1`, ...args, "--"]));
-      const staged = diff(`${id}^2`, "--diff-filter=d");
-      if ((trackedPaths.length || untrackedPaths.length || staged.length) && staged.every(isGsdOwnedPath)) {
-        // The working copy wins over the index, but an index-only edit also needs restoring.
-        const sources = new Map(staged.map(path => [path, `${id}^2`]));
-        for (const path of diff(id, "--diff-filter=d")) sources.set(path, id);
-        for (const path of untrackedPaths) sources.set(path, `${id}^3`);
-        const changed = new Set([...diff("HEAD"), ...diff()]);
-        const untracked = `${id}^3`;
-        const trees = new Map([[untracked, untrackedFiles]]);
-        const failed: string[] = [];
-        // Check for a new writer between comparison and restore, and for a
-        // checkout that succeeds without updating all requested files.
-        const version = (path: string) => {
-          const stat = lstatSync(join(basePath, path), { bigint: true, throwIfNoEntry: false });
-          return stat && `${stat.ino}:${stat.mtimeNs}:${stat.size}`;
-        };
-        const before = new Map<string, string>();
-        const liveDb = existsSync(join(basePath, ".gsd", "gsd.db"));
-        for (const [path, source] of sources) {
-          if (liveDb && /^\.gsd\/gsd\.db(?:-wal|-shm)?$/i.test(path)) {
-            sources.delete(path);
-            continue;
-          }
-          if (!trees.has(source)) trees.set(source, stashBlobs(basePath, source, ".gsd"));
-          const stamp = version(path);
-          if (!trees.get(source)!.get(path) || (stamp && !safeRestorePath(basePath, path))) {
-            failed.push(path);
-            sources.delete(path);
-          } else if (stamp) before.set(path, stamp);
+    const [id, parent, index, untracked] = gitText(basePath, ["rev-list", "--parents", "-1", stashRef]).trim().split(" ");
+    if (parent && index) {
+      const files = new Map<string, { source: string; oid: string }>();
+      const original = new Map<string, string>();
+      // Raw records give the exact path and both blob IDs. The working copy takes precedence over the index.
+      for (const source of [index, id]) {
+        const raw = readZeroDelimitedPaths(gitText(basePath, ["diff", "--raw", "--no-renames", "--no-abbrev", "-z", parent, source]));
+        for (let i = 0; i < raw.length; i += 2) {
+          const [oldMode, mode, old, oid] = raw[i].split(" "), path = raw[i + 1];
+          original.set(path, oldMode.startsWith(":100") ? old : "");
+          if (mode !== "000000") files.set(path, { source, oid: mode.startsWith("100") ? oid : "" });
         }
-
-        // Git applies the same clean filters (including autocrlf) as it did at stash time.
-        // --stdin-paths reads C-quoted lines, while restore accepts NUL-delimited paths.
-        const existing = [...before.keys()];
+      }
+      const extra = untracked ? gitText(basePath, ["ls-tree", "-rz", untracked]) : "";
+      for (const entry of readZeroDelimitedPaths(extra)) {
+        const tab = entry.indexOf("\t"), [mode, , oid] = entry.slice(0, tab).split(" ");
+        files.set(entry.slice(tab + 1), { source: `${id}^3`, oid: mode.startsWith("100") ? oid : "" });
+      }
+      const stashPaths = [...files.keys(), ...original.keys()];
+      if (stashPaths.length > 0 && stashPaths.every((path) => isGsdOwnedPath(path))) {
+        const groups = new Map<string, string[]>();
+        for (const path of files.keys()) {
+          const key = databaseFamily(path) ?? path;
+          groups.set(key, [...(groups.get(key) ?? []), path]);
+        }
+        // Accept a database family only as a unit, from one source, into an empty destination.
+        let failed: string | undefined;
+        const eligible = (paths: string[]) => {
+          const first = paths[0], source = files.get(first)!.source;
+          const unsafe = paths.find(p => !safeRestorePath(basePath, p) || !files.get(p)!.oid);
+          if (unsafe) { failed ??= unsafe; return false; }
+          const family = databaseFamily(basename(first));
+          const dir = dirname(join(basePath, first));
+          if (family && existsSync(dir) && readdirSync(dir).some(name => databaseFamily(name) === family)) return false;
+          if (paths.some(p => files.get(p)!.source !== source || dirname(p) !== dirname(first))) { failed ??= first; return false; }
+          return true;
+        };
+        const stamp = (p: string) => {
+          const s = lstatSync(join(basePath, p), { bigint: true, throwIfNoEntry: false });
+          return s && `${s.ino}:${s.mtimeNs}:${s.size}`;
+        };
+        const candidates = [...groups.values()].filter(eligible);
+        const before = new Map(candidates.flat().map(p => [p, stamp(p)]));
+        const existing = [...before.keys()].filter(p => before.get(p));
         const hashes = existing.length ? gitText(basePath, ["hash-object", "--stdin-paths"],
-          existing.map(path => JSON.stringify(path)).join("\n") + "\n").trim().split(/\r?\n/) : [];
+          existing.map(p => JSON.stringify(p)).join("\n") + "\n").trim().split(/\r?\n/) : [];
         if (hashes.length !== existing.length) throw new Error("Incomplete file comparison; kept the stash");
-        const tracked = new Set(existing.some(path => mergedPlanningFile(path, milestoneId))
-          ? readZeroDelimitedPaths(gitText(basePath, ["ls-files", "-z", "--", ".gsd"])) : []);
+        const tracked = new Set(readZeroDelimitedPaths(gitText(basePath, ["ls-files", "-z", "--", ".gsd"])));
         const conflicts: string[] = [];
         for (const [i, path] of existing.entries()) {
-          const source = sources.get(path)!;
-          if (hashes[i] === trees.get(source)!.get(path)) sources.delete(path);
-          else if (source === untracked || changed.has(path)) {
-            sources.delete(path);
-            if (tracked.has(path) && mergedPlanningFile(path, milestoneId)) continue;
-            if (!GSD_RUNTIME_PATTERNS.some(p => p.endsWith("/") ? path.startsWith(p) : matchesGlob(path, p))) {
-              conflicts.push(`${source}:${path}`);
-            }
-          }
+          const { source, oid } = files.get(path)!;
+          const same = hashes[i] === oid;
+          if (!same && hashes[i] === original.get(path)) continue;
+          files.delete(path);
+          if (same || (tracked.has(path) && mergedPlanningFile(path, milestoneId))) continue;
+          if (GSD_RUNTIME_PATTERNS.some(p => p.endsWith("/") ? path.startsWith(p) : matchesGlob(path, p))) continue;
+          const name = displayPath(path);
+          conflicts.push(name === path && !path.includes("'") ? `with git show '${source}:${path}'` : `of "${name}" with git show ${oid}`);
         }
 
-        for (const source of new Set(sources.values())) {
-          const paths: string[] = [];
-          for (const [path, from] of sources) {
-            if (source !== from) continue;
-            if (!safeRestorePath(basePath, path) || version(path) !== before.get(path)) failed.push(path);
-            else paths.push(path);
-          }
+        for (const source of new Set([...files.values()].map(file => file.source))) {
+          const paths = candidates.filter(group => files.get(group[0])?.source === source && eligible(group)).flat();
           if (!paths.length) continue;
+          const changed = paths.find(p => stamp(p) !== before.get(p));
+          if (changed) { failed ??= changed; continue; }
           let checkoutFailed = false;
           try {
-            gitText(basePath, ["-c", "core.hooksPath=/dev/null", "--literal-pathspecs", "restore",
-              "--worktree", `--source=${source}`,
-              "--pathspec-from-file=-", "--pathspec-file-nul"], paths.join("\0") + "\0");
-          } catch {
-            checkoutFailed = true;
-          }
-          const missing = paths.find(path => {
-            const stamp = version(path);
-            return !stamp || stamp === before.get(path);
-          });
-          if (missing || checkoutFailed) failed.push(missing ?? paths[0]);
+            gitText(basePath, ["-c", `core.hooksPath=${devNull}`, "--literal-pathspecs", "restore", "--worktree",
+              `--source=${source}`, "--pathspec-from-file=-", "--pathspec-file-nul"], paths.join("\0") + "\0");
+          } catch { checkoutFailed = true; }
+          failed ??= paths.find(p => !existsSync(join(basePath, p)) || stamp(p) === before.get(p));
+          if (checkoutFailed) failed ??= paths[0];
         }
-        if (failed.length) {
-          const message = `Could not restore ${JSON.stringify(failed[0])} after milestone ${milestoneId} merge. ` +
+        if (failed) {
+          const message = `Could not restore "${displayPath(failed)}" after milestone ${milestoneId} merge. ` +
             `Kept ${stashRef} for manual recovery. Run "git stash apply ${id}".`;
           logWarning("preflight", message);
           notify(message, "warning");
@@ -605,7 +583,7 @@ export function postflightPopStash(
         }
         if (conflicts.length) {
           const count = conflicts.length === 1 ? "one file" : `${conflicts.length} files`;
-          notify(`Kept the current version of ${count}. View the first local copy with git show '${conflicts[0].replaceAll("'", "'\"'\"'")}'`, "info");
+          notify(`Kept the current version of ${count}. View the first local copy ${conflicts[0]}`, "info");
         }
         let dropped = true;
         try {
