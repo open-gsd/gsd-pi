@@ -26,7 +26,7 @@ const ownedBoundaries = new Set(["atomic-write.ts", "managed-projection-history.
 function sourceFiles(directory) {
   const files = [];
   for (const entry of readdirSync(directory, { withFileTypes: true })) {
-    const path = join(directory, entry.name);
+    const path = join(directory, entry.name).replaceAll("\\", "/");
     if (entry.isDirectory()) {
       if (entry.name !== "tests") files.push(...sourceFiles(path));
     } else if (extname(entry.name) === ".ts" && !entry.name.endsWith(".test.ts")) {
@@ -43,6 +43,11 @@ const program = ts.createProgram(files, {
   moduleResolution: ts.ModuleResolutionKind.NodeNext,
   target: ts.ScriptTarget.ESNext,
 });
+const checkedSources = program.getSourceFiles().filter((source) => files.includes(source.fileName));
+if (checkedSources.length === 0) {
+  process.stderr.write(`No source files found under ${sourceRoot}\n`);
+  process.exit(1);
+}
 const checker = program.getTypeChecker();
 const summaries = new Map();
 const violationSites = new Set();
@@ -247,7 +252,7 @@ function dependency(expression, owner, seen = new Set()) {
   return { parameters, rooted, segment, reserved, managed: (directManaged || (rooted && segment)) && !reserved };
 }
 
-for (const source of program.getSourceFiles().filter((source) => files.includes(source.fileName))) {
+for (const source of checkedSources) {
   summaries.set(source, new Set());
   function visit(node) {
     if (functionNode(node)) summaries.set(node, new Set());
@@ -259,7 +264,7 @@ for (const source of program.getSourceFiles().filter((source) => files.includes(
 let changed = true;
 while (changed) {
   changed = false;
-  for (const source of program.getSourceFiles().filter((item) => files.includes(item.fileName))) {
+  for (const source of checkedSources) {
     const imports = importedFsMutators(source);
     const boundary = ownedBoundaries.has(relative(sourceRoot, source.fileName).replaceAll("\\", "/"));
     if (boundary) continue;
