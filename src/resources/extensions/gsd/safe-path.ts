@@ -2,7 +2,7 @@
 //
 // Imports nothing from other GSD files, so any module can use it.
 
-import { realpathSync } from "node:fs";
+import { lstatSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 /** Names Windows reserves for devices, also with an extension: `NUL`, `com1.txt`. */
@@ -53,4 +53,23 @@ export function isStrictlyBelow(root: string, path: string): boolean {
   } catch {
     return false;
   }
+}
+
+export const isMilestoneFileId = (id: string) => isSafePathSegment(id) || /^M\d{3}(?:-[a-z0-9]{6})?\/S\d+$/i.test(id);
+
+export function nonPlainStatePath(root: string, target: string, kind: "file" | "directory" | "links" = "file"): string | undefined {
+  let current = root;
+  try {
+    const rel = relative(root, target);
+    for (const part of rel.split(sep)) {
+      if (kind !== "links" && !isSafePathSegment(part)) return target;
+      current = join(current, part);
+      const entry = lstatSync(current, { throwIfNoEntry: false });
+      if (!entry) break;
+      if (kind === "links" && !entry.isSymbolicLink()) continue;
+      const wantFile = kind === "file" && relative(current, target) === "";
+      if (wantFile ? !entry.isFile() || entry.nlink > 1 : !entry.isDirectory()) return current;
+    }
+    if (kind !== "links" && process.platform === "win32" && relative(join(canonicalPath(root), rel), canonicalPath(target))) return target;
+  } catch { if (kind !== "links") return current; }
 }

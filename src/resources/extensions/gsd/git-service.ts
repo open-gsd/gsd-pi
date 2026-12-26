@@ -11,7 +11,9 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { atomicWriteSync } from "./atomic-write.js";
+import { isMilestoneFileId, nonPlainStatePath } from "./safe-path.js";
 import type { Dirent } from "node:fs";
 import { isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 import { gsdProjectionRoot, gsdRoot, resolveMilestonePath } from "./paths.js";
@@ -520,20 +522,23 @@ export function writeIntegrationBranch(
   if (WORKFLOW_BRANCH_RE.test(branch)) return;
   // Validate
   if (!VALID_BRANCH_NAME.test(branch)) return;
+  if (!isMilestoneFileId(milestoneId)) return logWarning("worktree", `Skipping invalid milestone "${milestoneId}".`);
   // Record the branch in the database: that row is what the merge reads. If a
   // different branch is recorded, update it — the user started auto-mode from
   // a new branch and expects slices to merge back there (#300).
   if (getRecordedIntegrationBranch(milestoneId) !== branch) {
     recordIntegrationBranch(milestoneId, branch);
   }
+  if (nonPlainStatePath(gsdRoot(basePath), milestoneMetaPath(basePath, milestoneId))) {
+    const message = `Skipping metadata copy for "${milestoneId}".`;
+    logWarning("worktree", message);
+    if (getRecordedIntegrationBranch(milestoneId) !== branch) throw new GSDError(GSD_GIT_ERROR, message);
+    return;
+  }
   // Render the file copy. Skip when it already matches (idempotent across restarts).
   if (readIntegrationBranchFile(basePath, milestoneId) === branch) return;
 
   const metaFile = milestoneMetaPath(basePath, milestoneId);
-  // Ensure the flat .gsd/ root exists (never milestones/<MID>/ — that would
-  // poison layout detection, ADR-045). In production .gsd/ already exists; this
-  // guards fresh trees so the write below can't ENOENT.
-  mkdirSync(gsdRoot(basePath), { recursive: true });
 
   // Merge with existing metadata if present
   let existing: Record<string, unknown> = {};
@@ -544,7 +549,7 @@ export function writeIntegrationBranch(
   } catch { /* corrupt file — overwrite */ }
 
   existing.integrationBranch = branch;
-  writeFileSync(metaFile, JSON.stringify(existing, null, 2) + "\n", "utf-8");
+  atomicWriteSync(metaFile, JSON.stringify(existing, null, 2) + "\n", "utf-8");
   // .gsd/ is managed externally (symlinked) — metadata is not committed to git.
 }
 

@@ -21,6 +21,7 @@ import { existsSync, readFileSync, unlinkSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 
+import { assertMergeStateReady } from "./auto-worktree-cleanup.js";
 import type { PreflightResult, PostflightResult } from "./clean-root-preflight.js";
 
 import type { AutoSession } from "./auto/session.js";
@@ -1669,6 +1670,8 @@ export class WorktreeLifecycle {
     ctx: NotifyCtx,
   ): ExitResult {
     if (opts.merge && opts.guardedMerge) {
+      try { assertMergeStateReady(opts.guardedMerge.projectRoot, milestoneId, this.s.basePath); }
+      catch (cause) { return { ok: false, reason: "merge-failed", cause }; }
       return runGuardedMilestoneMerge({
         merge: () => this.exitMilestone(milestoneId, { merge: true }, ctx),
         guard: opts.guardedMerge,

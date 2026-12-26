@@ -11,6 +11,7 @@ import { isAbsolute, join, relative } from "node:path";
 
 import { gsdRoot, normalizeRealPath } from "./paths.js";
 import { milestoneMetaPath } from "./git-service.js";
+import { isMilestoneFileId, isStrictlyBelow, nonPlainStatePath } from "./safe-path.js";
 import { logWarning } from "./workflow-logger.js";
 
 function isSamePath(a: string, b: string): boolean {
@@ -110,6 +111,23 @@ export function _gitPathspecForWorktreePath(
   return gitPathspecForWorktreePath(basePath, targetPath);
 }
 
+function untrackedFiles(basePath: string, ...paths: string[]): string[] {
+  return execFileSync("git", ["ls-files", "-z", "--others", "--exclude-standard", "--", ...paths.map(p => (process.platform === "win32" ? ":(literal,icase)" : ":(literal)") + p)],
+    { cwd: basePath, maxBuffer: 32 << 20, encoding: "utf-8" }).split("\0").filter(f => f && !f.endsWith("/")).map(f => join(basePath, f));
+}
+
+export function assertMergeStateReady(project: string, id: string, worktree = process.cwd()): void {
+  const paths = [".gsd/runtime/units"];
+  if (isMilestoneFileId(id)) paths.push(`.gsd/milestones/${id}`, `.gsd/${id}-META.json`);
+  for (const base of new Set([project, worktree])) {
+    if (!existsSync(join(base, ".gsd"))) continue;
+    for (const file of untrackedFiles(base, ...paths)) {
+      const link = nonPlainStatePath(join(base, ".gsd"), file, "links");
+      if (link) throw new Error(`Replace the link at "${link}" with a plain folder containing the files you want to keep, then try again.`);
+    }
+  }
+}
+
 export function clearProjectRootStateFiles(
   basePath: string,
   milestoneId: string,
@@ -119,14 +137,22 @@ export function clearProjectRootStateFiles(
   // releases it. The remaining transient file ({MID}-META.json) is still
   // worth removing on teardown. STATE.md is a DB projection and is never
   // deleted here.
-  const transientFiles = [
+  const valid = isMilestoneFileId(milestoneId);
+  if (!valid) logWarning("worktree", `Skipping cleanup for invalid milestone "${milestoneId}".`);
+  const allowed = (path: string, root = gsdDir, kind: "file" | "directory" = "file"): boolean => {
+    if (!nonPlainStatePath(gsdDir, path, kind) && isStrictlyBelow(root, path)) return true;
+    logWarning("worktree", `Skipping cleanup of "${path}".`);
+    return false;
+  };
+  const transientFiles = valid ? [
     // Integration-branch META now lives flat at .gsd/<MID>-META.json (ADR-045).
     milestoneMetaPath(basePath, milestoneId),
     // Legacy location — still cleaned for pre-migration trees.
     join(gsdDir, "milestones", milestoneId, `${milestoneId}-META.json`),
-  ];
+  ] : [];
 
-  for (const file of transientFiles) {
+  for (const file of transientFiles.filter(path => allowed(path))) {
+    if (!allowed(file)) continue;
     try {
       unlinkSync(file);
     } catch (err) {
@@ -146,33 +172,23 @@ export function clearProjectRootStateFiles(
   // `git merge --squash`, git rejects the merge with "local changes would
   // be overwritten", causing silent data loss (#1738).
   const syncedDirs = [
-    join(gsdDir, "milestones", milestoneId),
+    ...(valid ? [join(gsdDir, "milestones", milestoneId)] : []),
     join(gsdDir, "runtime", "units"),
   ];
 
   for (const dir of syncedDirs) {
     try {
-      if (!existsSync(dir)) continue;
+      if (!allowed(dir, gsdDir, "directory") || !existsSync(dir)) continue;
 
       const pathspec = gitPathspecForWorktreePath(basePath, dir);
       if (!pathspec) continue;
 
       // Only remove files that are untracked by git — tracked files are
       // managed by the branch checkout and should not be deleted.
-      const untrackedOutput = execFileSync(
-        "git",
-        ["ls-files", "--others", "--exclude-standard", pathspec],
-        {
-          cwd: basePath,
-          stdio: ["ignore", "pipe", "pipe"],
-          encoding: "utf-8",
-        },
-      ).trim();
-      if (!untrackedOutput) continue;
-
-      for (const f of untrackedOutput.split("\n").filter(Boolean)) {
+      for (const target of untrackedFiles(basePath, pathspec)) {
+        if (transientFiles.some(meta => relative(meta, target) === "") || !allowed(target, dir)) continue;
         try {
-          unlinkSync(join(basePath, f));
+          unlinkSync(target);
         } catch (err) {
           // ENOENT/EISDIR are expected for already-removed or
           // directory entries (#3597).
