@@ -644,6 +644,7 @@ test("correction escapes Git error text when a file disappears before hashing", 
   const result = postflightPopStash(root, "M001", pre.stashMarker, msg => messages.push(msg));
   assert.ok(result.needsManualRecovery);
   assert.match(messages.join(""), /draft\\u009b31m\.md/);
-  assert.doesNotMatch(result.message, /[\p{Cc}\p{Bidi_Control}]/u);
+  assert.match(result.message, /\n/);
+  assert.doesNotMatch(result.message.replace(/[\n\t]/g, ""), /[\p{Cc}\p{Bidi_Control}\p{Zl}\p{Zp}]/u);
   assert.match(git(root, "stash", "list"), /gsd-preflight-stash/);
 });

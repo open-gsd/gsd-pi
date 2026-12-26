@@ -463,8 +463,8 @@ function safeRestorePath(root: string, path: string): boolean {
   return !nonPlainStatePath(root, file) && isStrictlyBelow(join(root, ".gsd"), file);
 }
 
-const displayPath = (path: string) => path.replace(/[\p{Cc}\p{Bidi_Control}\p{Zl}\p{Zp}]/gu,
-  c => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+const displayPath = (path: string, keepLayout = false) => path.replace(/[\p{Cc}\p{Bidi_Control}\p{Zl}\p{Zp}]/gu,
+  c => keepLayout && (c === "\n" || c === "\t") ? c : `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
 const databaseFamily = (name: string) => /^(.*\.db)(?:-(?:wal|shm|journal))?$/i.exec(name)?.[1].toLowerCase();
 
 function mergedPlanningFile(path: string, milestoneId: string): boolean {
@@ -507,7 +507,7 @@ export function postflightPopStash(
       const original = new Map<string, string>();
       // Raw records give the exact path and both blob IDs. The working copy takes precedence over the index.
       for (const source of [index, id]) {
-        const raw = readZeroDelimitedPaths(gitText(basePath, ["diff", "--raw", "--no-relative", "--no-renames", "--no-abbrev", "-z", parent, source]));
+        const raw = readZeroDelimitedPaths(gitText(basePath, ["-c", "diff.relative=false", "diff", "--raw", "--no-renames", "--no-abbrev", "-z", parent, source]));
         for (let i = 0; i < raw.length; i += 2) {
           const [oldMode, mode, old, oid] = raw[i].split(" "), path = raw[i + 1];
           original.set(path, oldMode.startsWith(":100") ? old : "");
@@ -649,7 +649,7 @@ export function postflightPopStash(
     const restoreHint = stashRef
       ? `Run "git stash apply ${stashRef}" manually to restore the correct stash, then "git stash drop ${stashRef}" after recovery.`
       : `Run "git stash list" to find the matching GSD preflight stash before restoring manually.`;
-    const msg = `git stash apply ${stashRef ?? ""}`.trim() + ` failed after merge of milestone ${milestoneId}: ${displayPath(err instanceof Error ? err.message : String(err))}. ${restoreHint}`;
+    const msg = `git stash apply ${stashRef ?? ""}`.trim() + ` failed after merge of milestone ${milestoneId}: ${displayPath(err instanceof Error ? err.message : String(err), true)}. ${restoreHint}`;
     logWarning("preflight", msg);
     notify(msg, "warning");
     return {
