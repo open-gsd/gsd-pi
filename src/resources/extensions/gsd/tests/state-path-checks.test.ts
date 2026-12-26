@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { execFileSync, execSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join, parse } from "node:path";
 import { test, type TestContext } from "node:test";
 
 import { canonicalPath, isSamePath, nonPlainStatePath } from "../safe-path.ts";
 import { readSessionStatus, sessionFilesReady } from "../session-status-io.ts";
-import { assertWorktreeCreatable, isInsideWorktreesDir, removeWorktreeDetailed } from "../worktree-manager.ts";
+import { assertWorktreeCreatable, createWorktree, isInsideWorktreesDir, removeWorktreeDetailed } from "../worktree-manager.ts";
 
 function project(t: TestContext): string {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), "gsd-state-path-")));
@@ -69,6 +69,65 @@ for (const type of process.platform === "win32" ? ["junction", "dir"] as const :
     const root = join(base, "parent", ".gsd");
     assert.ok(nonPlainStatePath(root, join(root, "M001-META.json")));
   });
+}
+
+if (process.platform === "win32") {
+  function initRepo(base: string) {
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: base, encoding: "utf8" }).trim();
+    git("init", "-b", "main", "-q");
+    git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-m", "init");
+    return git;
+  }
+
+  for (const storage of ["loopback share", "volume"]) {
+    function offlineFolder(t: TestContext, ...folders: string[]) {
+      const base = realpathSync.native(mkdtempSync(join(tmpdir(), "gsd-offline-")));
+      const parent = join(base, ...folders);
+      const path = join(parent, "M001");
+      const isJunction = () => readdirSync(parent, { withFileTypes: true })
+        .some(entry => entry.name === "M001" && entry.isSymbolicLink());
+      mkdirSync(parent, { recursive: true });
+      t.after(() => {
+        if (isJunction()) rmdirSync(path);
+        rmSync(base, { recursive: true, force: true });
+      });
+      const drive = parse(base).root;
+      const target = storage === "loopback share"
+        ? join("\\\\127.0.0.1", basename(base), "missing")
+        : join(execFileSync("mountvol", [drive, "/L"], { encoding: "utf8" }).trim(), base.slice(drive.length), "missing");
+      symlinkSync(target, path, "junction");
+      assert.ok(isJunction());
+      assert.equal(existsSync(path), false);
+      return { base, path, isJunction };
+    }
+
+    test(`creation refuses a worktree on an unavailable ${storage}`, (t) => {
+      const { base } = offlineFolder(t, ".gsd-worktrees");
+      initRepo(base);
+      assert.throws(() => createWorktree(base, "M001"), /not the worktree folder/);
+    });
+
+    test(`removal keeps the branch and junction on an unavailable ${storage}`, (t) => {
+      const { base, isJunction } = offlineFolder(t, ".gsd-worktrees");
+      const git = initRepo(base);
+      git("branch", "worktree/M001");
+      const result = removeWorktreeDetailed(base, "M001");
+      assert.deepEqual([result.status, isJunction(), git("branch", "--list", "worktree/M001")],
+        ["partial", true, "worktree/M001"]);
+    });
+
+    test(`nested session status refuses an unavailable ${storage}`, (t) => {
+      const { base } = offlineFolder(t, ".gsd", "parallel");
+      assert.equal(sessionFilesReady(base, "M001/sub/S01"), false);
+    });
+
+    test(`state paths detect an unavailable ${storage} in each mode`, (t) => {
+      const { base, path } = offlineFolder(t, ".gsd");
+      for (const kind of ["links", "file", "directory"] as const) {
+        assert.equal(nonPlainStatePath(join(base, ".gsd"), join(path, "child"), kind), path);
+      }
+    });
+  }
 }
 
 const invalid = ["bad\nname"];

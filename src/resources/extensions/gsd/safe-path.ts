@@ -2,7 +2,7 @@
 //
 // Imports nothing from other GSD files, so any module can use it.
 
-import { lstatSync, realpathSync } from "node:fs";
+import { lstatSync, readlinkSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 /** Names Windows reserves for devices, also with an extension: `NUL`, `com1.txt`. */
@@ -17,6 +17,15 @@ export function isSafePathSegment(name: string, platform: NodeJS.Platform = proc
   // eslint-disable-next-line no-control-regex
   if (name === "" || name === "." || name === ".." || /[\\/\x00-\x1f\x7f]/.test(name)) return false;
   return platform !== "win32" || !(/[<>:"|?*]|[. ]$/.test(name) || WINDOWS_DEVICE_NAME_RE.test(name));
+}
+
+// Windows lstat can follow a volume or share junction and report its target missing.
+function hasUnreportedEntry(path: string): boolean {
+  if (process.platform !== "win32") return false;
+  try { readlinkSync(path); return true; } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return code !== "ENOENT" && code !== "ENOTDIR";
+  }
 }
 
 /**
@@ -35,7 +44,7 @@ export function canonicalPath(path: string, use: "read" | "mutation" = "mutation
     if (code !== "ENOENT" && code !== "ENOTDIR") throw error;
     if (parent === absolute) return absolute;
     // A missing target still leaves a directory entry at the link itself.
-    if (use === "mutation" && lstatSync(absolute, { throwIfNoEntry: false })?.isSymbolicLink()) throw error;
+    if (use === "mutation" && (lstatSync(absolute, { throwIfNoEntry: false })?.isSymbolicLink() ?? hasUnreportedEntry(absolute))) throw error;
     return join(canonicalPath(parent, use), basename(absolute));
   }
 }
@@ -70,6 +79,7 @@ export function nonPlainStatePath(root: string, target: string, kind: "file" | "
       if (kind !== "links" && !isSafePathSegment(part)) return target;
       current = join(current, part);
       const entry = lstatSync(current, { throwIfNoEntry: false });
+      if (!entry && hasUnreportedEntry(current)) return current;
       if (!entry) continue;
       if (kind === "links" && !entry.isSymbolicLink()) continue;
       const wantFile = kind === "file" && relative(current, target) === "";
