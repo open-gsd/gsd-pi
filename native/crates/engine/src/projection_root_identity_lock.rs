@@ -2316,14 +2316,34 @@ fn retry_windows_tree_operation<T>(
     operation: &str,
     mut run: impl FnMut() -> std::io::Result<T>,
 ) -> Result<T> {
+    // Each write in a render replays the same journal. After exhausting
+    // the wait, still try the operation on every call so a release is seen.
+    use std::time::{Duration, Instant};
+    thread_local! {
+        static BUSY: std::cell::RefCell<Option<(String, Instant)>> = const { std::cell::RefCell::new(None) };
+    }
+    let recent = BUSY.with(|last| {
+        last.borrow()
+            .as_ref()
+            .is_some_and(|(key, when)| key == operation && when.elapsed() < Duration::from_secs(5))
+    });
     for delay in [0, 10, 20, 40, 80, 160, 320, 640, 750] {
-        std::thread::sleep(std::time::Duration::from_millis(delay));
+        if recent && delay != 0 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(delay));
         match run() {
-            Ok(value) => return Ok(value),
+            Ok(value) => {
+                if recent {
+                    BUSY.with(|last| *last.borrow_mut() = None);
+                }
+                return Ok(value);
+            }
             Err(error) if matches!(error.raw_os_error(), Some(5 | 32)) => continue,
             Err(error) => return Err(projection_error(format!("while {operation}: {error}"))),
         }
     }
+    BUSY.with(|last| *last.borrow_mut() = Some((operation.to_owned(), Instant::now())));
     Err(projection_error(format!(
         "while {operation}: another program may have the folder or a file inside it open. Close editors and terminals using it and retry."
     )))
@@ -2371,13 +2391,17 @@ fn move_windows_tree(
     if fault(6) {
         return Err(projection_error("simulated tree publication crash"));
     }
-    if fault(3) || fault(8) || fault(13) {
+    let block_rollback = fault(19);
+    if block_rollback || fault(3) || fault(8) || fault(13) {
         let child = source.join(".gsd-racing-descendant");
         File::create_new(&child)
             .and_then(|mut file| file.write_all(b"unreviewed\n"))
             .map_err(|e| projection_path_error(&child, e))?;
     }
     rename_windows_handle_impl(&tree, target, Some(to), true)?;
+    if block_rollback {
+        fs::create_dir(source).map_err(|e| projection_path_error(source, e))?;
+    }
     let flush = || {
         from.sync_all()
             .and_then(|_| to.sync_all())
@@ -4746,7 +4770,10 @@ fn rename_windows_handle_impl(
         & !(std::mem::align_of::<usize>() - 1);
     let length_offset = root_offset + std::mem::size_of::<usize>();
     let name_offset = length_offset + std::mem::size_of::<u32>();
-    let mut information = vec![0u8; name_offset + name.len() * std::mem::size_of::<u16>()];
+    // FILE_RENAME_INFORMATION includes trailing padding even for one WCHAR.
+    let size = (name_offset + std::mem::size_of_val(name.as_slice()))
+        .next_multiple_of(std::mem::align_of::<usize>());
+    let mut information = vec![0u8; size];
     if let Some(handle) = root_directory {
         information[root_offset..length_offset].copy_from_slice(&handle.to_ne_bytes());
     }
@@ -6956,6 +6983,18 @@ mod tests {
                 identity
             );
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_publication_accepts_one_letter_names() {
+        let root = TestRoot::new("short-name");
+        let id = root.write("temporary", b"reviewed");
+        let lock = open_lock(&root);
+        lock.publish_file_temporary("x".into(), "temporary".into(), id.clone())
+            .unwrap();
+        assert_eq!(root.identity("x"), id);
+        assert_eq!(fs::read(root.path().join("x")).unwrap(), b"reviewed");
     }
 
     #[cfg(windows)]

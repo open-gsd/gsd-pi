@@ -1705,12 +1705,13 @@ function projectedIdentity(handle: ProjectionRootIdentityLock, path: string): st
 // index write. Look up the displaced identity before retiring the journal.
 function retainMovedPlaceholder(
   handle: ProjectionRootIdentityLock, path: string, identity: string | null, logicalPath: string,
-): void {
-  if (identity === null) return;
+): boolean {
+  if (identity === null) return false;
   const evidencePath = placeholderEvidencePath(path, identity);
-  if (projectedIdentity(handle, evidencePath) !== identity) return;
+  if (projectedIdentity(handle, evidencePath) !== identity) return false;
   const scope = handle.pathKind(evidencePath) === "directory" ? "tree" : "file";
   recordUnboundProjectionEvidence(handle, { evidencePath, kind: "quarantine", logicalPath, scope });
+  return true;
 }
 
 function retainExchangeParticipants(
@@ -2734,6 +2735,8 @@ function copyEvidence(
       if (handle.pathKind(childSource) === "file") {
         if (!handle.pathExists(childDestination)) handle.writeFile(childDestination, handle.readFile(childSource));
       } else {
+        // Leave a conflicting file intact for the caller's digest check.
+        if (handle.pathExists(childDestination) && handle.pathKind(childDestination) !== "directory") continue;
         handle.createDirectory(childDestination);
         copyTree(childSource, childDestination);
       }
@@ -2919,9 +2922,20 @@ function publishEvidenceDestination(
     if (!handle.pathExists(destination)) copyEvidence(handle, sourcePath, destination, "file");
   } else {
     const staging = resolution.stagingPath!;
+    // A stop between moving a changed copy and recording it must leave
+    // enough information to find it again, even when preserving elsewhere.
+    if (retainMovedPlaceholder(handle, evidence.logicalPath, resolution.stagingIdentity, evidence.logicalPath)) {
+      resolution.stagingIdentity = null;
+      persistResolvingEvidence(handle, evidence);
+    }
     if (handle.pathExists(staging)) {
-      if (resolution.stagingIdentity === null
-        || handle.pathIdentity(staging) !== resolution.stagingIdentity) {
+      const identity = handle.pathIdentity(staging);
+      if (resolution.stagingIdentity === null && handle.pathKind(staging) === "directory"
+        && handle.listDirectory(staging).length === 0) {
+        resolution.stagingIdentity = identity;
+        persistResolvingEvidence(handle, evidence);
+      }
+      if (identity !== resolution.stagingIdentity) {
         throw new Error("unbound projection evidence staging identity changed");
       }
     } else if (resolution.stagingIdentity !== null && process.platform === "win32" && handle.pathExists(destination)) {
@@ -2938,7 +2952,19 @@ function publishEvidenceDestination(
     // Resume an interrupted copy without replacing files already in staging.
     copyEvidence(handle, sourcePath, staging, "tree");
     if (projectionContentDigest(handle, staging, "tree") !== resolution.contentDigest) {
-      throw new Error("unbound projection evidence staging verification failed");
+      const evidencePath = placeholderEvidencePath(evidence.logicalPath, resolution.stagingIdentity);
+      const evidenceIdentity = handle.quarantineTree(staging, evidencePath);
+      recordUnboundProjectionEvidence(handle, {
+        evidencePath, evidenceIdentity, kind: "quarantine", logicalPath: evidence.logicalPath, scope: "tree",
+      });
+      resolution.stagingIdentity = null;
+      persistResolvingEvidence(handle, evidence);
+      resolution.stagingIdentity = handle.prepareDirectoryPlaceholder(staging);
+      persistResolvingEvidence(handle, evidence);
+      copyEvidence(handle, sourcePath, staging, "tree");
+      if (projectionContentDigest(handle, staging, "tree") !== resolution.contentDigest) {
+        throw new Error("unbound projection evidence staging verification failed");
+      }
     }
     // A Windows publication preserves identity. Even a matching destination
     // digest alone cannot prove that the rename landed.
@@ -2951,6 +2977,7 @@ function publishEvidenceDestination(
           resolution.contentDigest,
         );
       } catch (error) {
+        if (projectionErrorMessage(error)?.includes("folder retained at ")) throw error;
         const destinationPublished = handle.pathExists(destination)
           && projectionContentDigest(handle, destination, "tree") === resolution.contentDigest;
         if (handle.pathExists(destination) && !destinationPublished) {

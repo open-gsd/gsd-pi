@@ -74,7 +74,7 @@ import {
 import { renderAllFromDb, renderMilestoneArtifactsFromDb, renderRoadmapFromDb } from "../markdown-renderer.ts";
 import { gsdRoot } from "../paths.ts";
 import { ProjectionLockTransientError } from "../projection-root-errors.ts";
-import { _getAdapter, closeDatabase, getArtifact, getMilestone, getSliceTasks, insertArtifact, insertMilestone, openDatabase } from "../gsd-db.ts";
+import { _getAdapter, closeDatabase, getArtifact, getMilestone, getSliceTasks, insertArtifact, insertMilestone, insertSlice, insertTask, openDatabase } from "../gsd-db.ts";
 import { _setDomainOperationFaultForTest, executeDomainOperation } from "../db/domain-operation.ts";
 import { hashLegacyImportValue } from "../legacy-import-preview.ts";
 import type { GSDProject } from "../migrate/types.ts";
@@ -4920,9 +4920,11 @@ async function holdPublicationPath(folder: string, file: boolean, name = "file")
 }
 
 for (const action of ["preserve", "restore"] as const) {
-  for (const hold of ["folder", "file", "none", "occupied", "renamed", "edited"]) {
+  for (const hold of ["folder", "file", "none", "occupied", "renamed", "edited", "write file", "desktop.ini", ".DS_Store",
+    "empty staging", "rollback blocked", "render", "nested"]) {
     test(`folder publication resumes ${action} (${hold})`, {
-      skip: hold !== "none" && process.platform !== "win32",
+      skip: ["folder", "file", "occupied", "renamed", "rollback blocked", "render"].includes(hold)
+        && process.platform !== "win32",
     }, async (t) => {
       const base = makeBase("gsd-folder-publish-");
       let release: (() => Promise<void>) | undefined;
@@ -4937,7 +4939,17 @@ for (const action of ["preserve", "restore"] as const) {
       const evidencePath = "notes/.gsd-projection-remove-00000000-0000-0000-0000-000000000001";
       const bytes = Buffer.from([0, 128, 255, 9]);
       mkdirSync(join(root, evidencePath), { recursive: true });
+      if (hold === "render") {
+        assert.ok(openDatabase(join(root, "gsd.db")));
+        insertMilestone({ id: "M001", title: "Foundation", status: "active" });
+        for (let i = 1; i <= 6; i++) {
+          const id = `S0${i}`;
+          insertSlice({ milestoneId: "M001", id, title: `Plan ${i}`, status: "pending", sequence: i });
+          insertTask({ milestoneId: "M001", sliceId: id, id: "T01", title: "Write plan", status: "pending" });
+        }
+      }
       writeFileSync(join(root, evidencePath, "file"), bytes);
+      if (hold === "nested") write(join(root, evidencePath, "nested", "child"), "reviewed");
       write(index, JSON.stringify([{
         evidencePath, logicalPath: "notes/result", evidenceIdentity: null,
         scope: "tree", kind: "quarantine", transition: "retained",
@@ -4946,7 +4958,11 @@ for (const action of ["preserve", "restore"] as const) {
       _setUnboundEvidenceCopyFaultForTest(() => { throw new Error("paused publication"); });
       assert.throws(() => resolveUnboundProjectionEvidence(base, evidencePath, action, preview.consent), /paused publication/);
       _setUnboundEvidenceCopyFaultForTest(null);
-      const { stagingPath, guardPath } = JSON.parse(readFileSync(index, "utf8"))[0].resolution;
+      const records = JSON.parse(readFileSync(index, "utf8"));
+      const { stagingPath, guardPath } = records[0].resolution;
+      let retained: string | undefined;
+      let added: string | undefined;
+      const extra = hold === "write file" ? Buffer.alloc(0) : Buffer.from("edited");
       const staging = join(root, stagingPath);
       const destination = join(root, preview.destinationPath!);
       assert.deepEqual(readFileSync(join(staging, "file")), bytes);
@@ -4961,12 +4977,50 @@ for (const action of ["preserve", "restore"] as const) {
         assert.deepEqual(readFileSync(join(root, guardPath, "file")), bytes);
         renameSync(destination, destination + ".other");
         if (hold === "renamed") renameSync(saved, destination);
-      } else if (hold === "edited") {
-        writeFileSync(join(staging, "file"), "edited");
-        assert.throws(() => loadUnboundProjectionEvidence(base), /staging verification failed/);
-        assert.equal(readFileSync(join(staging, "file"), "utf8"), "edited");
+      } else if (hold === "empty staging") {
+        // The directory was created but its identity had not been saved.
+        records[0].resolution.stagingIdentity = null;
+        writeFileSync(index, JSON.stringify(records));
+        assert.throws(() => loadUnboundProjectionEvidence(base), /staging identity changed/);
+        assert.deepEqual(readFileSync(join(staging, "file")), bytes);
+        renameSync(join(staging, "file"), join(base, "copied"));
+      } else if (hold === "render") {
+        release = await holdPublicationPath(staging, true);
+        const started = Date.now();
+        const result = await renderAllFromDb(base);
+        const elapsed = Date.now() - started;
+        t.diagnostic(`six slices took ${elapsed} ms, ${result.errors.length} errors`);
+        assert.ok(result.errors.length >= 6, result.errors.join("\n"));
+        assert.ok(elapsed < 12_000, "repeated waits during a single render");
+        assert.deepEqual(readFileSync(join(staging, "file")), bytes);
+        await release();
+      } else if (hold === "rollback blocked") {
+        const stat = lstatSync(root, { bigint: true });
+        const probe = acquireProjectionRootIdentityLock(root, String(stat.dev), String(stat.ino));
+        setNativeMutationBoundaryFault(probe, "publish-tree-final-rename-racer");
+        probe.close();
+        assert.throws(() => loadUnboundProjectionEvidence(base), (error: Error) =>
+          error.message.includes("folder retained at ") && error.message.includes(destination));
+        assert.deepEqual(readFileSync(join(destination, "file")), bytes);
         assert.deepEqual(readFileSync(join(root, guardPath, "file")), bytes);
-        writeFileSync(join(staging, "file"), bytes);
+        return;
+      } else if (["edited", "write file", "desktop.ini", ".DS_Store", "nested"].includes(hold)) {
+        // A file at a directory name must also reach the staging digest check.
+        if (hold === "nested" && existsSync(join(staging, hold))) renameSync(join(staging, hold), join(base, hold));
+        added = hold === "edited" ? "file" : hold === "write file"
+          ? (process.platform === "win32" ? "..gsd-control-file.intent.prepared.write-" + "a".repeat(32) : ".gsd-projection-tmp-file-10-1")
+          : hold;
+        writeFileSync(join(staging, added), extra);
+        if (hold === ".DS_Store") {
+          _setUnboundEvidenceCopyFaultForTest(() => {
+            if (!existsSync(join(staging, ".DS_Store"))) throw new Error("paused second copy");
+          });
+          assert.throws(() => loadUnboundProjectionEvidence(base), /paused second copy/);
+          _setUnboundEvidenceCopyFaultForTest(null);
+          // Recreate the earlier stop between moving staging and saving its record.
+          renameSync(staging, join(base, "second-copy"));
+          writeFileSync(index, JSON.stringify(records));
+        }
       } else if (hold !== "none") {
         release = await holdPublicationPath(staging, hold === "file");
         assert.throws(() => loadUnboundProjectionEvidence(base), /another program/i);
@@ -4977,7 +5031,25 @@ for (const action of ["preserve", "restore"] as const) {
         await release();
       }
       for (let pass = 0; pass < 2; pass++) {
-        assert.deepEqual(loadUnboundProjectionEvidence(base), []);
+        const rows = loadUnboundProjectionEvidence(base);
+        if (added) {
+          assert.equal(rows.length, 1);
+          const row = rows[0]!;
+          assert.equal(row.logicalPath, "notes/result");
+          assert.equal(row.kind, "quarantine");
+          retained ??= row.evidencePath;
+          assert.equal(row.evidencePath, retained);
+          assert.deepEqual(readFileSync(join(root, retained, added)), extra);
+          if (added !== "file") assert.deepEqual(readFileSync(join(root, retained, "file")), bytes);
+          const { checkRuntimeHealth } = await import("../doctor-runtime-checks.ts");
+          const issues: Parameters<typeof checkRuntimeHealth>[1] = [];
+          await checkRuntimeHealth(base, issues, [], () => false);
+          assert.ok(issues.some(issue => issue.file === `.gsd/${retained}` && issue.message.includes(row.evidenceId)));
+        } else {
+          assert.deepEqual(rows, []);
+        }
+        assert.deepEqual(readdirSync(destination).sort(), hold === "nested" ? ["file", "nested"] : ["file"]);
+        if (hold === "nested") assert.equal(readFileSync(join(destination, hold, "child"), "utf8"), "reviewed");
         assert.deepEqual(readFileSync(join(destination, "file")), bytes);
         assert.ok(!existsSync(staging));
       }
@@ -5077,3 +5149,38 @@ for (const slot of ["exchange", "placeholder", "root"]) {
     }
   });
 }
+
+test("control companion review rejects an ordinary control file in both readers", (t) => {
+  const base = makeBase("gsd-companion-");
+  t.after(() => cleanup(base));
+  const root = join(base, ".gsd");
+  const path = "migration/managed-outputs.json";
+  const original = Buffer.from("[]");
+  write(join(root, path), "[]");
+  const stat = lstatSync(join(root, path), { bigint: true });
+  const row = { evidencePath: path, kind: "canonical", logicalPath: path, scope: "file" };
+  write(join(root, "migration", "unbound-projection-evidence.json"), JSON.stringify([{
+    ...row, transition: "retained", evidenceIdentity: `${stat.dev}:${stat.ino}`,
+    contentDigest: "sha256:" + createHash("sha256").update(original).digest("hex"),
+    evidenceId: "evidence:sha256:" + createHash("sha256").update(JSON.stringify(row)).digest("hex"),
+  }]));
+  for (const read of [loadUnboundProjectionEvidence, loadUnboundProjectionEvidenceLockFree]) {
+    assert.throws(() => read(base), /unbound projection evidence is invalid/);
+    assert.deepEqual(readFileSync(join(root, path)), original);
+  }
+});
+
+test("project recovery waits for a briefly held root on open", { skip: process.platform !== "win32" }, async (t) => {
+  const base = makeBase("gsd-busy-root-");
+  const root = join(base, ".gsd");
+  mkdirSync(root);
+  const child = spawn(process.execPath, ["-e", "console.log('ready'); setTimeout(() => {}, 500)"], { cwd: root });
+  const closed = once(child, "close");
+  t.after(async () => {
+    await closed;
+    cleanup(base);
+  });
+  await once(child.stdout, "data");
+  assert.deepEqual(loadUnboundProjectionEvidence(base), []);
+  assert.ok(isProjectionRootIdentityLockAvailable());
+});
