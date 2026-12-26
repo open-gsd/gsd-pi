@@ -275,22 +275,20 @@ function normalizeLiveReasoningLevels(record: Record<string, unknown>): LiveReas
 }
 
 function copilotStaticThinkingAliases(
-  staticModel: Model<Api> | undefined,
+  modelId: string,
 ): Partial<Record<CopilotThinkingLevel, string | null>> {
-  if (!staticModel || staticModel.provider !== "github-copilot") return {};
-  if (/mai[- ]code[- ]1\.1[- ]flash/i.test(staticModel.id)) {
-    return { minimal: "low", xhigh: "high" };
-  }
-  return {};
+  if (!/mai[- ]code[- ]1\.1[- ]flash/i.test(modelId)) return {};
+  return { minimal: "low", xhigh: "high" };
 }
 
 function reasoningSourceMap(
   api: Api | undefined,
   staticModel: Model<Api> | undefined,
+  modelId: string,
 ): Model<Api>["thinkingLevelMap"] | undefined {
-  if (!staticModel || (api !== undefined && staticModel.api !== api)) return undefined;
-  const staticMap = staticModel.thinkingLevelMap;
-  const implicit = copilotStaticThinkingAliases(staticModel);
+  if (staticModel && api !== undefined && staticModel.api !== api) return undefined;
+  const staticMap = staticModel?.thinkingLevelMap;
+  const implicit = copilotStaticThinkingAliases(modelId);
   const merged = {
     ...(api === "anthropic-messages" ? { minimal: "low" as const } : {}),
     ...staticMap,
@@ -621,7 +619,7 @@ function normalizeGitHubCopilotModel(
     && (endpoints.api !== "openai-completions" || liveReasoningLevels.present)
     ? getSupportedThinkingLevels(staticModel)
     : [];
-  const sourceMap = reasoningSourceMap(endpoints.api, staticModel);
+  const sourceMap = reasoningSourceMap(endpoints.api, staticModel, rawId);
   const staticReasoningLevelMap = staticReasoningEffortCompatible ? sourceMap : undefined;
   const usableLiveReasoningLevels = (endpoints.api === "openai-completions" && !reasoningEffortCompatible)
     || (endpoints.api === "anthropic-messages"

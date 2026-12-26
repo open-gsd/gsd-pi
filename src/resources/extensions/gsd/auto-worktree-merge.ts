@@ -120,7 +120,7 @@ export function mergeMilestoneToMain(
   originalBasePath_: string,
   milestoneId: string,
   roadmapContent: string,
-): { commitMessage: string; pushed: boolean; prCreated: boolean; codeFilesChanged: boolean } {
+): { commitMessage: string; pushed: boolean; pushError?: string; prCreated: boolean; codeFilesChanged: boolean } {
   const worktreeCwd = process.cwd();
   const milestoneBranch = autoWorktreeBranch(milestoneId);
 
@@ -431,7 +431,7 @@ export function mergeMilestoneToMain(
         prTargetBranch: prefs.pr_target_branch,
       },
     });
-    const { pushed, prCreated } = publication;
+    const { pushed, pushError, prCreated } = publication;
 
     // 11. Guard removed — step 9b (#1792) now handles this with a smarter check:
     //     throws only when the milestone has unanchored code changes, passes
@@ -446,7 +446,7 @@ export function mergeMilestoneToMain(
     });
 
     shouldCleanup = true;
-    return { commitMessage, pushed, prCreated, codeFilesChanged };
+    return { commitMessage, pushed, ...(pushError ? { pushError } : {}), prCreated, codeFilesChanged };
   } finally {
     if (shouldCleanup) {
       finalizeMilestoneCleanup();
@@ -471,7 +471,7 @@ function finishSettledMilestoneMerge(request: {
   milestoneBranch: string;
   roadmapContent: string;
   settledMerge: SettledMilestoneMerge;
-}): { commitMessage: string; pushed: boolean; prCreated: boolean; codeFilesChanged: boolean } {
+}): { commitMessage: string; pushed: boolean; pushError?: string; prCreated: boolean; codeFilesChanged: boolean } {
   const { projectRoot, worktreeCwd, milestoneId, milestoneBranch } = request;
   let { settledMerge } = request;
   if (
@@ -530,7 +530,7 @@ function finishSettledMilestoneMerge(request: {
   try {
     completeSettledCloseout(projectRoot, milestoneId);
     const prefs = loadEffectiveGSDPreferences()?.preferences?.git ?? {};
-    const { pushed } = publishMilestone({
+    const { pushed, pushError } = publishMilestone({
       basePath: projectRoot,
       milestoneId,
       milestoneTitle,
@@ -553,7 +553,13 @@ function finishSettledMilestoneMerge(request: {
       previousCwd,
       chdirWarningContext: "after settled merge",
     });
-    return { commitMessage, pushed, prCreated: false, codeFilesChanged: settledMerge.codeFilesChanged };
+    return {
+      commitMessage,
+      pushed,
+      ...(pushError ? { pushError } : {}),
+      prCreated: false,
+      codeFilesChanged: settledMerge.codeFilesChanged,
+    };
   } catch (err) {
     process.chdir(previousCwd);
     throw err;

@@ -34,7 +34,7 @@ Worktree 模式要求仓库至少已有一个提交。如果在没有已提交 `
 
 ## 分支模型（worktree 模式）
 
-```
+```text
 main ─────────────────────────────────────────────────────────
   │                                                     ↑
   └── milestone/M001 (worktree) ────────────────────────┘
@@ -54,7 +54,7 @@ main ─────────────────────────
 
 如果启用了 [并行编排](./parallel-orchestration.md)，多个 milestones 可以同时运行在各自独立的 worktree 中：
 
-```
+```text
 main ──────────────────────────────────────────────────────────
   │                                      ↑              ↑
   ├── milestone/M002 (worktree) ─────────┘              │
@@ -79,7 +79,7 @@ main ─────────────────────────
 
 提交使用 conventional commit 格式，并在 trailer 中带上 GSD 元数据：
 
-```
+```text
 feat: core type definitions
 
 GSD-Task: M001/S01/T01
@@ -110,7 +110,7 @@ GSD-Task: M001/S01/T02
 
 使用 `/worktree`（或 `/wt`）命令手动管理 worktree：
 
-```
+```text
 /worktree create
 /worktree switch
 /worktree merge

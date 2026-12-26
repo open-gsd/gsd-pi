@@ -59,15 +59,7 @@ When a cross-provider switch requires GSD to transform existing conversation his
 
 ## Task plan analysis
 
-For `execute-task` units, the classifier analyzes the task plan:
-
-| Signal | Simple → Light | Complex → Heavy |
-|--------|---------------|----------------|
-| Step count | ≤ 3 | ≥ 8 |
-| File count | ≤ 3 | ≥ 8 |
-| Description length | < 500 chars | > 2000 chars |
-| Code blocks | — | ≥ 5 |
-| Complexity keywords | None | Present |
+For `execute-task` units, the classifier reads the task saved in the project database. The base tier is light when a task lists exactly one file and its text has no complexity word and no word for a new file. These signs make it heavy: 6 or more listed files, words from two or more complexity groups, an estimate of 500 or more lines, or 5 or more code blocks. Other tasks start as standard; without a heavy sign, this includes a task that lists no file, a directory, or a glob. The `budget_pressure` setting can still lower the tier afterwards. See [Task Plan Analysis](https://github.com/open-gsd/gsd-pi/blob/main/docs/user-docs/dynamic-model-routing.md#task-plan-analysis) for the details.
 
 ## Adaptive learning
 

@@ -184,6 +184,15 @@ export function isNeverWillRunTaskStatus(status: string | undefined): boolean {
 }
 
 /**
+ * Slice statuses that mean the slice was cancelled and will never run:
+ * "skipped", "deferred", and the raw alias "cancelled". Such a slice did no
+ * work, so it has no UAT to sign off and its gates are never evaluated (#3292).
+ */
+export function isNeverWillRunSliceStatus(status: string): boolean {
+  return normalizeLegacyLifecycleStatus(status) === "cancelled";
+}
+
+/**
  * Returns true when a slice needs no further work: it is closed, or it was
  * deferred by a decision. Deferred is terminal in the read model (it maps to
  * canonical `cancelled`), so it does not block later slices or closeout. Every

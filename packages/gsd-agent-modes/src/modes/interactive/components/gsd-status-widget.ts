@@ -58,33 +58,6 @@ function gsdAutoBadge(isStreaming: boolean): string {
 	return badge("● GSD AUTO", "accent");
 }
 
-function buildTaskProgressSegments(progress: GsdProgressState): string[] {
-	const taskProgress = progress.taskProgress;
-	if (!taskProgress || taskProgress.total <= 0) return [];
-
-	const segments: string[] = [];
-	const sliceProgress = progress.sliceProgress;
-	if (sliceProgress && sliceProgress.total > 0) {
-		segments.push(formatStepProgress("slices", sliceProgress.done, sliceProgress.total, { mode: "completed" }));
-	}
-	segments.push(
-		formatStepProgress("tasks", taskProgress.done, taskProgress.total, {
-			mode: "position",
-			countColor: "accent",
-		}),
-	);
-	if (progress.sliceLabel) {
-		segments.push(theme.fg("dim", progress.sliceLabel));
-	}
-	if (progress.taskLabel) {
-		segments.push(theme.fg("dim", progress.taskLabel));
-	}
-	if (progress.unitLabel) {
-		segments.push(theme.fg("text", progress.unitLabel));
-	}
-	return segments;
-}
-
 /** Compact tier initials for constrained widths (#2395): light/standard/heavy → L/S/H. */
 const COMPACT_TIER_INITIALS: Record<NonNullable<GsdProgressState["dynamicRoutingTier"]>, string> = {
 	light: "L",
@@ -111,27 +84,48 @@ function modelSegment(
 		: `${progress.model} (dynamic/${tier})`;
 }
 
-function renderProgressHeadRight(
-	progress: GsdProgressState,
-	tierStyle: "full" | "compact" | "none" = "full",
-): string {
+function renderProgressHeadRight(progress: GsdProgressState, budget: number, available: number): string {
 	const sep = theme.fg("dim", " · ");
-	const progressSegments = buildTaskProgressSegments(progress);
-	const dimParts = [modelSegment(progress, tierStyle), progress.elapsed, progress.eta].filter(
-		(part): part is string => Boolean(part),
-	);
+	const join = (...parts: (string | undefined)[]) => parts.filter(Boolean).join(sep);
+	const dim = (text?: string) => text && theme.fg("dim", text);
+	const { taskProgress, sliceProgress } = progress;
+	const tasks = taskProgress && taskProgress.total > 0
+		? formatStepProgress("tasks", taskProgress.done, taskProgress.total, { mode: "position", countColor: "accent" })
+		: undefined;
+	const slices = tasks && sliceProgress && sliceProgress.total > 0
+		? formatStepProgress("slices", sliceProgress.done, sliceProgress.total, { mode: "completed" })
+		: undefined;
+	const steps = join(slices, tasks);
+	const elapsed = dim(progress.elapsed);
+	const eta = dim(progress.eta);
+	const unit = tasks && progress.unitLabel ? theme.fg("text", progress.unitLabel) : undefined;
+	const labels = tasks ? [progress.sliceLabel, progress.taskLabel] : [];
+	const details = join(elapsed, eta, steps);
+	const full = join(dim(modelSegment(progress, "full")), details, ...labels.map(dim), unit);
+	if (visibleWidth(full) <= budget) return full;
 
-	if (progressSegments.length > 0) {
-		const rightParts = [
-			...dimParts.map((part) => theme.fg("dim", part)),
-			...progressSegments,
-		];
-		return rightParts.join(sep);
+	// When constrained, remove duplicate IDs and degrade whole segments, never part of a label.
+	const path = progress.unitLabel?.split("/") ?? [];
+	const ids = labels.filter((id) => id && !path.includes(id)).map(dim);
+	const withIds = join(details, ...ids, unit);
+	if (progress.model) {
+		const styles = progress.dynamicRoutingTier ? ["full", "compact", "none"] as const : ["none"] as const;
+		for (const style of styles) {
+			const right = join(dim(modelSegment(progress, style)), withIds);
+			if (visibleWidth(right) <= budget) return right;
+		}
 	}
-	if (dimParts.length > 0) {
-		return theme.fg("dim", dimParts.join(" · "));
+	for (const right of [withIds, join(details, unit), details, join(elapsed, steps)]) {
+		if (visibleWidth(right) <= budget) return right;
 	}
-	return "";
+
+	// Keep up to 12 cells for the phase before dropping the slice or the task dots.
+	const narrowBudget = Math.max(budget, available - 12);
+	if (visibleWidth(steps) <= narrowBudget) return steps;
+	if (!tasks || !taskProgress) return "";
+	if (visibleWidth(tasks) <= narrowBudget) return tasks;
+	const count = `${taskProgress.done}/${taskProgress.total}`;
+	return visibleWidth(count) < available ? theme.fg("accent", count) : "";
 }
 
 function renderProgressDrivenStrip(state: GsdStatusWidgetState, width: number): string[] {
@@ -148,26 +142,14 @@ function renderProgressDrivenStrip(state: GsdStatusWidgetState, width: number): 
 	const phase = progress.phase || state.gsdPhase || "Ready";
 	const modeTag =
 		progress.modeTag === "NEXT" ? theme.fg("success", progress.modeTag) : undefined;
-	const headLeft = [
-		gsdAutoBadge(!!state.isStreaming),
-		modeTag,
-		theme.fg("text", truncateToWidth(phase, Math.max(12, width - 36), "…")),
-	]
-		.filter(Boolean)
-		.join(" ");
-	// Degrade the tier annotation atomically: full form, then compact
-	// `(dyn/<initial>)`, then none — never a half-cut label from the trailing
-	// truncation (#2395).
-	const budget = width - 1;
-	const fullHeadRight = renderProgressHeadRight(progress, "full");
-	let headRight = fullHeadRight;
-	if (visibleWidth(headLeft) + visibleWidth(fullHeadRight) > budget) {
-		const compactHeadRight = renderProgressHeadRight(progress, "compact");
-		headRight =
-			visibleWidth(headLeft) + visibleWidth(compactHeadRight) <= budget
-				? compactHeadRight
-				: renderProgressHeadRight(progress, "none");
-	}
+	const prefix = [gsdAutoBadge(!!state.isStreaming), modeTag].filter(Boolean).join(" ");
+	// Account for a space on either side of the title. Short phases need no extra reservation.
+	const available = width - visibleWidth(prefix) - 2;
+	const phaseWidth = visibleWidth(phase);
+	const preferred = Math.min(phaseWidth, Math.max(24, Math.floor(width * 0.4)));
+	const headRight = renderProgressHeadRight(progress, available - preferred, available);
+	const titleWidth = headRight ? available - visibleWidth(headRight) : available + 1;
+	const headLeft = `${prefix} ${theme.fg("text", truncateToWidth(phase, titleWidth, "…"))}`;
 	const headLine = padLine(alignRight(headLeft, headRight, width), width);
 
 	if (!expanded) {

@@ -235,8 +235,10 @@ export function nativeGetCurrentBranch(basePath: string): string {
  * Native: checks refs via libgit2.
  * Fallback: `git symbolic-ref` + `git show-ref` chain.
  */
-export function nativeDetectMainBranch(basePath: string): string {
-  const native = loadNative();
+export function nativeDetectMainBranch(basePath: string, options?: { allowCurrentBranchFallback?: boolean }): string {
+  // The native detector always falls back to the checkout, which cannot prove a merge target.
+  const allowCurrent = options?.allowCurrentBranchFallback !== false;
+  const native = allowCurrent && loadNative();
   if (native) {
     return native.gitMainBranch(basePath);
   }
@@ -252,6 +254,7 @@ export function nativeDetectMainBranch(basePath: string): string {
 
   const masterExists = gitExec(basePath, ["show-ref", "--verify", "refs/heads/master"], true);
   if (masterExists) return "master";
+  if (!allowCurrent) return "";
 
   // An unborn HEAD (zero-commit repo) still reports a current branch name,
   // which callers would use as a start point and hit "not a valid object

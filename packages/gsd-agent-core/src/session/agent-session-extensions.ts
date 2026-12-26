@@ -412,6 +412,12 @@ export class AgentSessionExtensionsModule {
 	}
 
 	refreshToolRegistry(options?: { activeToolNames?: string[]; includeAllExtensionTools?: boolean }): void {
+		// Snapshot the registry and active tools before the cache restore or rebuild
+		// below replaces host._toolRegistry: "new tool" is decided against the
+		// registry as it was before this refresh (#3281).
+		const previousRegistryNames = new Set(this.host._toolRegistry.keys());
+		const previousActiveToolNames = this.host.getActiveToolNames();
+
 		// Check cache: if the tool-definition inputs haven't changed, reuse the cached Maps.
 		const cacheKey = this.buildToolCacheKey();
 		const cachedEntry = this._toolCacheKey === cacheKey ? this._toolCacheEntry : null;
@@ -427,8 +433,6 @@ export class AgentSessionExtensionsModule {
 			this._refreshToolRegistryBuild(cacheKey);
 		}
 
-		const previousRegistryNames = new Set(this.host._toolRegistry.keys());
-		const previousActiveToolNames = this.host.getActiveToolNames();
 		const allowedToolNames = this.host._allowedToolNames;
 		const isAllowedTool = (name: string): boolean => !allowedToolNames || allowedToolNames.has(name);
 

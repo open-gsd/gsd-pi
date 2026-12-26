@@ -26,7 +26,8 @@ import { normalizeQuery, extractDomain } from "./url-utils.js";
 import { formatLLMContext, type LLMContextSnippet, type LLMContextSource } from "./format.js";
 import type { TavilyResult, TavilySearchResponse } from "./tavily.js";
 import { publishedDateToAge } from "./tavily.js";
-import { getTavilyApiKey, getOllamaApiKey, getBraveApiKey, getFirecrawlApiKey, braveHeaders, resolveSearchProvider } from "./provider.js";
+import { getTavilyApiKey, getOllamaApiKey, getBraveApiKey, getFirecrawlApiKey, braveHeaders, resolveSearchProvider, SEARCH_KEY_HELP, type SearchProvider } from "./provider.js";
+import { searchSpecStream } from "./specstream.js";
 import type { FirecrawlSearchResponse } from "./firecrawl.js";
 
 // =============================================================================
@@ -79,7 +80,7 @@ interface LLMContextDetails {
   errorKind?: string;
   error?: string;
   retryAfterMs?: number;
-  provider?: 'tavily' | 'brave' | 'ollama' | 'firecrawl';
+  provider?: SearchProvider;
 }
 
 // =============================================================================
@@ -385,9 +386,9 @@ export function registerLLMContextTool(pi: ExtensionAPI) {
       const provider = resolveSearchProvider();
       if (!provider) {
         return {
-          content: [{ type: "text", text: "search_and_read unavailable: No search API key is set. Use secure_env_collect to set TAVILY_API_KEY, BRAVE_API_KEY, OLLAMA_API_KEY, or FIRECRAWL_API_KEY." }],
+          content: [{ type: "text", text: "search_and_read unavailable: " + SEARCH_KEY_HELP }],
           isError: true,
-          details: { errorKind: "auth_error", error: "No search API key set" } satisfies Partial<LLMContextDetails>,
+          details: { errorKind: "auth_error", error: "Missing search provider key" } satisfies Partial<LLMContextDetails>,
         };
       }
 
@@ -456,6 +457,15 @@ export function registerLLMContextTool(pi: ExtensionAPI) {
           result = ollamaResult.cached;
           latencyMs = ollamaResult.latencyMs;
           rateLimit = ollamaResult.rateLimit;
+        } else if (provider === "specstream") {
+          const response = await searchSpecStream(params.query, Math.min(count, maxUrls), signal);
+          // SpecStream returns passages in relevance order without numeric scores.
+          const passages = response.results.slice(0, maxUrls).map(({ title, url, description }) => ({
+            title, url, content: description, score: 1,
+          }));
+          result = budgetContent(passages, maxTokens, THRESHOLD_TO_SCORE[threshold] ?? 0.5);
+          latencyMs = response.latencyMs;
+          rateLimit = response.rateLimit;
         } else if (provider === "firecrawl") {
           const firecrawlResult = await executeFirecrawlLLMContext(
             { query: params.query, maxTokens, maxUrls, count, threshold },

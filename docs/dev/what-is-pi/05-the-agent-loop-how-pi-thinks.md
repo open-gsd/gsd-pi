@@ -2,7 +2,7 @@
 
 The agent loop is the heartbeat of pi. It's what happens between you sending a prompt and getting a response:
 
-```
+```text
 User sends prompt
     │
     ▼

@@ -128,6 +128,27 @@ test("catalog count snapshots share one executable implementation", (t) => {
 		'providers=2\nmodels=3\nprovider_counts={"alpha":1,"beta":2}\n',
 	);
 
+	const dataCatalogDir = join(tempRoot, "src-layout");
+	const providerDataDir = join(dataCatalogDir, "providers", "data");
+	mkdirSync(providerDataDir, { recursive: true });
+	writeFileSync(
+		join(providerDataDir, ".manifest.json"),
+		JSON.stringify({ files: { "alpha.json": "x", "beta.json": "y" } }),
+	);
+	writeFileSync(
+		join(providerDataDir, "alpha.json"),
+		JSON.stringify({ "openai-completions": { "chat:one": {}, "chat:two": {} } }),
+	);
+	writeFileSync(
+		join(providerDataDir, "beta.json"),
+		JSON.stringify({ "openai-completions": { "chat:three": {} } }),
+	);
+	const dataCounts = run(process.execPath, [countScript, dataCatalogDir]);
+	assert.equal(
+		dataCounts.stdout,
+		'providers=2\nmodels=3\nprovider_counts={"alpha":2,"beta":1}\n',
+	);
+
 	const countSteps = steps.filter((step) => step.name.startsWith("Snapshot catalog counts"));
 	assert.equal(countSteps.length, 2);
 	assert.equal(countSteps[0].run, countSteps[1].run);

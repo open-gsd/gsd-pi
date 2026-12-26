@@ -498,6 +498,14 @@ export function getAttemptResultCreatedAt(attemptId: string): string | null {
   return typeof row?.["created_at"] === "string" ? row["created_at"] : null;
 }
 
+/** auto/task-execution-cutover.ts — the saved output of an Attempt's Result. */
+export function getAttemptResultOutput(attemptId: string): string | null {
+  const row = getDb().prepare(`
+    SELECT output_json FROM workflow_attempt_results WHERE attempt_id = :attempt_id
+  `).get({ ":attempt_id": attemptId }) as { output_json?: string } | undefined;
+  return row?.output_json ?? null;
+}
+
 /** task-settle.ts — the route head (the last kernel checkpoint) of one Task. */
 export interface TaskRouteHeadRow {
   kernel_checkpoint_id: string;

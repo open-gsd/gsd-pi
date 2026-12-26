@@ -20,10 +20,17 @@ import type {
   TaskRecoveryRouteSnapshot,
 } from "../task-recovery-domain-operation.js";
 import { classifyFailure } from "../recovery-classification.js";
+import { getAttemptResultOutput } from "../db/lifecycle-queries.js";
+import { readTaskEscalation } from "../escalation.js";
+import { blockerStopReason } from "../out-of-surface-blocker.js";
 import type { PublishVerifiedTaskCompletionInput } from "../task-completion-compatibility-adapter.js";
 import { internalExecutionInvocation } from "../execution-invocation.js";
 import type { TaskTechnicalVerdictSnapshot } from "../task-verification-domain-operation.js";
-import { describeHostVerificationRationale } from "../verification-verdict.js";
+import {
+  routeAutoTaskFailure,
+  TaskRouteConflictError,
+  type TaskRecoveryDecision,
+} from "../auto-task-failure-route.js";
 import type { UnitPhaseResult } from "./types.js";
 
 export interface TaskExecutionCutoverInput {
@@ -72,11 +79,6 @@ export interface TaskExecutionCutoverDeps {
   routeTaskFailure(input: RouteFailureInput): TaskRecoveryReceipt;
 }
 
-type TaskRecoveryDecision = Pick<
-  TaskRecoveryReceipt,
-  "status" | "recoveryActionId" | "action" | "resumeAuthorized"
->;
-
 function readHistoricalTerminalAbortDecision(
   input: TaskExecutionCutoverInput,
   deps: TaskExecutionCutoverDeps,
@@ -103,31 +105,12 @@ function routeStoredTechnicalFailure(
   }
   const terminal = readHistoricalTerminalAbortDecision(input, deps);
   if (terminal) return terminal;
-  return deps.routeTaskFailure({
-    invocation: internalExecutionInvocation(`internal:auto:attempt.route:${attempt.resultId}`),
+  return routeAutoTaskFailure({
     attemptId: attempt.attemptId,
     resultId: attempt.resultId,
-    owner: "agent",
-    classification: { failureKind: "verification-failed" },
-    summary: `Host verification ${verdict.verdict} for ${verdict.verdictId}`,
-    evidence: {
-      unitType: input.unitType,
-      unitId: input.unitId,
-      verdictId: verdict.verdictId,
-      evidenceId: verdict.evidenceId,
-      verdict: verdict.verdict,
-    },
-    rationale: describeHostVerificationRationale({
-      verdict: verdict.verdict,
-      checkName: `${input.unitType} ${input.unitId}`,
-      observed: verdict.verdict,
-      expected: "pass",
-      evidenceRef: `${verdict.evidenceId} (verdict ${verdict.verdictId})`,
-      nextAction: verdict.verdict === "inconclusive"
-        ? "To become conclusive, inspect that evidence and resume with matching verification."
-        : undefined,
-    }),
-  });
+    verdict: { verdictId: verdict.verdictId, evidenceId: verdict.evidenceId, verdict: verdict.verdict },
+    failureKind: verdict.supersedesVerdictId ? "verification-drift" : "verification-failed",
+  }, deps);
 }
 
 export interface VerifiedTaskPublicationDeps {
@@ -425,26 +408,19 @@ function routeTaskFailure(
   summary: string,
   recovery: TaskResultRecoveryClassification,
   deps: TaskExecutionCutoverDeps,
+  blockerReport?: Record<string, string>,
 ): TaskRecoveryDecision {
   const terminal = readHistoricalTerminalAbortDecision(input, deps);
   if (terminal) return terminal;
-  return deps.routeTaskFailure({
-    invocation: internalExecutionInvocation(`internal:auto:attempt.route:${resultId}`),
+  return routeAutoTaskFailure({
     attemptId,
     resultId,
-    owner: "agent",
-    classification: {
-      failureKind: recovery.failureKind,
-      action: recovery.action,
-    },
+    recovery,
+    unitType: input.unitType,
+    unitId: input.unitId,
     summary,
-    evidence: {
-      unitType: input.unitType,
-      unitId: input.unitId,
-      resultId,
-    },
-    rationale: recovery.rationale,
-  });
+    blockerReport,
+  }, deps);
 }
 
 // The terminal abort is resumable by design via the operator-facing `/gsd recover`
@@ -487,6 +463,49 @@ function isNewlyRecordedBlocker(
     attempt.resultFailureClass === "blocker-discovered";
 }
 
+async function classifyRecordedBlocker(
+  task: ClaimTaskAttemptInput["task"],
+  attempt: TaskExecutionAttemptSnapshot,
+): Promise<TaskResultRecoveryClassification & { report?: Record<string, string> }> {
+  try {
+    const output = JSON.parse(getAttemptResultOutput(attempt.attemptId) ?? "null");
+    if (output?.blockerDiscovered !== true) throw new Error("not a blocker Result");
+    const { narrative = "", knownIssues = "", deviations = "" } = output;
+    const escalation = readTaskEscalation(task.milestoneId, task.sliceId, task.taskId);
+    const { classifyBlocker } = await import("../tools/workflow-tool-executors.js");
+    return {
+      action: "escalate",
+      report: { narrative, knownIssues, deviations },
+      ...classifyBlocker({
+        ...output,
+        oneLiner: attempt.resultSummary,
+        escalation: escalation?.respondedAt ? undefined : escalation,
+      }),
+    };
+  } catch {
+    return { action: "stop", failureKind: "fatal", rationale: "The saved report of the blocker cannot be read." };
+  }
+}
+
+function isAgentReplan(route: Pick<TaskRecoveryRouteSnapshot, "recoveryOwner" | "action"> | null): boolean {
+  return route?.recoveryOwner === "agent" && route.action === "replan";
+}
+
+// gsd_task_complete already routed the blocker. A first plain blocker routes to
+// the agent-owned replan, so it skips the verification gate's operator pause.
+// Any other phase result (a pause, a stop, a cooldown) wins: the durable route
+// makes the next dispatch replan the Task.
+function recordedBlockerResult(
+  attemptId: string,
+  result: UnitPhaseResult,
+  deps: TaskExecutionCutoverDeps,
+): UnitPhaseResult {
+  if (result.action !== "next") return result;
+  return isAgentReplan(deps.readTaskRecoveryRoute(attemptId))
+    ? { action: "retry", reason: "task-recovery-replan" }
+    : result;
+}
+
 /**
  * #2416: the running Attempt is the direct successor claimed by an authorized
  * recovery resume — its predecessor's abort route still carries the
@@ -521,7 +540,7 @@ function reconcileNext(
   if (attempt?.state === "settled") {
     input.markCanonicalDispatchSettled();
     if ((attempt.outcome === "failed" || attempt.outcome === "interrupted") && attempt.nextStage === "route") {
-      if (isNewlyRecordedBlocker(attempt)) return result;
+      if (isNewlyRecordedBlocker(attempt)) return recordedBlockerResult(attemptId, result, deps);
       if (!attempt.resultId) throw new Error("Task recovery requires the settled Attempt Result identity");
       const summary = attempt.resultSummary ?? "Task executor recorded a failed Result";
       return applyRecoveryDecision(routeTaskFailure(
@@ -584,6 +603,21 @@ export async function runWithTaskExecutionAttempt(
   run: () => Promise<UnitPhaseResult>,
   deps: TaskExecutionCutoverDeps,
 ): Promise<UnitPhaseResult> {
+  try {
+    return await runTaskExecutionAttempt(input, run, deps);
+  } catch (error) {
+    // The loop retries an unknown error. This one gives the same result each
+    // time, so it stops the loop with its reason.
+    if (error instanceof TaskRouteConflictError) return { action: "break", reason: error.message };
+    throw error;
+  }
+}
+
+async function runTaskExecutionAttempt(
+  input: TaskExecutionCutoverInput,
+  run: () => Promise<UnitPhaseResult>,
+  deps: TaskExecutionCutoverDeps,
+): Promise<UnitPhaseResult> {
   if (input.unitType !== "execute-task") return run();
 
   const task = parseTaskIdentity(input.unitId);
@@ -642,7 +676,7 @@ export async function runWithTaskExecutionAttempt(
           // avoiding the stale finalize/retry abort lever (#2112).
           const refreshed = deps.readLatestTaskAttempt(task);
           if (refreshed && refreshed.attemptId !== predecessor.attemptId) {
-            return runWithTaskExecutionAttempt(input, run, deps);
+            return runTaskExecutionAttempt(input, run, deps);
           }
         }
         if (!terminalRecovery.resumeAuthorized) {
@@ -661,17 +695,24 @@ export async function runWithTaskExecutionAttempt(
           if (recovery.recoveryOwner !== "agent") {
             return { action: "next", data: {} };
           }
-        } else {
+        } else if (terminalRecovery?.recoveryOwner !== "agent") {
+          // An agent route that is already stored (by this boundary, by host
+          // verification, or by gsd_task_complete for a blocker) decides this
+          // Result: continue to the successor claim. The claim checks that a
+          // stored replan landed.
           if (!predecessor.resultId) {
             throw new Error("Task recovery requires the predecessor Result identity");
           }
           const summary = predecessor.resultSummary ?? "Task executor recorded a failed Result";
+          const blocker = isNewlyRecordedBlocker(predecessor) && !terminalRecovery
+            ? await classifyRecordedBlocker(task, predecessor)
+            : null;
           const recovery = routeTaskFailure(
             input,
             predecessor.attemptId,
             predecessor.resultId,
             summary,
-            predecessor.resultRecovery ?? (
+            blocker ?? predecessor.resultRecovery ?? (
               // #2787: a stale-worker settlement from crash recovery carries
               // no stored recovery classification; a user pause behind that
               // orphan must route as the budgeted user-pause retry, not the
@@ -686,8 +727,12 @@ export async function runWithTaskExecutionAttempt(
                 )
             ),
             deps,
+            blocker?.report,
           );
           const decision = applyRecoveryDecision(recovery);
+          if (blocker && decision.action === "break") {
+            return { ...decision, reason: `${decision.reason}. ${blockerStopReason(blocker)}` };
+          }
           if (decision.action === "break" || recovery.status === "committed") return decision;
         }
       }
@@ -719,7 +764,7 @@ export async function runWithTaskExecutionAttempt(
     if (!attemptId) throw error;
     if (isNewlyRecordedBlocker(deps.readTaskAttempt(attemptId))) {
       input.markCanonicalDispatchSettled();
-      return { action: "next", data: {} };
+      return recordedBlockerResult(attemptId, { action: "next", data: {} }, deps);
     }
     return applyRecoveryDecision(
       settleRunningAttempt(input, attemptId, "executor-error", summary, deps, error),
@@ -736,7 +781,7 @@ export async function runWithTaskExecutionAttempt(
 
   if (isNewlyRecordedBlocker(deps.readTaskAttempt(claim.attemptId))) {
     input.markCanonicalDispatchSettled();
-    return result;
+    return recordedBlockerResult(claim.attemptId, result, deps);
   }
 
   const recovery = settleRunningAttempt(

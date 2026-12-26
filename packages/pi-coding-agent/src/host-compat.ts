@@ -45,6 +45,11 @@ export {
 	registerExtensionBundledModules,
 } from "./core/extensions/loader.js";
 export { HARD_DEADLINE_MS, SIGKILL_GRACE_MS, killProcessTree, sanitizeCommand } from "./utils/shell.js";
+export {
+	type TerminableChild,
+	type TerminateProcessTreeOptions,
+	terminateProcessTree,
+} from "./utils/terminate-process-tree.js";
 export type {
 	BeforeCommitEventResult,
 	BeforePrEventResult,

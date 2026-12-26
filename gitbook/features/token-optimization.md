@@ -58,18 +58,10 @@ Each profile controls how much context is pre-loaded into AI prompts:
 
 ## Complexity-Based Task Routing
 
-GSD classifies each task by complexity and routes it to an appropriate model:
-
-| Complexity | Indicators | Model Level |
-|-----------|------------|-------------|
-| Simple | ≤3 steps, ≤3 files, short description | Haiku-class |
-| Standard | 4-7 steps, 4-7 files | Sonnet-class |
-| Complex | ≥8 steps, ≥8 files, complexity keywords | Opus-class |
-
-**Complexity keywords** that prevent simple classification: `refactor`, `migrate`, `integrate`, `architect`, `security`, `performance`, `concurrent`, `distributed`, and others.
+GSD classifies each task from its saved data and routes it to an appropriate model. The base tier is light when a task lists exactly one file and its text has no complexity word and no word for a new file. These signs make it heavy: 6 or more listed files, words from two or more complexity groups, an estimate of 500 or more lines, or 5 or more code blocks. Other tasks start as standard; without a heavy sign, this includes a task that lists no file, a directory, or a glob. The `budget_pressure` setting can still lower the tier afterwards. See [Task Plan Analysis](https://github.com/open-gsd/gsd-pi/blob/main/docs/user-docs/dynamic-model-routing.md#task-plan-analysis) for the details.
 
 {% hint style="info" %}
-Dynamic routing requires `models` configured in your preferences and `dynamic_routing.enabled: true`. See [Dynamic Model Routing](dynamic-model-routing.md).
+Dynamic routing requires `dynamic_routing.enabled: true`. A `models` section is not required: routing can take its models from `tier_models` or from the token profile. See [Dynamic Model Routing](dynamic-model-routing.md).
 {% endhint %}
 
 ## Overriding Profile Defaults
@@ -90,7 +82,7 @@ GSD tracks success and failure of tier assignments over time. If a model tier's 
 
 Submit manual feedback with:
 
-```
+```text
 /gsd rate over    # model was overpowered — use cheaper next time
 /gsd rate ok      # model was appropriate
 /gsd rate under   # model was too weak — use stronger next time

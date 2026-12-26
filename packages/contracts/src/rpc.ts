@@ -305,10 +305,10 @@ export type RpcCommand =
 	/** Additive owner read supported by both protocol versions. */
 	| { id?: string; type: "get_binding_snapshot" }
 	| ({ id?: string; type: "workflow_command" } & WorkflowCommandRequest & WorkflowCommandIdentity)
-	| { id?: string; type: "set_model"; provider: string; modelId: string }
+	| { id?: string; type: "set_model"; provider: string; modelId: string; persist?: boolean }
 	| { id?: string; type: "cycle_model" }
 	| { id?: string; type: "get_available_models" }
-	| { id?: string; type: "set_thinking_level"; level: ThinkingLevel }
+	| { id?: string; type: "set_thinking_level"; level: ThinkingLevel; persist?: boolean }
 	| { id?: string; type: "cycle_thinking_level" }
 	| { id?: string; type: "set_steering_mode"; mode: "all" | "one-at-a-time" }
 	| { id?: string; type: "set_follow_up_mode"; mode: "all" | "one-at-a-time" }

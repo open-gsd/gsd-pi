@@ -6,7 +6,7 @@
 
 ### Discord
 
-```
+```text
 /gsd remote discord
 ```
 
@@ -31,7 +31,7 @@
 
 ### Slack
 
-```
+```text
 /gsd remote slack
 ```
 
@@ -51,7 +51,7 @@
 
 ### Telegram
 
-```
+```text
 /gsd remote telegram
 ```
 

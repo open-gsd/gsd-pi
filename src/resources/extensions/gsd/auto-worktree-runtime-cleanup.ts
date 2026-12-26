@@ -14,6 +14,7 @@ import {
 import { logWarning } from "./workflow-logger.js";
 import { deleteUnitRuntimeRow, listUnitRuntimeRows } from "./db/writers/runtime-control.js";
 import { unitRuntimeFileName } from "./unit-runtime.js";
+import { parseUnitFileStem } from "./unit-file-name.js";
 
 const LEGACY_DEEP_SETUP_RUNTIME_UNIT_FILES = new Set([
   "workflow-preferences-WORKFLOW-PREFS.json",
@@ -114,6 +115,16 @@ function shouldRemoveRuntimeUnit(
   hasMilestoneSummary: (mid: string) => boolean,
 ): boolean {
   if (LEGACY_DEEP_SETUP_RUNTIME_UNIT_FILES.has(file)) return true;
+
+  if (file.startsWith("~")) {
+    const unit = parseUnitFileStem(file.slice(0, -".json".length));
+    if (!unit) return false;
+    if (LEGACY_DEEP_SETUP_RUNTIME_UNIT_FILES.has(`${unit.unitType}-${unit.unitId}.json`)) return true;
+    const mid = unit.unitId.split("/", 1)[0]!;
+    const validMilestone = /^M\d+(?:-[a-z0-9]{6})?$/.test(mid);
+    if (unit.unitType === "discuss-milestone" && !validMilestone) return true;
+    return validMilestone && hasMilestoneSummary(mid);
+  }
 
   const staleDiscussMatch = file.match(/^discuss-milestone-(.+)\.json$/);
   if (staleDiscussMatch && !MILESTONE_ID_RE.test(staleDiscussMatch[1])) {

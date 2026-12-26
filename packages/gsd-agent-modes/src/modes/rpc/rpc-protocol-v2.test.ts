@@ -13,6 +13,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { attachJsonlLineReader, serializeJsonLine } from "./jsonl.js";
+import { rpcSessionEvent } from "./rpc-output.js";
 import type {
 	RpcCommand,
 	RpcResponse,
@@ -74,6 +75,15 @@ function tick(ms = 10): Promise<void> {
 // ============================================================================
 
 describe("JSONL utilities", () => {
+	it("serializes the message_update snapshot once without mutating the session event", () => {
+		const message = { role: "assistant", content: [{ type: "text", text: "hello" }] };
+		const delta = { type: "text_delta", contentIndex: 0, delta: "lo" };
+		const event = { type: "message_update", message, assistantMessageEvent: { ...delta, partial: message } };
+		const wire = rpcSessionEvent(event as Parameters<typeof rpcSessionEvent>[0]);
+		assert.deepEqual(JSON.parse(serializeJsonLine(wire)), { ...event, assistantMessageEvent: delta });
+		assert.equal(event.assistantMessageEvent.partial, message);
+	});
+
 	it("serializeJsonLine produces newline-terminated JSON", () => {
 		const result = serializeJsonLine({ type: "test", value: 42 });
 		assert.equal(result, '{"type":"test","value":42}\n');

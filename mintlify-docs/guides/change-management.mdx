@@ -60,7 +60,7 @@ To force processing immediately:
 
 This opens an interactive session to hard-edit plan documents. Changes are picked up at the next phase boundary without stopping auto-mode.
 
-For structural changes (adding tasks, removing tasks), the agent triggers a slice replan internally when it discovers a blocker. Completed tasks are protected — only pending tasks can be mutated.
+When a task reports that its plan cannot run as written, auto mode can replan that one task. See [Discovered Blockers](../../docs/user-docs/auto-mode.md#discovered-blockers-at-verification) for when it replans and when it stops for you. A slice replan can add or remove tasks. Completed tasks are protected — only pending tasks can be mutated.
 
 ---
 

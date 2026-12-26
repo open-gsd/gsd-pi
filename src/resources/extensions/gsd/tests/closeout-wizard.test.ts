@@ -33,7 +33,7 @@ function baseState(overrides: Partial<GSDState> = {}): GSDState {
   };
 }
 
-test("closeout menu prioritizes stranded quick branch over unmerged milestone", () => {
+test("closeout menu lists an open quick task first and preselects no merge", () => {
   const closeout = {
     strandedQuick: {
       quickBranch: "gsd/quick/1-fix-typo",
@@ -50,11 +50,10 @@ test("closeout menu prioritizes stranded quick branch over unmerged milestone", 
     }],
   };
 
-  assert.equal(getPrimaryCloseoutRecommendation(closeout), "finish_quick");
+  assert.equal(getPrimaryCloseoutRecommendation(closeout), null);
   const actions = buildCloseoutMenuActions(closeout);
   assert.deepEqual(actions.map((action) => action.id), ["finish_quick", "finish_milestone"]);
-  assert.equal(actions[0]?.recommended, true);
-  assert.equal(actions[1]?.recommended, false);
+  assert.ok(actions.every((action) => !action.recommended));
 });
 
 test("idle menu summary surfaces unmerged milestone closeout before new work", () => {

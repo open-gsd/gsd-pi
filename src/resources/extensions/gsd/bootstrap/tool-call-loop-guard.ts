@@ -336,7 +336,7 @@ function noteGuardAllowed(): void {
 }
 
 /** Hash tool name + args into a compact signature for comparison. */
-function hashToolCall(toolName: string, args: Record<string, unknown>): string {
+export function hashToolCall(toolName: string, args: Record<string, unknown>): string {
   const h = createHash("sha256");
   h.update(toolName);
   // Sort keys recursively for deterministic hashing regardless of object key order
@@ -483,10 +483,13 @@ export function recordToolCallLoopMutation(toolName: string, details?: unknown):
     mutationEpoch++;
     return;
   }
-  if (canonicalWorkflowToolName(toolName) !== "gsd_requirement_save") return;
   if (!details || typeof details !== "object") return;
   const result = details as Record<string, unknown>;
-  if (result.operation !== "save_requirement") return;
+  const name = canonicalWorkflowToolName(toolName);
+  const savedRequirement = name === "gsd_requirement_save" && result.operation === "save_requirement";
+  const capturedMemory = (name === "capture_thought" || name === "gsd_capture_thought")
+    && result.operation === "memory_capture" && !result.error;
+  if (!savedRequirement && !capturedMemory) return;
   const id = result.id;
   if (typeof id !== "string" || id.length === 0) return;
   mutationEpoch++;

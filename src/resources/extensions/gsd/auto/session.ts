@@ -58,6 +58,11 @@ export interface PendingVerificationRetry {
   failureContext: string;
   signature?: string;
   attempt: number;
+  /**
+   * Task Verify field as stored when its commands caused the retry.
+   * Absent on legacy rows and on retries caused by other checks.
+   */
+  verifyContract?: string;
 }
 
 export interface PendingOrchestrationDispatch {

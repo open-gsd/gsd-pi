@@ -110,7 +110,9 @@ Thumbs.db
 preflight-script.ts
 RELEASE-GUIDE.md
 TODOS.md
-AGENTS.md
+
+# A person's own local agent rules (AGENTS.md itself is tracked)
+AGENTS.override.md
 
 # opencode local config
 .opencode/

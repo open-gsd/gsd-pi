@@ -59,6 +59,7 @@ import {
   _getAdapter,
   closeDatabase,
   insertArtifact,
+  insertGateRow,
   insertMilestone,
   insertSlice,
   insertTask,
@@ -747,6 +748,44 @@ test("after the Cutover the terminal closeout skip and the complete-milestone gu
   assert.match(open.action === "stop" ? open.reason : "", /missing UAT PASS verdict for S02/);
 });
 
+test("#3292: the complete-milestone UAT guard ignores a skipped Slice and still checks the other closed Slices", async () => {
+  const base = makeProject();
+  insertMilestone({ id: "M001", title: "Has a skipped slice", status: "active" });
+  insertSlice({ id: "S01", milestoneId: "M001", title: "Skipped", status: "skipped", depends: [], sequence: 1 });
+  insertSlice({ id: "S02", milestoneId: "M001", title: "Done", status: "complete", depends: [], sequence: 2 });
+  seedLifecycles("skipped-uat", [
+    milestone("M001", "ready"),
+    slice("M001", "S01", "cancelled"),
+    slice("M001", "S02", "completed"),
+  ]);
+  cutOver();
+  invalidateStateCache();
+
+  const action = await evaluateGuardedCompleteMilestoneDispatch({
+    basePath: base,
+    mid: "M001",
+    midTitle: "M001",
+    prefs: { uat_dispatch: true },
+    preview: true,
+    state: {
+      activeMilestone: { id: "M001", title: "M001" },
+      activeSlice: null,
+      activeTask: null,
+      phase: "completing-milestone",
+      recentDecisions: [],
+      blockers: [],
+      nextAction: "",
+      registry: [{ id: "M001", title: "M001", status: "active" }],
+    },
+  });
+
+  // S01 comes first but is skipped; the guard must ask for S02 instead.
+  assert.equal(action.action, "stop");
+  const reason = action.action === "stop" ? action.reason : "";
+  assert.doesNotMatch(reason, /S01/);
+  assert.match(reason, /missing UAT PASS verdict for S02/);
+});
+
 /** Make the project a git repository with one commit on main. `.gsd/` is not tracked. */
 function initRepository(base: string): (...args: string[]) => Buffer {
   const git = (...args: string[]) => execFileSync("git", args, { cwd: base, stdio: ["ignore", "pipe", "pipe"] });
@@ -799,6 +838,41 @@ test("after the Cutover the closeout consistency gate follows the lifecycle rows
   assert.deepEqual(answers(), ["milestone-open", "slice-open", "ok"]);
 });
 
+test("#3292: the closeout consistency gate ignores pending slice-scoped gates of a skipped Slice", () => {
+  const base = makeProject();
+  initRepository(base);
+  insertMilestone({ id: "M001", title: "Has a skipped slice", status: "complete" });
+  insertSlice({ id: "S01", milestoneId: "M001", title: "Done", status: "complete", depends: [], sequence: 1 });
+  insertSlice({ id: "S02", milestoneId: "M001", title: "Skipped", status: "skipped", depends: [], sequence: 2 });
+  insertTask({ id: "T01", sliceId: "S01", milestoneId: "M001", title: "Done", status: "complete" });
+  insertTask({ id: "T01", sliceId: "S02", milestoneId: "M001", title: "Never ran", status: "pending" });
+  insertGateRow({ milestoneId: "M001", sliceId: "S02", gateId: "Q3", scope: "slice", status: "pending" });
+  seedLifecycles("skipped-gate", [
+    milestone("M001", "completed"),
+    slice("M001", "S01", "completed"),
+    slice("M001", "S02", "cancelled"),
+    task("M001", "S01", "T01", "completed"),
+    task("M001", "S02", "T01", "pending"),
+  ]);
+  cutOver();
+
+  const result = checkCloseoutConsistencyGate("M001", {
+    allowOpenMilestone: true,
+    assumeValidationWaived: true,
+    artifactBasePath: base,
+  });
+  assert.equal(result.ok ? "ok" : result.reason, "ok");
+
+  // A pending gate of a closed, non-skipped Slice still blocks.
+  insertGateRow({ milestoneId: "M001", sliceId: "S01", gateId: "Q3", scope: "slice", status: "pending" });
+  const blocked = checkCloseoutConsistencyGate("M001", {
+    allowOpenMilestone: true,
+    assumeValidationWaived: true,
+    artifactBasePath: base,
+  });
+  assert.equal(blocked.ok ? "ok" : blocked.reason, "quality-gate-pending");
+});
+
 test("after the Cutover rogue file detection, the roadmap repair, task durability and artifact verification follow the lifecycle rows", async () => {
   const base = seedDisagreement();
   const tasksDirectory = join(base, ".gsd", "milestones", "M002", "slices", "S01", "tasks");
@@ -827,7 +901,7 @@ test("after the Cutover rogue file detection, the roadmap repair, task durabilit
   // The pre-execution checks skip a Task that needs no further work.
   assert.deepEqual(
     checkVerificationCommands(
-      readSliceTasks("M002", "S01").map((row) => ({ ...row, verify: "gsd_task_complete" })),
+      readSliceTasks("M002", "S01").map((row) => ({ ...row, verify: "npm test 2>&1" })),
     ).map((check) => check.target),
     ["T01 Verify"],
   );

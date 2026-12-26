@@ -11,7 +11,7 @@ See also:
 
 ## 1. Master Flow: State Machine
 
-```
+```text
 ┌─────────────────────────────────────────────────────────────────────┐
 │                         gsd.db (SQLite WAL)                         │
 │                                                                     │
@@ -152,7 +152,7 @@ The task-bearing planning payloads use camel-case `requiredWorkflowTools` on `gs
 
 The dispatch loop reads DB state to determine which prompt to issue next. This is the precise join between DB and prompt layer:
 
-```
+```text
 DB State                                           → Prompt Dispatched
 ───────────────────────────────────────────────────────────────────────
 no project.setup.recorded event for 'workflow-preferences'
@@ -231,7 +231,7 @@ contracts.
 
 ## 5. Memory System: capture_thought → memory_query
 
-```
+```text
 execute-task / debug-diagnose / complete-milestone prompts
   └─► capture_thought(category, content)
         └─► INSERT INTO memories (id, category, content, confidence, source_unit_type, created_at)
@@ -255,7 +255,7 @@ example, `guided-discuss-project` writing `PROJECT`) use `insertArtifact` in
 `gsd-db.ts`, which computes and persists a SHA-256 of `full_content` alongside
 the row:
 
-```
+```text
 prompt → gsd_summary_save tool → insertArtifact({...})
   └─► content_hash = createHash('sha256').update(full_content).digest('hex')   ← V27
   └─► INSERT OR REPLACE INTO artifacts (..., content_hash) VALUES (..., :hash)
@@ -269,7 +269,7 @@ writes without breaking older binaries (column is nullable).
 
 ## 6. Coordination: Auto-Mode Multi-Worker DB Interactions
 
-```
+```text
 worker process starts
   └─► INSERT INTO workers (worker_id, host, pid, started_at, version, status)
 

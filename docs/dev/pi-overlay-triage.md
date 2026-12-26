@@ -9,18 +9,68 @@ Overlay inventory for Pi v1.10.0. The v1.6.1 labels identify the migration that 
 | `packages/pi-agent-core/src/types.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
 | `packages/pi-agent-core/test/agent.test.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
 | `packages/pi-ai/catalog/providers/github-copilot.ts` | keep-overlay | Copilot Terra serving limits and reasoning effort correction from #3198 | no |
-| `packages/pi-ai/src/api/anthropic-messages.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
+| `packages/pi-ai/src/api/anthropic-messages.ts` | keep-overlay | GSD compatibility and SSE idle deadline (#2644) | no |
 | `packages/pi-ai/src/api/bedrock-converse-stream.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
 | `packages/pi-ai/src/api/claude-tool-schema.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
+| `packages/pi-ai/src/api/google-interactions.ts` | keep-overlay | Apply the raw SSE idle deadline to Google Interactions (#2644) | no |
+| `packages/pi-ai/src/api/pi-messages.ts` | keep-overlay | Apply the raw SSE idle deadline to Pi Messages (#2644) | no |
 | `packages/pi-ai/src/api/google-shared.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
 | `packages/pi-ai/src/api/mistral-conversations.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
+| `packages/pi-ai/src/api/azure-openai-responses.ts` | keep-overlay | Apply the decoded event idle deadline to Azure Responses | no |
+| `packages/pi-ai/src/api/openai-responses.ts` | keep-overlay | Apply the decoded event idle deadline to OpenAI Responses | no |
 | `packages/pi-ai/src/api/openai-codex-responses.ts` | keep-overlay | Codex stream error formatting for GSD diagnostics | no |
+| `packages/pi-ai/src/api/openai-completions.ts` | keep-overlay | Restore the GSD stream idle deadline for OpenAI-compatible responses (#2644) | no |
 | `packages/pi-ai/src/auth/oauth/github-copilot.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
 | `packages/pi-ai/src/env-api-keys.ts` | keep-overlay | export getApiKeyEnvVars for GSD auth selectors | no |
 | `packages/pi-ai/src/gsd-compat-types.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
 | `packages/pi-ai/src/gsd-models-catalog.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
 | `packages/pi-ai/src/host-compat.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
 | `packages/pi-ai/src/index.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
+| `packages/pi-ai/src/models.generated.ts` | keep-overlay | Generated model catalog (`update-model-catalog` / `catalog/generate.ts`) | no |
+| `packages/pi-ai/src/providers/amazon-bedrock.models.ts` | keep-overlay | Generated provider catalog shard (`catalog/generate.ts`) | no |
+| `packages/pi-ai/src/providers/anthropic.models.ts` | keep-overlay | Generated provider catalog shard (`catalog/generate.ts`) | no |
+| `packages/pi-ai/src/providers/ant-ling.models.ts` | keep-overlay | Generated provider catalog shard (`catalog/generate.ts`) | no |
+| `packages/pi-ai/src/providers/azure.models.ts` | keep-overlay | Generated provider catalog shard (`catalog/generate.ts`) | no |
+| `packages/pi-ai/src/providers/baseten.models.ts` | keep-overlay | Generated provider catalog shard (`catalog/generate.ts`) | no |
+| `packages/pi-ai/src/providers/cerebras.models.ts` | keep-overlay | Generated provider catalog shard (`catalog/generate.ts`) | no |
+| `packages/pi-ai/src/providers/cloudflare-ai-gateway.models.ts` | keep-overlay | Generated provider catalog shard (`catalog/generate.ts`) | no |
+| `packages/pi-ai/src/providers/cloudflare-workers-ai.models.ts` | keep-overlay | Generated provider catalog shard (`catalog/generate.ts`) | no |
+| `packages/pi-ai/src/providers/deepseek.models.ts` | keep-overlay | Generated provider catalog shard (`catalog/generate.ts`) | no |
+| `packages/pi-ai/src/providers/fireworks.models.ts` | keep-overlay | Generated provider catalog shard (`catalog/generate.ts`) | no |
+| `packages/pi-ai/src/providers/github-copilot.models.ts` | keep-overlay | Generated provider catalog shard (`catalog/generate.ts`) | no |
+| `packages/pi-ai/src/providers/google-ai-ultra.models.ts` | keep-overlay | Generated provider catalog shard (`catalog/generate.ts`) | no |
+| `packages/pi-ai/src/providers/google.models.ts` | keep-overlay | Generated provider catalog shard (`catalog/generate.ts`) | no |
+| `packages/pi-ai/src/providers/google-vertex.models.ts` | keep-overlay | Generated provider catalog shard (`catalog/generate.ts`) | no |
+| `packages/pi-ai/src/providers/groq.models.ts` | keep-overlay | Generated provider catalog shard (`catalog/generate.ts`) | no |
+| `packages/pi-ai/src/providers/huggingface.models.ts` | keep-overlay | Generated provider catalog shard (`catalog/generate.ts`) | no |
+| `packages/pi-ai/src/providers/kimi-coding.models.ts` | keep-overlay | Generated provider catalog shard (`catalog/generate.ts`) | no |
+| `packages/pi-ai/src/providers/meta.models.ts` | keep-overlay | Generated provider catalog shard (`catalog/generate.ts`) | no |
+| `packages/pi-ai/src/providers/minimax-cn.models.ts` | keep-overlay | Generated provider catalog shard (`catalog/generate.ts`) | no |
+| `packages/pi-ai/src/providers/minimax.models.ts` | keep-overlay | Generated provider catalog shard (`catalog/generate.ts`) | no |
+| `packages/pi-ai/src/providers/mistral.models.ts` | keep-overlay | Generated provider catalog shard (`catalog/generate.ts`) | no |
+| `packages/pi-ai/src/providers/moonshotai-cn.models.ts` | keep-overlay | Generated provider catalog shard (`catalog/generate.ts`) | no |
+| `packages/pi-ai/src/providers/moonshotai.models.ts` | keep-overlay | Generated provider catalog shard (`catalog/generate.ts`) | no |
+| `packages/pi-ai/src/providers/nvidia.models.ts` | keep-overlay | Generated provider catalog shard (`catalog/generate.ts`) | no |
+| `packages/pi-ai/src/providers/openai-codex.models.ts` | keep-overlay | Generated provider catalog shard (`catalog/generate.ts`) | no |
+| `packages/pi-ai/src/providers/openai.models.ts` | keep-overlay | Generated provider catalog shard (`catalog/generate.ts`) | no |
+| `packages/pi-ai/src/providers/opencode-go.models.ts` | keep-overlay | Generated provider catalog shard (`catalog/generate.ts`) | no |
+| `packages/pi-ai/src/providers/opencode.models.ts` | keep-overlay | Generated provider catalog shard (`catalog/generate.ts`) | no |
+| `packages/pi-ai/src/providers/openrouter.models.ts` | keep-overlay | Generated provider catalog shard (`catalog/generate.ts`) | no |
+| `packages/pi-ai/src/providers/qwen-token-plan-cn.models.ts` | keep-overlay | Generated provider catalog shard (`catalog/generate.ts`) | no |
+| `packages/pi-ai/src/providers/qwen-token-plan-individual-cn.models.ts` | keep-overlay | Generated provider catalog shard (`catalog/generate.ts`) | no |
+| `packages/pi-ai/src/providers/qwen-token-plan-individual.models.ts` | keep-overlay | Generated provider catalog shard (`catalog/generate.ts`) | no |
+| `packages/pi-ai/src/providers/qwen-token-plan.models.ts` | keep-overlay | Generated provider catalog shard (`catalog/generate.ts`) | no |
+| `packages/pi-ai/src/providers/radius.models.ts` | keep-overlay | Generated provider catalog shard (`catalog/generate.ts`) | no |
+| `packages/pi-ai/src/providers/together.models.ts` | keep-overlay | Generated provider catalog shard (`catalog/generate.ts`) | no |
+| `packages/pi-ai/src/providers/typesafe.models.ts` | keep-overlay | Generated provider catalog shard (`catalog/generate.ts`) | no |
+| `packages/pi-ai/src/providers/vercel-ai-gateway.models.ts` | keep-overlay | Generated provider catalog shard (`catalog/generate.ts`) | no |
+| `packages/pi-ai/src/providers/xai.models.ts` | keep-overlay | Generated provider catalog shard (`catalog/generate.ts`) | no |
+| `packages/pi-ai/src/providers/xiaomi.models.ts` | keep-overlay | Generated provider catalog shard (`catalog/generate.ts`) | no |
+| `packages/pi-ai/src/providers/xiaomi-token-plan-ams.models.ts` | keep-overlay | Generated provider catalog shard (`catalog/generate.ts`) | no |
+| `packages/pi-ai/src/providers/xiaomi-token-plan-cn.models.ts` | keep-overlay | Generated provider catalog shard (`catalog/generate.ts`) | no |
+| `packages/pi-ai/src/providers/xiaomi-token-plan-sgp.models.ts` | keep-overlay | Generated provider catalog shard (`catalog/generate.ts`) | no |
+| `packages/pi-ai/src/providers/zai-coding-cn.models.ts` | keep-overlay | Generated provider catalog shard (`catalog/generate.ts`) | no |
+| `packages/pi-ai/src/providers/zai.models.ts` | keep-overlay | Generated provider catalog shard (`catalog/generate.ts`) | no |
 | `packages/pi-ai/src/models/fake-model.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
 | `packages/pi-ai/src/oauth-gsd-compat.ts` | keep-overlay | Descriptor-only OAuth catalog for onboarding/login availability (xAI + peers); login via ModelRuntime | no |
 | `packages/pi-ai/src/oauth.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
@@ -80,21 +130,32 @@ Overlay inventory for Pi v1.10.0. The v1.6.1 labels identify the migration that 
 | `packages/pi-ai/src/types.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
 | `packages/pi-ai/src/utils/agent-shim.ts` | keep-overlay | Agent loop compatibility | no |
 | `packages/pi-ai/src/utils/estimate.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
+| `packages/pi-ai/src/utils/raw-sse-idle.ts` | keep-overlay | Bound pending body reads without timing consumer work (#2644) | no |
 | `packages/pi-ai/src/utils/mcp-tool-name.ts` | keep-overlay | MCP tool naming | no |
 | `packages/pi-ai/src/utils/moonshot-tool-schema.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
 | `packages/pi-ai/src/utils/normalize-tool-arguments.ts` | keep-overlay | Tool argument normalization | no |
 | `packages/pi-ai/src/utils/normalize-tool-result-content.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
 | `packages/pi-ai/src/utils/repair-tool-json.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
+| `packages/pi-ai/src/utils/responses-idle.ts` | keep-overlay | Bound SDK event waits and preserve terminal response checks | no |
 | `packages/pi-ai/src/utils/string-enum.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
 | `packages/pi-ai/src/utils/tool-search-shim.ts` | keep-overlay | Tool search compatibility | no |
 | `packages/pi-ai/src/utils/tool-shims.ts` | keep-overlay | GSD tool adapters | no |
 | `packages/pi-ai/src/utils/version.ts` | keep-overlay | User-agent reports the v1.6.1 engine pin, not the GSD package version | no |
 | `packages/pi-ai/src/utils/tests/normalize-tool-arguments.test.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
 | `packages/pi-ai/src/utils/validation.ts` | keep-overlay | Call normalizeToolArguments before schema validation | no |
+| `packages/pi-ai/test/anthropic-sse-idle.test.ts` | keep-overlay | Verify Anthropic SSE idle timeout, pings and cancellation (#2644) | no |
 | `packages/pi-ai/test/cache-retention.test.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
+| `packages/pi-ai/test/openai-responses-idle.test.ts` | keep-overlay | Exercise both Responses adapters with stalled SDK streams | no |
 | `packages/pi-ai/test/identity.test.ts` | keep-overlay | Locks the user-agent to the v1.6.1 engine pin | no |
+| `packages/pi-ai/test/raw-sse-idle.test.ts` | keep-overlay | Exercise idle and cancellation behavior on both raw SSE adapters (#2644) | no |
 | `packages/pi-ai/test/google-shared-convert-tools.test.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
+| `packages/pi-ai/test/openai-codex-sse-idle.test.ts` | keep-overlay | Verify Codex SSE idle deadlines and caller cancellation in openai-codex-responses.ts (#2644) | no |
 | `packages/pi-ai/test/openai-completions-empty-tools.test.ts` | keep-overlay | Skip Cloudflare gateway cases whose model is absent from the generated shard | no |
+| `packages/pi-ai/test/openai-completions-idle-deadline.test.ts` | keep-overlay | Exercise idle deadlines and cancellation with an offline response body (#2644) | no |
+| `packages/pi-ai/test/openai-completions-tool-choice.test.ts` | keep-overlay | Track catalog-driven Z.AI model IDs in offline tool_choice tests | no |
+| `packages/pi-ai/test/openai-responses-compat.test.ts` | keep-overlay | Track catalog-driven OpenAI Responses model IDs in offline compat tests | no |
+| `packages/pi-ai/test/zai-coding-plan-models.test.ts` | keep-overlay | Lock Z.AI coding-plan catalog cost assertions to refreshed models.dev IDs | no |
+| `packages/pi-coding-agent/install-lock/package-lock.json` | keep-overlay | Security update: `ws` 8.23.4 instead of 8.21.0. Remove only when the upstream lock resolves `ws` 8.23.4 or a later patched version (Pi v1.11.0 locks 8.23.1). Otherwise regenerate the overlay against the new pin | no |
 | `packages/pi-coding-agent/src/config.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
 | `packages/pi-coding-agent/src/core/artifact-manager.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
 | `packages/pi-coding-agent/src/core/auth-storage.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
@@ -164,6 +225,8 @@ Overlay inventory for Pi v1.10.0. The v1.6.1 labels identify the migration that 
 | `packages/pi-coding-agent/src/types/host-shims.d.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
 | `packages/pi-coding-agent/src/utils/path-display.ts` | keep-overlay | GSD path formatting | no |
 | `packages/pi-coding-agent/src/utils/shell.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
+| `packages/pi-coding-agent/src/utils/terminate-process-tree.test.ts` | keep-overlay | Windows process-tree termination (#3121) | no |
+| `packages/pi-coding-agent/src/utils/terminate-process-tree.ts` | keep-overlay | Windows process-tree termination (#3121) | no |
 | `packages/pi-coding-agent/src/utils/shorten-path.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
 | `packages/pi-coding-agent/test/bash-close-hang-windows.test.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
 | `packages/pi-coding-agent/test/bash-executor-truncation.test.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |

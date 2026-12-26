@@ -41,6 +41,7 @@ import {
 import { ensurePreferencesFile, serializePreferencesToFrontmatter } from "./commands-prefs-wizard.js";
 import { summarizeWorktreeTelemetry, percentile, type WorktreeTelemetrySummary } from "./worktree-telemetry.js";
 import { homedir, userInfo } from "node:os";
+import { parseActivityFileName } from "./unit-file-name.js";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -507,12 +508,13 @@ function scanActivityLogs(basePath: string, activeMilestone?: string | null): Un
     const lastFiles = files.slice(-5);
 
     for (const file of lastFiles) {
-      const match = ACTIVITY_FILENAME_RE.exec(file);
-      if (!match) continue;
-
-      const seq = parseInt(match[1]!, 10);
-      const unitType = match[2]!;
-      const unitId = match[3]!;
+      let unit = parseActivityFileName(file);
+      if (!unit) {
+        // Older logs may use free-form IDs that never appeared in /gsd logs.
+        const match = ACTIVITY_FILENAME_RE.exec(file);
+        if (!match) continue;
+        unit = { seq: Number(match[1]), unitType: match[2]!, unitId: match[3]! };
+      }
       const filePath = join(activityDir, file);
 
       let entries: unknown[] = [];
@@ -531,9 +533,7 @@ function scanActivityLogs(basePath: string, activeMilestone?: string | null): Un
 
       allTraces.push({
         file: activityDirs.length > 1 ? `[${relative(basePath, activityDir)}] ${file}` : file,
-        unitType,
-        unitId,
-        seq,
+        ...unit,
         trace,
         mtime: stat?.mtimeMs ?? 0,
       });
