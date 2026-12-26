@@ -1,0 +1,164 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import {
+  existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test, type TestContext } from "node:test";
+
+import { buildWorktreeLifecycleDeps } from "../auto.ts";
+import { AutoSession } from "../auto/session.ts";
+import { postflightPopStash, preflightCleanRoot } from "../clean-root-preflight.ts";
+import { ensureGitignore } from "../gitignore.ts";
+import { closeDatabase, openDatabase } from "../gsd-db.ts";
+import { WorktreeLifecycle } from "../worktree-lifecycle.ts";
+import { seedCanonicalMergeReadyMilestone } from "./merge-ready-fixture.ts";
+
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync("git", args, { cwd, encoding: "utf8", stdio: "pipe" }).trim();
+}
+
+function repository(t: TestContext) {
+  const cwd = process.cwd();
+  const cage = realpathSync(mkdtempSync(join(tmpdir(), "guard-")));
+  const root = join(cage, "project");
+  const state = join(root, ".gsd");
+  const wt = join(root, ".gsd-worktrees", "M001");
+  t.after(() => {
+    process.chdir(cwd);
+    closeDatabase();
+    rmSync(cage, { recursive: true, force: true, maxRetries: 5 });
+  });
+  mkdirSync(state, { recursive: true });
+  git(root, "init", "-b", "main");
+  git(root, "config", "user.name", "Test");
+  git(root, "config", "user.email", "test@example.invalid");
+  git(root, "config", "core.autocrlf", "false");
+  writeFileSync(join(root, ".gitignore"), ".gsd-worktrees/\n*.log\n");
+  writeFileSync(join(state, "PROJECT.md"), "base\n");
+  git(root, "add", ".");
+  git(root, "commit", "-m", "init");
+  return { cage, root, state, wt };
+}
+
+function project(t: TestContext, conflict = false) {
+  const { root, state, wt } = repository(t);
+  ensureGitignore(root);
+  git(root, "commit", "-am", "ignore runtime");
+  git(root, "worktree", "add", "-b", "milestone/M001", wt);
+  writeFileSync(join(wt, "delivered.txt"), "milestone\n");
+  git(wt, "add", ".");
+  git(wt, "commit", "-m", "deliver");
+  if (conflict) {
+    writeFileSync(join(root, "delivered.txt"), "main\n");
+    git(root, "add", "delivered.txt");
+    git(root, "commit", "-m", "competing delivery");
+  }
+  seedCanonicalMergeReadyMilestone(root, "M001", { sourceTree: wt });
+  openDatabase(join(state, "gsd.db"));
+  const session = new AutoSession();
+  session.originalBasePath = root;
+  session.basePath = wt;
+  const exit = () => {
+    process.chdir(wt);
+    return new WorktreeLifecycle(session, buildWorktreeLifecycleDeps()).exitMilestone("M001", {
+      merge: true,
+      guardedMerge: { projectRoot: root, preflightCleanRoot, postflightPopStash },
+    }, { notify: () => {} });
+  };
+  return { root, state, exit };
+}
+
+for (const file of ["KNOWLEDGE.md", "milestones/M002/S01-PLAN.md", "PROJECT.md"]) {
+  test("guarded merge restores " + file, (t) => {
+    const { root, state, exit } = project(t);
+    mkdirSync(join(state, "milestones", "M002"), { recursive: true });
+    const draft = Buffer.from([0, 1, 255, 10]);
+    writeFileSync(join(state, file), draft);
+    const result = exit();
+    assert.ok(result.ok && result.merged, JSON.stringify(result));
+    assert.deepEqual(readFileSync(join(state, file)), draft);
+    assert.equal(git(root, "stash", "list"), "");
+  });
+}
+
+test("guarded merge restores a tracked edit after a merge conflict", (t) => {
+  const { root, state, exit } = project(t, true);
+  writeFileSync(join(state, "PROJECT.md"), "local\n");
+  const result = exit();
+  assert.ok(!result.ok && result.reason === "merge-conflict", JSON.stringify(result));
+  assert.equal(readFileSync(join(state, "PROJECT.md"), "utf8"), "local\n");
+  assert.equal(git(root, "stash", "list"), "");
+});
+
+test("restores an index-only edit and a draft the merge deleted from HEAD", (t) => {
+  const { root, state } = repository(t);
+  const project = join(state, "PROJECT.md");
+  const notes = join(state, "NOTES.md");
+  writeFileSync(notes, "original");
+  git(root, "add", ".");
+  git(root, "commit", "-m", "notes");
+  writeFileSync(project, "staged");
+  git(root, "add", ".gsd/PROJECT.md");
+  writeFileSync(project, "base\n");
+  writeFileSync(notes, "draft");
+  const pre = preflightCleanRoot(root, "M001", () => {});
+  assert.ok(pre.stashPushed);
+  git(root, "rm", ".gsd/NOTES.md");
+  git(root, "commit", "-m", "remove notes");
+  const result = postflightPopStash(root, "M001", pre.stashMarker, () => {});
+  assert.equal(result.needsManualRecovery, false);
+  assert.equal(readFileSync(project, "utf8"), "staged");
+  assert.equal(readFileSync(notes, "utf8"), "draft");
+  assert.equal(git(root, "stash", "list"), "");
+});
+
+test("keeps both incoming and rewritten files and gives one recovery command for non-runtime drafts", (t) => {
+  const { root, state } = repository(t);
+  const names = ["PROJECT.md", "local notes.md", "same.md", "notifications.jsonl", "audit/events.jsonl"];
+  mkdirSync(join(state, "audit"));
+  for (const name of names) writeFileSync(join(state, name), "draft");
+  const pre = preflightCleanRoot(root, "M001", () => {});
+  assert.ok(pre.stashPushed);
+  const id = git(root, "rev-parse", "stash@{0}");
+  writeFileSync(join(state, "PROJECT.md"), "incoming");
+  git(root, "commit", "-am", "update project");
+  mkdirSync(join(state, "audit"), { recursive: true });
+  for (const name of names.slice(1)) writeFileSync(join(state, name), name === "same.md" ? "draft" : "new");
+  const info: string[] = [];
+  const result = postflightPopStash(root, "M001", pre.stashMarker, (message, level) => {
+    if (message.includes("git show")) {
+      assert.equal(level, "info");
+      info.push(message);
+    }
+  });
+  assert.equal(result.needsManualRecovery, false);
+  assert.equal(git(root, "stash", "list"), "");
+  assert.equal(readFileSync(join(state, "PROJECT.md"), "utf8"), "incoming");
+  assert.equal(readFileSync(join(state, "local notes.md"), "utf8"), "new");
+  assert.equal(info.length, 1);
+  assert.match(info[0], /\b2\b/);
+  assert.doesNotMatch(info[0], /same\.md|notifications|events/);
+  const spec = info[0].match(new RegExp(id + "(?:\\^3)?:\\.gsd/(?:PROJECT|local notes)\\.md"))?.[0];
+  assert.ok(spec, info[0]);
+  assert.equal(git(root, "show", spec), "draft");
+});
+
+test("a new link at restore time cannot redirect a draft outside the project", (t) => {
+  const { root, state, cage } = repository(t);
+  const folder = join(state, "drafts");
+  mkdirSync(folder);
+  writeFileSync(join(folder, "notes"), "local");
+  writeFileSync(join(state, "other"), "restore");
+  const pre = preflightCleanRoot(root, "M001", () => {});
+  assert.ok(pre.stashPushed);
+  const outside = join(cage, "outside");
+  mkdirSync(outside);
+  symlinkSync(outside, folder, process.platform === "win32" ? "junction" : "dir");
+  const result = postflightPopStash(root, "M001", pre.stashMarker, () => {});
+  assert.equal(result.needsManualRecovery, true);
+  assert.equal(existsSync(join(outside, "notes")), false);
+  assert.equal(git(root, "show", "stash@{0}^3:.gsd/drafts/notes"), "local");
+  assert.equal(readFileSync(join(state, "other"), "utf8"), "restore");
+});

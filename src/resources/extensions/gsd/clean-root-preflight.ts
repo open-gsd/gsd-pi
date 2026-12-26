@@ -14,8 +14,10 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, matchesGlob } from "node:path";
+import { GSD_RUNTIME_PATTERNS } from "./gitignore.js";
+import { isStrictlyBelow, nonPlainStatePath } from "./safe-path.js";
 import { GIT_NO_PROMPT_ENV } from "./git-constants.js";
 import { logWarning } from "./workflow-logger.js";
 import { nativeHasChanges } from "./native-git-bridge.js";
@@ -480,11 +482,47 @@ export function postflightPopStash(
     }
     const trackedPaths = listStashTrackedPaths(basePath, stashRef);
     const untrackedPaths = listStashUntrackedPaths(basePath, stashRef);
-    // Only classify as metadata-only when both inspections succeeded.
-    // If either is null, fall through to `git stash apply` as the safe default.
-    if (trackedPaths !== null && untrackedPaths !== null) {
-      const stashPaths = [...trackedPaths, ...untrackedPaths];
-      if (stashPaths.length > 0 && stashPaths.every((path) => isGsdOwnedPath(path))) {
+    if (trackedPaths && untrackedPaths && [...trackedPaths, ...untrackedPaths].every(isGsdOwnedPath)) {
+      const id = gitText(basePath, ["rev-parse", stashRef]).trim();
+      const diff = (...args: string[]) => readZeroDelimitedPaths(gitText(basePath,
+        ["diff", "--no-renames", "--name-only", "-z", `${id}^1`, ...args, "--"]));
+      const staged = diff(`${id}^2`, "--diff-filter=d");
+      if ((trackedPaths.length || untrackedPaths.length || staged.length) && staged.every(isGsdOwnedPath)) {
+        // The working copy wins over the index, but an index-only edit also needs restoring.
+        const sources = new Map(staged.map(path => [path, `${id}^2`]));
+        for (const path of diff(id, "--diff-filter=d")) sources.set(path, id);
+        for (const path of untrackedPaths) sources.set(path, `${id}^3`);
+        const changed = new Set([...diff("HEAD"), ...diff()]);
+        const conflicts: string[] = [];
+        const failed: string[] = [];
+        for (const [path, source] of sources) {
+          const file = join(basePath, path);
+          try {
+            if (nonPlainStatePath(basePath, file) || !isStrictlyBelow(basePath, file)) {
+              failed.push(path);
+              continue;
+            }
+            const spec = `${source}:${path}`;
+            const bytes = execFileSync("git", ["cat-file", "blob", spec], {
+              cwd: basePath, env: GIT_NO_PROMPT_ENV, stdio: "pipe", maxBuffer: 256 * 1024 * 1024,
+            });
+            const exists = existsSync(file);
+            if (exists && readFileSync(file).equals(bytes)) continue;
+            if (exists && (source === `${id}^3` || changed.has(path))) {
+              if (!GSD_RUNTIME_PATTERNS.some(p => p.endsWith("/") ? path.startsWith(p) : matchesGlob(path, p))) {
+                conflicts.push(spec);
+              }
+              continue;
+            }
+            mkdirSync(dirname(file), { recursive: true });
+            writeFileSync(file, bytes, { flag: exists ? "w" : "wx" });
+          } catch { failed.push(path); }
+        }
+        if (failed.length) throw new Error(`Could not restore ${failed.join(", ")}`);
+        if (conflicts.length) {
+          const count = conflicts.length === 1 ? "one file" : `${conflicts.length} files`;
+          notify(`Kept the current version of ${count}. View the first local copy with git show '${conflicts[0].replaceAll("'", "'\"'\"'")}'`, "info");
+        }
         let dropped = true;
         try {
           execFileSync("git", ["stash", "drop", stashRef], {
