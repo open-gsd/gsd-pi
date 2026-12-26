@@ -1426,7 +1426,6 @@ export function registerHooks(
   });
 
   pi.on("before_agent_start", async (event, ctx: ExtensionContext) => {
-    waitingRetry = undefined;
     clearAutoCompletionStopInProgress();
     resetPendingGatePauseGuard();
     resetLoopGuardAbortGuard();
@@ -1524,16 +1523,16 @@ export function registerHooks(
     };
   });
 
-  // Core announces a retry before its cancellable delay. Only continue() starts
-  // a fresh agent run without a new prompt. Bind the response to that run.
+  // Core announces a retry before its cancellable delay. Bind recovery to
+  // the continuation, through its first complete tool request.
   type Recovery = { run: CurrentUnit & { basePath: string }; model: StartModel };
-  let waitingRetry: (Recovery & { failedSignal: AbortSignal }) | undefined;
-  let pendingResponse: (Recovery & { retrySignal?: AbortSignal }) | undefined;
+  let waitingRetry: (Recovery & { failedSignal?: AbortSignal }) | undefined;
+  let pendingResponse: (Recovery & { retrySignal?: AbortSignal; answered?: boolean }) | undefined;
 
   pi.on("agent_start", (_event, ctx) => {
     const retry = waitingRetry;
     waitingRetry = undefined;
-    if (retry && ctx.signal && ctx.signal !== retry.failedSignal && !retry.failedSignal.aborted) {
+    if (retry && ctx.signal && !retry.failedSignal?.aborted) {
       pendingResponse = { run: retry.run, model: retry.model, retrySignal: ctx.signal };
     }
   });
@@ -1566,7 +1565,7 @@ export function registerHooks(
       await handleAgentEnd(pi, event, ctx, (model) => {
         if (run) pendingResponse = { run, model };
       }, (model) => {
-        if (run && ctx.signal) waitingRetry = { run, model, failedSignal: ctx.signal };
+        if (run) waitingRetry = { run, model, failedSignal: ctx.signal };
       });
     } finally {
       activateDeferredApprovalGate(agentEndBasePath);
@@ -1591,7 +1590,7 @@ export function registerHooks(
   // start so a unit transition mid-stream cannot relabel the in-flight
   // response, then attach it on the matching message_end.
   pi.on("message_start", async (event) => {
-    if (pendingResponse?.retrySignal && event.message.role !== "assistant") pendingResponse = undefined;
+    if (pendingResponse?.retrySignal && !pendingResponse.answered && event.message.role !== "assistant") pendingResponse = undefined;
     // Model-response boundary for the loop guard's escalation streak (#2877):
     // a block can only escalate once the model has seen it, i.e. a new
     // ASSISTANT response started after it fired. Tool-result messages also
@@ -1611,12 +1610,14 @@ export function registerHooks(
       const { run, model, retrySignal } = pendingResponse;
       pendingResponse = undefined;
       const { active, basePath, currentUnit } = getAutoRuntimeSnapshot();
-      const sameRun = active && basePath === run.basePath && currentUnit?.type === run.type
-        && currentUnit.id === run.id && currentUnit.startedAt === run.startedAt;
-      if (sameRun && !retrySignal?.aborted && message.provider === model.provider && message.model === model.id
-        && (message.stopReason === "toolUse" || message.stopReason === "stop")
+      const matches = active && basePath === run.basePath && currentUnit?.type === run.type
+        && currentUnit.id === run.id && currentUnit.startedAt === run.startedAt
+        && message.provider === model.provider && message.model === model.id;
+      if (matches && (message.stopReason === "toolUse" || message.stopReason === "stop")
         && message.content.some(part => part.type === "toolCall")) {
         clearUnitHarnessAbort(basePath, run.type, run.id, run.startedAt, "turn-abort");
+      } else if (matches && retrySignal) {
+        pendingResponse = { run, model, retrySignal, answered: true };
       }
     }
     const { suppressTerminalDeletedWorktreeMessageEnd } = await import("./agent-end-recovery.js");
@@ -1708,6 +1709,8 @@ export function registerHooks(
   });
 
   pi.on("session_before_compact", async (event, ctx) => {
+    // A cancelled wait can reach compaction and continue for a queued message.
+    waitingRetry = undefined;
     const basePath = contextBasePath(ctx);
     // Context Mode is default-on. Write the resumable snapshot before any
     // active-auto cancel return so auto sessions still leave re-entry context.
