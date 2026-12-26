@@ -59,6 +59,8 @@ export interface UnitHarnessAbortRecord {
   toolName?: string;
   count?: number;
   recordedAt: number;
+  /** The tool failure a turn abort temporarily superseded in this run. */
+  covered?: Omit<UnitHarnessAbortRecord, "covered">;
 }
 
 /** How the latest run of a unit ended. Written where the unit-end journal event is emitted. */
@@ -103,6 +105,10 @@ function unitRuntimeWorkRoot(basePath: string): string {
 }
 
 function recordFromRow(row: UnitRuntimeRow): AutoUnitRuntimeRecord {
+  // Keep the covered failure in the same transaction as the active abort.
+  // Older rows contain only the execute-task snapshot in recovery_json.
+  const recovery: Partial<ExecuteTaskRecoveryStatus> & { coveredAbort?: UnitHarnessAbortRecord } =
+    row.recovery_json ? JSON.parse(row.recovery_json) : {};
   return {
     version: 1,
     unitType: row.unit_type,
@@ -116,7 +122,7 @@ function recordFromRow(row: UnitRuntimeRow): AutoUnitRuntimeRecord {
     lastProgressAt: row.last_progress_at,
     progressCount: row.progress_count,
     lastProgressKind: row.last_progress_kind,
-    recovery: row.recovery_json ? JSON.parse(row.recovery_json) as ExecuteTaskRecoveryStatus : undefined,
+    recovery: recovery.dbComplete === undefined ? undefined : { dbComplete: recovery.dbComplete },
     recoveryAttempts: row.recovery_attempts,
     lastRecoveryReason: (row.last_recovery_reason as "idle" | "hard" | null) ?? undefined,
     harnessAbort: row.harness_abort_kind !== null && row.harness_abort_recorded_at !== null
@@ -126,6 +132,7 @@ function recordFromRow(row: UnitRuntimeRow): AutoUnitRuntimeRecord {
           ...(row.harness_abort_tool_name !== null ? { toolName: row.harness_abort_tool_name } : {}),
           ...(row.harness_abort_count !== null ? { count: row.harness_abort_count } : {}),
           recordedAt: row.harness_abort_recorded_at,
+          ...(recovery.coveredAbort ? { covered: recovery.coveredAbort } : {}),
         }
       : undefined,
     unitEnd: row.end_status !== null
@@ -139,6 +146,7 @@ function recordFromRow(row: UnitRuntimeRow): AutoUnitRuntimeRecord {
 }
 
 function rowFromRecord(workRoot: string, record: AutoUnitRuntimeRecord): UnitRuntimeRow {
+  const coveredAbort = record.harnessAbort?.covered;
   return {
     work_root: workRoot,
     unit_type: record.unitType,
@@ -162,7 +170,7 @@ function rowFromRecord(workRoot: string, record: AutoUnitRuntimeRecord): UnitRun
     end_status: record.unitEnd?.status ?? null,
     end_artifact_verified: record.unitEnd ? (record.unitEnd.artifactVerified ? 1 : 0) : null,
     end_error: record.unitEnd?.error ?? null,
-    recovery_json: record.recovery ? JSON.stringify(record.recovery) : null,
+    recovery_json: record.recovery || coveredAbort ? JSON.stringify({ ...record.recovery, coveredAbort }) : null,
   };
 }
 
@@ -284,6 +292,9 @@ export function recordUnitHarnessAbort(
     if (sameRun && prev?.harnessAbort?.kind === "turn-abort" && abort.kind === "tool-error") {
       return prev;
     }
+    // Consecutive failed fallbacks cover the original tool failure only once.
+    const prior = sameRun && abort.kind === "turn-abort" ? prev?.harnessAbort : undefined;
+    const covered = prior?.kind === "turn-abort" ? prior.covered : prior;
     return {
       version: 1,
       unitType,
@@ -307,6 +318,7 @@ export function recordUnitHarnessAbort(
       lastRecoveryReason: prev?.lastRecoveryReason,
       harnessAbort: {
         ...abort,
+        ...(covered ? { covered } : {}),
         recordedAt: abort.recordedAt ?? Date.now(),
       },
       unitEnd: sameRun ? prev?.unitEnd : undefined,
@@ -346,7 +358,7 @@ export function clearUnitHarnessAbort(
       updatedAt: Date.now(),
       lastProgressAt: Date.now(),
       lastProgressKind: "harness-abort-cleared",
-      harnessAbort: undefined,
+      harnessAbort: expectedKind === "turn-abort" ? prev.harnessAbort?.covered : undefined,
     };
   });
 }
