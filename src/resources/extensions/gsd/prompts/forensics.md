@@ -70,7 +70,7 @@ A stale lock (dead PID) means the previous auto-mode session crashed mid-unit.
 { version: 1, projectStartedAt: <ms>, units: [{ type, id, model, startedAt, finishedAt, tokens: { input, output, cacheRead, cacheWrite, total }, cost, toolCalls, assistantMessages, ... }] }
 ```
 
-A unit dispatched more than once (`type/id` repeated) indicates a stuck loop: unit completed but artifact verification failed.
+A unit dispatched more than once (`type/id` repeated) can be a stuck loop, but verification retries, verification pauses and cross-session recovery repeat a unit too. Read in the journal how each start ended before calling it a loop.
 
 {{dedupSection}}
 

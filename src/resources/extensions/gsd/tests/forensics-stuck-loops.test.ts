@@ -165,6 +165,45 @@ test("#3760 detectStuckLoops still flags repeated dispatches within one auto ses
   );
 });
 
+const at = (startedAt: number, autoSessionKey?: string) => makeUnit({ startedAt, finishedAt: startedAt + 500, autoSessionKey });
+const REPEATS: Record<string, { units: UnitMetrics[]; count: number; severity: string; scope: RegExp }> = {
+  "two keyed rows": { units: [at(1000, "a"), at(2000, "a")], count: 2, severity: "warning", scope: /^Counted within one auto session\./ },
+  "three keyed rows": { units: [at(1000, "a"), at(2000, "a"), at(3000, "a"), at(4000, "b")], count: 3, severity: "error", scope: /^Counted within one auto session\./ },
+  "two unkeyed rows": { units: [at(1000), at(2000)], count: 2, severity: "warning", scope: /^Counted in rows without a session id\./ },
+  "three unkeyed rows": { units: [at(1000), at(2000), at(3000)], count: 3, severity: "error", scope: /^Counted in rows without a session id\./ },
+  "mixed rows, more keyed": { units: [at(1000), at(2000, "a"), at(3000, "a")], count: 2, severity: "warning", scope: /^Counted within one auto session\./ },
+  "mixed rows, more unkeyed": { units: [at(1000), at(2000), at(3000), at(4000, "a")], count: 3, severity: "error", scope: /^Counted in rows without a session id\./ },
+};
+
+for (const [name, { units, count, severity, scope }] of Object.entries(REPEATS)) {
+  test(`#3317 the count and level stay the same: ${name}`, () => {
+    const anomalies: ForensicAnomaly[] = [];
+    detectStuckLoops(units, anomalies);
+    assert.deepEqual(anomalies.map(({ details: _details, ...rest }) => rest), [{
+      type: "stuck-loop",
+      severity,
+      unitType: "execute-task",
+      unitId: "M001/S01/T01",
+      summary: `Unit execute-task/M001/S01/T01 was dispatched ${count} times`,
+    }]);
+  });
+
+  test(`#3317 the text gives the scope without an unchecked cause: ${name}`, () => {
+    const anomalies: ForensicAnomaly[] = [];
+    detectStuckLoops(units, anomalies);
+    const details = anomalies[0]?.details ?? "";
+    assert.match(details, scope);
+    assert.match(details, /Verification retries and pauses are included, so read the journal first\.$/);
+    assert.doesNotMatch(details, /artifacts|state machine/);
+  });
+}
+
+test("#3317 rows of different sessions, one each, are still no finding", () => {
+  const anomalies: ForensicAnomaly[] = [];
+  detectStuckLoops([at(1000), at(2000, "a"), at(3000, "b")], anomalies);
+  assert.deepEqual(anomalies, []);
+});
+
 test("#5072 detectStuckLoops allows two parallel-research sentinel dispatches", () => {
   const anomalies: ForensicAnomaly[] = [];
 
