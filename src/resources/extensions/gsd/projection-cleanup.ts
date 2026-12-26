@@ -19,6 +19,7 @@ import { gsdProjectionRoot, gsdRoot, resolveGsdPathContract } from "./paths.js";
 import { withProjectionMutationSync } from "./database-maintenance-fence.js";
 import { recordManagedProjectionFile } from "./managed-projection-history.js";
 import { removeProjectionFileSync } from "./atomic-write.js";
+import { preserveManagedProjectionBeforeMutation } from "./projection-mutation-guard.js";
 
 export interface OperationFencedProjectionCleanupInput {
   artifactPath: string;
@@ -74,6 +75,7 @@ export function removeProjectionIfCurrent(input: OperationFencedProjectionCleanu
     }
     cleanupInterleaveForTest?.();
     recordManagedProjectionFile(artifactPath);
+    preserveManagedProjectionBeforeMutation(artifactPath, null);
     try {
       renameSync(artifactPath, tombstonePath);
     } catch (error) {
