@@ -40,7 +40,7 @@ export function formatWorktreeSafetyFailure(result: Extract<WorktreeSafetyResult
 
 export function formatWorktreeSafetyStopReason(result: Extract<WorktreeSafetyResult, { ok: false }>): string {
   if (result.kind === "empty-worktree-with-project-content") {
-    return `Worktree Safety failed (${result.kind}). Run /gsd doctor fix, then /gsd auto.`;
+    return `Worktree Safety failed (${result.kind}). Run /gsd doctor fix, then /gsd auto. If doctor keeps the worktree, save the changes in it and restore its project files first.`;
   }
   return `Worktree Safety failed (${result.kind}).`;
 }

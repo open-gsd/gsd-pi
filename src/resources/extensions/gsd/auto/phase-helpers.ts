@@ -33,6 +33,7 @@ export function autoResumeEnterFailureStop(
       detail: "lease-conflict during resume",
     };
   }
+  if (enterResult.reason === "worktree-folder-kept") return { notify: `Cannot resume milestone ${milestoneId}: see the warning above about its worktree folder.`, detail: enterResult.reason };
   if (enterResult.reason === "stale-worktree-registration") {
     return {
       notify:

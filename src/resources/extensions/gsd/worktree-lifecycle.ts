@@ -82,7 +82,7 @@ import {
 } from "./auto-worktree-entry.js";
 import { getAutoWorktreePath } from "./auto-worktree-path-resolution.js";
 import { teardownAutoWorktree } from "./auto-worktree-teardown.js";
-import { inspectUncommittedWorktreeState, isStaleWorktreeRegistrationError } from "./worktree-manager.js";
+import { inspectUncommittedWorktreeState, isEphemeralGhostWorktreeContents, isStaleWorktreeRegistrationError, KeptWorktreeFolderError } from "./worktree-manager.js";
 import { resolveRoadmapForMilestoneMerge } from "./milestone-merge-roadmap.js";
 import type { MilestoneMergeTransactionRunner } from "./milestone-merge-transaction.js";
 import { isMilestoneBranchMerged } from "./auto-worktree-merge-already-merged.js";
@@ -221,6 +221,7 @@ export type EnterResult =
         | "lease-conflict"
         | "creation-failed"
         | "invalid-milestone-id"
+        | "worktree-folder-kept"
         | "stale-worktree-registration";
       cause?: unknown;
     };
@@ -919,11 +920,12 @@ export function _enterMilestoneCore(
 
   // ── Worktree mode ────────────────────────────────────────────────────────
   try {
-    const existingPath =
+    let existingPath =
       (primitiveOverrides(deps).getAutoWorktreePath ?? getAutoWorktreePath)(
         basePath,
         milestoneId,
       );
+    if (existingPath && isEphemeralGhostWorktreeContents(existingPath)) existingPath = null; // creation replaces it
     let wtPath: string;
 
     if (existingPath) {
@@ -987,6 +989,7 @@ export function _enterMilestoneCore(
     return { ok: true, mode: "worktree", path: wtPath };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
+    const kept = err instanceof KeptWorktreeFolderError;
     debugLog("WorktreeLifecycle", {
       action: "enterMilestone",
       milestoneId,
@@ -998,9 +1001,10 @@ export function _enterMilestoneCore(
       flowId: randomUUID(),
       seq: 0,
       eventType: "worktree-create-failed",
-      data: { milestoneId, error: msg, fallback: "project-root" },
+      data: { milestoneId, error: msg, fallback: kept ? "none" : "project-root" },
     });
-    ctx.notify(worktreeCreationFailedGuidance(milestoneId, msg), "warning");
+    ctx.notify(kept ? msg : worktreeCreationFailedGuidance(milestoneId, msg), "warning");
+    if (kept) return { ok: false, reason: "worktree-folder-kept", cause: err }; // a degraded session would go on in the project root
     // Degrade isolation for the rest of this session so mergeAndExit
     // doesn't try to merge a nonexistent worktree branch (#2483)
     s.isolationDegraded = true;

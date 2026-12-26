@@ -20,7 +20,7 @@ import {
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gsdRoot } from "./paths.js";
-import { createWorktree, worktreePath } from "./worktree-manager.js";
+import { assertWorktreeCreatable, createWorktree, KeptWorktreeFolderError, worktreePath } from "./worktree-manager.js";
 import { autoWorktreeBranch, fastForwardReusedMilestoneBranchIfSafe } from "./auto-worktree-branch-lifecycle.js";
 import { syncGsdStateToWorktreeByScope } from "./auto-worktree-sync.js";
 import { runWorktreePostCreateHook } from "./worktree-post-create-hook.js";
@@ -484,6 +484,7 @@ export async function startParallel(
       try {
         wtPath = _createMilestoneWorktree(basePath, mid);
       } catch (e) {
+        if (e instanceof KeptWorktreeFolderError) throw e; // no worker may start in that folder
         logWarning("parallel", `createMilestoneWorktree fallback for ${mid}: ${(e as Error).message}`);
         wtPath = worktreePath(basePath, mid);
       }
@@ -559,6 +560,7 @@ export function _createMilestoneWorktree(basePath: string, milestoneId: string):
     // when safe so per-worker worktrees don't fork from a stale base after a
     // sibling milestone has merged. Same `nativeIsAncestor` + worktree-list
     // safety guards apply.
+    assertWorktreeCreatable(basePath, milestoneId); // before the branch moves
     fastForwardReusedMilestoneBranchIfSafe(basePath, milestoneId, branch);
     info = createWorktree(basePath, milestoneId, { branch, reuseExistingBranch: true });
   } else {

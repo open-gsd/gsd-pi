@@ -1,6 +1,6 @@
 import { describe, test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { execSync } from "node:child_process";
@@ -117,22 +117,25 @@ describe("createWorktree", () => {
     );
   });
 
-  test("removes stale directory with standalone .git directory and recreates worktree", () => {
+  test("keeps a stale directory with a standalone .git directory and creates the worktree once it is moved away", () => {
     const staleDir = worktreePath(base, "M010");
     mkdirSync(staleDir, { recursive: true });
     run("git init -b main", staleDir);
     writeFileSync(join(staleDir, "orphan.txt"), "stale leftover\n", "utf-8");
     assert.ok(existsSync(join(staleDir, ".git")), "stale directory has standalone .git directory");
 
+    assert.throws(() => createWorktree(base, "M010"), /stays where it is/);
+    assert.equal(readFileSync(join(staleDir, "orphan.txt"), "utf-8"), "stale leftover\n");
+    renameSync(staleDir, join(base, "saved"));
+
     const info = createWorktree(base, "M010");
     assert.strictEqual(info.name, "M010");
     assert.ok(existsSync(info.path));
     assert.ok(existsSync(join(info.path, ".git")), "recovered worktree has .git marker");
     run("git rev-parse --git-dir", info.path);
-    assert.ok(!existsSync(join(info.path, "orphan.txt")), "stale file removed by recovery");
   });
 
-  test("removes stale worktree directory with .git file not registered with git and recreates", () => {
+  test("keeps a stale worktree directory with .git file not registered with git and creates the worktree once it is moved away", () => {
     // Simulate the scenario from issue #590: removeWorktree() failed to delete
     // the directory (e.g. EPERM on Windows) but git worktree prune cleaned up
     // the registry — leaving an orphaned directory with a .git *file* (not
@@ -143,14 +146,17 @@ describe("createWorktree", () => {
     writeFileSync(join(staleDir, ".git"), "gitdir: ../../../../.git/worktrees/M010\n", "utf-8");
     writeFileSync(join(staleDir, "orphan.txt"), "stale leftover\n", "utf-8");
 
-    // createWorktree must detect the orphan (not in git worktree list), clean it
-    // up, and succeed — not throw GSD_STALE_STATE as if it were a live conflict.
+    // createWorktree must detect the orphan (not in git worktree list) and say
+    // what to do with it, because its files are not in git.
+    assert.throws(() => createWorktree(base, "M010"), /stays where it is/);
+    assert.equal(readFileSync(join(staleDir, "orphan.txt"), "utf-8"), "stale leftover\n");
+    renameSync(staleDir, join(base, "saved"));
+
     const info = createWorktree(base, "M010");
     assert.strictEqual(info.name, "M010");
     assert.ok(existsSync(info.path));
     assert.ok(existsSync(join(info.path, ".git")), "recovered worktree has .git marker");
     run("git rev-parse --git-dir", info.path);
-    assert.ok(!existsSync(join(info.path, "orphan.txt")), "stale file removed by recovery");
   });
 
   test("removes stale canonical directory when legacy orphan is cleaned and canonical target is stale", () => {

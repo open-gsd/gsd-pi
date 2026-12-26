@@ -9,7 +9,7 @@ import { join } from "node:path";
 
 import { GSDError, GSD_GIT_ERROR, GSD_IO_ERROR } from "./errors.js";
 import { nativeGetCurrentBranch } from "./native-git-bridge.js";
-import { worktreePath } from "./worktree-manager.js";
+import { isRegisteredGitWorktreeAtPath, KeptWorktreeFolderError, worktreePath } from "./worktree-manager.js";
 import { worktreePathFor } from "./worktree-placement.js";
 import { nudgeGitBranchCache } from "./worktree.js";
 import {
@@ -136,6 +136,7 @@ export function enterAutoWorktree(
       `Auto-worktree path ${p} exists but .git is unreadable`,
     );
   }
+  if (isRegisteredGitWorktreeAtPath(basePath, p) === false) throw new KeptWorktreeFolderError(p); // before anything is written into it
 
   const previousCwd = process.cwd();
 

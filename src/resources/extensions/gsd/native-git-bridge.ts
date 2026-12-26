@@ -214,6 +214,11 @@ function gitFileExec(basePath: string, args: string[], allowFailure = false): st
   }
 }
 
+/** Reads with refs. A ref that Git could take for an option gets the answer of an unknown one. */
+function gitReadRefs(basePath: string, args: string[], ...refs: string[]): string {
+  return refs.some((ref) => ref.startsWith("-")) ? "" : gitExec(basePath, args, true);
+}
+
 // ─── Existing Read Functions ──────────────────────────────────────────────
 
 /**
@@ -391,7 +396,7 @@ export function nativeCommitCountBetween(basePath: string, fromRef: string, toRe
   if (native) {
     return native.gitCommitCountBetween(basePath, fromRef, toRef);
   }
-  const result = gitExec(basePath, ["rev-list", "--count", `${fromRef}..${toRef}`], true);
+  const result = gitReadRefs(basePath, ["rev-list", "--count", `${fromRef}..${toRef}`], fromRef, toRef);
   return parseInt(result, 10) || 0;
 }
 
@@ -475,7 +480,7 @@ export function nativeDiffStat(basePath: string, fromRef: string, toRef: string)
     args = ["diff", "--stat", fromRef, toRef];
   }
 
-  const result = gitExec(basePath, args, true);
+  const result = gitReadRefs(basePath, args, fromRef, toRef);
   // Parse numeric stats from the summary line (e.g. "3 files changed, 10 insertions(+), 2 deletions(-)")
   let filesChanged = 0, insertions = 0, deletions = 0;
   const statsMatch = result.match(/(\d+) files? changed(?:, (\d+) insertions?\(\+\))?(?:, (\d+) deletions?\(-\))?/);
@@ -513,7 +518,7 @@ export function nativeDiffNameStatus(
     : ["diff", "--name-status", fromRef, toRef];
   if (pathspec) args.push("--", pathspec);
 
-  const result = gitExec(basePath, args, true);
+  const result = gitReadRefs(basePath, args, fromRef, toRef);
   if (!result) return [];
 
   return result.split("\n").filter(Boolean).map(line => {
@@ -538,7 +543,7 @@ export function nativeDiffNumstat(basePath: string, fromRef: string, toRef: stri
   const args = refspec
     ? ["diff", "--numstat", refspec]
     : ["diff", "--numstat", fromRef, toRef];
-  const result = gitExec(basePath, args, true);
+  const result = gitReadRefs(basePath, args, fromRef, toRef);
   if (!result) return [];
 
   return result.split("\n").filter(Boolean).map(line => {
@@ -578,7 +583,7 @@ export function nativeDiffContent(
     args.push("--", ".", `:(exclude)${exclude}`);
   }
 
-  return gitExec(basePath, args, true);
+  return gitReadRefs(basePath, args, fromRef, toRef);
 }
 
 /**
@@ -592,7 +597,7 @@ export function nativeLogOneline(basePath: string, fromRef: string, toRef: strin
     return native.gitLogOneline(basePath, fromRef, toRef);
   }
 
-  const result = gitExec(basePath, ["log", "--oneline", `${fromRef}..${toRef}`], true);
+  const result = gitReadRefs(basePath, ["log", "--oneline", `${fromRef}..${toRef}`], fromRef, toRef);
   if (!result) return [];
 
   return result.split("\n").filter(Boolean).map(line => {
@@ -1067,6 +1072,7 @@ export function nativeCommit(
  * Fallback: `git checkout <branch>`.
  */
 export function nativeCheckoutBranch(basePath: string, branch: string): void {
+  assertGitOperand(branch, "branch");
   if (nativeIsCurrentUnbornBranch(basePath, branch)) return;
   const native = loadNative();
   if (native) {
@@ -1082,6 +1088,7 @@ export function nativeCheckoutBranch(basePath: string, branch: string): void {
 
 /** Create and enter a branch when HEAD is unborn and has no commit target. */
 export function nativeCheckoutNewBranch(basePath: string, branch: string): void {
+  assertGitOperand(branch, "branch");
   execFileSync("git", ["checkout", "-b", branch], {
     cwd: basePath,
     stdio: ["ignore", "pipe", "pipe"],
@@ -1112,6 +1119,7 @@ export function nativeCheckoutTheirs(basePath: string, paths: string[]): void {
  * Fallback: `git merge --squash <branch>`.
  */
 export function nativeMergeSquash(basePath: string, branch: string): GitMergeResult {
+  assertGitOperand(branch, "branch");
   const native = loadNative();
   if (native) {
     return native.gitMergeSquash(basePath, branch);
@@ -1169,6 +1177,7 @@ export function nativeMergeSquash(basePath: string, branch: string): GitMergeRes
  * Respects the user's global git merge.ff config; --no-ff is additive here.
  */
 export function nativeMergeRegular(basePath: string, branch: string): GitMergeResult {
+  assertGitOperand(branch, "branch");
   try {
     execFileSync("git", ["merge", "--no-ff", "--no-commit", branch], {
       cwd: basePath,
@@ -1249,6 +1258,7 @@ export function nativeResetHard(basePath: string): void {
  * Used to squash snapshot commits back into a single real commit.
  */
 export function nativeResetSoft(basePath: string, target: string): void {
+  assertGitOperand(target, "commit");
   execFileSync("git", ["reset", "--soft", target], {
     cwd: basePath,
     stdio: ["ignore", "pipe", "pipe"],
@@ -1263,6 +1273,7 @@ export function nativeResetSoft(basePath: string, target: string): void {
  */
 export function nativeCommitSubject(basePath: string, ref: string): string {
   try {
+    assertGitOperand(ref, "commit");
     return execFileSync("git", ["log", "-1", "--format=%s", ref], {
       cwd: basePath,
       stdio: ["ignore", "pipe", "pipe"],
@@ -1280,6 +1291,7 @@ export function nativeCommitSubject(basePath: string, ref: string): string {
  * Fallback: `git branch -D/-d <branch>`.
  */
 export function nativeBranchDelete(basePath: string, branch: string, force = true): void {
+  assertGitOperand(branch, "branch");
   const native = loadNative();
   if (native) {
     native.gitBranchDelete(basePath, branch, force);
@@ -1294,6 +1306,8 @@ export function nativeBranchDelete(basePath: string, branch: string, force = tru
  * Fallback: `git branch -f <branch> <target>`.
  */
 export function nativeBranchForceReset(basePath: string, branch: string, target: string): void {
+  assertGitOperand(branch, "branch");
+  assertGitOperand(target, "start point");
   const native = loadNative();
   if (native) {
     native.gitBranchForceReset(basePath, branch, target);
@@ -1345,6 +1359,11 @@ export function nativeRmForce(basePath: string, paths: string[]): void {
   }
 }
 
+/** Throws when Git could read a branch name or start point as an option. */
+export function assertGitOperand(value: string, kind: string): void {
+  if (value === "" || value.startsWith("-")) throw new GSDError(GSD_GIT_ERROR, `"${value}" cannot be used as a ${kind}.`);
+}
+
 function runGitWorktreeAdd(
   basePath: string,
   wtPath: string,
@@ -1384,6 +1403,8 @@ export function nativeWorktreeAdd(
   createBranch?: boolean,
   startPoint?: string,
 ): void {
+  assertGitOperand(branch, "branch");
+  if (startPoint !== undefined) assertGitOperand(startPoint, "start point");
   const native = loadNative();
   if (native) {
     native.gitWorktreeAdd(basePath, wtPath, branch, createBranch, startPoint);
@@ -1470,6 +1491,8 @@ export function nativeRevertAbort(basePath: string): void {
  * Fallback: `git update-ref`.
  */
 export function nativeUpdateRef(basePath: string, refname: string, target?: string): void {
+  assertGitOperand(refname, "ref");
+  if (target !== undefined) assertGitOperand(target, "start point");
   const native = loadNative();
   if (native) {
     native.gitUpdateRef(basePath, refname, target);
@@ -1497,6 +1520,7 @@ export function isNativeGitAvailable(): boolean {
  */
 export function nativeIsAncestor(basePath: string, ancestor: string, descendant: string): boolean {
   try {
+    for (const ref of [ancestor, descendant]) assertGitOperand(ref, "commit");
     execFileSync("git", ["merge-base", "--is-ancestor", ancestor, descendant], {
       cwd: basePath,
       stdio: ["ignore", "pipe", "pipe"],
@@ -1508,6 +1532,11 @@ export function nativeIsAncestor(basePath: string, ancestor: string, descendant:
   }
 }
 
+/** True when HEAD has commits that no branch, tag or remote has, or when Git cannot tell. */
+export function nativeHeadIsOnNoBranch(basePath: string): boolean {
+  try { return gitExec(basePath, ["rev-list", "-1", "HEAD", "--not", "--branches", "--tags", "--remotes"]) !== ""; } catch { return true; }
+}
+
 /**
  * Get the Unix epoch (seconds) of the latest commit on a ref.
  * Returns 0 if the ref doesn't exist or has no commits.
@@ -1515,6 +1544,7 @@ export function nativeIsAncestor(basePath: string, ancestor: string, descendant:
  */
 export function nativeLastCommitEpoch(basePath: string, ref: string): number {
   try {
+    assertGitOperand(ref, "commit");
     const result = execFileSync("git", ["log", "-1", "--format=%ct", ref], {
       cwd: basePath,
       stdio: ["ignore", "pipe", "pipe"],
@@ -1534,6 +1564,7 @@ export function nativeLastCommitEpoch(basePath: string, ref: string): number {
  */
 export function nativeUnpushedCount(basePath: string, branch: string): number {
   try {
+    assertGitOperand(branch, "branch");
     const result = execFileSync("git", ["rev-list", branch, "--not", "--remotes", "--count"], {
       cwd: basePath,
       stdio: ["ignore", "pipe", "pipe"],

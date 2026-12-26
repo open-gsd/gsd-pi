@@ -135,7 +135,7 @@ export function assessAutoWorktreeRepairTarget(input: {
   if (unsafeEntries.length > 0) {
     return {
       ok: false,
-      reason: `stale worktree has non-GSD content: ${unsafeEntries.join(", ")}`,
+      reason: `stale worktree has non-GSD content: ${unsafeEntries.join(", ")}. Save or move ${expectedPath} away, then try again`,
     };
   }
 

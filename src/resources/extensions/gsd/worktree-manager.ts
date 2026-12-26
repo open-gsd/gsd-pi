@@ -25,6 +25,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { GSDError, GSD_PARSE_ERROR, GSD_STALE_STATE, GSD_LOCK_HELD, GSD_GIT_ERROR, GSD_MERGE_CONFLICT } from "./errors.js";
 import { logError, logWarning } from "./workflow-logger.js";
 import {
+  assertGitOperand,
   nativeBranchList,
   nativeBranchDelete,
   nativeBranchExists,
@@ -35,6 +36,7 @@ import {
   nativeDiffNameStatus,
   nativeDiffNumstat,
   nativeGetCurrentBranch,
+  nativeHeadIsOnNoBranch,
   nativeIsAncestor,
   nativeLogOneline,
   nativeMergeAbort,
@@ -236,6 +238,13 @@ function isWorktreeFolder(containers: string[], name: string, targetPath: string
   }
 }
 
+/** The stop for a leftover folder that holds something to keep: the user has to act, no other folder is used instead. */
+export class KeptWorktreeFolderError extends GSDError {
+  constructor(wtPath: string, reason = "it holds files that Git does not track") {
+    super(GSD_STALE_STATE, `Worktree folder ${wtPath} stays where it is: ${reason}. Save or move the folder away, then try again.`);
+  }
+}
+
 /** Throws unless `name` can name a new worktree and its folder is free to be cleaned up. Call before any delete. */
 export function assertWorktreeCreatable(basePath: string, name: string): void {
   // Alphanumeric, hyphens, underscores only
@@ -243,9 +252,9 @@ export function assertWorktreeCreatable(basePath: string, name: string): void {
     throw new GSDError(GSD_PARSE_ERROR, `Invalid worktree name "${name}". Use only letters, numbers, hyphens, and underscores.`);
   }
   for (const path of [worktreePath(basePath, name), join(worktreesDir(basePath), name)]) {
-    if (!isWorktreeFolder(allWorktreesDirs(basePath), name, path)) {
-      throw new GSDError(GSD_STALE_STATE, `Cannot create worktree "${name}": ${path} leads to another folder. Nothing was deleted.`);
-    }
+    if (isWorktreeFolder(allWorktreesDirs(basePath), name, path) && isRegisteredGitWorktreeAtPath(basePath, path)) continue;
+    const reason = worktreeKeepReason(basePath, name, path);
+    if (reason) throw new KeptWorktreeFolderError(path, reason);
   }
 }
 
@@ -262,11 +271,13 @@ function ownGitWorktreeRecord(basePath: string, name: string, wtPath: string): s
   }
 }
 
-function isRegisteredGitWorktreeAtPath(basePath: string, wtPath: string): boolean {
+/** Null when Git cannot say: its list always has at least the project itself. */
+export function isRegisteredGitWorktreeAtPath(basePath: string, wtPath: string): boolean | null {
   try {
-    return nativeWorktreeList(basePath).some((entry) => !!entry.path && isSamePath(entry.path, wtPath));
+    const entries = nativeWorktreeList(basePath);
+    return entries.length === 0 ? null : entries.some((entry) => !!entry.path && isSamePath(entry.path, wtPath));
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -395,33 +406,62 @@ export function isMilestoneWorktreeResidueCandidate(basePath: string, wtPath: st
   return isRegisteredGitWorktreeAtPath(basePath, wtPath) || isLiveGitWorktreeCheckout(wtPath);
 }
 
-const EPHEMERAL_GHOST_WORKTREE_ENTRIES = new Set([".bg-shell", ".DS_Store"]);
+/** True when `.git` is one line that names a Git folder which does not exist. Throws when that cannot be read; a missing drive is no answer. */
+function hasDeadGitPointer(dirPath: string): boolean {
+  // The text as it is: a network or device path is no answer either, and nobody asks for it.
+  const pointer = /^gitdir: (?![\\/]{2})(\S(?:.*\S)?)(?:\r?\n)?$/.exec(readFileSync(join(dirPath, ".git"), "utf-8"))?.[1];
+  if (!pointer) return false;
+  const target = resolve(realpathSync(dirPath), pointer);
+  return existsSync(resolve(target, "/")) && !lstatSync(target, { throwIfNoEntry: false });
+}
 
-function isEphemeralGhostWorktreeContents(dirPath: string): boolean {
-  let entries: string[];
+/** True when the folder holds only runtime entries, each of the kind that is made there. An entry that cannot be read keeps it. */
+export function isEphemeralGhostWorktreeContents(dirPath: string): boolean {
   try {
-    entries = readdirSync(dirPath);
+    return readdirSync(dirPath).every((entry) => {
+      const path = join(dirPath, entry);
+      const stat = lstatSync(path);
+      if (entry === ".bg-shell") return stat.isDirectory();
+      if (entry === ".DS_Store") return stat.isFile();
+      if (entry === ".git") return stat.isFile() && hasDeadGitPointer(dirPath);
+      // A linked .gsd leads to the project state; only the link goes with the folder.
+      return entry === ".gsd" && (stat.isSymbolicLink() || readdirSync(path).every((e) => e === "doctor-history.jsonl" && lstatSync(join(path, e)).isFile()));
+    });
   } catch {
     return false;
   }
-  if (entries.length === 0) return true;
-  for (const entry of entries) {
-    if (EPHEMERAL_GHOST_WORKTREE_ENTRIES.has(entry)) continue;
-    if (entry === ".gsd") {
-      try {
-        const gsdEntries = readdirSync(join(dirPath, ".gsd"));
-        if (gsdEntries.length <= 1 && gsdEntries.every((e) => e === "doctor-history.jsonl")) {
-          continue;
-        }
-      } catch {
-        return false;
-      }
-      continue;
-    }
-    return false;
-  }
-  return true;
 }
+
+/** Why the worktree folder `name` must stay, or null. Files that Git ignores do not count; `emptied` accepts missing tracked files. */
+export function worktreeKeepReason(basePath: string, name: string, wtPath: string, emptied = false): string | null {
+  if (!isSafePathSegment(name) || !isWorktreeFolder(allWorktreesDirs(basePath), name, wtPath)) {
+    return `it is not the worktree folder of this project for "${name}"`;
+  }
+  if (!existsSync(wtPath)) return null;
+  const listed = isRegisteredGitWorktreeAtPath(basePath, wtPath);
+  if (listed === null) return "Git could not list the worktrees";
+  // Without its own .git file, Git would answer for the project around the folder.
+  if (!listed || !isLiveGitWorktreeCheckout(wtPath)) return isEphemeralGhostWorktreeContents(wtPath) ? null : "it holds files that Git does not track";
+  const { dirty, status } = inspectUncommittedWorktreeState(wtPath);
+  if (dirty && !(emptied && status.split("\n").every((line) => /^(?: D|D ) /.test(line)))) return "it has uncommitted changes, or Git cannot read it";
+  return nativeHeadIsOnNoBranch(wtPath) ? "it has commits that are on no branch" : null;
+}
+
+/** Removes the worktree folder `name` at `wtPath`. Returns null when it is gone, otherwise why it stays. */
+export function removeWorktreeFolder(basePath: string, name: string, wtPath: string): string | null {
+  const reason = worktreeKeepReason(basePath, name, wtPath);
+  if (reason) return reason;
+  try {
+    // Without force, so that git still refuses a worktree that is locked or has submodules.
+    if (isRegisteredGitWorktreeAtPath(basePath, wtPath)) nativeWorktreeRemove(basePath, wtPath);
+    if (isRegisteredGitWorktreeAtPath(basePath, wtPath) === false) rmSync(wtPath, { recursive: true, force: true });
+  } catch (err) {
+    logWarning("worktree", `worktree folder removal failed for ${wtPath}: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  return existsSync(wtPath) ? "it could not be deleted; it may be locked, in use or have submodules" : null;
+}
+
+const toldGhostWorktrees = new Set<string>();
 
 /**
  * Remove milestone worktree directories that are not registered with git and
@@ -448,7 +488,12 @@ export function pruneEphemeralGhostWorktreeDirectories(basePath: string): string
       }
       if (isRegisteredGitWorktreeAtPath(basePath, fullPath)) continue;
       if (isLiveGitWorktreeCheckout(fullPath)) continue;
-      if (!isEphemeralGhostWorktreeContents(fullPath)) continue;
+      const reason = worktreeKeepReason(basePath, entry, fullPath);
+      if (reason) {
+        if (!toldGhostWorktrees.has(fullPath)) logWarning("reconcile", `Kept worktree folder ${fullPath}: ${reason}.`, { worktree: entry });
+        toldGhostWorktrees.add(fullPath);
+        continue;
+      }
       try {
         rmSync(fullPath, { recursive: true, force: true });
         logWarning(
@@ -481,6 +526,8 @@ export function removeStaleWorktreeDirectory(
   removeDirectory: typeof rmSync = rmSync,
   sleep: (ms: number) => void = sleepStaleWorktreeRetry,
 ): void {
+  if (!isOwnContainer(wtPath) || !isOwnContainer(dirname(wtPath))) throw new KeptWorktreeFolderError(wtPath, "it leads to another folder");
+  if (existsSync(wtPath) && !isEphemeralGhostWorktreeContents(wtPath)) throw new KeptWorktreeFolderError(wtPath);
   logWarning(
     "reconcile",
     `Removing stale worktree directory (not registered with git): ${wtPath}`,
@@ -842,6 +889,13 @@ export function createWorktree(basePath: string, name: string, opts: { branch?: 
   const existingPath = worktreePath(basePath, name);
   const branch = opts.branch ?? worktreeBranchName(name);
 
+  // Checked before the clean-up, so that a refusal leaves every folder as it is.
+  assertGitOperand(branch, "branch");
+  const startPoint = opts.startPoint ?? nativeDetectMainBranch(basePath);
+  if (!startPoint) throw new GSDError(GSD_GIT_ERROR, "Repository has no commits yet (unborn branch). Make an initial commit before creating worktrees.");
+  // A commit is its own ancestor; anything else is no start point. A reused branch needs none.
+  if (!(opts.reuseExistingBranch && nativeBranchExists(basePath, branch)) && !nativeIsAncestor(basePath, startPoint, startPoint)) throw new GSDError(GSD_GIT_ERROR, `"${startPoint}" cannot be used as a start point. Nothing was changed.`);
+
   if (existsSync(existingPath)) {
     // A valid git worktree is registered in `git worktree list` and has a .git
     // *file* with a gitdir: pointer. Leftover directories (no .git, a standalone
@@ -874,21 +928,6 @@ export function createWorktree(basePath: string, name: string, opts: { branch?: 
   // lingering registration fails loudly here instead of the add failing and
   // the session silently degrading to project-root.
   verifyBranchFreeForWorktreeAdd(basePath, name, branch, wtPath);
-
-  // Use the explicit start point (e.g. integration branch) if provided,
-  // otherwise fall back to the repo's detected main branch.
-  const startPoint = opts.startPoint ?? nativeDetectMainBranch(basePath);
-
-  // Reject early if startPoint resolves to an empty/invalid ref. On an
-  // unborn branch (zero-commit repo) nativeDetectMainBranch returns "",
-  // which would flow into `git worktree add ... ""` and crash with
-  // `fatal: not a valid object name`. (Issue #4980 HIGH-9)
-  if (!startPoint || startPoint.length === 0) {
-    throw new GSDError(
-      GSD_GIT_ERROR,
-      "Repository has no commits yet (unborn branch). Make an initial commit before creating worktrees.",
-    );
-  }
 
   // Check if the branch already exists (leftover from a previous worktree)
   const branchAlreadyExists = nativeBranchExists(basePath, branch);
