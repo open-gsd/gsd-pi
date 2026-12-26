@@ -134,6 +134,7 @@ export function shouldDeferTransientErrorToCoreRetry(
 type ProviderModelFallbackParams = {
   ctx: ExtensionContext;
   pi: ExtensionAPI;
+  onFallback?: (model: { provider: string; id: string }) => void;
   rejectedProvider?: string;
   rejectedId?: string;
   basePath?: string;
@@ -172,6 +173,7 @@ async function tryProviderModelFallback(params: ProviderModelFallbackParams): Pr
           setCurrentUnitModelForRecovery(candidate);
           setCurrentDispatchedModelId({ provider: candidate.provider, id: candidate.id });
           switchedNotify(`${candidate.provider}/${candidate.id}`);
+          params.onFallback?.(candidate);
           scheduleFallbackContinuation(pi);
           return true;
         }
@@ -196,6 +198,7 @@ async function tryProviderModelFallback(params: ProviderModelFallbackParams): Pr
         setCurrentUnitModelForRecovery(startModel);
         setCurrentDispatchedModelId({ provider: startModel.provider, id: startModel.id });
         switchedNotify(`${startModel.provider}/${startModel.id}`);
+        params.onFallback?.(startModel);
         scheduleFallbackContinuation(pi);
         return true;
       }
@@ -209,6 +212,7 @@ async function pauseForProviderModelRejection(
   ctx: ExtensionContext,
   pi: ExtensionAPI,
   options: {
+    onFallback?: ProviderModelFallbackParams["onFallback"];
     errorDetail: string;
     rawErrorMsg: string;
     rejectedProvider?: string;
@@ -251,6 +255,7 @@ async function pauseForProviderModelRejection(
   const switched = await tryProviderModelFallback({
     ctx,
     pi,
+    onFallback: options.onFallback,
     rejectedProvider,
     rejectedId,
     basePath,
@@ -546,6 +551,7 @@ export async function handleAgentEnd(
   pi: ExtensionAPI,
   event: AgentEndEvent,
   ctx: ExtensionContext,
+  onFallback?: ProviderModelFallbackParams["onFallback"],
 ): Promise<void> {
   // #4648 — Invalidate the directory-listing cache before any artifact-existence
   // checks. The LLM may have written milestone files (CONTEXT.md, ROADMAP.md,
@@ -750,6 +756,7 @@ export async function handleAgentEnd(
       const rejectedId = ctx.model?.id;
       const blockedLabel = rejectedProvider && rejectedId ? `${rejectedProvider}/${rejectedId}` : "current model";
       await pauseForProviderModelRejection(ctx, pi, {
+        onFallback,
         errorDetail,
         rawErrorMsg,
         rejectedProvider,
@@ -793,6 +800,7 @@ export async function handleAgentEnd(
       const guidanceText = formatGuidance(guidance);
 
       await pauseForProviderModelRejection(ctx, pi, {
+        onFallback,
         errorDetail,
         rawErrorMsg,
         rejectedProvider,
@@ -839,6 +847,7 @@ export async function handleAgentEnd(
       const switched = await tryProviderModelFallback({
         ctx,
         pi,
+        onFallback,
         rejectedProvider: ctx.model?.provider,
         rejectedId: ctx.model?.id,
         basePath: dash.basePath,
@@ -919,6 +928,7 @@ export async function handleAgentEnd(
       const switched = await tryProviderModelFallback({
         ctx,
         pi,
+        onFallback,
         rejectedProvider: ctx.model?.provider,
         rejectedId: ctx.model?.id,
         basePath: dash.basePath,

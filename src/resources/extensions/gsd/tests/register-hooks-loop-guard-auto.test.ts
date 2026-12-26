@@ -593,8 +593,10 @@ test("register-hooks preserves a turn-abort and does not overwrite it with a sub
   autoSession.basePath = base;
   autoSession.currentUnit = { type: "run-uat", id: "M001/S01", startedAt };
   t.after(() => {
+    closeDatabase();
     autoSession.reset();
     resetToolCallLoopGuard();
+    process.chdir(initialCwd);
     rmSync(base, { recursive: true, force: true });
   });
 

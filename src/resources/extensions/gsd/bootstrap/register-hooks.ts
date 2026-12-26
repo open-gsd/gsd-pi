@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import type { ExtensionAPI, ExtensionContext } from "@gsd/pi-coding-agent";
+import type { CurrentUnit, StartModel } from "../auto/session.js";
 import { isToolCallEventType } from "@gsd/pi-coding-agent";
 import { ALWAYS_PRESERVED_SHIM_TOOL_NAMES } from "@gsd/pi-ai";
 
@@ -103,7 +104,7 @@ let approvalQuestionAbortInFlight = false;
 
 function recordCurrentUnitHarnessAbort(
   abort: Omit<UnitHarnessAbortRecord, "recordedAt"> & { recordedAt?: number },
-): void {
+) {
   const dash = getAutoRuntimeSnapshot();
   if (!dash.active || !dash.basePath || !dash.currentUnit) return;
   recordUnitHarnessAbort(
@@ -113,6 +114,7 @@ function recordCurrentUnitHarnessAbort(
     dash.currentUnit.startedAt,
     abort,
   );
+  return { basePath: dash.basePath, ...dash.currentUnit };
 }
 
 function clearCurrentUnitToolErrorHarnessAbort(toolName: string): void {
@@ -891,7 +893,7 @@ function recordRetryableHarnessToolError(toolName: string, result: unknown, erro
   });
 }
 
-function recordRetryableTurnAbort(event: { abortOrigin?: unknown; messages?: unknown[] }): void {
+function recordRetryableTurnAbort(event: { abortOrigin?: unknown; messages?: unknown[] }) {
   const origin = typeof event.abortOrigin === "string" ? event.abortOrigin : undefined;
   // Programmatic aborts are internal teardowns (e.g. session transitions), not
   // unit-level turn aborts worth recording for retry bookkeeping.
@@ -914,7 +916,7 @@ function recordRetryableTurnAbort(event: { abortOrigin?: unknown; messages?: unk
     typeof errorMessage === "string" && errorMessage.trim() ? `error=${errorMessage.trim()}` : undefined,
   ].filter(Boolean).join(" ");
 
-  recordCurrentUnitHarnessAbort({
+  return recordCurrentUnitHarnessAbort({
     kind: "turn-abort",
     reason,
   });
@@ -1521,9 +1523,14 @@ export function registerHooks(
     };
   });
 
+  // Selecting a fallback does not guarantee the continuation will run. Only its
+  // first assistant response may supersede this abort, before any gate tool runs.
+  let pendingFallback: { run: CurrentUnit & { basePath: string }; model: StartModel } | undefined;
+
   pi.on("agent_end", async (event, ctx: ExtensionContext) => {
     approvalQuestionAbortInFlight = false;
-    recordRetryableTurnAbort(event);
+    pendingFallback = undefined;
+    const run = recordRetryableTurnAbort(event);
     resetToolCallLoopGuard();
     resetPendingGatePauseGuard();
     resetLoopGuardAbortGuard();
@@ -1545,7 +1552,9 @@ export function registerHooks(
           `flushAllManifests on agent_end failed: ${err instanceof Error ? err.message : String(err)}`,
         );
       }
-      await handleAgentEnd(pi, event, ctx);
+      await handleAgentEnd(pi, event, ctx, (model) => {
+        if (run) pendingFallback = { run, model };
+      });
     } finally {
       activateDeferredApprovalGate(agentEndBasePath);
       const destructiveConfirmationBlocking = isDestructiveConfirmationBlocking(agentEndBasePath);
@@ -1582,6 +1591,19 @@ export function registerHooks(
   });
 
   pi.on("message_end", async (event) => {
+    const message = event.message;
+    if (pendingFallback && message.role === "assistant") {
+      const { run, model } = pendingFallback;
+      pendingFallback = undefined;
+      const { active, basePath, currentUnit } = getAutoRuntimeSnapshot();
+      const sameRun = active && basePath === run.basePath && currentUnit?.type === run.type
+        && currentUnit.id === run.id && currentUnit.startedAt === run.startedAt;
+      if (sameRun && message.provider === model.provider && message.model === model.id
+        && (message.stopReason === "toolUse" || message.stopReason === "stop")
+        && message.content.some(part => part.type === "toolCall")) {
+        clearUnitHarnessAbort(basePath, run.type, run.id, run.startedAt, "turn-abort");
+      }
+    }
     const { suppressTerminalDeletedWorktreeMessageEnd } = await import("./agent-end-recovery.js");
     suppressTerminalDeletedWorktreeMessageEnd(event);
     if (isAutoActive()) {
