@@ -9,6 +9,7 @@ import { basename, dirname, join } from "node:path";
 import { test } from "node:test";
 
 import { createPreMergeStash } from "../auto-worktree-merge-stash.ts";
+import { _resetLogs, peekLogs } from "../workflow-logger.ts";
 import { stashes, stopMessage } from "./helpers/local-edits-fixture.ts";
 
 function git(cwd: string, args: string[]): string {
@@ -274,7 +275,11 @@ test("the first error stays the message when Git cannot list the stashes", (t) =
   const root = realpathSync(mkdtempSync(join(tmpdir(), "gsd-merge-stash-test-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
 
+  _resetLogs();
+
   assert.match(stashError(root), stopMessage(root, "fatal: not a git repository.*"));
+
+  assert.match(peekLogs().map(({ message }) => message).join("\n"), /^git stash list failed: Command failed: git stash list[^]*\nfatal: not a git repository/);
 });
 
 test("a stash with only .gsd files is dropped when they conflict", (t) => {
