@@ -301,8 +301,8 @@ describe("auditOrphanedMilestoneBranches", () => {
 
     // Create orphaned worktree directory
     const wtDir = join(dir, ".gsd", "worktrees", "M001");
-    mkdirSync(wtDir, { recursive: true });
-    writeFileSync(join(wtDir, "leftover.txt"), "orphaned file\n");
+    mkdirSync(join(wtDir, ".bg-shell"), { recursive: true });
+    writeFileSync(join(wtDir, ".bg-shell", "manifest.json"), "[]\n");
 
     const result = auditOrphanedMilestoneBranches(dir, "worktree");
 
@@ -370,8 +370,8 @@ describe("auditOrphanedMilestoneBranches", () => {
     insertMilestone({ id: "M001", title: "Test", status: "complete" });
 
     const wtDir = join(dir, ".gsd", "worktrees", "M001");
-    mkdirSync(wtDir, { recursive: true });
-    writeFileSync(join(wtDir, "leftover.txt"), "stranded from a prior session\n");
+    mkdirSync(join(wtDir, ".bg-shell"), { recursive: true });
+    writeFileSync(join(wtDir, ".bg-shell", "manifest.json"), "[]\n");
 
     // No milestone/M001 branch — already deleted on a previous run.
     const branches = run("git branch --list milestone/M001", dir);
@@ -390,8 +390,8 @@ describe("auditOrphanedMilestoneBranches", () => {
     insertMilestone({ id: "M001", title: "Test", status: "complete" });
 
     const wtDir = join(dir, ".gsd", "worktrees", "M001");
-    mkdirSync(wtDir, { recursive: true });
-    writeFileSync(join(wtDir, "leftover.txt"), "stranded from a prior session\n");
+    mkdirSync(join(wtDir, ".bg-shell"), { recursive: true });
+    writeFileSync(join(wtDir, ".bg-shell", "manifest.json"), "[]\n");
 
     const result = auditOrphanedMilestoneBranches(dir, "worktree", {
       branchList: () => {
@@ -471,8 +471,8 @@ describe("auditOrphanedMilestoneBranches", () => {
     insertMilestone({ id: "M001", title: "Test", status: "complete" });
 
     const wtDir = join(dir, ".gsd", "worktrees", "M001");
-    mkdirSync(wtDir, { recursive: true });
-    writeFileSync(join(wtDir, "leftover.txt"), "stranded\n");
+    mkdirSync(join(wtDir, ".bg-shell"), { recursive: true });
+    writeFileSync(join(wtDir, ".bg-shell", "manifest.json"), "[]\n");
 
     const result = auditOrphanedMilestoneBranches(dir, "none");
 

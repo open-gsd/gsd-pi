@@ -1,6 +1,6 @@
 // gsd-pi doctor git health checks
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import type { DoctorIssue, DoctorIssueCode } from "./doctor-types.js";
@@ -9,16 +9,17 @@ import { resolveMilestoneFile } from "./paths.js";
 import { isCompletedMilestoneTerminal } from "./milestone-closeout.js";
 import { deriveState } from "./state.js";
 import { isClosedStatus } from "./status-guards.js";
-import { allWorktreesDirs, createWorktree, listWorktrees, resolveGitDir } from "./worktree-manager.js";
+import { allWorktreesDirs, assertWorktreeCreatable, createWorktree, isRegisteredGitWorktreeAtPath, listWorktrees, removeWorktreeFolder, resolveGitDir, worktreeKeepReason, worktreePath } from "./worktree-manager.js";
 import { abortAndReset } from "./git-self-heal.js";
 import { RUNTIME_EXCLUSION_PATHS, resolveMilestoneIntegrationBranch, writeIntegrationBranch } from "./git-service.js";
-import { nativeIsRepo, nativeWorktreeList, nativeWorktreeRemove, nativeBranchList, nativeBranchDelete, nativeLsFiles, nativeRmCached, nativeHasChanges, nativeLastCommitEpoch, nativeGetCurrentBranch, nativeAddTracked, nativeCommit, nativeIsCurrentUnbornBranch } from "./native-git-bridge.js";
+import { nativeIsRepo, nativeWorktreeRemove, nativeBranchList, nativeBranchDelete, nativeLsFiles, nativeRmCached, nativeHasChanges, nativeLastCommitEpoch, nativeGetCurrentBranch, nativeAddTracked, nativeCommit, nativeIsCurrentUnbornBranch } from "./native-git-bridge.js";
 import { getAllWorktreeHealth } from "./worktree-health.js";
 import { integrationBranchDistance } from "./publication.js";
 import { loadEffectiveGSDPreferences } from "./preferences.js";
 import { gitDiffCheckFailures, listUnmergedGitPaths, probeGitConflictState, reconcileGitConflictsOnSignal } from "./git-conflict-state.js";
 import { resolveWorktreeProjectRoot } from "./worktree-root.js";
 import { enterBranchModeForMilestone } from "./auto-worktree-branch-lifecycle.js";
+import { isSamePath } from "./safe-path.js";
 
 /**
  * Returns true if the directory contains only doctor artifacts
@@ -196,6 +197,9 @@ export async function checkGitHealth(
   // ── Orphaned auto-worktrees & Stale milestone branches ────────────────
   // These checks only apply in worktree/branch modes — skip in none mode
   // where no milestone worktrees or branches are created.
+  // Folders that a check keeps and reports. No later check in this run reports or removes one of them.
+  const keptWorktrees: string[] = [];
+  const noteKept = (path: string, reason: string | null): string | null => { if (reason) keptWorktrees.push(path); return reason; };
   if (isolationMode !== "none") {
   try {
     const worktrees = listWorktrees(basePath);
@@ -215,17 +219,20 @@ export async function checkGitHealth(
         : false;
 
       if (!isComplete && !hasProjectContentOnDisk(wt.path) && hasProjectContentOnDisk(basePath)) {
+        const reason = noteKept(wt.path, worktreeKeepReason(basePath, milestoneId, wt.path, true) ??
+          (hasMaterializedProjectContentFallback(wt.path) ? "it holds files that Git ignores" : null));
         issues.push({
           severity: "error",
           code: "worktree_empty_with_project_content",
           scope: "milestone",
           unitId: milestoneId,
-          message: `Worktree ${wt.path} has no project content, but project root ${basePath} does. Run doctor --fix to recreate the worktree.`,
-          fixable: true,
+          message: `Worktree ${wt.path} has no project content, but project root ${basePath} does. ${reason ? `Doctor keeps it: ${reason}. Save the changes in it and restore its project files first, then try again.` : "Run doctor --fix to recreate the worktree."}`,
+          fixable: !reason,
         });
 
-        if (shouldFix("worktree_empty_with_project_content")) {
+        if (!reason && shouldFix("worktree_empty_with_project_content")) {
           try {
+            assertWorktreeCreatable(basePath, milestoneId); // before the removal: the second container can hold a leftover too
             nativeWorktreeRemove(basePath, wt.path, true);
             const recreated = createWorktree(basePath, milestoneId, {
               branch: wt.branch,
@@ -256,16 +263,17 @@ export async function checkGitHealth(
       }
 
       if (isComplete) {
+        const reason = noteKept(wt.path, worktreeKeepReason(basePath, milestoneId, wt.path));
         issues.push({
           severity: "warning",
           code: "orphaned_auto_worktree",
           scope: "milestone",
           unitId: milestoneId,
-          message: `Worktree for completed milestone ${milestoneId} still exists at ${wt.path}`,
-          fixable: true,
+          message: `Worktree for completed milestone ${milestoneId} still exists at ${wt.path}${reason ? `. Doctor keeps it: ${reason}.` : ""}`,
+          fixable: !reason,
         });
 
-        if (shouldFix("orphaned_auto_worktree")) {
+        if (!reason && shouldFix("orphaned_auto_worktree")) {
           // If cwd is inside the worktree, chdir out first — matching the
           // pattern in removeWorktree() (#1946). Without this, git cannot
           // remove the worktree and the doctor enters a deadlock where it
@@ -284,12 +292,8 @@ export async function checkGitHealth(
               continue;
             }
           }
-          try {
-            nativeWorktreeRemove(basePath, wt.path, true);
-            fixesApplied.push(`removed orphaned worktree ${wt.path}`);
-          } catch {
-            fixesApplied.push(`failed to remove worktree ${wt.path}`);
-          }
+          const unremoved = noteKept(wt.path, removeWorktreeFolder(basePath, milestoneId, wt.path));
+          fixesApplied.push(unremoved ? `kept worktree ${wt.path}: ${unremoved}` : `removed orphaned worktree ${wt.path}`);
         }
       }
     }
@@ -312,6 +316,8 @@ export async function checkGitHealth(
           const milestoneEntry = state.registry.find(m => m.id === milestoneId);
           if (!milestoneEntry || !isClosedStatus(milestoneEntry.status)) continue;
           branchMilestoneComplete = await isCompletedMilestoneTerminal(basePath, milestoneId);
+          // A branch stays with a folder that stays; the checks below report the folder.
+          if (existsSync(worktreePath(basePath, milestoneId)) && worktreeKeepReason(basePath, milestoneId, worktreePath(basePath, milestoneId))) continue;
           if (branchMilestoneComplete) {
             issues.push({
               severity: "info",
@@ -510,42 +516,28 @@ export async function checkGitHealth(
   try {
     for (const wtDir of allWorktreesDirs(basePath)) {
       if (!existsSync(wtDir)) continue;
-      // Resolve symlinks and normalize separators so that symlinked .gsd
-      // paths (e.g. ~/.gsd/projects/<hash>/worktrees/…) match the paths
-      // returned by `git worktree list`.
-      const normalizePath = (p: string): string => {
-        try { p = realpathSync(p); } catch { /* path may not exist */ }
-        return p.replaceAll("\\", "/");
-      };
-      const registeredPaths = new Set(
-        nativeWorktreeList(basePath).map(entry => normalizePath(entry.path)),
-      );
       for (const entry of readdirSync(wtDir)) {
         const fullPath = join(wtDir, entry);
         try {
           if (!statSync(fullPath).isDirectory()) continue;
         } catch { continue; }
-        const normalizedFullPath = normalizePath(fullPath);
-        if (!registeredPaths.has(normalizedFullPath)) {
+        if (isRegisteredGitWorktreeAtPath(basePath, fullPath) === false) {
           // Skip directories that only contain doctor artifacts (.gsd/doctor-history.jsonl).
           // appendDoctorHistory() can recreate these dirs during the audit itself,
           // causing a circular false positive (#3105 Bug 1).
           if (isDoctorArtifactOnly(fullPath)) continue;
+          const reason = noteKept(fullPath, worktreeKeepReason(basePath, entry, fullPath));
           issues.push({
             severity: "warning",
             code: "worktree_directory_orphaned",
             scope: "project",
             unitId: entry,
-            message: `Worktree directory ${fullPath} exists on disk but is not registered with git. Run "git worktree prune" or doctor --fix to remove it.`,
-            fixable: true,
+            message: `Worktree directory ${fullPath} exists on disk but is not registered with git. ${reason ? `Doctor keeps it: ${reason}.` : 'Run "git worktree prune" or doctor --fix to remove it.'}`,
+            fixable: !reason,
           });
-          if (shouldFix("worktree_directory_orphaned")) {
-            try {
-              rmSync(fullPath, { recursive: true, force: true });
-              fixesApplied.push(`removed orphaned worktree directory ${fullPath}`);
-            } catch {
-              fixesApplied.push(`failed to remove orphaned worktree directory ${fullPath}`);
-            }
+          if (!reason && shouldFix("worktree_directory_orphaned")) {
+            const unremoved = noteKept(fullPath, removeWorktreeFolder(basePath, entry, fullPath));
+            fixesApplied.push(unremoved ? `kept orphaned worktree directory ${fullPath}: ${unremoved}` : `removed orphaned worktree directory ${fullPath}`);
           }
         }
       }
@@ -642,16 +634,18 @@ export async function checkGitHealth(
 
       // Branch fully merged into main — safe to remove
       if (health.mergedIntoMain) {
+        if (keptWorktrees.some((path) => isSamePath(path, wt.path))) continue;
+        const reason = health.safeToRemove ? worktreeKeepReason(healthBasePath, wt.name, wt.path) : null;
         issues.push({
           severity: "info",
           code: "worktree_branch_merged",
           scope: "project",
           unitId: wt.name,
-          message: `Worktree "${wt.name}" (branch ${wt.branch}) is fully merged into main${health.safeToRemove ? " — safe to remove" : ""}`,
-          fixable: health.safeToRemove,
+          message: `Worktree "${wt.name}" (branch ${wt.branch}) is fully merged into main${reason ? `. Doctor keeps it: ${reason}.` : health.safeToRemove ? " — safe to remove" : ""}`,
+          fixable: health.safeToRemove && !reason,
         });
 
-        if (health.safeToRemove && shouldFix("worktree_branch_merged") && !isCwd) {
+        if (health.safeToRemove && !reason && shouldFix("worktree_branch_merged") && !isCwd) {
           try {
             const { formatUnremovedWorktreeReason, removeWorktreeGuarded } = await import("./worktree-guarded-removal.js");
             const unremoved = formatUnremovedWorktreeReason(removeWorktreeGuarded(healthBasePath, wt));

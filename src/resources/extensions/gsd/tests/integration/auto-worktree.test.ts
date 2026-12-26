@@ -7,7 +7,7 @@
 
 import { describe, test, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, realpathSync, symlinkSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, renameSync, writeFileSync, rmSync, existsSync, realpathSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { execSync } from "node:child_process";
@@ -314,11 +314,13 @@ describe("auto-worktree lifecycle", () => {
     assert.ok(existsSync(staleDir), "stale directory exists before recovery");
     assert.ok(!existsSync(join(staleDir, ".git")), "stale directory has no .git file");
 
-    // createAutoWorktree should remove the stale dir and create a real worktree
+    // Its files are not in git: creation stops until the user has moved them away
+    assert.throws(() => createAutoWorktree(tempDir, "M010"), /stays where it is/);
+    assert.equal(readFileSync(join(staleDir, "orphan.txt"), "utf-8"), "stale leftover\n");
+    renameSync(staleDir, join(tempDir, "saved"));
     const recoveredPath = createAutoWorktree(tempDir, "M010");
     assert.ok(existsSync(recoveredPath), "worktree created after stale dir recovery");
     assert.ok(existsSync(join(recoveredPath, ".git")), "recovered worktree has .git file");
-    assert.ok(!existsSync(join(recoveredPath, "orphan.txt")), "stale file removed by recovery");
 
     teardownAutoWorktree(tempDir, "M010");
   });

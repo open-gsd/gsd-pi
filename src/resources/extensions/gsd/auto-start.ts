@@ -54,7 +54,6 @@ import {
   nativeBranchExists,
   nativeBranchListMerged,
   nativeBranchDelete,
-  nativeWorktreeRemove,
   nativeCommitCountBetween,
   nativeHasChanges,
 } from "./native-git-bridge.js";
@@ -69,7 +68,7 @@ import { getAutoWorktreePath } from "./auto-worktree-path-resolution.js";
 import { checkoutBranchWithStashGuard } from "./worktree-git-recovery.js";
 import { cleanStaleRuntimeUnits } from "./auto-worktree-runtime-cleanup.js";
 import { readResourceVersion } from "./auto-worktree-resource-version.js";
-import { worktreePath as getWorktreeDir, isInsideWorktreesDir } from "./worktree-manager.js";
+import { worktreePath as getWorktreeDir, removeWorktreeFolder } from "./worktree-manager.js";
 import { emitWorktreeOrphaned } from "./worktree-telemetry.js";
 import { initMetrics } from "./metrics.js";
 import { initRoutingHistory } from "./routing-history.js";
@@ -105,7 +104,6 @@ import {
   existsSync,
   mkdirSync,
   readdirSync,
-  rmSync,
 } from "node:fs";
 import { join } from "node:path";
 import { removeProjectionTreeSync } from "./atomic-write.js";
@@ -425,6 +423,23 @@ export function auditOrphanedMilestoneBranches(
     }
   };
 
+  /** Removes the leftover worktree folder of a completed milestone. False when it stays; the user is told why. */
+  const cleanUpWorktreeDir = (milestoneId: string, branch?: string): boolean => {
+    const wtDir = getWorktreeDir(basePath, milestoneId);
+    if (!existsSync(wtDir)) return true;
+    const reason = removeWorktreeFolder(basePath, milestoneId, wtDir);
+    if (reason) warnings.push(`Kept the worktree folder of completed milestone ${milestoneId} at ${wtDir}: ${reason}.`);
+    else pushAction({
+      ...(branch ? { kind: "complete-merged-worktree", branch } : { kind: "complete-branchless-worktree" }),
+      milestoneId,
+      worktreeDirExists: true,
+      message: `Removed orphaned worktree directory for ${milestoneId}${branch ? "" : " (branch already deleted)"}.`,
+      severity: "info",
+      blocksAuto: false,
+    });
+    return !reason;
+  };
+
   // Skip if DB not available — can't determine completion status
   if (!isDbAvailable()) {
     return { recovered, warnings, actions, blockingStrandedWork: null };
@@ -565,7 +580,8 @@ export function auditOrphanedMilestoneBranches(
     if (!milestone.done) continue;
 
     if (isMerged) {
-      // Branch is merged — safe to delete branch and clean up worktree dir
+      // Branch is merged — safe to delete it, after the worktree folder: git keeps a branch in use
+      if (!cleanUpWorktreeDir(milestoneId, branch)) continue;
       try {
         nativeBranchDelete(basePath, branch, true);
         pushAction({
@@ -578,52 +594,6 @@ export function auditOrphanedMilestoneBranches(
         });
       } catch (err) {
         warnings.push(`Failed to delete merged branch ${branch}: ${err instanceof Error ? err.message : String(err)}`);
-      }
-
-      // Clean up orphaned worktree directory if it exists
-      const wtDir = getWorktreeDir(basePath, milestoneId);
-      if (existsSync(wtDir)) {
-        // Try git worktree remove first (handles registered worktrees)
-        try {
-          nativeWorktreeRemove(basePath, wtDir, true);
-        } catch (e) {
-          // Not a registered worktree — expected for orphaned dirs
-          logWarning("engine", `worktree remove failed (expected for orphaned dirs): ${e instanceof Error ? e.message : String(e)}`);
-        }
-
-        // If the directory still exists after git worktree remove (either it
-        // wasn't registered or the remove was a noop), fall back to direct
-        // filesystem removal — but only inside .gsd/worktrees/ for safety (#2365).
-        if (existsSync(wtDir)) {
-          if (isInsideWorktreesDir(basePath, wtDir)) {
-            try {
-              rmSync(wtDir, { recursive: true, force: true });
-              pushAction({
-                kind: "complete-merged-worktree",
-                milestoneId,
-                branch,
-                worktreeDirExists: true,
-                message: `Removed orphaned worktree directory for ${milestoneId}.`,
-                severity: "info",
-                blocksAuto: false,
-              });
-            } catch (err2) {
-              warnings.push(`Failed to remove worktree directory for ${milestoneId}: ${err2 instanceof Error ? err2.message : String(err2)}`);
-            }
-          } else {
-            warnings.push(`Orphaned worktree directory for ${milestoneId} is outside the GSD worktrees containers — skipping removal for safety.`);
-          }
-        } else {
-          pushAction({
-            kind: "complete-merged-worktree",
-            milestoneId,
-            branch,
-            worktreeDirExists: true,
-            message: `Removed orphaned worktree directory for ${milestoneId}.`,
-            severity: "info",
-            blocksAuto: false,
-          });
-        }
       }
     } else {
       // Branch is NOT merged — preserve for safety, warn the user
@@ -724,50 +694,7 @@ export function auditOrphanedMilestoneBranches(
         continue;
       }
     }
-    const wtDir = getWorktreeDir(basePath, m.id);
-    if (!existsSync(wtDir)) continue;
-    if (!isInsideWorktreesDir(basePath, wtDir)) {
-      warnings.push(
-        `Orphaned worktree directory for ${m.id} is outside the GSD worktrees containers — skipping removal for safety.`,
-      );
-      continue;
-    }
-    // Try `git worktree remove` first in case the dir is still registered
-    // (defensive — usually it is not when we reach this branch-less pass).
-    try {
-      nativeWorktreeRemove(basePath, wtDir, true);
-    } catch (e) {
-      logWarning(
-        "engine",
-        `worktree remove failed (expected for branch-less orphans): ${e instanceof Error ? e.message : String(e)}`,
-      );
-    }
-    if (existsSync(wtDir)) {
-      try {
-        rmSync(wtDir, { recursive: true, force: true });
-        pushAction({
-          kind: "complete-branchless-worktree",
-          milestoneId: m.id,
-          worktreeDirExists: true,
-          message: `Removed orphaned worktree directory for ${m.id} (branch already deleted).`,
-          severity: "info",
-          blocksAuto: false,
-        });
-      } catch (err) {
-        warnings.push(
-          `Failed to remove orphaned worktree directory for ${m.id}: ${err instanceof Error ? err.message : String(err)}`,
-        );
-      }
-    } else {
-      pushAction({
-        kind: "complete-branchless-worktree",
-        milestoneId: m.id,
-        worktreeDirExists: true,
-        message: `Removed orphaned worktree directory for ${m.id} (branch already deleted).`,
-        severity: "info",
-        blocksAuto: false,
-      });
-    }
+    cleanUpWorktreeDir(m.id);
   }
 
   return {

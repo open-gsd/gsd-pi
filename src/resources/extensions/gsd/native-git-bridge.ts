@@ -1508,6 +1508,11 @@ export function nativeIsAncestor(basePath: string, ancestor: string, descendant:
   }
 }
 
+/** True when HEAD has commits that no branch, tag or remote has, or when Git cannot tell. */
+export function nativeHeadIsOnNoBranch(basePath: string): boolean {
+  try { return gitExec(basePath, ["rev-list", "-1", "HEAD", "--not", "--branches", "--tags", "--remotes"]) !== ""; } catch { return true; }
+}
+
 /**
  * Get the Unix epoch (seconds) of the latest commit on a ref.
  * Returns 0 if the ref doesn't exist or has no commits.

@@ -20,7 +20,7 @@ import {
 } from "./auto-worktree-branch-lifecycle.js";
 import { setActiveWorkspace } from "./auto-worktree-session-registry.js";
 import { runWorktreePostCreateHook } from "./worktree-post-create-hook.js";
-import { createWorktree } from "./worktree-manager.js";
+import { assertWorktreeCreatable, createWorktree } from "./worktree-manager.js";
 import { nudgeGitBranchCache } from "./worktree.js";
 import { resolveWorktreeProjectRoot } from "./worktree-root.js";
 import { createWorkspace } from "./workspace.js";
@@ -101,6 +101,7 @@ export function createAutoWorktree(
     // branch when safe so the next milestone forks from up-to-date code.
     // Without this, a milestone that was created before another milestone
     // merged into main would carry a stale base into its worktree.
+    assertWorktreeCreatable(basePath, milestoneId); // before the branch moves
     fastForwardReusedMilestoneBranchIfSafe(basePath, milestoneId, branch);
 
     // Re-attach worktree to the existing milestone branch (preserving commits).

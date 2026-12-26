@@ -30,7 +30,7 @@ import { isAbsolute, join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gsdRoot } from "./paths.js";
 import { isStrictlyBelow } from "./safe-path.js";
-import { assertWorktreeCreatable, createWorktree, worktreePath, removeWorktree } from "./worktree-manager.js";
+import { assertWorktreeCreatable, createWorktree, KeptWorktreeFolderError, worktreePath, removeWorktree } from "./worktree-manager.js";
 import { autoWorktreeBranch } from "./auto-worktree-branch-lifecycle.js";
 import { nativeDetectMainBranch, nativeIsAncestor } from "./native-git-bridge.js";
 import { syncGsdStateToWorktreeByScope } from "./auto-worktree-sync.js";
@@ -575,6 +575,7 @@ export async function startSliceParallel(
       }
     } catch (err) {
       errors.push({ sid: slice.id, error: getErrorMessage(err) });
+      if (err instanceof KeptWorktreeFolderError) continue; // nothing was created, and the folder stays
       // Best-effort cleanup of partially created worktree
       const wtName = `${milestoneId}-${slice.id}`;
       sliceState.workers.delete(slice.id);

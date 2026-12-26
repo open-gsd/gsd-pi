@@ -269,8 +269,8 @@ export function createWorktreeSafetyModule(
               } catch (error) {
                 return failure(
                   "worktree-unregistered",
-                  `Worktree root ${unitRoot} is not registered with git worktree list and the orphaned directory could not be removed.`,
-                  "Remove the orphaned worktree directory manually (it may be locked by another process), then recreate or re-register the milestone worktree before dispatching the source-writing Unit.",
+                  `Worktree root ${unitRoot} is not registered with git worktree list and the orphaned directory could not be removed. ${errorMessage(error)}`,
+                  "Save what you need from the directory and move it away (it may be locked by another process), then recreate or re-register the milestone worktree before dispatching the source-writing Unit.",
                   { unitRoot, attemptedPrune, removedStaleDirectory: false, error: errorMessage(error) },
                 );
               }

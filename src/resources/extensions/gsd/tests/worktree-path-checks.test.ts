@@ -565,9 +565,7 @@ test("creation refuses a link in place of the worktree folder and keeps it", (t)
 
 test("creation checks both containers before it cleans one of them", (t) => {
   const fixture = makeFixture(t);
-  const legacy = join(fixture.base, ".gsd", "worktrees", "M003");
-  mkdirSync(legacy, { recursive: true });
-  writeFileSync(join(legacy, "keep.txt"), "keep\n");
+  mkdirSync(join(fixture.base, ".gsd", "worktrees", "M003"), { recursive: true });
   linkFolder(fixture, fixture.beside, join(fixture.container, "M003"));
   assertRefused(fixture, "M003", () => createWorktree(fixture.base, "M003"));
 });
