@@ -29,6 +29,18 @@ test("npm publish exposes only supported npm channels", () => {
   assert.deepEqual(channel.options, ["dev", "next", "latest"]);
 });
 
+test("only production planning receives the optional version", () => {
+  const input = workflow.on.workflow_dispatch.inputs.production_version;
+  assert.equal(input.type, "string");
+  assert.equal(input.default, "");
+  assert.equal(input.required, false);
+  const plan = workflow.jobs["prod-release-plan"].steps.find((step) => step.id === "release");
+  assert.equal(plan.env.PRODUCTION_VERSION, "${{ inputs.production_version }}");
+  for (const step of workflow.jobs["prerelease-publish"].steps) {
+    assert.equal(step.env?.PRODUCTION_VERSION, undefined);
+  }
+});
+
 test("prerelease publish gates through the effective prerelease GitHub Environment", () => {
   assert.equal(workflow.jobs["prerelease-publish"].environment, prereleaseChannel);
 });

@@ -20,6 +20,11 @@ on:
         description: "Branch or SHA for standalone prerelease publishes (defaults: dev -> main, next -> next; latest always uses main)"
         required: false
         default: ""
+      production_version:
+        description: "Optional stable X.Y.Z for latest only, above both package and tag. Leave blank for automatic versioning."
+        required: false
+        default: ""
+        type: string
       resume_prerelease_run:
         description: "Verification-only recovery of a dev artifact from an original run on current main; never republishes"
         required: false
@@ -351,6 +356,8 @@ jobs:
 
       - name: Generate changelog and determine version
         id: release
+        env:
+          PRODUCTION_VERSION: ${{ inputs.production_version }}
         run: |
           OUTPUT=$(node scripts/generate-changelog.mjs)
           echo "$OUTPUT" | jq .
