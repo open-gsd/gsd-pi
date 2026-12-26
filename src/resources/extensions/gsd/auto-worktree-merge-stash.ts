@@ -175,7 +175,7 @@ function gitOutput(basePath: string, ...args: string[]): string {
 /** The merge would commit what is still in the index, so it stops and leaves everything as Git left it. */
 function mergeStop(basePath: string, marker: string | null, err: Error & { status?: number; stderr?: string; stdout?: string }): Error {
   let id: string | undefined;
-  try { id = gitOutput(basePath, "stash", "list", "--format=%H %s").split("\n").find((line) => marker && line.includes(marker))?.split(" ")[0]; } catch (listErr) { logWarning("worktree", `git stash list failed: ${listErr instanceof Error ? listErr.message : String(listErr)}`); }
+  try { id = gitOutput(basePath, "stash", "list", "--format=%H %s").split("\n").find((line) => marker && line.includes(marker))?.split(" ")[0]; } catch (listErr) { const { status } = listErr as { status?: unknown }; logWarning("worktree", `git stash list failed${typeof status === "number" ? ` (exit ${status})` : ""}, so the stop message names no stash`); }
   const reason = ([err.stderr, err.stdout].join("") || (err.status === 1 ? "something is still staged after git stash" : err.message)).replace(/^(?:hint:|warning: in the working copy of ).*\n?/gm, "").trim();
   return new Error(`Merge not started: Git could not set aside the uncommitted files in ${basePath}: ${reason}\n${id ? `Your files may be partly in Git stash ${id}. ` : ""}Before you try again, in that folder, check with:\ngit status${id ? `\ngit stash show --include-untracked ${id}` : ""}`
     .replace(/(?!\r?\n|\t)[\p{Cc}\p{Bidi_Control}\p{Zl}\p{Zp}]/gu, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`));

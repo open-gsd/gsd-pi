@@ -279,7 +279,8 @@ test("the first error stays the message when Git cannot list the stashes", (t) =
 
   assert.match(stashError(root), stopMessage(root, "fatal: not a git repository.*"));
 
-  assert.match(peekLogs().map(({ message }) => message).join("\n"), /^git stash list failed: Command failed: git stash list[^]*\nfatal: not a git repository/);
+  assert.deepEqual(peekLogs().map(({ message }) => message), ["git stash list failed (exit 128), so the stop message names no stash"]);
+  assert.doesNotMatch(JSON.stringify(peekLogs()), /fatal|not a git repository/);
 });
 
 test("a stash with only .gsd files is dropped when they conflict", (t) => {
