@@ -117,25 +117,13 @@ Explicit `phases` settings always override the profile defaults.
 
 GSD classifies each task by complexity and routes it to an appropriate model tier when dynamic routing is enabled. Simple documentation fixes use cheaper models while complex architectural work gets the reasoning power it needs.
 
-> **Prerequisite:** Dynamic routing requires explicit `models` in your preferences. Without a `models` section, routing is skipped and the session's launch model is used for all phases. Token profiles set `models` automatically.
+> **Prerequisite:** Set `dynamic_routing.enabled: true`. A `models` section is not required: routing can take its models from `tier_models` or from the token profile.
 
 > **Ceiling behavior:** When dynamic routing is active, the model configured for each phase acts as a **ceiling**, not a fixed assignment. The router may downgrade to a cheaper model for simpler tasks but never upgrades beyond the configured model.
 
 ### How Classification Works
 
-Tasks are classified by analyzing the task plan:
-
-| Signal | Simple | Standard | Complex |
-|--------|--------|----------|---------|
-| Step count | ≤ 3 | 4-7 | ≥ 8 |
-| File count | ≤ 3 | 4-7 | ≥ 8 |
-| Description length | < 500 chars | 500-2000 | > 2000 chars |
-| Code blocks | — | — | ≥ 5 |
-| Signal words | None | Any present | — |
-
-**Signal words** that prevent simple classification: `research`, `investigate`, `refactor`, `migrate`, `integrate`, `complex`, `architect`, `redesign`, `security`, `performance`, `concurrent`, `parallel`, `distributed`, `backward compat`, `migration`, `architecture`, `concurrency`, `compatibility`.
-
-Empty or malformed plans default to `standard` (conservative).
+Tasks are classified from the task saved in the project database. The base tier is light when a task lists exactly one file and its text has no complexity word and no word for a new file. These signs make it heavy: 6 or more listed files, words from two or more complexity groups, an estimate of 500 or more lines, or 5 or more code blocks. Other tasks start as standard; without a heavy sign, this includes a task that lists no file, a directory, or a glob. The `budget_pressure` setting can still lower the tier afterwards. See [Task Plan Analysis](./dynamic-model-routing.md#task-plan-analysis) for the details.
 
 ### Unit Type Defaults
 
@@ -271,7 +259,7 @@ PREFERENCES.md
        ├─ resolveInlineLevel() → standard
        │    └─ prompt builders gate context inclusion by level
        ├─ classifyUnitComplexity() → routes to execution/execution_simple model
-       │    ├─ task plan analysis (steps, files, signals)
+       │    ├─ saved task analysis (listed files, words, size)
        │    ├─ unit type defaults
        │    ├─ budget pressure adjustment
        │    ├─ adaptive learning from routing history

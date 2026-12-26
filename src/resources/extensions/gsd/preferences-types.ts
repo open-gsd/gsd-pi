@@ -27,6 +27,15 @@ export interface ContextManagementConfig {
   observation_mask_turns?: number;        // default: 8, range: 1-50
   compaction_threshold_percent?: number;  // default: 0.60, range: 0.5-0.95
   tool_result_max_chars?: number;         // default: 800, range: 200-10000
+  /**
+   * Superseded context-injection handling. Default: "keep" (#cache-stability):
+   * older memory/guided/forensics injection messages stay in the payload, so
+   * the provider KV prefix cache stays byte-stable and the whole history is
+   * reused. "drop" restores the legacy filter that removes all but the latest
+   * injection — saves input tokens but diverges the prefix cache at the first
+   * removed injection. Compaction re-roots the history either way.
+   */
+  superseded_injections?: "keep" | "drop";
 }
 
 /**
@@ -677,8 +686,8 @@ export interface GSDPreferences {
   per_unit_cost_cap_usd?: number;
   /** Multiplier over the rolling per-unit cost average that triggers a cost-spike pause. Default: 3.0. The `burn-max` token profile ignores this and never pauses on spikes. */
   unit_cost_spike_multiplier?: number;
-  /** Search provider preference. "brave"/"tavily"/"ollama" force that backend and disable native Anthropic search. "native" forces native only. "auto" = current default behavior. */
-  search_provider?: "brave" | "tavily" | "ollama" | "firecrawl" | "native" | "auto";
+  /** Search provider preference. "brave"/"tavily"/"ollama"/"firecrawl"/"specstream" select that backend and disable native Anthropic search. "native" forces native only. "auto" = current default behavior. */
+  search_provider?: "brave" | "tavily" | "ollama" | "firecrawl" | "specstream" | "native" | "auto";
   /** Context selection mode for file inlining. "full" inlines entire files, "smart" uses semantic chunking. Default derived from token profile. */
   context_selection?: ContextSelectionMode;
   /** Default widget display mode for auto-mode dashboard. "full" | "small" | "min" | "off". Default: "small". */

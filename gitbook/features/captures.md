@@ -6,7 +6,7 @@ Captures let you fire-and-forget thoughts during auto-mode execution. Instead of
 
 While auto mode is running (or any time):
 
-```
+```text
 /gsd capture "add rate limiting to the API endpoints"
 /gsd capture "the auth flow should support OAuth, not just JWT"
 ```
@@ -15,7 +15,7 @@ Captures are stored in the GSD database and triaged automatically between tasks.
 
 ## How It Works
 
-```
+```text
 Capture → Triage → Confirm → Resolve → Resume
 ```
 
@@ -43,7 +43,7 @@ Plan-modifying resolutions (inject, replan) require your confirmation.
 
 Trigger triage manually at any time:
 
-```
+```text
 /gsd triage
 ```
 

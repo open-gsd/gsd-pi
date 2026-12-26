@@ -28,6 +28,7 @@ import { internalExecutionInvocation } from "./execution-invocation.js";
 import { normalizeLegacyLifecycleStatus } from "./db/lifecycle-shadow-comparison.js";
 import { executeMilestoneReopen, executeSliceReopen } from "./tools/workflow-tool-executors.js";
 import { isCurrentSliceReopenOperation } from "./slice-lifecycle-domain-operation.js";
+import { unitFileStem } from "./unit-file-name.js";
 
 const UNDO_TASK_REOPEN_REASON = "Task reopened by an explicit undo command";
 const RESET_SLICE_REOPEN_REASON = "Slice reopened by an explicit full-redo reset command";
@@ -578,13 +579,14 @@ export async function handleResetSlice(
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
 export function findCommitsForUnit(activityDir: string, unitType: string, unitId: string): string[] {
-  const safeUnitId = unitId.replace(/\//g, "-");
+  const suffix = `-${unitFileStem(unitType, unitId)}.jsonl`;
+  const legacySuffix = `-${unitType}-${unitId.replaceAll("/", "-")}.jsonl`;
   const commitSet = new Set<string>();
   const commits: string[] = [];
 
   try {
     const files = readdirSync(activityDir)
-      .filter(f => f.includes(unitType) && f.includes(safeUnitId) && f.endsWith(".jsonl"))
+      .filter(f => f.endsWith(suffix) || f.endsWith(legacySuffix))
       .sort()
       .reverse();
 

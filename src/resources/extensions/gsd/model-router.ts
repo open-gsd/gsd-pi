@@ -4,7 +4,7 @@
 import { getProviderCapabilities, type Api, type Model, type ProviderCapabilities } from "@gsd/pi-ai";
 import { getToolCompatibility } from "@gsd/pi-coding-agent";
 import type { ClassificationResult, ComplexityTier, TaskMetadata } from "./complexity-classifier.js";
-import { tierOrdinal } from "./complexity-classifier.js";
+import { isSimpleTask, tierOrdinal } from "./complexity-classifier.js";
 import { incrementLegacyTelemetry } from "./legacy-telemetry.js";
 import { resolveModelEconomics } from "./model-cost-table.js";
 import type { ResolvedModelConfig } from "./preferences.js";
@@ -169,6 +169,8 @@ export const MODEL_CAPABILITY_TIER: Record<string, ComplexityTier> = {
   "gpt-5-3-codex-spark": "light",
   "mai-code-1-flash-picker": "light",
   "mai-code-1-1-flash": "light",
+  "mai-code-2-flash": "light",
+  "mai-code-2": "standard",
   "gemini-2-0-flash": "light",
   "gemini-3-5-flash": "light",
   "gemini-3-6-flash": "light",
@@ -182,6 +184,7 @@ export const MODEL_CAPABILITY_TIER: Record<string, ComplexityTier> = {
   "claude-sonnet-4-6": "standard",
   "claude-sonnet-5": "standard",           // GA on GitHub Copilot, Anthropic, Vertex, Bedrock
   "claude-sonnet-5-5": "standard",         // models.dev 2026-10 refresh: Sonnet 5.5 point release, same class as Sonnet 5
+  "claude-sonnet-5-6": "standard",
   "claude-sonnet-4-5-20250514": "standard",
   "claude-3-5-sonnet-latest": "standard",
   "gpt-4o": "standard",
@@ -190,6 +193,10 @@ export const MODEL_CAPABILITY_TIER: Record<string, ComplexityTier> = {
   "gemini-2-5-pro": "standard",
   "gemini-3-1-pro-preview": "standard",
   "gemini-4-argon": "standard",            // models.dev 2026-10 refresh: Gemini 4 pro class ($2/$10 per M, 1M context), same tier class as Gemini 3.1 Pro
+  "gemini-4-carbon": "standard",
+  "gemini-4-hydrogen": "standard",
+  "gemini-4-neon": "heavy",
+  "gemini-helium": "standard",
   "kimi-k2-7-code": "standard",
   "deepseek-chat": "standard",
   "gpt-5-6-terra": "standard",          // GitHub Copilot: "balanced everyday interactive and agentic coding"; was misclassified heavy (fixed 2026-09-20)
@@ -202,8 +209,10 @@ export const MODEL_CAPABILITY_TIER: Record<string, ComplexityTier> = {
   "claude-opus-4-8": "heavy",
   "claude-opus-5": "heavy",
   "claude-opus-5-5": "heavy",          // Opus 5.5: Opus-line successor to Opus 5, cheaper per token
+  "claude-opus-5-6": "heavy",
   "claude-fable-5": "heavy",
   "claude-fable-5-1": "heavy",             // models.dev 2026-09 refresh: Fable 5.1 point release, same class/pricing as Fable 5
+  "claude-fable-5-2": "heavy",
   "claude-3-opus-latest": "heavy",
   "gpt-4-turbo": "heavy",
   "gpt-5": "heavy",
@@ -217,8 +226,11 @@ export const MODEL_CAPABILITY_TIER: Record<string, ComplexityTier> = {
   "gpt-5-6-sol": "heavy",
   "gpt-6-sol": "heavy",                    // models.dev 2026-10 refresh: Sol-line successor to gpt-5-6-sol, half the price
   "gpt-6-1-sol": "heavy",                  // Sol-line point release, same class/price as gpt-6-sol
+  "gpt-6-2-sol": "heavy",
+  "gpt-6-2-astra": "heavy",
   "gpt-6-luna": "light",                   // Luna-line successor to gpt-5-6-luna, ~20x cheaper than Sol
   "gpt-6-astra": "heavy",
+  "gpt-6-3-astra": "heavy",
   "o1": "heavy",
   "o3": "heavy",
   "o4-mini": "heavy",
@@ -227,6 +239,7 @@ export const MODEL_CAPABILITY_TIER: Record<string, ComplexityTier> = {
   "grok-4-6": "heavy",
   "grok-4-7": "heavy",                     // models.dev 2026-10 refresh: Grok-line successor, same class/price as grok-4-6
   "kimi-k3": "heavy",
+  "kimi-k3-1-pro": "heavy",
 };
 
 // ─── Cost Table (per 1K input tokens, approximate USD) ───────────────────────
@@ -242,6 +255,7 @@ const MODEL_COST_PER_1K_INPUT: Record<string, number> = {
   "claude-sonnet-4-6": 0.003,
   "claude-sonnet-5": 0.002,                // $2.00/M input; matches pi-ai catalog (#2500)
   "claude-sonnet-5-5": 0.002,              // $2.00/M input; matches pi-ai catalog (#2500)
+  "claude-sonnet-5-6": 0.002,
   "claude-sonnet-4-5-20250514": 0.003,
   "claude-opus-4-5": 0.005,
   "claude-opus-4-6": 0.005,
@@ -249,8 +263,10 @@ const MODEL_COST_PER_1K_INPUT: Record<string, number> = {
   "claude-opus-4-8": 0.005,
   "claude-opus-5": 0.005,
   "claude-opus-5-5": 0.004,
+  "claude-opus-5-6": 0.004,
   "claude-fable-5": 0.010,
   "claude-fable-5-1": 0.010,
+  "claude-fable-5-2": 0.008,
   "gpt-4o-mini": 0.00015,
   "gpt-4o": 0.0025,
   "gpt-4-1": 0.002,
@@ -271,6 +287,8 @@ const MODEL_COST_PER_1K_INPUT: Record<string, number> = {
   "gpt-5-3-codex-spark": 0.0003,
   "mai-code-1-flash-picker": 0.00075,
   "mai-code-1-1-flash": 0.0002,
+  "mai-code-2": 0.0005,
+  "mai-code-2-flash": 0.00005,
   "gpt-5-4": 0.005,
   "gpt-5-5": 0.005,
   "gpt-5-6-sol": 0.005,
@@ -278,15 +296,22 @@ const MODEL_COST_PER_1K_INPUT: Record<string, number> = {
   "gpt-5-6-luna": 0.001,
   "gpt-6-sol": 0.002,
   "gpt-6-1-sol": 0.002,
+  "gpt-6-2-sol": 0.002,
+  "gpt-6-2-astra": 0.008,
   "gpt-6-1-terra": 0.001,
   "gpt-6-luna": 0.0001,
   "gpt-6-astra": 0.01,
+  "gpt-6-3-astra": 0.01,
   "o4-mini": 0.005,
   "o4-mini-deep-research": 0.005,
   "gemini-2-0-flash": 0.0001,
   "gemini-2-5-pro": 0.00125,
   "gemini-3-1-pro-preview": 0.002,
   "gemini-4-argon": 0.002,
+  "gemini-4-carbon": 0.002,
+  "gemini-4-hydrogen": 0.0015,
+  "gemini-4-neon": 0.003,
+  "gemini-helium": 0.0015,
   "gemini-3-5-flash": 0.0015,
   "gemini-3-6-flash": 0.00075,
   "gemini-3-7-flash": 0.00075,
@@ -297,6 +322,7 @@ const MODEL_COST_PER_1K_INPUT: Record<string, number> = {
   "grok-4-7": 0.002,
   "kimi-k2-7-code": 0.00095,
   "kimi-k3": 0.003,
+  "kimi-k3-1-pro": 0.003,
 };
 
 // ─── Capability Profiles Data Table ──────────────────────────────────────────
@@ -311,14 +337,17 @@ export const MODEL_CAPABILITY_PROFILES: Record<string, ModelCapabilities> = {
   "claude-opus-4-8":              { coding: 97, debugging: 92, research: 87, reasoning: 97, speed: 30, longContext: 85, instruction: 92 },
   "claude-opus-5":                { coding: 97, debugging: 92, research: 87, reasoning: 97, speed: 30, longContext: 85, instruction: 92 },
   "claude-opus-5-5":              { coding: 97, debugging: 92, research: 87, reasoning: 97, speed: 30, longContext: 85, instruction: 92 },
+  "claude-opus-5-6":              { coding: 97, debugging: 92, research: 87, reasoning: 97, speed: 30, longContext: 85, instruction: 92 },
   "claude-fable-5":               { coding: 97, debugging: 92, research: 87, reasoning: 97, speed: 30, longContext: 85, instruction: 92 },
   // models.dev 2026-09 refresh: Fable 5.1 shares Fable 5's class and pricing; no published eval deltas yet.
   "claude-fable-5-1":             { coding: 97, debugging: 92, research: 87, reasoning: 97, speed: 30, longContext: 85, instruction: 92 },
+  "claude-fable-5-2":             { coding: 97, debugging: 92, research: 87, reasoning: 97, speed: 30, longContext: 85, instruction: 92 },
   "claude-sonnet-4":              { coding: 85, debugging: 80, research: 75, reasoning: 80, speed: 60, longContext: 75, instruction: 85 },
   "claude-sonnet-4-5":            { coding: 85, debugging: 80, research: 75, reasoning: 80, speed: 60, longContext: 75, instruction: 85 },
   "claude-sonnet-4-6":            { coding: 85, debugging: 80, research: 75, reasoning: 80, speed: 60, longContext: 75, instruction: 85 },
   "claude-sonnet-5":              { coding: 90, debugging: 85, research: 80, reasoning: 87, speed: 55, longContext: 80, instruction: 88 },
   "claude-sonnet-5-5":            { coding: 91, debugging: 86, research: 81, reasoning: 88, speed: 55, longContext: 80, instruction: 89 },
+  "claude-sonnet-5-6":            { coding: 91, debugging: 86, research: 81, reasoning: 88, speed: 55, longContext: 80, instruction: 89 },
   "claude-sonnet-4-5-20250514":   { coding: 85, debugging: 80, research: 75, reasoning: 80, speed: 60, longContext: 75, instruction: 85 },
   "claude-3-5-sonnet-latest":     { coding: 82, debugging: 78, research: 72, reasoning: 78, speed: 62, longContext: 70, instruction: 82 },
   "claude-haiku-5-5":             { coding: 60, debugging: 50, research: 45, reasoning: 50, speed: 95, longContext: 75, instruction: 75 }, // Haiku 4.5 scores; longContext raised for the 1M window (#2701)
@@ -349,6 +378,8 @@ export const MODEL_CAPABILITY_PROFILES: Record<string, ModelCapabilities> = {
   "gpt-5-3-codex-spark":          { coding: 68, debugging: 58, research: 42, reasoning: 52, speed: 90, longContext: 50, instruction: 74 },
   "mai-code-1-flash-picker":      { coding: 74, debugging: 64, research: 42, reasoning: 58, speed: 96, longContext: 68, instruction: 76 },
   "mai-code-1-1-flash":           { coding: 78, debugging: 68, research: 45, reasoning: 62, speed: 96, longContext: 70, instruction: 78 },
+  "mai-code-2":                   { coding: 82, debugging: 72, research: 50, reasoning: 68, speed: 94, longContext: 72, instruction: 80 },
+  "mai-code-2-flash":             { coding: 80, debugging: 70, research: 48, reasoning: 65, speed: 97, longContext: 71, instruction: 79 },
   "gpt-5-4":                      { coding: 95, debugging: 92, research: 88, reasoning: 94, speed: 42, longContext: 88, instruction: 92 },
   // GPT-5.5 scores are relative to the existing gpt-5.4 profile and backed by
   // OpenAI's 2026-04-23 published eval deltas across coding, tool use, and long context.
@@ -361,10 +392,13 @@ export const MODEL_CAPABILITY_PROFILES: Record<string, ModelCapabilities> = {
   // GPT-6 Sol/Luna are provisional until official eval results are available.
   "gpt-6-sol":                    { coding: 97, debugging: 95, research: 91, reasoning: 97, speed: 42, longContext: 91, instruction: 95 },
   "gpt-6-1-sol":                  { coding: 97, debugging: 95, research: 91, reasoning: 97, speed: 42, longContext: 91, instruction: 95 },
+  "gpt-6-2-sol":                  { coding: 97, debugging: 95, research: 91, reasoning: 97, speed: 42, longContext: 91, instruction: 95 },
+  "gpt-6-2-astra":                { coding: 97, debugging: 95, research: 91, reasoning: 97, speed: 38, longContext: 91, instruction: 95 },
   // Terra retains its prior profile provisionally until official eval deltas are available.
   "gpt-6-1-terra":                { coding: 96, debugging: 93, research: 89, reasoning: 95, speed: 48, longContext: 91, instruction: 93 },
   "gpt-6-luna":                   { coding: 93, debugging: 89, research: 85, reasoning: 92, speed: 72, longContext: 91, instruction: 90 },
   "gpt-6-astra":                  { coding: 98, debugging: 96, research: 93, reasoning: 98, speed: 40, longContext: 94, instruction: 96 },
+  "gpt-6-3-astra":                { coding: 98, debugging: 96, research: 93, reasoning: 98, speed: 40, longContext: 94, instruction: 96 },
 
   // ── OpenAI o-series (reasoning-first) ──────────────────────────────────────
   "o1":                           { coding: 78, debugging: 82, research: 78, reasoning: 90, speed: 20, longContext: 65, instruction: 82 },
@@ -379,6 +413,10 @@ export const MODEL_CAPABILITY_PROFILES: Record<string, ModelCapabilities> = {
   // models.dev 2026-10 refresh: Gemini 4 Argon is the pro-class Gemini 4 flagship; no published eval deltas yet, so it
   // inherits the Gemini 3.1 Pro profile with the longContext edge adjusted for the same 1M window.
   "gemini-4-argon":               { coding: 80, debugging: 75, research: 88, reasoning: 82, speed: 55, longContext: 95, instruction: 78 },
+  "gemini-4-carbon":              { coding: 80, debugging: 75, research: 88, reasoning: 82, speed: 55, longContext: 95, instruction: 78 },
+  "gemini-4-hydrogen":            { coding: 78, debugging: 73, research: 86, reasoning: 80, speed: 58, longContext: 95, instruction: 76 },
+  "gemini-4-neon":                { coding: 84, debugging: 78, research: 90, reasoning: 86, speed: 50, longContext: 95, instruction: 80 },
+  "gemini-helium":                { coding: 78, debugging: 73, research: 86, reasoning: 80, speed: 58, longContext: 95, instruction: 76 },
   "gemini-3-5-flash":             { coding: 62, debugging: 55, research: 60, reasoning: 58, speed: 92, longContext: 75, instruction: 72 },
   "gemini-3-6-flash":             { coding: 66, debugging: 58, research: 64, reasoning: 62, speed: 93, longContext: 88, instruction: 74 },
   "gemini-3-7-flash":             { coding: 68, debugging: 60, research: 66, reasoning: 64, speed: 93, longContext: 88, instruction: 75 },
@@ -391,6 +429,7 @@ export const MODEL_CAPABILITY_PROFILES: Record<string, ModelCapabilities> = {
   // ── Moonshot/Kimi ─────────────────────────────────────────────────────────
   "kimi-k2-7-code":               { coding: 82, debugging: 76, research: 62, reasoning: 78, speed: 70, longContext: 78, instruction: 80 },
   "kimi-k3":                      { coding: 90, debugging: 84, research: 78, reasoning: 88, speed: 55, longContext: 95, instruction: 86 },
+  "kimi-k3-1-pro":                { coding: 90, debugging: 84, research: 78, reasoning: 88, speed: 55, longContext: 95, instruction: 86 },
 
   // ── xAI ────────────────────────────────────────────────────────────────────
   // Grok 4.5 (2026-07): Opus-class frontier model tuned for coding and agentic
@@ -560,7 +599,7 @@ export function computeTaskRequirements(
 ): Partial<Record<keyof ModelCapabilities, number>> {
   const base = BASE_REQUIREMENTS[unitType] ?? { reasoning: 0.5 };
   if (unitType === "execute-task" && metadata) {
-    if (metadata.tags?.some(t => /^(docs?|readme|comment|config|typo|rename)$/i.test(t))) {
+    if (isSimpleTask(metadata)) {
       return { ...base, instruction: 0.9, coding: 0.3, speed: 0.7 };
     }
     if (metadata.complexityKeywords?.some(k => k === "concurrency" || k === "compatibility")) {

@@ -1,6 +1,6 @@
 # Architecture & Mental Model
 
-```
+```text
 ┌─────────────────────────────────────────────────────┐
 │                    Pi Runtime                        │
 │                                                     │

@@ -3,8 +3,13 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
-import { createValidationSourceDriftDoctorIssue } from "../doctor-engine-checks.ts";
+import { closeDatabase, insertMilestone, openDatabase } from "../gsd-db.ts";
+import { worktreePath } from "../worktree-manager.ts";
+import { createValidationSourceDriftDoctorIssue, reportMilestoneValidationSourceDrift } from "../doctor-engine-checks.ts";
 import { doctorFixHint } from "../guidance.ts";
 import { formatDoctorReport } from "../doctor-format.ts";
 import type { DoctorReport } from "../doctor-types.ts";
@@ -62,3 +67,34 @@ test("the guidance hint composes the dispatch-validate rerun and the closed-mile
   assert.match(hint!, /\/gsd dispatch validate <id>/);
 });
 
+
+test("doctor captures each closed milestone root once per scan (#3087)", (t) => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "gsd-doctor-drift-")));
+  t.after(() => {
+    closeDatabase();
+    rmSync(base, { recursive: true, force: true });
+  });
+  mkdirSync(join(base, ".gsd"));
+  assert.ok(openDatabase(join(base, ".gsd", "gsd.db")));
+  insertMilestone({ id: "M001", title: "Open", status: "active" });
+  const roots: string[] = [];
+  const capture = (root: string) => {
+    roots.push(root);
+    return { ok: true as const, sourceRevision: "sha256:current" };
+  };
+  reportMilestoneValidationSourceDrift(base, [], capture);
+  assert.deepEqual(roots, []);
+
+  for (const id of ["M002", "M003", "M004"]) {
+    insertMilestone({ id, title: id, status: "complete" });
+  }
+  const separate = worktreePath(base, "M004");
+  mkdirSync(separate, { recursive: true });
+  writeFileSync(join(separate, ".git"), "gitdir: placeholder\n");
+
+  for (let scan = 0; scan < 2; scan++) {
+    roots.length = 0;
+    reportMilestoneValidationSourceDrift(base, [], capture);
+    assert.deepEqual(roots.sort(), [base, separate].sort());
+  }
+});

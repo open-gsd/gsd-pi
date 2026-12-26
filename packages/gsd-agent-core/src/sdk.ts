@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { Agent, type AgentMessage, type ThinkingLevel } from "@gsd/pi-agent-core";
-import { clampThinkingLevel, type Message, type Model, streamSimple } from "@gsd/pi-ai";
+import { clampThinkingLevel, getOpenCodeSessionHeaders, type Message, type Model, streamSimple } from "@gsd/pi-ai";
 import { getAgentDir } from "@gsd/pi-coding-agent/config.js";
 import { resolvePath } from "@gsd/pi-coding-agent/utils/paths.js";
 import { AgentSession } from "./agent-session.js";
@@ -9,13 +9,11 @@ import { AuthStorage } from "@gsd/pi-coding-agent/core/auth-storage.js";
 import { DEFAULT_THINKING_LEVEL } from "@gsd/pi-coding-agent/core/defaults.js";
 import type { ExtensionRunner, LoadExtensionsResult, SessionStartEvent, ToolDefinition } from "@gsd/pi-coding-agent/core/extensions/index.js";
 import { convertToLlm } from "@gsd/pi-coding-agent/core/messages.js";
-import { ModelRegistry } from "@gsd/pi-coding-agent/core/model-registry.js";
-import { findInitialModel } from "@gsd/pi-coding-agent/core/model-resolver.js";
+import { ModelRegistry, SessionManager, SettingsManager } from "@gsd/pi-coding-agent";
+import { findSessionModel, savedCliModel } from "./session/agent-session-model.js";
 import type { ResourceLoader } from "@gsd/pi-coding-agent/core/resource-loader.js";
 import { DefaultResourceLoader } from "@gsd/pi-coding-agent/core/resource-loader.js";
-import { getDefaultSessionDir, SessionManager } from "@gsd/pi-coding-agent/core/session-manager.js";
-import { SettingsManager } from "@gsd/pi-coding-agent/core/settings-manager.js";
-import { isInstallTelemetryEnabled } from "@gsd/pi-coding-agent/core/telemetry.js";
+import { getDefaultSessionDir } from "@gsd/pi-coding-agent/core/session-manager.js";
 import { time } from "@gsd/pi-coding-agent/core/timings.js";
 import {
 	createBashTool,
@@ -128,52 +126,6 @@ function getDefaultAgentDir(): string {
 	return getAgentDir();
 }
 
-function getAttributionHeaders(
-	model: Model<any>,
-	settingsManager: SettingsManager,
-	sessionId?: string,
-): Record<string, string> | undefined {
-	const hasHostname = (expected: string): boolean => {
-		try {
-			return new URL(model.baseUrl).hostname === expected;
-		} catch {
-			return false;
-		}
-	};
-
-	if (
-		sessionId &&
-		(model.provider === "opencode" || model.provider === "opencode-go" || hasHostname("opencode.ai"))
-	) {
-		return { "x-opencode-session": sessionId, "x-opencode-client": "pi" };
-	}
-
-	if (!isInstallTelemetryEnabled(settingsManager)) {
-		return undefined;
-	}
-
-	if (model.provider === "openrouter" || hasHostname("openrouter.ai")) {
-		return {
-			"HTTP-Referer": "https://pi.dev",
-			"X-OpenRouter-Title": "pi",
-			"X-OpenRouter-Categories": "cli-agent",
-		};
-	}
-
-	if (
-		model.provider === "cloudflare-workers-ai" ||
-		model.provider === "cloudflare-ai-gateway" ||
-		hasHostname("api.cloudflare.com") ||
-		hasHostname("gateway.ai.cloudflare.com")
-	) {
-		return {
-			"User-Agent": "pi-coding-agent",
-		};
-	}
-
-	return undefined;
-}
-
 /**
  * Create an AgentSession with the specified options.
  *
@@ -218,7 +170,7 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 	const authPath = options.agentDir ? join(agentDir, "auth.json") : undefined;
 	const modelsPath = options.agentDir ? join(agentDir, "models.json") : undefined;
 	const authStorage = options.authStorage ?? AuthStorage.create(authPath);
-	const modelRegistry = options.modelRegistry ?? ModelRegistry.create(authStorage, modelsPath);
+	const modelRegistry = options.modelRegistry ?? (await ModelRegistry.create(authStorage, modelsPath));
 
 	const settingsManager = options.settingsManager ?? SettingsManager.create(cwd, agentDir);
 	const sessionManager = options.sessionManager ?? SessionManager.create(cwd, getDefaultSessionDir(cwd, agentDir));
@@ -248,19 +200,14 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 		}
 	}
 
-	// If still no model, use findInitialModel (checks settings default, then provider defaults)
+	// Resolve the saved default after checking the resumed session.
 	if (!model) {
-		const result = await findInitialModel({
-			scopedModels: [],
-			isContinuing: hasExistingSession,
-			defaultProvider: settingsManager.getDefaultProvider(),
-			defaultModelId: settingsManager.getDefaultModel(),
-			defaultThinkingLevel: settingsManager.getDefaultThinkingLevel(),
-			modelRegistry,
-		});
-		model = result.model;
+		model = await findSessionModel(modelRegistry, settingsManager);
 		if (!model) {
-			modelFallbackMessage = formatNoModelsAvailableMessage();
+			const saved = savedCliModel(modelRegistry, settingsManager);
+			modelFallbackMessage = saved
+				? `Saved model ${saved.provider}/${saved.modelId} is unavailable. Use /model to choose another model.`
+				: formatNoModelsAvailableMessage();
 		} else if (modelFallbackMessage) {
 			modelFallbackMessage += `. Using ${model.provider}/${model.id}`;
 		}
@@ -352,17 +299,32 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 		},
 		convertToLlm: convertToLlmWithBlockImages,
 		streamFn: async (model, context, options) => {
+			if (modelRegistry.getProviderAuthMode(model.provider) === "externalCli") {
+				const cli = modelRegistry.getRegisteredProviderConfig(model.provider);
+				if (!cli?.streamSimple || !modelRegistry.isProviderRequestReady(model.provider)) {
+					throw new Error(`CLI provider is unavailable: ${model.provider}`);
+				}
+				return cli.streamSimple(model, context, options);
+			}
 			const auth = await modelRegistry.getApiKeyAndHeaders(model);
 			if (!auth.ok) {
 				throw new Error(auth.error);
 			}
 			const providerRetrySettings = settingsManager.getProviderRetrySettings();
-			const attributionHeaders = getAttributionHeaders(model, settingsManager, options?.sessionId);
+			const sessionHeaders = getOpenCodeSessionHeaders(model, options?.sessionId);
 			const headers =
-				attributionHeaders || auth.headers || options?.headers
-					? { ...attributionHeaders, ...auth.headers, ...options?.headers }
+				sessionHeaders || auth.headers || options?.headers
+					? { ...sessionHeaders, ...auth.headers, ...options?.headers }
 					: undefined;
-			const requestModel = auth.headers ? { ...model, headers: { ...model.headers, ...auth.headers } } : model;
+			const mergedHeaders = auth.headers
+				? Object.fromEntries(
+						Object.entries({ ...model.headers, ...auth.headers }).filter(([, value]) => value != null),
+					)
+				: undefined;
+			const requestModel =
+				mergedHeaders && Object.keys(mergedHeaders).length > 0
+					? { ...model, headers: mergedHeaders as Record<string, string> }
+					: model;
 			return streamSimple(requestModel, context, {
 				...options,
 				apiKey: auth.apiKey,
@@ -381,7 +343,7 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 			// provider/api (e.g. native web_search injection). Without this the
 			// before_provider_request event carries no model and provider-shape
 			// detection silently fails.
-			return runner.emitBeforeProviderRequest(payload, model);
+			return runner.emitBeforeProviderRequest(payload);
 		},
 		onResponse: async (response, _model) => {
 			const runner = extensionRunnerRef.current;

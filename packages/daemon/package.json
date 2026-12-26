@@ -25,7 +25,7 @@
   },
   "scripts": {
     "build": "node ../../scripts/clean-package-dist.cjs && tsc",
-    "test": "pnpm run build && node --test dist/daemon.test.js dist/message-batcher.test.js dist/event-bridge.test.js"
+    "test": "pnpm run build && node --test dist/daemon.test.js dist/message-batcher.test.js dist/event-bridge.test.js dist/orchestrator.test.js"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.91.1",
@@ -33,7 +33,7 @@
     "@opengsd/rpc-client": "workspace:*",
     "discord.js": "^14.25.1",
     "yaml": "^2.8.0",
-    "zod": "^3.24.0"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^24.12.0",

@@ -96,7 +96,7 @@ These bugs block `/gsd auto` with no sanctioned recovery path. Highest user impa
 
 | Issue | Title | Status | Notes |
 |-------|-------|--------|-------|
-| #2248 | Decisions register never enforced at `gsd_plan_task` write time | **fixed** | `validateVerifyAgainstActiveDecisions` in plan/replan; project-wide decisions visible via empty `when_context` |
+| #2248 | Decisions register never enforced at `gsd_plan_task` write time | **fixed** | `assertPlanningTaskVerify` in plan/replan; project-wide decisions visible via empty `when_context` |
 
 ## Deferred / structural (ADR-gated)
 

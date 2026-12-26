@@ -7,7 +7,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { writeFileSync, readFileSync, existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { getShellConfig, sanitizeCommand, killProcessTree } from "@gsd/pi-coding-agent";
+import { getShellConfig, sanitizeCommand, killProcessTree, SHELL_COMMAND_ENV_VAR } from "@gsd/pi-coding-agent";
 import { rewriteCommandWithRtk } from "../shared/rtk.js";
 import type {
 	BgProcess,
@@ -132,15 +132,17 @@ export function startProcess(opts: StartOptions): BgProcess {
 
 	const env = { ...process.env, ...(opts.env || {}) };
 
-	const { shell, args: shellArgs } = getShellConfig();
+	const { shell, args: shellArgs, commandTransport } = getShellConfig();
 	// Shell sessions default to the user's shell if no command specified
 	const command = processType === "shell" && !opts.command
 		? shell
 		: rewriteCommandWithRtk(opts.command);
-	const proc = spawn(shell, [...shellArgs, sanitizeCommand(command)], {
+	const shellCommand = sanitizeCommand(command);
+	const commandInEnv = commandTransport === "env";
+	const proc = spawn(shell, commandInEnv ? shellArgs : [...shellArgs, shellCommand], {
 		cwd: opts.cwd,
 		stdio: ["pipe", "pipe", "pipe"],
-		env,
+		env: commandInEnv ? { ...env, [SHELL_COMMAND_ENV_VAR]: shellCommand } : env,
 		detached: process.platform !== "win32",
 	});
 

@@ -9,6 +9,7 @@ import {
   readUnitHarnessAbort,
   readUnitRuntimeRecord,
   recordUnitHarnessAbort,
+  unitRuntimeFileName,
   writeUnitRuntimeRecord,
 } from "../unit-runtime.ts";
 import { closeDatabase, insertMilestone, insertSlice, insertTask, openDatabase } from "../gsd-db.ts";
@@ -167,8 +168,8 @@ console.log("\n=== hook unit type sanitization (slash in unitType) ===");
   // Verify the file is in the units dir, not in a subdirectory
   const unitsDir = join(base, ".gsd", "runtime", "units");
   const files = readdirSync(unitsDir);
-  const hookFile = files.find((f: string) => f.includes("hook-code-review"));
-  assert.ok(hookFile !== undefined, "hook file exists with sanitized name");
+  const hookFile = unitRuntimeFileName("hook/code-review", "M100/S02/T10");
+  assert.ok(files.includes(hookFile), "hook file exists in the units directory");
   assert.ok(!files.some((f: string) => f === "hook"), "no 'hook' subdirectory created");
   
   clearUnitRuntimeRecord(base, "hook/code-review", "M100/S02/T10");

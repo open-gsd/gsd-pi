@@ -170,7 +170,7 @@ export function showHelp(ctx: ExtensionCommandContext, args = ""): void {
     "  /gsd forensics      Examine execution logs and post-mortem analysis",
     "  /gsd report         Generate all HTML reports and open browser  [--json|--markdown|--html] [--all]",
     "  /gsd export         Alias for /gsd report",
-    "  /gsd cleanup        Remove merged branches or snapshots  [branches|snapshots]",
+    "  /gsd cleanup        Remove merged branches or snapshots, or merge a left-over quick task  [branches|snapshots|quick]",
     "  /gsd closeout       Recover failed git closeout actions  [status|retry|resolve] [unit-id]",
     "  /gsd rebuild markdown  Rebuild markdown projections from the canonical DB",
     "  /gsd recover           Preview an evidence-bound DB import after loss/corruption",

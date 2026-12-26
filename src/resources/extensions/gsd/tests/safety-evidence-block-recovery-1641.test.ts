@@ -17,6 +17,8 @@ import {
   type PostUnitContext,
 } from "../auto-post-unit.ts";
 import { AutoSession } from "../auto/session.ts";
+import { executeDomainOperation } from "../db/domain-operation.ts";
+import { readDomainOperationFence } from "../db/writers/lifecycle-commands.ts";
 import { decideFinalizeResult } from "../auto/workflow-kernel.ts";
 import {
   _getAdapter,
@@ -277,4 +279,65 @@ test("evidence routing failure surfaces a supported retry instruction", (t) => {
   });
   assert.match(presentation.exitInstruction, /injected route failure/);
   assert.match(presentation.exitInstruction, /resume with \/gsd auto/);
+});
+
+test("a route conflict after an evidence block does not tell the user to run auto again (#3316)", async (t) => {
+  const base = makeTempRepo("gsd-evidence-route-conflict-");
+  t.after(() => {
+    resetEvidence();
+    closeDatabase();
+    cleanup(base);
+  });
+  openDatabase(":memory:");
+  insertMilestone({ id: "M001", title: "Milestone", status: "active" });
+  insertSlice({ id: "S01", milestoneId: "M001", title: "Slice", status: "active" });
+  insertTask({ id: "T01", sliceId: "S01", milestoneId: "M001", title: "Task", status: "complete" });
+  insertVerificationEvidence({
+    taskId: "T01", sliceId: "S01", milestoneId: "M001",
+    command: "npm test", exitCode: 0, verdict: "passed", durationMs: 10,
+  });
+  settleCanonicalTaskForHostVerification(base);
+  const { resultId } = readLatestTaskAttempt({ ...TASK })!;
+  const fence = readDomainOperationFence();
+  const foreign = executeDomainOperation({
+    operationType: "test.foreign", idempotencyKey: `internal:auto:attempt.route:${resultId}`,
+    expectedRevision: fence.revision, expectedAuthorityEpoch: fence.authorityEpoch,
+    actorType: "test", sourceTransport: "test", payload: {},
+  }, () => ({
+    events: [{ eventType: "test.foreign", entityType: "task", entityId: "M001/S01/T01", payload: {}, destinations: ["test"] }],
+    projections: [{ projectionKey: "test/foreign", projectionKind: "test", rendererVersion: "1" }],
+  }));
+  resetEvidence();
+  recordToolCall("call-1", "bash", { command: "npm test" });
+  recordToolResult("call-1", "bash", "Command exited with code 1\nfailed\n", true);
+
+  const s = new AutoSession();
+  s.active = true;
+  s.basePath = base;
+  s.currentUnit = { type: "execute-task", id: "M001/S01/T01", startedAt: Date.now() };
+  const notifications: string[] = [];
+  const pauses: Array<string | undefined> = [];
+  const result = await postUnitPreVerification({
+    s,
+    ctx: { ui: { notify: (message: string) => notifications.push(message) } } as unknown as PostUnitContext["ctx"],
+    pi: {} as PostUnitContext["pi"],
+    buildSnapshotOpts: () => ({}),
+    lockBase: () => base,
+    stopAuto: async () => {},
+    pauseAuto: async (_ctx, _pi, _kind, errorContext) => {
+      pauses.push(errorContext?.message);
+    },
+    updateProgressWidget: () => {},
+  }, { skipSettleDelay: true, skipWorktreeSync: true });
+
+  assert.equal(result, "evidence-xref-blocked");
+  const blocked = notifications.find((message) => message.includes("claimed passing verification")) ?? "";
+  assert.ok(blocked.includes(foreign.operationId), blocked);
+  // Without a message of its own, the real pauseAuto prints "/gsd auto to resume".
+  assert.equal(pauses.length, 1);
+  assert.match(pauses[0] ?? "", /report the task recovery conflict/);
+  for (const text of [blocked, pauses[0] ?? "", s.lastSafetyBlockRecovery?.resumeInstruction ?? ""]) {
+    assert.doesNotMatch(text, /resume with \/gsd auto|to retry evidence recovery routing/);
+  }
+  assert.match(s.lastSafetyBlockRecovery?.resumeInstruction ?? "", /report the task recovery conflict/);
 });

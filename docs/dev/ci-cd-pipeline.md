@@ -87,13 +87,13 @@ docker run --rm -v $(pwd):/workspace ghcr.io/open-gsd/gsd-pi:<version> --version
 
 **CI optimization:** GitHub Actions minutes were reduced ~60-70% (~10k → ~3-4k/month) through workflow consolidation and caching improvements.
 
-**CI refactor (2026-05):** Single `fast-gates` job, Linux build/test consolidation, path-gated Windows/Docker checks, and coverage moved out of the core CI path. Local parity: `verify:fast`, `verify:pr` (fast loop), **`verify:merge`** (PR blocking). See [Test confidence stack](./test-confidence-stack.md).
+**CI refactor (2026-05):** Single `fast-gates` job, shared Linux build and parallel tests, path-gated Windows/Docker checks, and coverage moved out of the core CI path. Local parity: `verify:fast`, `verify:pr` (fast loop), **`verify:merge`** (PR blocking). See [Test confidence stack](./test-confidence-stack.md).
 
 **Publish workflow hardening:**
 
 - **Shallow clones** — downstream jobs use shallow checkout + shared build artifacts
 - **pnpm cache** — the prerelease publish, prerelease verify, and production release jobs in `npm-publish.yml` use `cache: pnpm` on `setup-node`, saving ~1-2 min per job on repeat runs
-- **Bounded propagation wait** — the shared publisher waits up to 20 minutes for transient metadata, tarball, or dist-tag visibility, with 5s exponential backoff capped at 30s and progress logs. `NPM_PUBLISH_VERIFY_TIMEOUT_MS` can configure the deadline. Each verification npm call is limited to the remaining budget (at most five minutes). Authentication errors, invalid identity metadata, integrity mismatches, and different downloaded bytes remain terminal. The loop never republishes.
+- **Bounded propagation wait** — the shared publisher waits up to 40 minutes for transient metadata, tarball, or dist-tag visibility, with 5s exponential backoff capped at 30s and progress logs. `NPM_PUBLISH_VERIFY_TIMEOUT_MS` can configure the deadline. Each verification npm call is limited to the remaining budget (at most five minutes). Authentication errors, invalid identity metadata, integrity mismatches, and different downloaded bytes remain terminal. The loop never republishes.
 - **Artifact identity guard** — main, prerelease, workspace, and native packages are packed once with lifecycle scripts disabled and published from that exact tarball. `scripts/publish-npm-package.mjs` accepts an existing version or concurrent publish only when the requested dist-tag, registry SHA-512 integrity, and downloaded tarball bytes all match the intended artifact. Fresh publishes pass the same check. Registry errors are not treated as absence; missing or ambiguous integrity fails closed. `gitHead` and provenance source metadata are not substitutes for artifact identity. A rebuilt artifact that differs, even at the same source commit, requires a new release version.
 - **dist-tag mutation is not automated** — npm trusted publishing authenticates `npm publish`, not dist-tag moves. When a version already exists and the tag points elsewhere, the workflow stops and prints the manual escape hatch: `npm dist-tag add @opengsd/gsd-pi@<version> <channel>`
 - **Security hardening** — `${{ }}` expressions are passed through `env:` variables rather than interpolated directly into `run:` blocks, to prevent command injection vectors
@@ -106,21 +106,27 @@ See [Test confidence stack](./test-confidence-stack.md) for the code-area → ru
 | Tier | Job(s) | When | Blocks merge? |
 |------|--------|------|---------------|
 | Fast gates | `fast-gates` | Every PR/push (secrets, docs injection, skill refs, PR policy, tier-map drift) | Yes |
-| Build + Linux tests | `build` | `heavy-code-changed=true` — compile, package validation, unit/package/integration/e2e tests with one install | Yes |
+| Build | `build` | `heavy-code-changed=true` builds the native addon, core and web host | Yes |
+| Linux tests | `unit` (3 parts), `integration`, `package-e2e` | After a successful heavy build | Yes |
+| Aggregate | `ci-gate` | Always checks every job, including `workflow-lint` and `native-attended` | Yes |
 | Coverage | `Coverage report` workflow | Manual, weekly schedule, or PR labeled `coverage` | Separate workflow |
-| Platform | Docker e2e step in `build`, `windows-portability` | Path-gated; Docker runs only when `docker-changed=true`, Windows runs only when portability paths change | Yes when triggered |
+| Platform | Docker e2e step in `package-e2e`, `windows-portability` | Path-gated; Docker runs only when `docker-changed=true`, Windows runs for portability or Windows smoke changes | Yes when triggered |
 | Platform (warn) | Windows e2e smoke step inside `windows-portability` | `windows-e2e-changed=true` | **No** (`continue-on-error: true`) |
 
-**Local before review:** run `npm run verify:merge:needed -- --base upstream/main` first. If it reports `heavy-code-changed=true`, then run `npm run verify:merge` for sequential parity with the PR-blocking Linux jobs above (except path-gated platform jobs). If not, `verify:fast` plus targeted checks is usually sufficient.
+Each Linux test job installs dependencies with scripts enabled and restores both the portable build and the Linux web archive. A failed install triggers native header setup and one more install. A second failure stops the job.
 
-**Branch protection:** Required checks should include `fast-gates` and `build` for full Linux merge confidence. Keep `windows-portability` required only if GitHub branch protection is configured to handle skipped path-gated checks correctly.
+`scripts/run-unit-shard.mjs` reads the patterns from `test:unit:compiled`, sorts the paths and assigns every third file to each part. Part 1 runs the performance baseline alone first. Each part checks its completed files and lists the ten slowest. Package validation and package tests run sequentially because validation edits package manifests.
+
+`ci-gate` requires successful fast gates and workflow lint. A conditional job may skip only when its classifier rules allow it. The gate checks each unit part's counts and warns when total skips exceed the 76 seen at `4f90df457`. Compare the other suite summaries against the same revision before accepting a change to test coverage.
+
+Before review, run `npm run verify:merge:needed -- --base upstream/main`. For heavy changes run `npm run verify:merge` and check the separate performance, daemon and G8 gates in CI. Otherwise run `verify:fast` and targeted checks.
 
 ### Build-Relevant Change Detection
 
 `scripts/ci-classify-changes.sh` (run inside `fast-gates`) classifies the diff before expensive jobs run.
 
 - **Skipped when doc/metadata only:** `build`, Linux test steps, Docker e2e, `windows-portability`
-- **Still runs:** `fast-gates` (all security and policy scans)
+- **Still runs:** `fast-gates` (all security and policy scans), `workflow-lint` and `ci-gate`
 - **`web-changed`:** reserved for future path gating (web host always builds in `build` because `validate-pack` requires `dist/web/standalone/server.js`)
 
 ### Prompt Injection Scan

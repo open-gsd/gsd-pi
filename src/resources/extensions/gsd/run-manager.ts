@@ -113,19 +113,23 @@ function createRunRows(
 /**
  * Load the definition that a run of `defName` starts from.
  *
- * Resolution order:
- *   1. Plugin resolver (project → global → bundled), YAML format only.
- *   2. Legacy `.gsd/workflow-defs/<defName>.yaml`.
- *
- * @throws Error if no matching definition is found anywhere.
+ * The resolved plugin takes precedence, including when it shadows a legacy
+ * YAML definition. Only unresolved names fall back to .gsd/workflow-defs.
  */
 export function loadRunDefinition(basePath: string, defName: string): WorkflowDefinition {
-  // Try the unified plugin resolver first — honors project/global overrides.
   const plugin = resolvePlugin(basePath, defName);
-  if (plugin && plugin.format === "yaml") return loadDefinitionFromFile(plugin.path);
+  if (!plugin) return loadDefinition(join(basePath, ".gsd", DEFS_DIR), defName);
+  if (plugin.format === "yaml") return loadDefinitionFromFile(plugin.path);
 
-  // Fall back to legacy `.gsd/workflow-defs/<defName>.yaml`.
-  return loadDefinition(join(basePath, ".gsd", DEFS_DIR), defName);
+  if (plugin.meta.mode === "yaml-step") {
+    throw new Error(
+      `The yaml-step mode requires a YAML file. Change the mode in ${plugin.path} or provide a YAML definition.`,
+    );
+  }
+  throw new Error(
+    `The ${plugin.meta.mode} plugin (${plugin.source}/${plugin.format}) uses Markdown. ` +
+    `Explicit runs require YAML. Use /gsd workflow ${plugin.name} instead.`,
+  );
 }
 
 /**

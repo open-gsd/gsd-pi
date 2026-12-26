@@ -15,7 +15,7 @@ import { registerQueryTools } from "./query-tools.js";
 import { registerScheduleWakeupTool } from "./schedule-wakeup-tool.js";
 import { registerHooks } from "./register-hooks.js";
 import { registerShortcuts } from "./register-shortcuts.js";
-import { writeCrashLog } from "./crash-log.js";
+import { writeCrashLog, writeFatalStderr } from "./crash-log.js";
 import { logWarning, isGsdExtensionStderrEnabled } from "../workflow-logger.js";
 import { UNIT_TOOL_CONTRACTS } from "../unit-tool-contracts.js";
 import { installManifestFlushOnProcessTeardown } from "../workflow-manifest.js";
@@ -174,6 +174,7 @@ export function installEpipeGuard(): void {
       // Write crash log and exit cleanly for unrecoverable errors.
       // Logging and continuing was the original double-fault fix (#3163), but
       // continuing in an indeterminate state is worse than a clean exit (#3348).
+      writeFatalStderr("uncaughtException", err);
       writeCrashLog(err, "uncaughtException");
       process.exit(1);
     };
@@ -184,6 +185,7 @@ export function installEpipeGuard(): void {
     const _gsdRejectionGuard = (reason: unknown, _promise: Promise<unknown>): void => {
       const err = reason instanceof Error ? reason : new Error(String(reason));
       if (handleRecoverableExtensionProcessError(err)) return;
+      writeFatalStderr("unhandledRejection", err);
       writeCrashLog(err, "unhandledRejection");
       process.exit(1);
     };

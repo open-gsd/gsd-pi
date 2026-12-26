@@ -111,7 +111,7 @@ else
 fi
 
 echo "── test:pi-ai (vitest) ──"
-pnpm --filter @gsd/pi-ai test
+pnpm --filter @gsd/pi-ai run test
 
 echo "── test:integration ──"
 pnpm run test:integration

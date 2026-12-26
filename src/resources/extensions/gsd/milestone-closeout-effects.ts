@@ -4,7 +4,7 @@
 import { execFileSync } from "node:child_process";
 
 import { autoWorktreeBranch } from "./auto-worktree-branch-lifecycle.js";
-import { isInAutoWorktree } from "./auto-worktree-entry.js";
+import { getAutoWorktreePath, isInAutoWorktree } from "./auto-worktree-entry.js";
 import {
   pendingRequiredCloseoutEffects,
   readMilestoneCloseoutPlan,
@@ -20,7 +20,7 @@ import { nativeBranchExists, nativeIsAncestor } from "./native-git-bridge.js";
 import { getIsolationMode, loadEffectiveGSDPreferences } from "./preferences.js";
 import { logWarning } from "./workflow-logger.js";
 import { getMilestoneRecord, loadSyncMapping } from "../github-sync/mapping.js";
-import { closeMilestoneFromRecord } from "../github-sync/sync.js";
+import { closeMilestoneFromRecord, milestoneCloseRepositoryWarning } from "../github-sync/sync.js";
 
 export const MILESTONE_MERGE_EFFECT = "milestone-merge";
 export const GITHUB_MILESTONE_CLOSE_EFFECT = "github-milestone-close";
@@ -30,11 +30,19 @@ export const INTEGRATION_PUSH_EFFECT = "integration-push";
  * The GitHub close of a synced Milestone. The effect carries the GitHub
  * numbers, so the close does not need the mapping file of a removed worktree.
  */
-function githubMilestoneCloseEffect(basePath: string, milestoneId: string): CloseoutEffectInput[] {
-  if (!loadEffectiveGSDPreferences(basePath)?.preferences?.github?.enabled) return [];
+function githubMilestoneCloseEffect(basePath: string, milestoneId: string, needsMerge: boolean): CloseoutEffectInput[] {
+  // A removed worktree may have held the only mapping for a prepared close.
+  const plan = readMilestoneCloseoutPlan(milestoneId);
+  const previous = plan?.lifecycleStatus !== "completed" && plan?.effects.find(
+    (effect) => effect.effectKind === GITHUB_MILESTONE_CLOSE_EFFECT && !effect.receipt,
+  );
+  if (!previous && (!needsMerge || !loadEffectiveGSDPreferences(basePath)?.preferences?.github?.enabled)) return [];
   const mapping = loadSyncMapping(basePath);
   const record = mapping ? getMilestoneRecord(mapping, milestoneId) : null;
-  if (!mapping || !record || record.state === "closed") return [];
+  if (record?.state === "closed") return [];
+  if (!mapping || !record) {
+    return previous ? [{ effectKind: previous.effectKind, required: false, spec: previous.spec }] : [];
+  }
   return [{
     effectKind: GITHUB_MILESTONE_CLOSE_EFFECT,
     required: false,
@@ -55,16 +63,17 @@ function githubMilestoneCloseEffect(basePath: string, milestoneId: string): Clos
  */
 export function milestoneCloseoutEffects(basePath: string, milestoneId: string): CloseoutEffectInput[] {
   const milestoneBranch = autoWorktreeBranch(milestoneId);
-  if (!nativeBranchExists(basePath, milestoneBranch)) return [];
-  if (getIsolationMode(basePath) === "none" && !isInAutoWorktree(basePath)) return [];
+  const needsMerge = nativeBranchExists(basePath, milestoneBranch) &&
+    (getIsolationMode(basePath) !== "none" || isInAutoWorktree(basePath) || getAutoWorktreePath(basePath, milestoneId) !== null);
   const git = loadEffectiveGSDPreferences(basePath)?.preferences?.git ?? {};
-  return [
-    { effectKind: MILESTONE_MERGE_EFFECT, required: true, spec: { milestoneBranch } },
-    ...(git.auto_push === true && git.auto_pr !== true
-      ? [{ effectKind: INTEGRATION_PUSH_EFFECT, required: false }]
-      : []),
-    ...githubMilestoneCloseEffect(basePath, milestoneId),
-  ];
+  const effects: CloseoutEffectInput[] = needsMerge
+    ? [{ effectKind: MILESTONE_MERGE_EFFECT, required: true, spec: { milestoneBranch } }]
+    : [];
+  if (needsMerge && git.auto_push === true && git.auto_pr !== true) {
+    effects.push({ effectKind: INTEGRATION_PUSH_EFFECT, required: false });
+  }
+  effects.push(...githubMilestoneCloseEffect(basePath, milestoneId, needsMerge));
+  return effects;
 }
 
 export interface SettledMilestoneMerge {
@@ -83,6 +92,11 @@ function revParse(basePath: string, ref: string): string {
     stdio: ["ignore", "pipe", "pipe"],
     encoding: "utf-8",
   }).trim();
+}
+
+/** Tip of a local branch. The full ref name keeps a tag with the same name out. */
+export function branchTip(basePath: string, branch: string): string {
+  return revParse(basePath, `refs/heads/${branch}`);
 }
 
 /** The merge receipt of the current Closeout Plan, or null when the merge has not settled. */
@@ -107,7 +121,7 @@ export function readSettledMilestoneMerge(milestoneId: string): SettledMilestone
  * the milestone branch can be the only place the work lives.
  */
 export function isSettledMergeDropped(projectRoot: string, settled: SettledMilestoneMerge): boolean {
-  return !settled.recognized && !nativeIsAncestor(projectRoot, settled.commitSha, settled.integrationBranch);
+  return !settled.recognized && !nativeIsAncestor(projectRoot, settled.commitSha, `refs/heads/${settled.integrationBranch}`);
 }
 
 /**
@@ -129,7 +143,7 @@ export function milestoneBranchMergeState(
   if (!settled || settled.recognized) return "unrecorded";
   if (isSettledMergeDropped(projectRoot, settled)) return "dropped";
   try {
-    return revParse(projectRoot, milestoneBranch) === settled.milestoneBranchSha ? "settled" : "unrecorded";
+    return branchTip(projectRoot, milestoneBranch) === settled.milestoneBranchSha ? "settled" : "unrecorded";
   } catch {
     // The branch cannot be read; let the caller inspect git.
     return "unrecorded";
@@ -150,7 +164,7 @@ export function recognizeMilestoneMergeAgain(request: {
 }): SettledMilestoneMerge {
   const { projectRoot, milestoneId, settled } = request;
   supersedeCloseoutPlan(milestoneId);
-  const commitSha = revParse(projectRoot, settled.integrationBranch);
+  const commitSha = branchTip(projectRoot, settled.integrationBranch);
   recordSettlementReceipt({
     milestoneId,
     effectKind: MILESTONE_MERGE_EFFECT,
@@ -159,7 +173,7 @@ export function recognizeMilestoneMergeAgain(request: {
     proof: {
       commitSha,
       integrationBranch: settled.integrationBranch,
-      milestoneBranchSha: revParse(projectRoot, request.milestoneBranch),
+      milestoneBranchSha: branchTip(projectRoot, request.milestoneBranch),
       codeFilesChanged: settled.codeFilesChanged,
     },
   });
@@ -173,11 +187,7 @@ export function hasPendingCloseoutEffect(milestoneId: string): boolean {
   return Boolean(plan && plan.lifecycleStatus !== "completed" && pendingRequiredCloseoutEffects(plan).length > 0);
 }
 
-/**
- * Record the merge receipt and complete the Milestone in the settle
- * transaction. No-op for a Milestone without a Closeout Plan.
- */
-export function settleMilestoneMerge(request: {
+interface MilestoneMergeRequest {
   projectRoot: string;
   milestoneId: string;
   milestoneBranch: string;
@@ -185,13 +195,10 @@ export function settleMilestoneMerge(request: {
   /** The merge found the work already on the integration branch. */
   recognized: boolean;
   codeFilesChanged: boolean;
-}): void {
-  // The merge stash can move an untracked database file away and back, which
-  // leaves the open handle on the old inode. Re-attach before reading.
-  if (!isDbAvailable()) return;
-  refreshWorkflowDatabaseFromDisk();
-  const plan = readMilestoneCloseoutPlan(request.milestoneId);
-  if (!plan?.effects.some((effect) => effect.effectKind === MILESTONE_MERGE_EFFECT)) return;
+}
+
+/** Record only the proof when the calling tool owns completion and projection. */
+export function recordMilestoneMergeReceipt(request: MilestoneMergeRequest): void {
   const commitSha = revParse(request.projectRoot, "HEAD");
   recordSettlementReceipt({
     milestoneId: request.milestoneId,
@@ -202,11 +209,25 @@ export function settleMilestoneMerge(request: {
       commitSha,
       integrationBranch: request.integrationBranch,
       milestoneBranchSha: nativeBranchExists(request.projectRoot, request.milestoneBranch)
-        ? revParse(request.projectRoot, request.milestoneBranch)
+        ? branchTip(request.projectRoot, request.milestoneBranch)
         : commitSha,
       codeFilesChanged: request.codeFilesChanged,
     },
   });
+}
+
+/**
+ * Record the merge receipt and complete the Milestone in the settle
+ * transaction. No-op for a Milestone without a Closeout Plan.
+ */
+export function settleMilestoneMerge(request: MilestoneMergeRequest): void {
+  // The merge stash can move an untracked database file away and back, which
+  // leaves the open handle on the old inode. Re-attach before reading.
+  if (!isDbAvailable()) return;
+  refreshWorkflowDatabaseFromDisk();
+  const plan = readMilestoneCloseoutPlan(request.milestoneId);
+  if (!plan?.effects.some((effect) => effect.effectKind === MILESTONE_MERGE_EFFECT)) return;
+  recordMilestoneMergeReceipt(request);
   completeSettledCloseout(request.projectRoot, request.milestoneId);
 }
 
@@ -218,23 +239,27 @@ export function closeoutPlanClosesGitHubMilestone(milestoneId: string): boolean 
   );
 }
 
+type GitHubCloseResult = ReturnType<typeof closeMilestoneFromRecord>;
+
 /**
  * Close the Milestone on GitHub once it is completed and every effect ahead of
  * the close has a receipt. The receipt makes the close run once; a failed
  * close keeps no receipt and never fails the closeout.
  */
-function settleGitHubMilestoneClose(projectRoot: string, milestoneId: string): void {
+function settleGitHubMilestoneClose(projectRoot: string, milestoneId: string): GitHubCloseResult | undefined {
   const plan = readMilestoneCloseoutPlan(milestoneId);
   const effect = plan?.effects.find((candidate) => candidate.effectKind === GITHUB_MILESTONE_CLOSE_EFFECT);
   if (plan?.lifecycleStatus !== "completed" || !effect || effect.receipt) return;
   if (plan.effects.some((earlier) => earlier.ordinal < effect.ordinal && !earlier.receipt)) return;
+  let result: GitHubCloseResult | undefined;
   try {
     const repo = String(effect.spec["repo"]);
     const issueNumber = Number(effect.spec["issueNumber"]);
     const ghMilestoneNumber = Number(effect.spec["ghMilestoneNumber"]);
-    if (!closeMilestoneFromRecord(projectRoot, repo, milestoneId, { issueNumber, ghMilestoneNumber })) {
+    result = closeMilestoneFromRecord(projectRoot, repo, milestoneId, { issueNumber, ghMilestoneNumber });
+    if (!result.closed) {
       logWarning("worktree", `GitHub milestone for ${milestoneId} was not closed; it stays open on ${repo}.`);
-      return;
+      return result;
     }
     recordSettlementReceipt({
       milestoneId,
@@ -249,15 +274,44 @@ function settleGitHubMilestoneClose(projectRoot: string, milestoneId: string): v
       `GitHub milestone close for ${milestoneId} failed: ${err instanceof Error ? err.message : String(err)}`,
     );
   }
+  return result;
+}
+
+/**
+ * Report on the host effects a completed Milestone still waits for, or
+ * null when nothing is open. A push of the integration branch settles the push
+ * effect and then runs the GitHub close; a close that failed has no retry.
+ */
+export function describeOpenCloseoutEffects(
+  basePath: string, milestoneId: string, githubEnabled: boolean, githubClose?: GitHubCloseResult,
+): string | null {
+  const plan = readMilestoneCloseoutPlan(milestoneId);
+  if (plan?.lifecycleStatus !== "completed") return null;
+  const open = plan.effects
+    .filter((effect) => !effect.receipt && (githubEnabled || effect.effectKind !== GITHUB_MILESTONE_CLOSE_EFFECT))
+    .map((effect) => effect.effectKind);
+  if (open.length === 0) return null;
+  if (open.includes(GITHUB_MILESTONE_CLOSE_EFFECT)) {
+    const close = plan.effects.find((effect) => effect.effectKind === GITHUB_MILESTONE_CLOSE_EFFECT);
+    // Only a replay or a deferred close needs its own repository check.
+    const warning = githubClose
+      ? githubClose.warning
+      : milestoneCloseRepositoryWarning(basePath, String(close?.spec["repo"] ?? ""));
+    if (warning) return `${open.join(", ")} still open. ${warning}`;
+  }
+  const next = open.includes(INTEGRATION_PUSH_EFFECT)
+    ? `The next GSD push of ${readSettledMilestoneMerge(milestoneId)?.integrationBranch} settles publication`
+    : "Close the milestone on GitHub by hand";
+  return `${open.join(", ")} still open. ${next}.`;
 }
 
 /**
  * Complete the Milestone when its required effects have receipts, then run the
  * follow-on effects that wait for completion. No-op without a Closeout Plan.
  */
-export function completeSettledCloseout(projectRoot: string, milestoneId: string): void {
+export function completeSettledCloseout(projectRoot: string, milestoneId: string): GitHubCloseResult | undefined {
   settleCloseout(milestoneId);
-  settleGitHubMilestoneClose(projectRoot, milestoneId);
+  return settleGitHubMilestoneClose(projectRoot, milestoneId);
 }
 
 function pendingIntegrationPushes(integrationBranch: string): Array<{ milestoneId: string; commitSha: string }> {

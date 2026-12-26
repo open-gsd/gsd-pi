@@ -1702,13 +1702,13 @@ export class AutoOrchestrator implements AutoOrchestrationModule {
     await this.recordCompletedCloseout(unit);
   }
 
-  public async retryActiveUnit(unit: { unitType: string; unitId: string }): Promise<void> {
+  public async retryActiveUnit(unit: { unitType: string; unitId: string }, reason?: string): Promise<void> {
     const row = this.matchingActiveDispatch(unit);
     if (row) {
       await this.settle(row.id, "retry", "finalize-retry");
       return;
     }
-    await this.recordRetryCloseout(unit);
+    await this.recordRetryCloseout(unit, reason);
   }
 
   public async abandonActiveUnit(
@@ -1836,10 +1836,14 @@ export class AutoOrchestrator implements AutoOrchestrationModule {
     });
   }
 
-  private async recordRetryCloseout(unit: UnitRef): Promise<void> {
+  private async recordRetryCloseout(unit: UnitRef, retryReason?: string): Promise<void> {
     const scopeId = this.backstopScopeId();
     if (scopeId) {
       const ledgerError = lookupLatestLedgerError(unit.unitType, unit.unitId);
+      // #3249: the replan that the stored limit allowed is not a repeat of an
+      // earlier retry. It has its own counter, so a loop on the same replan
+      // still stops and the finalize-retry counter stays as it is.
+      const replanId = retryReason === "task-recovery-replan" ? storedReplanId(unit) : null;
       // #2198: the finalize-retry recurrence is already known to be
       // non-progressing, so the trip pauses with the concrete finalize-failure
       // cause instead of minting a wedge — the acknowledge gate would only
@@ -1848,10 +1852,10 @@ export class AutoOrchestrator implements AutoOrchestrationModule {
       // unchanged re-entry (recordNonAdvancingRecurrence).
       const outcome = recordNonAdvancingRecurrence({
         scopeId,
-        guardId: "finalize-retry",
+        guardId: replanId ? "task-recovery-replan" : "finalize-retry",
         unitType: unit.unitType,
         unitId: unit.unitId,
-        inputPayload: ledgerError ?? "finalize-retry",
+        inputPayload: replanId ?? ledgerError ?? "finalize-retry",
       });
       if ('error' in outcome) {
         this.pendingBackstopFailure = outcome.error;
@@ -1913,6 +1917,15 @@ export class AutoOrchestrator implements AutoOrchestrationModule {
     this.status.transitionCount += 1;
     this.status.lastTransitionAt = now();
   }
+}
+
+/** The recovery action id of the automatic replan that the stored limit allowed for the latest Attempt. */
+function storedReplanId(unit: UnitRef): string | null {
+  const { milestone, slice, task } = parseUnitId(unit.unitId);
+  if (unit.unitType !== "execute-task" || !slice || !task) return null;
+  const attempt = readLatestTaskAttempt({ milestoneId: milestone, sliceId: slice, taskId: task });
+  const route = attempt && readTaskRecoveryRoute(attempt.attemptId);
+  return route?.recoveryOwner === "agent" && route.action === "replan" ? route.recoveryActionId : null;
 }
 
 function isUsableLiveOrchestratorBasePath(basePath: string): boolean {

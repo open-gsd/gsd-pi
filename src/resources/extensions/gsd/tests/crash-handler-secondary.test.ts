@@ -95,17 +95,25 @@ describe('register-extension crash handler secondary fixes (#3348)', () => {
       throw new Error("process.exit intercepted");
     };
     process.env.GSD_HOME = tmpHome;
+    const stderrChunks: string[] = [];
+    const originalWrite = process.stderr.write.bind(process.stderr);
+    process.stderr.write = ((chunk: string | Uint8Array) => {
+      stderrChunks.push(String(chunk));
+      return true;
+    }) as typeof process.stderr.write;
     try {
       assert.throws(
         () => listener(new Error("unrecoverable crash guard test"), "uncaughtException"),
         /process\.exit intercepted/,
       );
       assert.equal(exitCode, 1, "guard should terminate with failure status");
+      assert.match(stderrChunks.join(""), /\[gsd\] uncaughtException:.*unrecoverable crash guard test/);
       const crashDir = join(tmpHome, "crash");
       const logs = readdirSync(crashDir).filter((f) => f.endsWith(".log"));
       assert.equal(logs.length, 1);
       assert.match(readFileSync(join(crashDir, logs[0]), "utf-8"), /unrecoverable crash guard test/);
     } finally {
+      process.stderr.write = originalWrite;
       (process as any).exit = originalExit;
       process.env.GSD_HOME = origHome;
       rmSync(tmpHome, { recursive: true, force: true });

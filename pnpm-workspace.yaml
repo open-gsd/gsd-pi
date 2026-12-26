@@ -13,6 +13,8 @@ engineStrict: true
 #                      the 11.1.1 line, so pin ^11.1.1 to avoid 12.0.0/13.0.0.
 #   postcss            GHSA-qx2v-qp2m-jg93 — XSS via unescaped </style> in stringify.
 #   @mistralai/mistralai  pin to last known-good release (was in npm overrides).
+#   Mistral SDK and eslint-plugin-react-hooks both accept Zod 4. Select the
+#   workspace's patched Zod range for these two dependencies.
 #   gaxios             pin to last audited release (was in npm overrides).
 #   c8>yargs           c8@11 pulls in yargs<18 which has a prototype-pollution vuln.
 #   discord.js/@discordjs/rest > undici  GHSA-vxpw-j846-p89q (WS DoS) +
@@ -30,12 +32,23 @@ overrides:
   uuid: ^11.1.1
   postcss: ^8.5.10
   "@mistralai/mistralai": 2.2.1
+  "@mistralai/mistralai>zod": "$zod"
+  "eslint-plugin-react-hooks>zod": "$zod"
   gaxios: 7.1.4
   "c8>yargs": "^18.0.0"
-  "discord.js>undici": "6.27.0"
-  "@discordjs/rest>undici": "6.27.0"
+  "discord.js>undici": "6.29.2"
+  "@discordjs/rest>undici": "6.29.2"
   protobufjs: "^7.6.3"
   hono: ">=4.12.25"
+  "body-parser@2": "2.4.0"
+  "brace-expansion@1": "1.1.22"
+  "browserslist@4": "4.28.7"
+  "cross-spawn@7": "$cross-spawn"
+  "fast-uri@3": "3.1.9"
+  "js-yaml@4": "4.3.2"
+  "source-map-js@1": "1.2.2"
+  "vite@7": "7.3.8"
+  "ws@8": "$ws"
 
 # npm registry rejects tarballs containing hard-linked files (E415). pnpm hard-links
 # by default; copy mode breaks those links so bundledDependencies pack cleanly.

@@ -314,6 +314,8 @@ try {
   const packedFiles = new Set(packEntry.files.map((entry) => entry.path));
 
   const requiredFiles = [
+    'pkg/dist/theme/dark.json',
+    'pkg/dist/theme/light.json',
     'dist/loader.js',
     'packages/pi-coding-agent/dist/index.js',
     // Bundled documentation the system prompt injects as absolute paths
@@ -723,7 +725,7 @@ try {
       [
         '--input-type=module',
         '-e',
-        `await import(${JSON.stringify('file://' + join(globalRoot, 'node_modules', '@gsd', 'pi-ai', 'dist', 'providers', 'openai-responses.js').replace(/\\/g, '/'))});`,
+        `await import(${JSON.stringify('file://' + join(globalRoot, 'node_modules', '@gsd', 'pi-ai', 'dist', 'api', 'openai-responses.js').replace(/\\/g, '/'))});`,
       ],
       {
         cwd: globalPrefix,

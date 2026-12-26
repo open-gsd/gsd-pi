@@ -90,6 +90,8 @@ This finishes the retry part of part 4 and the verification budgets of part 1. I
 - **Failure history.** Each retry of a unit opens a new dispatch row, so the retry rows of the earlier dispatches are the failure history of the unit. The duplicate-failure check compares the new failure with the retry that an earlier dispatch of the unit stored. `verificationRetryFailureHashes` is deleted. A restart keeps the check.
 - **Session.** `pendingVerificationRetry` stays as the hand-over inside one close-out (from the gate that decides the retry to the retry policy and the journal) and as the failure context of a unit that has no dispatch row.
 
+**Task Verify contract (#3089).** The nullable `verify_contract` column holds the full Task Verify field when its commands caused a host verification retry. The retry banner compares its stored contract with the current Verify field. The durable Task recovery prompt makes the same comparison for a verification failure using the retry row of that Attempt. When both fields have a value and differ after trimming surrounding whitespace, the recorded failure is historical evidence. Rows with a null contract keep the existing retry guidance. Check names, signatures, and rationale text remain diagnostic evidence.
+
 **Budget kinds.** `unit_dispatch_budgets` has four more kinds:
 
 - `verification`: the count of verification retries of the unit (artifact verification, host verification, milestone validation). Dev-engine units no longer use `verificationRetryCount`; that map and `custom-verify-retries.json` now hold only the counts of custom-engine steps.

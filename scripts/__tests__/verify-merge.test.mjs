@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 
 const verifyMergeScript = readFileSync("scripts/verify-merge.sh", "utf8");
@@ -29,7 +31,7 @@ test("verify:merge mirrors CI portability gating for native package tests", () =
 });
 
 test("verify:merge preserves pre-existing required checks", () => {
-  assert.match(verifyMergeScript, /pnpm --filter @gsd\/pi-ai test/);
+  assert.match(verifyMergeScript, /pnpm --filter @gsd\/pi-ai run test/);
   assert.match(verifyMergeScript, /pnpm run test:integration/);
   assert.match(verifyMergeScript, /pnpm run test:e2e/);
   assert.match(verifyMergeScript, /pnpm run validate-pack/);
@@ -107,21 +109,18 @@ test("verify:merge:needed does not warn about the working tree when --head is an
 });
 
 test("verify:merge:needed fails safe (does not crash) when classification itself fails", (t) => {
-  // Reproduces the exact CI failure this was written to fix: on a shallow/single-commit
-  // checkout, `git diff --name-only <base> <head>` AND ci-classify-changes.sh's own
-  // `HEAD~1` fallback both fail with exit 128 ("unknown revision"). A normal, full-history
-  // local checkout can't reproduce that fallback failure organically (HEAD~1 always
-  // resolves here), so this test forces the same failure mode directly by temporarily
-  // swapping in a classify script that always fails, and restores the original after.
-  const classifyPath = "scripts/ci-classify-changes.sh";
-  const original = readFileSync(classifyPath, "utf8");
-  writeFileSync(classifyPath, "#!/usr/bin/env bash\nexit 1\n");
-  t.after(() => writeFileSync(classifyPath, original));
+  // The helper resolves the classifier relative to itself. Keep the failing
+  // stub private so other tests can run the real classifier concurrently.
+  const cwd = mkdtempSync(join(tmpdir(), "verify-merge-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  mkdirSync(join(cwd, "scripts"));
+  copyFileSync("scripts/verify-merge-needed.sh", join(cwd, "scripts/verify-merge-needed.sh"));
+  writeFileSync(join(cwd, "scripts/ci-classify-changes.sh"), "#!/usr/bin/env bash\nexit 1\n");
 
   const result = spawnSync(
     "bash",
     ["scripts/verify-merge-needed.sh", "--base", "HEAD~1", "--head", "HEAD"],
-    { encoding: "utf8" },
+    { cwd, encoding: "utf8" },
   );
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stderr, /classification failed/);

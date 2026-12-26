@@ -7,36 +7,38 @@ PR_BASE_SHA="${PR_BASE_SHA:-${GITHUB_EVENT_PULL_REQUEST_BASE_SHA:-}}"
 PUSH_BEFORE_SHA="${PUSH_BEFORE_SHA:-${GITHUB_EVENT_BEFORE:-}}"
 HEAD_SHA="${HEAD_SHA:-${GITHUB_SHA:-HEAD}}"
 
-if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$PR_BASE_SHA" ]; then
-  BASE="$PR_BASE_SHA"
-elif [ -n "$PUSH_BEFORE_SHA" ] && [ "$PUSH_BEFORE_SHA" != "0000000000000000000000000000000000000000" ]; then
-  BASE="$PUSH_BEFORE_SHA"
-else
-  BASE="${CI_DIFF_REF:-origin/main}"
-fi
+case "$EVENT_NAME" in
+  pull_request) BASE="$PR_BASE_SHA" ;;
+  push) BASE="$PUSH_BEFORE_SHA" ;;
+  *) BASE="${CI_DIFF_REF:-origin/main}" ;;
+esac
 
-FILES=$(git diff --name-only "$BASE" "$HEAD_SHA" 2>/dev/null || git diff --name-only HEAD~1)
-echo "Changed files:"
-echo "$FILES"
-
+# Only known documentation can skip the heavy jobs. New build inputs and
+# source directories should get coverage without a classifier update.
 is_core_file() {
   case "$1" in
-    src/*|packages/*|native/*|scripts/*|web/*|extensions/*|integrations/*|tests/*|docker/*|Dockerfile|package.json|pnpm-lock.yaml|tsconfig*.json|.github/*) return 0 ;;
-    packages/*/tsconfig.json) return 0 ;;
-    *) return 1 ;;
+    # Unit tests read these files, and the package also ships README.md.
+    README.md|docs/dev/state-db-cutover-projection-contract.md|docs/dev/what-is-pi/15-pi-packages-the-ecosystem.md) return 0 ;;
+    docs/*|gitbook/*|mintlify-docs/*|plans/*|.plans/*|.project/*)
+      case "$1" in
+        *.md|*.mdx|*.txt|*.png|*.jpg|*.svg) return 1 ;;
+      esac ;;
+    */*) return 0 ;;
+    *.md|*.mdx|screenshot-context-breakdown.jpg) return 1 ;;
   esac
+  return 0
 }
 
 is_web_file() {
   case "$1" in
-    web/*|web/package.json|pnpm-lock.yaml) return 0 ;;
+    web/*) return 0 ;;
     *) return 1 ;;
   esac
 }
 
 is_portability_file() {
   case "$1" in
-    native/*|packages/native/*|packages/pi-tui/native/*|src/loader*|src/native*|src/rtk*|src/tests/windows-*|src/tests/integration/web-mode-windows-hide.test.ts|src/resources/extensions/gsd/validate-directory*|src/resources/extensions/gsd/tests/validate-directory.test.ts|src/resources/extensions/gsd/auto-worktree*|src/resources/extensions/gsd/workflow-mcp*|pnpm-lock.yaml|tsconfig*.json) return 0 ;;
+    native/*|packages/native/*|packages/pi-tui/native/*|src/loader*|src/native*|src/rtk*|scripts/install/rtk-archive*|scripts/install/rtk-release*|scripts/install/deps.js|src/tests/rtk-archive.test.ts|src/tests/windows-*|src/tests/integration/web-mode-windows-hide.test.ts|src/resources/extensions/gsd/validate-directory*|src/resources/extensions/gsd/tests/validate-directory.test.ts|src/resources/extensions/gsd/flat-phase-migration.ts|src/resources/extensions/gsd/managed-projection-history.ts|src/resources/extensions/gsd/tests/dispatch-during-migration.test.ts|src/resources/extensions/gsd/tests/flat-phase-migration.test.ts|src/resources/extensions/gsd/auto-worktree*|src/resources/extensions/gsd/workflow-mcp*|tsconfig*.json) return 0 ;;
     packages/*/tsconfig.json) return 0 ;;
     *) return 1 ;;
   esac
@@ -44,7 +46,7 @@ is_portability_file() {
 
 is_windows_e2e_file() {
   case "$1" in
-    tests/e2e/*|src/loader*|src/rtk*|src/native*|src/resources/extensions/gsd/gsd-db*|src/resources/extensions/gsd/extension-host*|src/resources/extensions/gsd/auto-worktree*|src/resources/extensions/gsd/workflow-mcp*|packages/native/*|native/*|pnpm-lock.yaml|tsconfig*.json) return 0 ;;
+    tests/e2e/*|src/loader*|src/rtk*|src/native*|src/resources/extensions/gsd/gsd-db*|src/resources/extensions/gsd/extension-host*|src/resources/extensions/gsd/auto-worktree*|src/resources/extensions/gsd/workflow-mcp*|packages/native/*|native/*|tsconfig*.json) return 0 ;;
     packages/*/tsconfig.json) return 0 ;;
     *) return 1 ;;
   esac
@@ -59,92 +61,60 @@ is_native_attended_file() {
 
 is_docker_file() {
   case "$1" in
-    Dockerfile|docker/*|tests/e2e/docker/*|scripts/install.js|scripts/link-workspace-packages.cjs|scripts/prepack-resolve-workspace.cjs|scripts/postpack-restore-workspace.cjs|scripts/validate-pack.js|native/npm/*/package.json|pnpm-lock.yaml) return 0 ;;
+    .dockerignore|.npmignore|Dockerfile|docker/*|tests/e2e/docker/*|scripts/install.js|scripts/link-workspace-packages.cjs|scripts/prepack-resolve-workspace.cjs|scripts/postpack-restore-workspace.cjs|scripts/validate-pack.js|native/npm/*/package.json) return 0 ;;
     *) return 1 ;;
   esac
 }
 
-HEAVY_CODE=""
-WEB=""
-PORTABILITY=""
-WINDOWS_E2E=""
-DOCKER=""
-NATIVE_ATTENDED=""
-while IFS= read -r file; do
-  [ -z "$file" ] && continue
-  if is_core_file "$file"; then
-    HEAVY_CODE="${HEAVY_CODE}${file}"$'\n'
-  fi
-  if is_web_file "$file"; then
-    WEB="${WEB}${file}"$'\n'
-  fi
-  if is_portability_file "$file"; then
-    PORTABILITY="${PORTABILITY}${file}"$'\n'
-  fi
-  if is_windows_e2e_file "$file"; then
-    WINDOWS_E2E="${WINDOWS_E2E}${file}"$'\n'
-  fi
-  if is_docker_file "$file"; then
-    DOCKER="${DOCKER}${file}"$'\n'
-  fi
-  if is_native_attended_file "$file"; then
-    NATIVE_ATTENDED="${NATIVE_ATTENDED}${file}"$'\n'
-  fi
-done <<< "$FILES"
-
 write_output() {
-  local key="$1"
-  local value="$2"
-  local notice="$3"
+  echo "$1=$2"
   if [ -n "${GITHUB_OUTPUT:-}" ]; then
-    echo "${key}=${value}" >> "$GITHUB_OUTPUT"
-  fi
-  export "${key//-/_}=${value}"
-  if [ "$value" = "true" ]; then
-    echo "$notice"
-  else
-    echo "::notice::$notice"
+    echo "$1=$2" >> "$GITHUB_OUTPUT"
   fi
 }
 
-if [ -n "$HEAVY_CODE" ]; then
-  write_output "heavy-code-changed" "true" "Build/runtime-relevant files changed:"
-  echo "$HEAVY_CODE"
+# Keep NUL delimiters out of shell variables and check Git's exit status
+# before reading any paths. A rename needs both the deletion and addition.
+paths=$(mktemp)
+trap 'rm -f "$paths"' EXIT
+if [ -z "$BASE" ] || [ "$BASE" = "0000000000000000000000000000000000000000" ] ||
+   ! git diff --no-renames --name-only -z --no-relative --ignore-submodules=none --end-of-options "$BASE" "$HEAD_SHA" -- > "$paths" ||
+   [ ! -s "$paths" ]; then
+  echo "::warning::Missing base, failed diff or empty comparison. Running all checks."
+  HEAVY_CODE=true
+  WEB=true
+  PORTABILITY=true
+  WINDOWS_E2E=true
+  DOCKER=true
+  NATIVE_ATTENDED=true
 else
-  write_output "heavy-code-changed" "false" "No build/runtime-relevant changes — skipping heavy build/test jobs"
+  HEAVY_CODE=false
+  WEB=false
+  PORTABILITY=false
+  WINDOWS_E2E=false
+  DOCKER=false
+  NATIVE_ATTENDED=false
+  while IFS= read -r -d '' file; do
+    printf 'Changed: %q\n' "$file"
+    if is_core_file "$file"; then HEAVY_CODE=true; fi
+    if is_web_file "$file"; then WEB=true; fi
+    if is_portability_file "$file"; then PORTABILITY=true; fi
+    if is_windows_e2e_file "$file"; then WINDOWS_E2E=true; fi
+    if is_docker_file "$file"; then DOCKER=true; fi
+    if is_native_attended_file "$file"; then NATIVE_ATTENDED=true; fi
+    case "$file" in
+      pnpm-lock.yaml|pnpm-workspace.yaml|.npmrc)
+        WEB=true
+        PORTABILITY=true
+        WINDOWS_E2E=true
+        DOCKER=true ;;
+    esac
+  done < "$paths"
 fi
 
-if [ -n "$WEB" ]; then
-  write_output "web-changed" "true" "Web host files changed:"
-  echo "$WEB"
-else
-  write_output "web-changed" "false" "No web host changes"
-fi
-
-if [ -n "$PORTABILITY" ]; then
-  write_output "portability-changed" "true" "Portability-relevant files changed:"
-  echo "$PORTABILITY"
-else
-  write_output "portability-changed" "false" "No portability-relevant changes — skipping Windows portability checks"
-fi
-
-if [ -n "$WINDOWS_E2E" ]; then
-  write_output "windows-e2e-changed" "true" "Windows e2e-relevant files changed:"
-  echo "$WINDOWS_E2E"
-else
-  write_output "windows-e2e-changed" "false" "No Windows e2e-relevant changes — skipping Windows e2e"
-fi
-
-if [ -n "$DOCKER" ]; then
-  write_output "docker-changed" "true" "Docker-relevant files changed:"
-  echo "$DOCKER"
-else
-  write_output "docker-changed" "false" "No Docker-relevant changes — skipping Docker e2e"
-fi
-
-if [ -n "$NATIVE_ATTENDED" ]; then
-  write_output "native-attended-changed" "true" "Native attended maintenance files changed:"
-  echo "$NATIVE_ATTENDED"
-else
-  write_output "native-attended-changed" "false" "No native attended maintenance changes — skipping macOS attended fixtures"
-fi
+write_output heavy-code-changed "$HEAVY_CODE"
+write_output web-changed "$WEB"
+write_output portability-changed "$PORTABILITY"
+write_output windows-e2e-changed "$WINDOWS_E2E"
+write_output docker-changed "$DOCKER"
+write_output native-attended-changed "$NATIVE_ATTENDED"

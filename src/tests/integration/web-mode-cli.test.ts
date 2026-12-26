@@ -189,6 +189,50 @@ test('launchWebMode prefers the packaged standalone host and opens the resolved 
   assert.equal(webMode.readPidFile(pidFilePath), 99999)
 })
 
+test('launchWebMode runs the source-dev host with next dev --webpack (#3280)', async (t) => {
+  const tmp = mkdtempSync(join(tmpdir(), 'gsd-web-src-webpack-'))
+  const webRoot = join(tmp, 'web')
+  mkdirSync(webRoot, { recursive: true })
+  writeFileSync(join(webRoot, 'package.json'), '{"name":"web"}\n')
+  t.after(() => { rmSync(tmp, { recursive: true, force: true }) })
+
+  let spawnInvocation: { command: string; args: readonly string[]; cwd: unknown } | undefined
+  const status = await webMode.launchWebMode(
+    {
+      cwd: '/tmp/src-project',
+      projectSessionsDir: '/tmp/.gsd/sessions/src',
+      agentDir: '/tmp/.gsd/agent',
+      packageRoot: tmp,
+    },
+    {
+      initResources: () => {},
+      resolvePort: async () => 45124,
+      execPath: '/custom/node',
+      env: { TEST_ENV: '1' },
+      platform: 'linux',
+      spawn: (command, args, options) => {
+        spawnInvocation = { command, args, cwd: (options as Record<string, any>).cwd }
+        return { pid: 99998, once: () => undefined, unref: () => {} } as any
+      },
+      waitForBootReady: async () => undefined,
+      openBrowser: () => {},
+      pidFilePath: join(tmp, 'web-server.pid'),
+      registryPath: join(tmp, 'web-instances.json'),
+      hostLogDir: tmp,
+      writePidFile: webMode.writePidFile,
+      stderr: { write: () => true },
+    },
+  )
+
+  assert.equal(status.ok, true)
+  if (!status.ok) throw new Error('expected successful web launch status')
+  assert.equal(status.hostKind, 'source-dev')
+  assert.ok(spawnInvocation, 'spawn must have been called')
+  assert.equal(spawnInvocation!.command, 'npm')
+  assert.deepEqual(spawnInvocation!.args, ['run', 'dev', '--', '--webpack', '--hostname', '127.0.0.1', '--port', '45124'])
+  assert.equal(spawnInvocation!.cwd, webRoot)
+})
+
 test('launchWebMode honors GSD_WEB_NO_AUTH for externally protected deployments', async (t) => {
   const tmp = mkdtempSync(join(tmpdir(), 'gsd-web-no-auth-'))
   const standaloneRoot = join(tmp, 'dist', 'web', 'standalone')

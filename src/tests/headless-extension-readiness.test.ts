@@ -6,7 +6,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { waitForExtensionReadiness } from "../headless.ts";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { RpcClient } from "@gsd/agent-modes/modes/rpc/rpc-client.js";
+import { parseHeadlessArgs, runHeadless, waitForExtensionReadiness } from "../headless.ts";
 
 function abortOnlyWaitForEvent(): {
 	waitForEvent: (timeoutMs: number, signal: AbortSignal) => Promise<boolean>;
@@ -78,4 +82,39 @@ test('a settled wait is re-checked against termination before dispatching', asyn
 	terminated = true;
 	assert.equal(await waitForExtensionReadiness(opts), "terminated");
 	assert.equal(calls.onTimeout, 0);
+});
+
+test("--model waits for delayed provider registration before lookup and dispatch", async (t) => {
+	const project = mkdtempSync(join(tmpdir(), "headless-readiness-"));
+	t.after(() => rmSync(project, { recursive: true, force: true }));
+	mkdirSync(join(project, ".gsd"));
+	t.mock.method(process, "cwd", () => project);
+	t.mock.method(process, "exit", (code: number) => { throw new Error(`exit ${code}`); });
+
+	const calls: string[] = [];
+	const rpc = RpcClient.prototype;
+	t.mock.method(rpc, "start", async () => {});
+	t.mock.method(rpc, "stop", async () => {});
+	t.mock.method(rpc, "init", async function (this: RpcClient) {
+		setImmediate(() => {
+			calls.push("registered");
+			this["handleLine"](JSON.stringify({ type: "extensions_ready" }));
+		});
+	});
+	t.mock.method(rpc, "getAvailableModels", async () => {
+		calls.push("lookup");
+		return calls.includes("registered") ? [{ provider: "ollama", id: "local" }] : [];
+	});
+	t.mock.method(rpc, "setModel", async (provider: string, id: string, opts: { persist: boolean }) => {
+		assert.equal(opts.persist, false);
+		calls.push(`${provider}/${id}`);
+	});
+	t.mock.method(rpc, "prompt", async function (this: RpcClient) {
+		calls.push("prompt");
+		this["handleLine"](JSON.stringify({ type: "agent_end", messages: [] }));
+	});
+
+	const options = parseHeadlessArgs(["node", "gsd", "headless", "status", "--model", "ollama/local", "--timeout", "5000"]);
+	await assert.rejects(runHeadless(options), { message: "exit 0" });
+	assert.deepEqual(calls, ["registered", "lookup", "ollama/local", "prompt"]);
 });

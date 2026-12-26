@@ -9,8 +9,8 @@
 
 import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, realpathSync, writeFileSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, mkdtempSync, readdirSync, realpathSync, writeFileSync, rmSync } from "node:fs";
+import { basename, join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 
@@ -28,6 +28,7 @@ import {
   type EvalReviewArgs,
   type EvalReviewState,
 } from "../commands-eval-review.js";
+import { checkSliceEvalReview } from "../commands-ship.js";
 import { GSD_COMMAND_DESCRIPTION, TOP_LEVEL_SUBCOMMANDS } from "../commands/catalog.js";
 import { _clearGsdRootCache } from "../paths.js";
 
@@ -374,7 +375,7 @@ describe("buildEvalReviewContext", () => {
   it("populates outputPath using the canonical slice file naming", async () => {
     const state = fakeReady({ summaryBytes: 64 });
     const ctx = await buildEvalReviewContext(state, "M001");
-    assert.ok(ctx.outputPath.endsWith("07-EVAL-REVIEW.md"));
+    assert.ok(ctx.outputPath.endsWith("01-07-EVAL-REVIEW.md"));
   });
 
   it("emits the short fallback marker when AI-SPEC read fails with a verbose error", async () => {
@@ -427,16 +428,32 @@ describe("buildEvalReviewContext", () => {
 // ─── evalReviewWritePath ──────────────────────────────────────────────────────
 
 describe("evalReviewWritePath", () => {
-  it("computes the canonical write path purely from inputs", () => {
-    const sliceDir = join("/repo", ".gsd", "phases", "01-test");
-    const expected = join(sliceDir, "07-EVAL-REVIEW.md");
-    assert.equal(evalReviewWritePath(sliceDir, "S07"), expected);
+  it("uses the full slice name in the phase directory", () => {
+    const basePath = realpathSync(mkdtempSync(join(tmpdir(), "gsd-eval-write-")));
+    try {
+      const phaseDir = join(basePath, ".gsd", "phases", "01-test");
+      mkdirSync(phaseDir, { recursive: true });
+      assert.equal(evalReviewWritePath(basePath, "M001", "S07"), join(phaseDir, "01-07-EVAL-REVIEW.md"));
+      assert.deepEqual(readdirSync(phaseDir), [], "computing the path writes nothing");
+    } finally {
+      _clearGsdRootCache();
+      rmSync(basePath, { recursive: true, force: true });
+    }
   });
 
-  it("does not touch the filesystem", () => {
-    const sliceDir = join("/nonexistent", "path", "abc");
-    const result = evalReviewWritePath(sliceDir, "S99");
-    assert.ok(result.endsWith("99-EVAL-REVIEW.md"));
+  it("uses the slice directory of the older layout, and the reader finds the file", () => {
+    const basePath = realpathSync(mkdtempSync(join(tmpdir(), "gsd-eval-write-")));
+    try {
+      const sliceDir = join(basePath, ".gsd", "milestones", "M001", "slices", "S07");
+      mkdirSync(sliceDir, { recursive: true });
+      const path = evalReviewWritePath(basePath, "M001", "S07");
+      assert.equal(path, join(sliceDir, "S07-EVAL-REVIEW.md"));
+      writeFileSync(path, "review", "utf-8");
+      assert.equal(findEvalReviewFile(basePath, "M001", "S07"), path);
+    } finally {
+      _clearGsdRootCache();
+      rmSync(basePath, { recursive: true, force: true });
+    }
   });
 });
 
@@ -464,6 +481,32 @@ describe("findEvalReviewFile", () => {
     writeFileSync(target, "---\nschema: eval-review/v1\n---\n", "utf-8");
     const found = findEvalReviewFile(basePath, "M001", "S07");
     assert.equal(found, realpathSync(target));
+  });
+
+  describe("a slice with the number of its milestone (S01 of M001)", () => {
+    const review = (slice: string) => [
+      "---", "schema: eval-review/v1", "verdict: PRODUCTION_READY", "coverage_score: 85", "infrastructure_score: 80",
+      "overall_score: 83", "generated: 2026-04-28T14:00:00Z", `slice: ${slice}`, "milestone: M001", "gaps: []",
+      "counts:", "  blocker: 0", "  major: 0", "  minor: 0", "---", "",
+    ].join("\n");
+    const put = (name: string, content: string) => {
+      const path = join(realpathSync(join(basePath, ".gsd", "phases", "01-test")), name);
+      writeFileSync(path, content, "utf-8");
+      return path;
+    };
+
+    it("finds the file that the command writes, in the reader and in the ship check", async () => {
+      const path = evalReviewWritePath(basePath, "M001", "S01");
+      assert.equal(basename(path), "01-01-EVAL-REVIEW.md");
+      writeFileSync(path, review("S01"), "utf-8");
+      assert.equal(realpathSync(findEvalReviewFile(basePath, "M001", "S01")!), realpathSync(path));
+      assert.equal((await checkSliceEvalReview(basePath, "M001", "S01")).kind, "ok");
+    });
+
+    it("does not read a short-named file: that is the name of the milestone", () => {
+      put("01-EVAL-REVIEW.md", review("S01"));
+      assert.equal(findEvalReviewFile(basePath, "M001", "S01"), null);
+    });
   });
 });
 

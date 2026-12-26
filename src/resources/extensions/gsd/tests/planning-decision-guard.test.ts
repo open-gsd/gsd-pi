@@ -12,7 +12,7 @@ import { saveDecisionToDb } from "../db-writer.ts";
 import {
   activeVerifyFieldDecisions,
   isVerifyFieldDecision,
-  validateVerifyAgainstActiveDecisions,
+  assertPlanningTaskVerify,
 } from "../planning-decision-guard.ts";
 
 function makeBase(): string {
@@ -64,7 +64,7 @@ test("isVerifyFieldDecision matches verify-related scopes and decision text", ()
   );
 });
 
-test("validateVerifyAgainstActiveDecisions cites governing decisions on prose verify (#2248)", async (t) => {
+test("assertPlanningTaskVerify cites governing decisions on prose verify (#2248)", async (t) => {
   const base = makeBase();
   t.after(() => cleanup(base));
   const saved = await saveDecisionToDb({
@@ -75,16 +75,15 @@ test("validateVerifyAgainstActiveDecisions cites governing decisions on prose ve
     rationale: "Pre-exec gate",
   }, base);
   assert.equal(activeVerifyFieldDecisions("M001").length, 1);
-  const error = validateVerifyAgainstActiveDecisions(
-    "Document exists and contains all required sections",
-    "M001",
+  assert.throws(
+    () => assertPlanningTaskVerify("Document exists and contains all required sections", {
+      milestoneId: "M001", sliceId: "S01", taskId: "T01",
+    }),
+    new RegExp(`Task T01 Verify violates active decision.*${saved.id}.*does not look like a runnable command`),
   );
-  assert.ok(error);
-  assert.match(error, new RegExp(saved.id));
-  assert.match(error, /does not look like a runnable command/);
 });
 
-test("validateVerifyAgainstActiveDecisions passes shell verify when verify decisions are active", async (t) => {
+test("assertPlanningTaskVerify passes shell verify when verify decisions are active", async (t) => {
   const base = makeBase();
   t.after(() => cleanup(base));
   await saveDecisionToDb({
@@ -94,8 +93,7 @@ test("validateVerifyAgainstActiveDecisions passes shell verify when verify decis
     choice: "Shell commands only",
     rationale: "Pre-exec gate",
   }, base);
-  assert.equal(
-    validateVerifyAgainstActiveDecisions("grep -q needle docs/file.md", "M001"),
-    null,
-  );
+  assert.doesNotThrow(() => assertPlanningTaskVerify("grep -q needle docs/file.md", {
+    milestoneId: "M001", sliceId: "S01", taskId: "T01",
+  }));
 });

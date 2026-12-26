@@ -12,7 +12,8 @@ import {
   getLatestAssessmentByScope,
   isDbAvailable,
 } from "./gsd-db.js";
-import { readClosedSliceIds, readMilestone, readMilestoneSlices } from "./db/lifecycle-read.js";
+import { readMilestone, readMilestoneSlices } from "./db/lifecycle-read.js";
+import { isNeverWillRunSliceStatus } from "./status-guards.js";
 import { resolveExpectedArtifactPath } from "./auto-artifact-paths.js";
 import { repairAdoptedMilestoneSummaryProjection } from "./tools/complete-milestone.js";
 import {
@@ -215,7 +216,11 @@ export async function evaluateGuardedCompleteMilestoneDispatch(
         level: "warning",
       };
     }
-    for (const sliceId of readClosedSliceIds(mid)) {
+    // #3292: a skipped/deferred slice did no work and has no UAT to sign off.
+    const uatSliceIds = readMilestoneSlices(mid)
+      .filter((slice) => slice.closed && !isNeverWillRunSliceStatus(slice.status))
+      .map((slice) => slice.id);
+    for (const sliceId of uatSliceIds) {
       const result = readUatGateVerdict(mid, sliceId);
       if (!result) {
         return {

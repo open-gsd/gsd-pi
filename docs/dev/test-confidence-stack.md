@@ -7,13 +7,13 @@ This document maps **what protects what** across local scripts and CI. Use it wh
 | When | Run locally | CI equivalent | Blocks merge? |
 |------|-------------|---------------|---------------|
 | Every push | `npm run verify:fast` | `fast-gates` | Yes |
-| Fast iteration while editing | `npm run verify:pr` | Partial `build` job (`build:core` + unit tests) | No — not sufficient alone |
+| Fast iteration while editing | `npm run verify:pr` | Parts of `build`, `unit` and `package-e2e` | No — not sufficient alone |
 | Decide whether the heavy merge gate is needed | `npm run verify:merge:needed -- --base upstream/main` | `fast-gates` path classification | No — advisory |
-| **Before requesting PR review on heavy-code changes** | **`npm run verify:merge`** | `build` | Yes (when `heavy-code-changed`) |
+| **Before requesting PR review on heavy-code changes** | **`npm run verify:merge`** | `build` and most of `unit`, `integration` and `package-e2e` | Yes (when `heavy-code-changed`) |
 | Full evaluation baseline | `npm run test:evaluation` | Partial (blocking tiers + auxiliary) | No |
 | Repo-wide coverage report | `npm run test:coverage:full` | `Coverage report` workflow | Separate workflow |
 | Coverage thresholds | `npm run test:coverage` | `Coverage report` workflow | Separate workflow |
-| Docker paths changed | `npm run test:e2e:docker` | `build` Docker e2e step | Yes when triggered |
+| Docker paths changed | `npm run test:e2e:docker` | `package-e2e` Docker e2e step | Yes when triggered |
 | Portability paths changed | Windows job + package tests | `windows-portability` | Yes when triggered |
 | Windows smoke (experimental) | `npm run test:e2e:windows-smoke` | `windows-smoke-e2e` | **Warn only** (`continue-on-error`) |
 
@@ -45,7 +45,7 @@ same-stem test file.
 | `src/` + GSD extension | `node --test` on compiled `dist-test/` | `test:unit` | Primary app unit tests; compile via `test:compile` |
 | Extension integration suites | `node --test` + `resolve-ts.mjs` | `test:integration` | ollama, async-jobs, browser-tools, search-the-web, bg-shell, slash-commands |
 | `packages/*` | `node --test` (compiled to dist-test) | `test:packages` | Every linkable package must have ≥1 test (`verify:workspace-coverage`) |
-| `@gsd/pi-ai` vitest | `vitest --run` | `pnpm --filter @gsd/pi-ai test` | Wired into CI `build` and `verify:merge`; not covered by `test:packages` |
+| `@gsd/pi-ai` vitest | `vitest run` | `pnpm --filter @gsd/pi-ai run test` | Wired into CI `package-e2e` and `verify:merge`. `run test` fails when the script is missing; the lifecycle form `pnpm test` does not. Not covered by `test:packages`. |
 | Extensions with ≥5 source files | `tests/*.test.*` required | `verify:extension-coverage` | Enforced in `verify:merge` |
 | `scripts/__tests__` | `node --test` | `verify:fast` | CI contract/policy regressions |
 | `tests/e2e/` | `node --test` against built binary | `test:e2e` | Requires `GSD_SMOKE_BINARY=dist/loader.js` |
@@ -56,16 +56,18 @@ same-stem test file.
 
 ### Block merge (PR)
 
-When `heavy-code-changed=true`, CI runs the Linux build and test stack in one job to avoid repeated checkout/setup/install/artifact restore overhead:
+When `heavy-code-changed=true`, `build` compiles the native addon, core and web host. CI keeps the portable and web archives for three days so failed jobs can reuse them. After they expire, rerun the full workflow to rebuild them.
 
-1. `build` — compile, web host, `validate-pack`, workspace coverage gate
-2. `build` — compiled unit tests, package tests, `@gsd/pi-ai` vitest, integration tests, and e2e smoke
-3. `build` — Docker e2e when `docker-changed=true`
+Three Linux jobs restore the build and run in parallel.
 
-Native package tests are skipped in the main Linux package-test step unless native/portability paths changed; otherwise a full Rust native rebuild can dominate unrelated CI runs.
+1. `unit` splits the compiled files across three runners. Part 1 runs the isolated performance baseline first. Each part checks the completed file list.
+2. `integration` installs Chromium and runs the integration suites.
+3. `package-e2e` runs extension type checks, package validation, workspace and extension coverage checks, package tests, `@gsd/pi-ai`, daemon tests, e2e and G8. Docker e2e runs when `docker-changed=true`.
+
+For `portability-changed=true`, `package-e2e` sets up the same Rust toolchain and cache as `build` before running native package tests. Other changes skip those native tests.
 Compiled package tests use Node's `--test-force-exit` so leaked handles in one package do not idle until the CI watchdog fires after all assertions pass.
 
-Local parity: **`npm run verify:merge`** (runs the same npm scripts sequentially, including `verify:extension-coverage`). It also builds `pnpm run build:native:test` and stages `dist-test/native/addon/` with `GSD_NATIVE_PREFER_LOCAL=1`, matching the CI `build` job; requires a local Rust toolchain. Use `npm run verify:merge:needed -- --base upstream/main` first so you only pay for it when the diff would actually trigger CI's heavy Linux gate.
+Run `npm run verify:merge:needed -- --base upstream/main` first. For heavy changes, `npm run verify:merge` runs the main checks sequentially, including `verify:extension-coverage`. It needs Rust to build the native addon and stages it in `dist-test/native/addon/` for compiled tests. Check the separate performance, daemon and G8 results in CI.
 
 `verify:fast` also runs:
 

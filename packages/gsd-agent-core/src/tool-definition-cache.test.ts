@@ -440,3 +440,78 @@ describe("Phase 7 — Skip Redundant Rebinding", () => {
 		);
 	});
 });
+
+// A tool an extension registers after the session started (for example from an
+// unawaited session_start handler) reaches refreshToolRegistry() with no
+// options through the runtime's refreshTools binding (#3281).
+describe("Dynamic registration after session start (#3281)", () => {
+	function extensionTool(name: string) {
+		return {
+			definition: { name, description: name, parameters: {}, promptSnippet: undefined, promptGuidelines: undefined, execute: async () => {} },
+			sourceInfo: createSyntheticSourceInfo("<test-ext>", { source: "extension" }),
+		};
+	}
+
+	function activeNames(host: any): string[] {
+		return host.agent.state.tools.map((t: { name: string }) => t.name);
+	}
+
+	test("a newly registered tool becomes active and previously active tools stay active", () => {
+		const host = makeHost();
+		const mod = new AgentSessionExtensionsModule(host);
+		mod.refreshToolRegistry({ activeToolNames: ["read", "bash", "edit", "write"] });
+
+		host._extensionRunner.getAllRegisteredTools = () => [extensionTool("search-the-web")];
+		mod.refreshToolRegistry();
+
+		const active = activeNames(host);
+		assert.ok(active.includes("search-the-web"), "new tool should be in the active tool set");
+		for (const name of ["read", "bash", "edit", "write"]) {
+			assert.ok(active.includes(name), `${name} should stay active`);
+		}
+	});
+
+	test("each tool of a sequential registration becomes active", () => {
+		const host = makeHost();
+		const mod = new AgentSessionExtensionsModule(host);
+		mod.refreshToolRegistry({ activeToolNames: ["read"] });
+
+		const registered = [extensionTool("search-the-web")];
+		host._extensionRunner.getAllRegisteredTools = () => [...registered];
+		mod.refreshToolRegistry();
+		registered.push(extensionTool("search_and_read"));
+		mod.refreshToolRegistry();
+
+		const active = activeNames(host);
+		assert.ok(active.includes("search-the-web"), "first registered tool should stay active");
+		assert.ok(active.includes("search_and_read"), "second registered tool should be active");
+	});
+
+	test("a tool that was deactivated stays inactive when another tool is registered", () => {
+		const host = makeHost();
+		const mod = new AgentSessionExtensionsModule(host);
+		host._extensionRunner.getAllRegisteredTools = () => [extensionTool("fetch_page")];
+		mod.refreshToolRegistry({ activeToolNames: ["read", "bash"], includeAllExtensionTools: true });
+		assert.ok(activeNames(host).includes("fetch_page"), "precondition: fetch_page active");
+
+		host.setActiveToolsByName(["read", "bash"]);
+		host._extensionRunner.getAllRegisteredTools = () => [extensionTool("fetch_page"), extensionTool("search-the-web")];
+		mod.refreshToolRegistry();
+
+		const active = activeNames(host);
+		assert.ok(active.includes("search-the-web"), "the new tool should be active");
+		assert.ok(!active.includes("fetch_page"), "a deactivated tool already in the registry should stay inactive");
+		assert.ok(!active.includes("edit"), "an inactive base tool should stay inactive");
+	});
+
+	test("an allow-list still keeps a newly registered tool outside it inactive", () => {
+		const host = makeHost("/tmp/project", ["read", "bash"]);
+		const mod = new AgentSessionExtensionsModule(host);
+		mod.refreshToolRegistry({ activeToolNames: ["read", "bash"] });
+
+		host._extensionRunner.getAllRegisteredTools = () => [extensionTool("search-the-web")];
+		mod.refreshToolRegistry();
+
+		assert.deepEqual(activeNames(host).sort(), ["bash", "read"]);
+	});
+});

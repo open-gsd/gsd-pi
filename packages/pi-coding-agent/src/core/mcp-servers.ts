@@ -1,0 +1,222 @@
+/**
+ * MCP server configuration and the servers extensions register with `pi.registerMcpServer()`.
+ *
+ * The core only validates and stores registrations. The MCP extension (built in, or another
+ * extension that handles `mcp_servers_change`) connects them next to the servers from `mcp.json`.
+ * The configuration types are those of the published `mcp.json` schema (`mcp-config-schema.ts`:
+ * pi-mcp's shared `mcpServers` fields and pi's own), as validated here.
+ */
+
+import { validateMcpServerConfig as validateMcpServerFields } from "@gsd/pi-mcp";
+import type { McpHttpServerEntry, McpStdioServerEntry } from "./mcp-config-schema.js";
+
+export type { McpOAuthConfig } from "./mcp-config-schema.js";
+
+/**
+ * Regular expression for a tool name pattern where `*` matches any characters, as `toolExposure`,
+ * `--tools`, and `--exclude-tools` accept them.
+ */
+function toolPatternRegExp(pattern: string): RegExp {
+	const source = pattern
+		.split("*")
+		.map((part) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&"))
+		.join(".*");
+	return new RegExp(`^${source}$`);
+}
+
+/** Whether a tool name matches any of the entries, each an exact name or a pattern. */
+export function createToolNameMatcher(entries: readonly string[]): (name: string) => boolean {
+	const names = new Set(entries.filter((entry) => !entry.includes("*")));
+	const patterns = entries.filter((entry) => entry.includes("*")).map(toolPatternRegExp);
+	return (name) => names.has(name) || patterns.some((pattern) => pattern.test(name));
+}
+
+/** MCP resource tools, which reach every server with resources. */
+export const LIST_MCP_RESOURCES_TOOL = "list_mcp_resources";
+export const LIST_MCP_RESOURCE_TEMPLATES_TOOL = "list_mcp_resource_templates";
+export const READ_MCP_RESOURCE_TOOL = "read_mcp_resource";
+
+const MCP_RESOURCE_TOOLS: ReadonlySet<string> = new Set([
+	LIST_MCP_RESOURCES_TOOL,
+	LIST_MCP_RESOURCE_TEMPLATES_TOOL,
+	READ_MCP_RESOURCE_TOOL,
+]);
+
+/** Whether a tool comes from MCP: a server tool (`mcp__<server>__<tool>`) or a resource tool. */
+export function isMcpToolName(name: string): boolean {
+	return name.startsWith("mcp__") || MCP_RESOURCE_TOOLS.has(name);
+}
+
+/** The exposures a server or tool may have, as validated configs name them. */
+export const MCP_EXPOSURES = ["codemode", "deferred", "direct", "hidden"] as const;
+
+/**
+ * - `codemode`: tools are callable from codemode scripts but not declared to the model; the
+ *   `codemode` section lists only the server's namespace. Scripts find them with `api()`.
+ *   `codemode-deferred` is accepted as an alias.
+ * - `deferred`: not declared to the model until the `tool_search` tool loads them; the model then
+ *   calls them directly. Does not need codemode.
+ * - `direct`: tools are declared to the model like any other tool (and callable from codemode).
+ * - `hidden`: tools are registered but unreachable.
+ */
+export type McpExposure = (typeof MCP_EXPOSURES)[number];
+
+/** Older exposure names, accepted in configs and replaced by their current name when validated. */
+export const MCP_EXPOSURE_ALIASES: Readonly<Record<string, McpExposure>> = { "codemode-deferred": "codemode" };
+
+/**
+ * A server entry as validated: the schema's types with exposure aliases resolved to their current
+ * names, which the published schema still accepts.
+ */
+type Validated<Entry> = Omit<Entry, "exposure" | "toolExposure"> & {
+	exposure?: McpExposure;
+	toolExposure?: Record<string, McpExposure>;
+};
+
+/** A server started as a local program that speaks MCP over stdin and stdout. */
+export type McpStdioServerConfig = Validated<McpStdioServerEntry>;
+
+/** A server reached over Streamable HTTP. */
+export type McpHttpServerConfig = Validated<McpHttpServerEntry>;
+
+/** One validated server entry: a stdio or a Streamable HTTP server. */
+export type McpServerConfig = McpStdioServerConfig | McpHttpServerConfig;
+
+/**
+ * Whether pi's Client ID Metadata Documents list a redirect URI for the loopback `callbackUrl`: they list
+ * `/callback` on localhost and 127.0.0.1, on any port. Without `callbackUrl`, pi uses such a URI.
+ */
+export function isClientMetadataDocumentCallback(callbackUrl: string | undefined): boolean {
+	if (callbackUrl === undefined) return true;
+	const url = new URL(callbackUrl);
+	return url.hostname !== "[::1]" && url.pathname === "/callback";
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+const EXPOSURE_VALUES: ReadonlySet<string> = new Set(MCP_EXPOSURES);
+
+function isExposure(value: unknown): value is McpExposure {
+	return typeof value === "string" && EXPOSURE_VALUES.has(value);
+}
+
+/** The exposure an alias stands for; other values are returned unchanged. */
+function resolveExposureAlias(value: unknown): unknown {
+	return typeof value === "string" ? (MCP_EXPOSURE_ALIASES[value] ?? value) : value;
+}
+
+/** A copy of the server entry with exposure aliases replaced by their current names. */
+function resolveExposureAliases(value: Record<string, unknown>): Record<string, unknown> {
+	const { exposure, toolExposure } = value;
+	const resolved: Record<string, unknown> = { ...value };
+	if (exposure !== undefined) resolved.exposure = resolveExposureAlias(exposure);
+	if (isRecord(toolExposure)) {
+		resolved.toolExposure = Object.fromEntries(
+			Object.entries(toolExposure).map(([tool, entry]) => [tool, resolveExposureAlias(entry)]),
+		);
+	}
+	return resolved;
+}
+
+/** Exposure of one tool of a server: its `toolExposure` entry, else the server's `exposure`. */
+export function getMcpToolExposure(config: McpServerConfig, toolName: string): McpExposure {
+	const overrides = config.toolExposure ?? {};
+	const exact = overrides[toolName];
+	if (exact !== undefined) return exact;
+	for (const [pattern, exposure] of Object.entries(overrides)) {
+		if (pattern.includes("*") && toolPatternRegExp(pattern).test(toolName)) return exposure;
+	}
+	return config.exposure ?? "codemode";
+}
+
+/** Checks `exposure` and `toolExposure`, after aliases were resolved. Returns an error message. */
+function checkExposures(entry: Record<string, unknown>): string | undefined {
+	const { exposure, toolExposure } = entry;
+	const exposures = MCP_EXPOSURES.map((value) => `"${value}"`).join(", ");
+	if (exposure !== undefined && !isExposure(exposure)) return `exposure must be one of ${exposures}`;
+	if (toolExposure !== undefined) {
+		if (!isRecord(toolExposure)) return "toolExposure must map tool names to exposures";
+		for (const [tool, value] of Object.entries(toolExposure)) {
+			if (!isExposure(value)) return `toolExposure "${tool}" must be one of ${exposures}`;
+		}
+	}
+	return undefined;
+}
+
+const LOOPBACK_HOSTS = ["localhost", "127.0.0.1", "[::1]"];
+
+/** Checks `auth` of an HTTP server, which sends a provider's credential to `url`. Returns an error message. */
+function checkAuth(auth: unknown, url: string): string | undefined {
+	if (auth === undefined) return undefined;
+	if (!isRecord(auth) || typeof auth.provider !== "string" || !auth.provider) {
+		return "auth.provider must be a provider name";
+	}
+	const parsed = new URL(url);
+	if (parsed.protocol !== "https:" && !LOOPBACK_HOSTS.includes(parsed.hostname)) {
+		return "auth requires an https URL, or http on localhost, 127.0.0.1, or [::1]";
+	}
+	return undefined;
+}
+
+/**
+ * Validate one server entry of the `mcpServers` shape: pi-mcp's shared fields and pi's own. Returns a
+ * copy of the config with exposure aliases resolved, or an error message.
+ */
+export function validateMcpServerConfig(name: string, raw: unknown): McpServerConfig | string {
+	const result = validateMcpServerFields(name, isRecord(raw) ? resolveExposureAliases(raw) : raw, {
+		checkMetadataDocumentCallback: (callbackUrl) =>
+			isClientMetadataDocumentCallback(callbackUrl)
+				? undefined
+				: 'oauth.clientRegistration "cimd" requires oauth.callbackUrl on localhost or 127.0.0.1 with path /callback',
+	});
+	if (result.kind === "invalid") return result.error;
+	const error =
+		checkExposures(result.config) ??
+		(result.kind === "http" ? checkAuth(result.config.auth, result.config.url) : undefined);
+	if (error) return `server "${name}": ${error}`;
+	// The cast holds because pi's fields were checked above, which the types cannot express.
+	return result.config as McpServerConfig;
+}
+
+/** A server an extension registered with `pi.registerMcpServer()`. */
+export interface RegisteredMcpServer {
+	name: string;
+	config: McpServerConfig;
+	/** Path of the extension that registered the server. */
+	extensionPath: string;
+}
+
+/** Servers registered by the extensions of one runtime. */
+export class McpServerRegistry {
+	private readonly servers = new Map<string, RegisteredMcpServer>();
+	private changeListener: (() => void) | undefined;
+
+	/** Register or replace a server. The caller checks ownership. */
+	register(server: RegisteredMcpServer): void {
+		this.servers.set(server.name, server);
+		this.changeListener?.();
+	}
+
+	/** Remove a server registered by `extensionPath`. Servers of other extensions are left alone. */
+	unregister(name: string, extensionPath: string): void {
+		if (this.servers.get(name)?.extensionPath !== extensionPath) return;
+		this.servers.delete(name);
+		this.changeListener?.();
+	}
+
+	get(name: string): RegisteredMcpServer | undefined {
+		return this.servers.get(name);
+	}
+
+	/** Copies of the registered servers, in registration order. */
+	list(): RegisteredMcpServer[] {
+		return [...this.servers.values()].map((server) => ({ ...server, config: structuredClone(server.config) }));
+	}
+
+	/** Called after every change. The runner sets it when it binds, to emit `mcp_servers_change`. */
+	setChangeListener(listener: (() => void) | undefined): void {
+		this.changeListener = listener;
+	}
+}

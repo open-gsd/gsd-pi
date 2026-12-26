@@ -12,6 +12,7 @@ import { GSDError, GSD_STALE_STATE } from "../../errors.js";
 import { logError, logWarning } from "../../workflow-logger.js";
 import { getDbOrNull, openDatabase, transaction } from "../engine.js";
 import { TERMINAL_STATUS_SQL } from "../sql-constants.js";
+import { normalizeSliceArtifactNames, readOldSliceRows } from "./slice-artifact-names.js";
 import { LifecycleCoverageRefusedError } from "../../db-lifecycle-coverage-schema.js";
 import {
   LifecycleBackfillRefusedError,
@@ -426,6 +427,10 @@ export function reconcileWorktreeDb(
           `).run());
         }
 
+        // Old and parked slice rows (#3237) get their names at the end, against the merged rows.
+        const held = hasWtArtifacts ? readOldSliceRows(adapter, "wt.artifacts") : [];
+        const heldPaths = new Set(held.map((row) => row["path"]));
+
         // Always recompute artifact hashes from the content being merged. Older
         // worktree DBs may not have content_hash at all, and migrated old DBs can
         // carry stale default/null hashes after their content changed.
@@ -440,6 +445,7 @@ export function reconcileWorktreeDb(
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
           `);
           for (const row of artifactRows) {
+            if (heldPaths.has(row["path"])) continue;
             const fullContent = String(row["full_content"] ?? "");
             merged.artifacts += countChanges(artifactStmt.run(
               row["path"],
@@ -764,6 +770,10 @@ export function reconcileWorktreeDb(
             WHERE EXISTS (SELECT 1 FROM milestones m WHERE m.id = w.milestone_id)
           `).run());
         }
+
+        // Last: a UAT verdict is judged on the merged texts, slice columns and gates.
+        conflicts.push(...normalizeSliceArtifactNames(adapter, held).reruns);
+        merged.artifacts += held.length;
 
         return { ...merged };
       }), (adopted) => {

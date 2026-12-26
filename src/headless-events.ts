@@ -172,7 +172,7 @@ export function isInteractiveHeadlessTool(toolName: string | undefined): boolean
 /**
  * Decide whether to arm the headless idle-completion timer.
  *
- * Arms once at least one tool call has started (and no interactive tool —
+ * Except for next and quick, arms once a tool call has started (and no interactive tool —
  * ask_user_questions / secure_env_collect — is still awaiting a human answer),
  * so a multi-step command that pauses between tool calls still resolves.
  *
@@ -187,10 +187,14 @@ export function isInteractiveHeadlessTool(toolName: string | undefined): boolean
 export function shouldArmHeadlessIdleTimeout(
   toolCallCount: number,
   interactiveToolCount: number,
-  isQuickCommand = false,
+  command: string,
+  commandArgs: readonly string[] = [],
 ): boolean {
+  // Silent tools and model turns can outlast the idle window. Wait for
+  // next's workflow outcome or quick's agent_end, subject to --timeout.
+  if (command === 'next' || command === 'quick') return false
   if (interactiveToolCount > 0) return false
-  return toolCallCount > 0 || isQuickCommand
+  return toolCallCount > 0 || isQuickCommand(command, commandArgs)
 }
 
 export interface HeadlessTrackedEventLike {
@@ -230,20 +234,20 @@ export function hasDeterministicNoWorkTail(recentEvents: readonly HeadlessTracke
 }
 
 /**
- * Classify final status for summary/logging. Keeps legacy semantics except
- * for deterministic no-work tails, which are labeled distinctly.
+ * Exit code 1 covers both errors and timeouts. Only a deadline or an explicit
+ * timeout outcome proves the latter, even after many successful tool calls.
  */
 export function classifyHeadlessFinalStatus(args: {
   blocked: boolean
   exitCode: number
-  totalEvents: number
+  timedOut: boolean
   recentEvents: readonly HeadlessTrackedEventLike[]
 }): HeadlessFinalStatus {
   if (args.blocked) return 'blocked'
   if (args.exitCode === EXIT_CANCELLED) return 'cancelled'
   if (args.exitCode === EXIT_ERROR) {
     if (hasDeterministicNoWorkTail(args.recentEvents)) return 'no-work-deterministic'
-    return args.totalEvents === 0 ? 'error' : 'timeout'
+    return args.timedOut ? 'timeout' : 'error'
   }
   return 'complete'
 }

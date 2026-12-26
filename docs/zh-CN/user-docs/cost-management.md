@@ -54,7 +54,7 @@ budget_enforcement: pause    # 设置 ceiling 后的默认值
 
 当至少完成两个 slices 后，GSD 会预测剩余成本：
 
-```
+```text
 Projected remaining: $12.40 ($6.20/slice avg × 2 remaining)
 ```
 

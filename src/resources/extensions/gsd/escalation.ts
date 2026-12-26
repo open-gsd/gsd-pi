@@ -361,7 +361,7 @@ export function formatLegacyEscalationNotice(task: TaskRow): string {
   return [
     `Task ${task.id} (slice ${task.slice_id}) is paused by an escalation from before escalations were stored in the database.`,
     `Its question is not in the database, and its file${file} is missing or not readable.`,
-    `Resolve with: /gsd escalate resolve ${task.id} <accept|reject-blocker> [rationale...]`,
+    `Resolve with: /gsd escalate resolve ${task.slice_id}/${task.id} <accept|reject-blocker> [rationale...]`,
     "The response is not carried into the next task. Give your decision to the next task yourself.",
   ].join("\n");
 }
@@ -689,7 +689,7 @@ export function formatEscalationForDisplay(art: EscalationArtifact): string {
     `Recommendation: ${art.recommendation} — ${art.recommendationRationale}`,
     resolved,
     "",
-    `Resolve with: /gsd escalate resolve ${art.taskId} <${art.options.map((o) => o.id).join("|")}|accept|reject-blocker> [rationale...]`,
+    `Resolve with: /gsd escalate resolve ${art.sliceId}/${art.taskId} <${art.options.map((o) => o.id).join("|")}|accept|reject-blocker> [rationale...]`,
   ].join("\n");
 }
 

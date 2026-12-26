@@ -34,6 +34,7 @@ import {
   TASK_HAS_ESCALATION_SQL,
   TASK_HAS_OPEN_ESCALATION_SQL,
   TERMINAL_STATUS_SQL,
+  UAT_REMOVED,
 } from "./sql-constants.js";
 import {
   compareLifecycleShadow,
@@ -949,6 +950,18 @@ export function getLatestUatAttempt(milestoneId: string, sliceId: string): numbe
       AND slice_id = :slice_id
   `).get({ ":milestone_id": milestoneId, ":slice_id": sliceId });
   return Number(row?.["attempt"] ?? 0);
+}
+
+/**
+ * True when the v52 step (#3237) once removed the UAT sign-off of the slice.
+ * The record never ends: from then on only a saved verdict row is UAT evidence.
+ * The ASSESSMENT file can still show the removed verdict, so it never counts.
+ */
+export function isUatSignOffRemoved(milestoneId: string, sliceId: string): boolean {
+  return getDbOrNull()?.prepare(`
+    SELECT 1 FROM gate_runs
+    WHERE gate_id = 'UAT' AND gate_type = '${UAT_REMOVED}' AND milestone_id = :milestone_id AND slice_id = :slice_id LIMIT 1
+  `).get({ ":milestone_id": milestoneId, ":slice_id": sliceId }) !== undefined;
 }
 
 /** True when `runId` is a saved run-uat run of the slice. */

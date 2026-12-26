@@ -17,6 +17,12 @@ export function extractBlockerCategory(
   return undefined;
 }
 
+export function blockerStopReason(route: { failureKind: string; rationale: string }): string {
+  return `Why it stopped: ${route.failureKind === "plan-invalid"
+    ? "The task plan was already replanned once automatically, and the new plan is blocked too."
+    : route.rationale}`;
+}
+
 export function routeBlockerCategory(category: string | undefined | null): BlockerRoute {
   return category === OUT_OF_SURFACE_TOOL_BLOCKER ? "surface-widen" : "replan";
 }

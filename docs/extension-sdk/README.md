@@ -20,7 +20,7 @@ The authoritative guide for building gsd-pi extensions. All extension contributo
 
 ### 1. Create the extension directory
 
-```
+```bash
 mkdir -p ~/.gsd/agent/extensions/my-extension
 ```
 
@@ -67,7 +67,7 @@ export default function (pi: ExtensionAPI) {
 
 Reload extensions in a running session with `/reload`, or launch GSD with a direct path:
 
-```
+```bash
 gsd -e ~/.gsd/agent/extensions/my-extension
 ```
 
@@ -75,7 +75,7 @@ gsd -e ~/.gsd/agent/extensions/my-extension
 
 ## Extension Structure
 
-```
+```text
 my-extension/
 ├── extension-manifest.json   # Required — declares capabilities and metadata
 ├── index.ts                  # Entry point (must export default function)

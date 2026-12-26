@@ -19,7 +19,7 @@ import type {
   ExtensionCommandContext,
   SessionMessageEntry,
 } from "@gsd/pi-coding-agent";
-import { setBeforeAgentStartContext } from "@gsd/pi-coding-agent";
+import { setBeforeAgentStartContext, terminateProcessTree } from "@gsd/pi-coding-agent";
 import { randomUUID } from "node:crypto";
 
 import { GSD_AUTO_MODE, recordAutoMode } from "../shared/gsd-session-metadata.js";
@@ -1177,7 +1177,7 @@ export function stopAutoRemote(projectRoot: string): {
 
   // Send SIGTERM — the auto-mode process has a handler that clears the lock and exits
   try {
-    process.kill(lock.pid, "SIGTERM");
+    terminateProcessTree(lock.pid, "SIGTERM");
     return { found: true, pid: lock.pid };
   } catch (err) {
     return { found: false, error: (err as Error).message };
@@ -1214,7 +1214,7 @@ export function forceStopAutoRemote(projectRoot: string): {
   }
 
   try {
-    process.kill(lock.pid, "SIGTERM");
+    terminateProcessTree(lock.pid, "SIGTERM");
     // Poll for graceful exit before escalating. Synchronous sleep keeps this
     // function sync for its callers (Atomics.wait times out with no notify).
     const deadline = Date.now() + FORCE_STOP_GRACE_MS;
@@ -1223,7 +1223,7 @@ export function forceStopAutoRemote(projectRoot: string): {
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, FORCE_STOP_POLL_MS);
     }
     if (isLockProcessAlive(lock)) {
-      process.kill(lock.pid, "SIGKILL");
+      terminateProcessTree(lock.pid, "SIGKILL");
       // #2532: clearLock now only retires verifiably-dead holders, and a
       // SIGKILLed pid can stay observable through kernel teardown (or, in
       // tests, via mocked liveness). The stop decision was made above, so
@@ -1506,6 +1506,14 @@ function handleLostSessionLock(
   });
   s.active = false;
   s.paused = false;
+  // Other processes consult the worker registry until loop cleanup finishes.
+  if (s.workerId) {
+    try {
+      markWorkerStopping(s.workerId);
+    } catch (err) {
+      debugLog("session-lock-lost-worker-stopping", { error: getErrorMessage(err) });
+    }
+  }
   deactivateGSD();
   setBeforeAgentStartContext(undefined);
   clearUnitTimeout();
@@ -2590,6 +2598,7 @@ export async function pauseAuto(
   // the classifier owns the route, so the row records the classified failure
   // kind, the action and the remediation, and a resume re-enters the kernel
   // advance with that route named on the row instead of re-diagnosing prose.
+  // A fixed pauseReason decides the route; the full message follows it as text.
   // The seven human blocker kinds pause for a person unchanged.
   let pauseReasonText = _errorContext?.message ?? options.pauseReason;
   let automaticRecoveryClassification: RecoveryClassification | null = null;
@@ -2604,6 +2613,7 @@ export async function pauseAuto(
       `recovery:${classification.failureKind}/${classification.action}`,
       classification.reason,
       classification.remediation,
+      options.pauseReason && _errorContext?.message !== options.pauseReason ? _errorContext?.message : undefined,
     ].filter(Boolean).join(" | ");
   }
   try {

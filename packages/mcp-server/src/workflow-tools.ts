@@ -179,11 +179,13 @@ type WorkflowToolExecutors = {
         inputs: string[];
         expectedOutput: string[];
         observabilityImpact?: string;
+        targetRepositories?: string[];
       }>;
       successCriteria?: string;
       proofLevel?: string;
       integrationClosure?: string;
       observabilityImpact?: string;
+      targetRepositories?: string[];
     },
     basePath: string,
     invocation: PlanningInvocation,
@@ -224,6 +226,7 @@ type WorkflowToolExecutors = {
       inputs: string[];
       expectedOutput: string[];
       observabilityImpact?: string;
+      targetRepositories?: string[];
       reworkBriefRef?: string;
       replanReason?: string;
       fullPlanMd?: string;
@@ -2438,6 +2441,21 @@ const optionalNonEmptyString = (field: string) => nonEmptyString(field).optional
 const nonEmptyStringArray = (field: string) =>
   z.array(nonEmptyString(`${field}[]`));
 
+// Optional repository targets for parent workspaces. Mirrors the native
+// `targetRepositories` parameters in bootstrap/db-tools.ts. Without these
+// fields Zod strips the value, so the planning handlers fall back to every
+// declared child repository. Unknown ids are rejected by the handlers against
+// the repository registry; omitting the field keeps the default resolution.
+const optionalTargetRepositories = (description: string) =>
+  z.array(nonEmptyString("targetRepositories[]"))
+    .min(1, "targetRepositories must include at least one repository id when provided")
+    .optional()
+    .describe(description);
+const TASK_TARGET_REPOSITORIES_DESCRIBE =
+  "Repository id(s) this task touches (parent workspace); must match a Declared Repository. Omit for single-repo projects.";
+const SLICE_TARGET_REPOSITORIES_DESCRIBE =
+  "Slice-wide default repository id(s) (parent workspace); must match a Declared Repository. Omit for single-repo projects.";
+
 // Matches the executor's `isNonEmptyString` (trim + length>0) so Zod rejects
 // empty/whitespace fields at parse time. Without this, MCP callers pass "" for
 // the heavy planning fields, Zod accepts it, and the executor rejects one
@@ -2538,11 +2556,13 @@ const planSliceParams = {
     expectedOutput: nonEmptyStringArray("expectedOutput"),
     requiredWorkflowTools: z.array(z.string()).describe("Workflow tools required during execute-task; use [] for ordinary tasks"),
     observabilityImpact: optionalNonEmptyString("observabilityImpact"),
+    targetRepositories: optionalTargetRepositories(TASK_TARGET_REPOSITORIES_DESCRIBE),
   })).optional().describe("Optional full task replacement for the slice. Omit for incremental planning, then call gsd_plan_task once per task."),
   successCriteria: z.string().optional(),
   proofLevel: z.string().optional(),
   integrationClosure: z.string().optional(),
   observabilityImpact: z.string().optional(),
+  targetRepositories: optionalTargetRepositories(SLICE_TARGET_REPOSITORIES_DESCRIBE),
 };
 const planSliceSchema = z.object(planSliceParams);
 
@@ -2757,6 +2777,9 @@ const replanTaskParams = {
   inputs: z.array(z.string()).describe("Updated input files or references"),
   expectedOutput: z.array(z.string()).describe("Updated files this task creates or overwrites"),
   requiredWorkflowTools: z.array(z.string()).describe("Workflow tools required during task execution; use [] for ordinary tasks"),
+  targetRepositories: optionalTargetRepositories(
+    `${TASK_TARGET_REPOSITORIES_DESCRIBE} When omitted, the slice-wide default or the repositories derived from files/expectedOutput apply.`,
+  ),
   reworkBriefRef: z.string().optional().describe("Rework brief ID/reference that triggered this task replan"),
 };
 const replanTaskSchema = z.object(replanTaskParams);
@@ -2949,6 +2972,7 @@ const planTaskParams = {
   expectedOutput: z.array(z.string()).describe("Files this task creates or overwrites"),
   requiredWorkflowTools: z.array(z.string()).describe("Workflow tools required during execute-task; use [] for ordinary tasks"),
   observabilityImpact: optionalNonEmptyString("observabilityImpact").describe("Task observability impact"),
+  targetRepositories: optionalTargetRepositories(TASK_TARGET_REPOSITORIES_DESCRIBE),
 };
 const planTaskSchema = z.object(planTaskParams);
 

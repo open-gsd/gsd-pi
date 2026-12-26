@@ -334,19 +334,25 @@ test('isInteractiveHeadlessTool: non-interactive tools stay false', () => {
   assert.equal(isInteractiveHeadlessTool(undefined), false)
 })
 
+for (const command of ['next', 'quick']) {
+  test(`shouldArmHeadlessIdleTimeout: ${command} waits for completion even after a silent tool call (#3228)`, () => {
+    assert.equal(shouldArmHeadlessIdleTimeout(1, 0, command), false)
+  })
+}
+
 test('shouldArmHeadlessIdleTimeout: arms after tool calls when no interactive tool is in flight', () => {
-  assert.equal(shouldArmHeadlessIdleTimeout(1, 0), true)
-  assert.equal(shouldArmHeadlessIdleTimeout(3, 0), true)
+  assert.equal(shouldArmHeadlessIdleTimeout(1, 0, 'new-milestone'), true)
+  assert.equal(shouldArmHeadlessIdleTimeout(3, 0, 'new-milestone'), true)
 })
 
 test('shouldArmHeadlessIdleTimeout: stays disarmed while interactive tools are in flight (#3714)', () => {
-  assert.equal(shouldArmHeadlessIdleTimeout(1, 1), false)
-  assert.equal(shouldArmHeadlessIdleTimeout(5, 2), false)
+  assert.equal(shouldArmHeadlessIdleTimeout(1, 1, 'new-milestone'), false)
+  assert.equal(shouldArmHeadlessIdleTimeout(5, 2, 'new-milestone'), false)
 })
 
 test('shouldArmHeadlessIdleTimeout: stays disarmed before any tool call has started', () => {
-  assert.equal(shouldArmHeadlessIdleTimeout(0, 0), false)
-  assert.equal(shouldArmHeadlessIdleTimeout(0, 1), false)
+  assert.equal(shouldArmHeadlessIdleTimeout(0, 0, 'new-milestone'), false)
+  assert.equal(shouldArmHeadlessIdleTimeout(0, 1, 'new-milestone'), false)
 })
 
 test('shouldArmHeadlessIdleTimeout: arms for quick commands even with zero tool calls', () => {
@@ -354,11 +360,11 @@ test('shouldArmHeadlessIdleTimeout: arms for quick commands even with zero tool 
   // extension layer — no LLM agent loop, no execution_complete, zero tool
   // calls. Without arming, the completion promise never resolves and the
   // process exits with a spurious "cancelled" (11).
-  assert.equal(shouldArmHeadlessIdleTimeout(0, 0, true), true)
-  // Tool calls still arm for non-quick commands (default isQuickCommand=false).
-  assert.equal(shouldArmHeadlessIdleTimeout(1, 0, false), true)
+  assert.equal(shouldArmHeadlessIdleTimeout(0, 0, 'status'), true)
+  assert.equal(shouldArmHeadlessIdleTimeout(0, 0, 'workflow', ['list']), true)
+  assert.equal(shouldArmHeadlessIdleTimeout(0, 0, 'workflow', ['run']), false)
   // Interactive tools in flight always disarm, even for quick commands.
-  assert.equal(shouldArmHeadlessIdleTimeout(0, 1, true), false)
+  assert.equal(shouldArmHeadlessIdleTimeout(0, 1, 'status'), false)
 })
 
 test('hasDeterministicNoWorkTail: detects select -> input -> notify(cancelled)', () => {
@@ -383,7 +389,7 @@ test('classifyHeadlessFinalStatus: deterministic tail maps to no-work-determinis
   const status = classifyHeadlessFinalStatus({
     blocked: false,
     exitCode: EXIT_ERROR,
-    totalEvents: 11,
+    timedOut: false,
     recentEvents: [
       { type: 'extension_ui_request', detail: 'select: choose milestone' },
       { type: 'extension_ui_request', detail: 'input: provide context' },
@@ -414,12 +420,32 @@ test('classifyChildExitWithoutTerminal: null child exit code is error', () => {
   assert.equal(classifyChildExitWithoutTerminal(null, false), EXIT_ERROR)
 })
 
+test('a post-run quick task error after activity is not a timeout (#3235)', () => {
+  const status = classifyHeadlessFinalStatus({
+    blocked: false,
+    exitCode: EXIT_ERROR,
+    timedOut: false,
+    recentEvents: [{ type: 'tool_execution_end' }, { type: 'agent_end' }],
+  })
+  assert.equal(status, 'error')
+})
+
+test('a deadline before any RPC events is still a timeout', () => {
+  const status = classifyHeadlessFinalStatus({
+    blocked: false,
+    exitCode: EXIT_ERROR,
+    timedOut: true,
+    recentEvents: [],
+  })
+  assert.equal(status, 'timeout')
+})
+
 test('timed-out clean child exit classifies as timeout status (#1967)', () => {
   const exitCode = classifyChildExitWithoutTerminal(0, true)
   const status = classifyHeadlessFinalStatus({
     blocked: false,
     exitCode,
-    totalEvents: 42,
+    timedOut: true,
     recentEvents: [],
   })
   assert.equal(status, 'timeout')

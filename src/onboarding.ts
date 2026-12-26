@@ -344,7 +344,7 @@ export async function runOnboarding(
   const summaryLines: string[] = []
   if (llmConfigured) {
     // Re-read what provider was stored
-    const authed = authStorage.list().filter(id => LLM_PROVIDER_IDS.includes(id))
+    const authed = authStorage.listProviders().filter(id => LLM_PROVIDER_IDS.includes(id))
     if (authed.length > 0) {
       const name = authed[0]
       summaryLines.push(`${pc.green('✓')} LLM provider: ${name}`)
@@ -829,20 +829,26 @@ async function runCustomOpenAIFlow(
 
 // ─── Web Search Provider Step ─────────────────────────────────────────────────
 
-async function runWebSearchStep(
+export async function runWebSearchStep(
   p: ClackModule,
   pc: PicoModule,
   authStorage: AuthStorage,
   isAnthropicAuth: boolean,
 ): Promise<string | null> {
   // Check which LLM provider was configured
-  const authed = authStorage.list().filter(id => LLM_PROVIDER_IDS.includes(id))
+  const authed = authStorage.listProviders().filter(id => LLM_PROVIDER_IDS.includes(id))
   const isAnthropic = isAnthropicAuth && authed.includes('anthropic')
 
   // Check if web search is already configured
   const hasBrave = !!process.env.BRAVE_API_KEY || authStorage.has('brave')
   const hasTavily = !!process.env.TAVILY_API_KEY || authStorage.has('tavily')
-  const existingSearch = hasBrave ? 'Brave Search' : hasTavily ? 'Tavily' : null
+  const preference = authStorage.get('search_provider')
+  const selectedSpecStream = preference?.type === 'api_key' && preference.key === 'specstream'
+  const hasSpecStream = !!process.env.SPECSTREAM_API_KEY?.trim() || authStorage.has('specstream')
+  let existingSearch: string | null = null
+  if (selectedSpecStream && hasSpecStream) existingSearch = 'SpecStream'
+  else if (!selectedSpecStream && hasBrave) existingSearch = 'Brave Search'
+  else if (!selectedSpecStream && hasTavily) existingSearch = 'Tavily'
 
   // Build options based on what's available
   type SearchOption = { value: string; label: string; hint?: string }
@@ -860,11 +866,15 @@ async function runWebSearchStep(
     })
   }
 
-  options.push(
-    { value: 'brave', label: 'Brave Search', hint: 'requires API key — brave.com/search/api' },
-    { value: 'tavily', label: 'Tavily', hint: 'requires API key — tavily.com' },
-    { value: 'skip', label: 'Skip for now', hint: 'use /search-provider inside GSD later' },
-  )
+  const providers = {
+    brave: { name: 'Brave Search', site: 'brave.com/search/api', env: 'BRAVE_API_KEY' },
+    tavily: { name: 'Tavily', site: 'tavily.com', env: 'TAVILY_API_KEY' },
+    specstream: { name: 'SpecStream', site: 'specstream.ai', env: 'SPECSTREAM_API_KEY' },
+  }
+  for (const [value, provider] of Object.entries(providers)) {
+    options.push({ value, label: provider.name, hint: `requires API key — ${provider.site}` })
+  }
+  options.push({ value: 'skip', label: 'Skip for now', hint: 'use /search-provider inside GSD later' })
 
   const choice = await p.select({
     message: 'How do you want to search the web?',
@@ -875,34 +885,27 @@ async function runWebSearchStep(
   if (choice === 'keep') return existingSearch
 
   if (choice === 'anthropic-native') {
+    if (selectedSpecStream) authStorage.set('search_provider', { type: 'api_key', key: 'auto' })
     p.log.success(`Web search: ${pc.green('Anthropic built-in')} — works out of the box`)
     return 'Anthropic built-in'
   }
 
-  if (choice === 'brave') {
+  if (choice === 'brave' || choice === 'tavily' || choice === 'specstream') {
+    const provider = providers[choice]
     const key = await p.password({
-      message: `Paste your Brave Search API key ${pc.dim('(brave.com/search/api)')}:`,
+      message: `Paste your ${provider.name} API key ${pc.dim('(' + provider.site + ')')}:`,
       mask: '●',
     })
     if (p.isCancel(key) || !(key as string)?.trim()) return null
     const trimmed = (key as string).trim()
-    authStorage.set('brave', { type: 'api_key', key: trimmed })
-    process.env.BRAVE_API_KEY = trimmed
-    p.log.success(`Web search: ${pc.green('Brave Search')} configured`)
-    return 'Brave Search'
-  }
-
-  if (choice === 'tavily') {
-    const key = await p.password({
-      message: `Paste your Tavily API key ${pc.dim('(tavily.com)')}:`,
-      mask: '●',
-    })
-    if (p.isCancel(key) || !(key as string)?.trim()) return null
-    const trimmed = (key as string).trim()
-    authStorage.set('tavily', { type: 'api_key', key: trimmed })
-    process.env.TAVILY_API_KEY = trimmed
-    p.log.success(`Web search: ${pc.green('Tavily')} configured`)
-    return 'Tavily'
+    authStorage.set(choice, { type: 'api_key', key: trimmed })
+    process.env[provider.env] = trimmed
+    // A SpecStream key alone never opts the user into this backend.
+    if (choice === 'specstream' || selectedSpecStream) {
+      authStorage.set('search_provider', { type: 'api_key', key: choice })
+    }
+    p.log.success(`Web search: ${pc.green(provider.name)} configured`)
+    return provider.name
   }
 
   return null

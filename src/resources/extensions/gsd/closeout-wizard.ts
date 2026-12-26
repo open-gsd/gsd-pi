@@ -26,6 +26,7 @@ import {
   isMilestoneWorktreeResidueCandidate,
   pruneEphemeralGhostWorktreeDirectories,
 } from "./worktree-manager.js";
+import { normalizeWorktreePathForCompare, resolveWorktreeProjectRoot } from "./worktree-root.js";
 
 export type CloseoutActionId = "finish_quick" | "finish_milestone";
 
@@ -127,12 +128,28 @@ export function detectIdleMilestoneResidueHint(basePath: string): IdleMilestoneR
   };
 }
 
+/**
+ * The folder the user runs the command in. basePath is the project root, also
+ * for a command in a GSD worktree, and a quick task stays in its own checkout.
+ */
+async function quickTaskCheckout(basePath: string): Promise<string> {
+  try {
+    const { currentDirectoryRoot } = await import("./commands/context.js");
+    const cwd = currentDirectoryRoot();
+    const [here, project] = [cwd, basePath].map((dir) => normalizeWorktreePathForCompare(resolveWorktreeProjectRoot(dir)));
+    if (here === project) return cwd;
+  } catch {
+    // The current folder is gone.
+  }
+  return basePath;
+}
+
 export async function loadCloseoutContext(basePath: string): Promise<CloseoutContext> {
   const unmergedMilestones = await findUnmergedCompletedMilestones(basePath);
   const idleResidueHint =
     unmergedMilestones.length === 0 ? detectIdleMilestoneResidueHint(basePath) : null;
   return {
-    strandedQuick: detectStrandedQuickBranch(basePath),
+    strandedQuick: detectStrandedQuickBranch(await quickTaskCheckout(basePath)),
     unmergedMilestones,
     idleResidueHint,
   };
@@ -141,7 +158,8 @@ export async function loadCloseoutContext(basePath: string): Promise<CloseoutCon
 export function getPrimaryCloseoutRecommendation(
   closeout: CloseoutContext,
 ): CloseoutActionId | null {
-  if (closeout.strandedQuick) return "finish_quick";
+  // Another session may still run the quick task: nothing that moves the checkout is preselected.
+  if (closeout.strandedQuick) return null;
   if (closeout.unmergedMilestones.length > 0) return "finish_milestone";
   return null;
 }
@@ -155,8 +173,7 @@ export function buildCloseoutMenuActions(closeout: CloseoutContext): NextAction[
     actions.push({
       id: "finish_quick",
       label: "Merge quick task",
-      description: `Squash-merge Q${quick.taskNum} from ${quick.quickBranch} into ${quick.originalBranch}.`,
-      recommended: primary === "finish_quick",
+      description: `Only when no session runs it any more: squash-merge Q${quick.taskNum} from ${quick.quickBranch} into ${quick.originalBranch}.`,
     });
   }
 
@@ -177,7 +194,7 @@ export function buildIdleMenuSummary(state: GSDState, closeout: CloseoutContext)
   if (closeout.strandedQuick) {
     const quick = closeout.strandedQuick;
     return [
-      `Quick task Q${quick.taskNum} finished on ${quick.quickBranch} but is not merged to ${quick.originalBranch}.`,
+      `Quick task Q${quick.taskNum} on ${quick.quickBranch} is not merged to ${quick.originalBranch}. Another session may still run it.`,
     ];
   }
 
@@ -230,21 +247,21 @@ export async function runMergeQuickTask(
   basePath: string,
   strandedQuick?: StrandedQuickBranch | null,
 ): Promise<boolean> {
-  const merged = cleanupQuickBranch(basePath);
-  if (merged) {
+  try {
+    const merged = cleanupQuickBranch(await quickTaskCheckout(basePath), { sessionId: ctx.sessionManager?.getSessionId?.(), adopt: true });
     ctx.ui.notify(
-      `Merged quick task Q${strandedQuick?.taskNum ?? "?"} into ${strandedQuick?.originalBranch ?? "main"}.`,
+      merged
+        ? `Merged quick task Q${strandedQuick?.taskNum ?? "?"} into ${strandedQuick?.originalBranch ?? "main"}.`
+        : "No quick task is left to merge.",
       "info",
     );
     invalidateAllCaches();
-    return true;
+    return merged;
+  } catch (err) {
+    // This prefix ends a headless run at once as blocked (stop-notice.ts).
+    ctx.ui.notify(`Quick task merge blocked: ${err instanceof Error ? err.message : String(err)}`, "error");
+    return false;
   }
-
-  ctx.ui.notify(
-    "Could not merge the quick-task branch automatically. Run `git status`, resolve any conflicts, then retry /gsd.",
-    "error",
-  );
-  return false;
 }
 
 export async function runMergeMilestoneBlocker(

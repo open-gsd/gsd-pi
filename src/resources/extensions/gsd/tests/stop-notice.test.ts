@@ -76,6 +76,9 @@ describe("emitter↔detector round-trip", () => {
     assert.ok(isInteractiveMenuUnavailableNotice(pickerGuidance));
     assert.ok(isBlockedNoticeMessage(pickerGuidance));
 
+    // Emitted by runMergeQuickTask (closeout-wizard.ts, #3307).
+    assert.ok(isInteractiveMenuUnavailableNotice("quick task merge blocked: staged changes"));
+
     // Unrelated notices are not swept up.
     assert.equal(isInteractiveMenuUnavailableNotice("auto-mode complete"), false);
   });

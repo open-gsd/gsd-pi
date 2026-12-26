@@ -66,6 +66,24 @@ HEAD `43033bb9`; top 5 by leverage planned per the non-interactive rule).
 | 037 | Keep only the latest GSD context injection in the model payload (memory-block dedupe) | P1 | M | 036 | DONE |
 | 038 | Stop spending reasoning tokens / double calls on compaction summaries | P2 | S | — | DONE (steps 1-3; step 4 optional model-override skipped) |
 | 039 | Close prompt-budget enforcement gaps (execute-task cap, discuss-slice cap, provider ratio) | P2 | M | — | DONE (execute-task keeps authoritative task plan whole per STOP cond., caps trailing blocks; discuss-slice reuses capPreamble; provider passed at all 3 computeBudgets sites) |
+| 046 | Harden `fetch_page` SSRF (IPv6 brackets + redirect re-check) | P1 | M | — | TODO |
+| 047 | Block non-sqlite bash overwrite vectors for `gsd.db` / `STATE.md` | P1 | M | — | TODO |
+| 048 | Route memory-extractor secrets through shared `redactSecrets` | P1 | S | — | TODO |
+| 049 | Prefer lifecycle authority on task staging and stuck milestone recovery | P1 | M | — | TODO |
+| 050 | Stop O(milestones) scans per Projection Work row during drain | P2 | S | — | TODO |
+| 051 | End dual-write — lifecycle-only cutover (proper route, multi-wave) | P0 | L | 049 for Wave A | TODO |
+
+Plans **046–050** added 2026-12-03 from a standard full-repo audit at HEAD
+`c4073291` (correctness+security very thorough; other categories medium;
+direction separate). The session was non-interactive, so the top findings by
+leverage were planned by default. Research plans 040–044 and program 045 remain
+as previously recorded and are **not** re-planned here.
+
+Plan **051** added 2026-12-03 after maintainer direction: **no dual-write**;
+take the proper lifecycle cutover rather than sealed dual-write. Program is
+wave-sequenced (read monopoly → projection monopoly → stop hierarchy status
+UPDATE → delete dual-write machinery). Do not collapse Wave C/D into a single
+“delete dual-write” PR.
 
 All of 009–017 implemented, tested, and committed on branch `chore/audit-fixes-009-017`
 (2026-07-01). Notable deviations recorded in the plan files: 009 skipped the
@@ -99,7 +117,63 @@ previously-orphaned `message-batcher.test.js` into the daemon test script.
   auto-mode state isn't visible from `gsd-agent-core`'s session-construction
   seam — noted as a deviation, not attempted.
 
+- **046–050 (2026-12-03)**: all independent of each other. Recommended order by
+  priority then leverage: **046 → 047 → 048 → 049 → 050**. 047 and 048 are both
+  security follow-through on authority/persistence; 049 is correctness on the
+  lifecycle strangler. 050 is pure perf on `projection-worker.ts` and must not
+  grow into flush redesign.
+- **051 (2026-12-03)**: **P0 program**. Depends on **049** as Wave A starter
+  (fold 049 into 051a if executing as one branch). Waves A→B→C→D are strict;
+  C is where dual-write **stops**; D deletes the machinery. Orthogonal to
+  046–048 and 050 (those may land in parallel). Supersedes the soft advice to
+  “seal dual-write forever.”
+
 ## Findings surviving verification but NOT planned this round
+
+### From the 2026-12-03 audit (verified at `c4073291`)
+
+Confirmed but below the planning cut this round (or already tracked):
+
+- **Hostname-only SSRF beyond redirect re-check** (DNS rebinding / custom
+  `lookup` pin for `fetch_page`): partially addressed by plan 046 step 2;
+  full DNS pinning like cloud gateway remains a follow-up if 046's redirect
+  re-check is insufficient.
+- **Custom workflow `shell-command` verify denylist** (`custom-verification.ts`):
+  trust boundary is definition author; denylist is weak. Spike allowlist/`execFile`
+  later if custom workflows are user-supplied in the wild.
+- **In-session lease token cache** (`auto/workflow-dispatch-claim.ts`): stale
+  belief until claim insert; durable path already rejects `stale_lease`. S fix
+  when touching leases.
+- **Branch create TOCTOU** (`auto-worktree-branch-lifecycle.ts`): residual race
+  before `nativeBranchForceReset`; M; needs a locking design, not a drive-by.
+- **MCP `projectDir` unconstrained** when `GSD_WORKFLOW_PROJECT_ROOT` unset:
+  local-first default; raise if MCP is exposed remotely.
+- **MCP file-fallback completion from SUMMARY presence** (`mcp-server` server.ts):
+  S correctness when bridge/DB open fails; pair with 049 mindset, separate PR.
+- **Discussion handoff legacy milestone status** (`discussion-handoff.ts`):
+  same dual-read class as 049; narrower UX blast radius — batch with 049 only
+  if the diff stays small; else own plan.
+- **Pre-dispatch `detectStaleRenders` every unit** (`auto/orchestrator.ts`):
+  real cost; redesign needs product call on how often drift repair runs — not
+  planned (VISION: no speculative orchestration layers).
+- **`flushWorkflowProjections` always `renderAllProjections` + full drain**
+  (`projection-flush.ts`): PERF-02; larger than 050; plan after 050 if drain
+  lookup wins are insufficient.
+- **Parallel orchestrator projection tree copy + status poll rewrite**: still
+  open from 2026-07-07 notes; unchanged.
+- **zod dual-major / typebox dual-package / highlight.js@10**: still true;
+  maintainer-gated migrations (VISION).
+- **Hermes CI lint/type + 3.10 matrix**, **`build:core` triple contracts
+  compile**, **verify:merge missing `test:daemon`**, **CONTRIBUTING npm vs
+  pnpm / overrides vs `pnpm-workspace.yaml` pins**, **`packages/db` stub**:
+  still true; DX batch — not planned this round.
+- **Three doc systems drift** + migrate backups omitting `gsd.db*`: still true;
+  S callout in migration docs is the cheap slice.
+- **033/034 plan bodies still missing**; `detectStaleRenders` is live (not a
+  stub). Re-plan fixtures/layout retirement as a design plan before coding —
+  do not resurrect the July "flip stub" steps blindly.
+
+## Findings surviving verification but NOT planned this round (historical)
 
 These were confirmed/adjusted by the audit but left unplanned — lower leverage,
 larger/looser scope, or already partly mitigated. Recorded so they aren't lost.
@@ -146,15 +220,43 @@ Confirmed but below the planning cut this round — batch opportunistically:
 - **Three doc systems drift** (`docs/`, `gitbook/`, `mintlify-docs/`): `docs/user-docs/` is canonical (most active); gitbook/mintlify may be stale. Auditing and consolidating is an L-effort docs initiative.
 - **Two near-identical RPC client copies** (`packages/rpc-client` vs `packages/gsd-agent-modes/src/modes/rpc`): genuine duplication (it caused the 1000-vs-5000ms shutdown drift plan 012 fixes at both sites). De-duping is worthwhile but a deliberate refactor — surface to maintainers before doing it, given VISION's "no cosmetic refactors" rule.
 
-## Direction options (2026-07-07 — maintainer decisions, not ranked against bugs)
+## Direction options (maintainer decisions, not ranked against bugs)
 
 Grounded in repo evidence; each selected one becomes a design/spike plan, not a
 build-everything plan. Effort estimates are coarse.
 
-1. **Finish the flat-phase migration** — ADR-045 written (plan 023, DONE); Option B stage-1 now broken into code plans **032 → 033 → 034** (added 2026-07-08). Stage 2 / Option A (forced migration + legacy-branch deletion) remains release-gated and needs maintainer sign-off on ADR-045's open questions. The drift alarm `detectStaleRenders` is still hard-disabled at HEAD; 034 turns it back on once 032/033 land.
-2. **Linux systemd service packaging for the daemon**: the brief requires macOS AND Linux service install; only `launchd.ts` exists (`packages/daemon/src/cli.ts` wires install/uninstall/status exclusively to launchd). A `systemd.ts` mirroring the launchd trio (user unit in `~/.config/systemd/user/`) + a platform switch is a bounded M. Always-on daemon deployments commonly run on Linux.
-3. **Bidirectional GitHub sync**: `github-sync` is export-only by design (all ops are `ghCreate*/ghClose*/ghAddComment`; zero inbound reads). Maintainers whose backlog lives in GitHub Issues must re-enter everything. Spike a read-only `github-sync import` preview (issues → milestone/task mapping) to surface the DB-single-writer conflict questions before committing to two-way. M–L (coarse).
-4. **Productize the repo's own triage/PR-risk automation as an extension**: `scripts/{ai-triage-policy,issue-dedupe,pr-risk-check,issue-lifecycle}.mjs` (~950 lines, proven in this repo's CI) solve friction every gsd user with a GitHub repo has; the extension host + `gh` wrapper already exist. Spike: wrap `pr-risk-check.mjs` behind a `/pr-risk` command. M (coarse).
+### Updated 2026-12-03 (HEAD `c4073291`)
+
+1. **End dual-write (plan 051)** — maintainer-selected proper route. Not sealed
+   dual-write. Sequence: read monopoly → projection monopoly → stop hierarchy
+   `status` UPDATEs → delete dual-write/shadow-refuse. Plan 049 is Wave A. Map
+   dossier Removal Gates to “blocks dual-write end?” before Wave C; do not block
+   on unrelated gates.
+2. **Lifecycle Kernel + shared closeout / conversation domain** — still
+   "Not yet" in ADR-046; research 040–044 maps the foundation. Do not invent
+   product features that create a second lifecycle.
+3. **Linux systemd user-service packaging for the daemon** — still open;
+   launchd-only install path unchanged.
+4. **Spike read-only `github-sync import` under Import Preview** — still
+   export-only; inbound must be sealed Import Preview → Application (no
+   implicit disk→DB).
+5. **Re-scope flat-phase completion** — `detectStaleRenders` is **live** (July
+   "re-enable stub" path is obsolete). 033/034 plan bodies are still missing;
+   regenerate a design/fixture plan before coding layout retirement.
+6. **Event-append vs event-sourced rebuild / multi-machine merge** — Domain
+   Operations already append immutable events (040–044). Full rebuild-from-
+   events + multi-machine log merge is **not** planned as near-term build;
+   conflicts with documented single-host SQLite coordination unless product
+   prioritizes multi-host. A short design spike is enough if needed.
+
+### Historical (2026-07-07)
+
+1. **Finish the flat-phase migration** — superseded in priority by the 2026-12
+   re-scope above; ADR-045 amended by ADR-046.
+2. **Linux systemd** — still listed in the 2026-12 set.
+3. **Bidirectional GitHub sync** — still listed (import spike).
+4. **Productize `/pr-risk` extension** — still open, weaker coupling to ADR-046
+   than items 1–4 above; not elevated this round.
 
 ## Findings considered and rejected
 
@@ -172,6 +274,27 @@ build-everything plan. Effort estimates are coarse.
 - **Detached GitHub milestone sync unawaited**: labeled "best-effort detached sync" and covered by `recovery-finalize-logs.test.ts`; by design. Rejected.
 - **Pre-merge-check shell-injection**: the tokenizer feeds `execFileSync(binary, args)` with no `shell:true`, so shell metacharacters are inert. Rejected.
 - **Stale-render detection tests skipped / flat-phase migration "incomplete"**: `detectStaleRenders` is intentionally disabled during the shipping v1.4.0 flat-phase migration (documented design), not an accidental coverage hole. Tracked as direction (finish the migration), not a bug. *2026-07-07 update: still disabled three minor versions later with fresh bug fallout — escalated to plan 023 (ADR).*
+
+### Rejected / downgraded in the 2026-12-03 audit
+
+- **Sealed dual-write forever** (advisor suggestion 2026-12-03): **rejected by
+  maintainer** — proper lifecycle-only cutover preferred (plan 051). Prior
+  failed cutover attempts are treated as execution/sequencing failures, not as
+  proof the goal is wrong.
+- **Unfinished ADR-046 cutover as a "bug"**: by design under Removal Gates /
+  `gate:lifecycle-shadow-no-cutover` until Waves A–D land. Concrete dual-read
+  holes that fire today were planned (049) or listed; ending dual-write is now
+  program 051, not a vibe.
+- **Stuck recovery fail-loud on legacy≠canonical without a receipt path fix**:
+  refusing to hide mismatch is intentional; 049 only prefers lifecycle status
+  *as the shadow input* when a lifecycle row exists — it does not delete the
+  receipt requirement.
+- **"God module" splits of `auto-prompts.ts` / `auto.ts`**: still rejected per
+  VISION and prior vetting.
+- **Multi-machine event-stream merge as an immediate build**: product docs say
+  single-host WAL only; Domain Operations already append events. Spike only.
+- **Re-plan 033/034 as "flip `return []` stub"**: detector is already active at
+  HEAD; old plan bodies were lost and would be wrong if restored verbatim.
 
 ### Rejected / downgraded in the 2026-07-08 token-usage audit
 

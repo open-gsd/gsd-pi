@@ -41,7 +41,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, isAbsolute, resolve } from "node:path";
+import { basename, dirname, isAbsolute, resolve } from "node:path";
 
 import { syncDirectoryEntry } from "@gsd/native/directory-sync";
 
@@ -109,6 +109,7 @@ import {
   applyMigrationV49MilestoneVerdictScope,
   applyMigrationV50BlockerAcceptedCloseout,
   applyMigrationV51OutboxAuditLink,
+  applyMigrationV52SliceArtifactNames,
 } from "../db-migration-steps.js";
 import {
   createCanonicalFoundationSchemaV31,
@@ -185,7 +186,7 @@ const providerLoader = createSqliteProviderLoader({
   nodeVersion: process.versions.node,
   writeStderr: (message: string) => process.stderr.write(message),
 });
-export const SCHEMA_VERSION = 51;
+export const SCHEMA_VERSION = 52;
 
 /**
  * PRAGMA application_id stamped on every gsd.db at V46 so binaries and
@@ -341,7 +342,7 @@ function databaseHasLegacyData(db: DbAdapter): boolean {
   });
 }
 
-function prepareStartupMigrationBackup(db: DbAdapter, dbPath: string): void {
+function prepareStartupMigrationBackup(db: DbAdapter, dbPath: string): string | null {
   const metadata = db.prepare(`
     SELECT 1 AS present FROM sqlite_master
     WHERE type = 'table' AND name = 'schema_version'
@@ -349,26 +350,27 @@ function prepareStartupMigrationBackup(db: DbAdapter, dbPath: string): void {
   if (metadata?.["present"]) {
     const currentVersion = getCurrentSchemaVersion(db);
     if (currentVersion > 0 && currentVersion < SCHEMA_VERSION) {
-      backupDatabaseBeforeMigration(db, dbPath, currentVersion, { existsSync, copyFileSync, logWarning });
+      return backupDatabaseBeforeMigration(db, dbPath, currentVersion, { existsSync, copyFileSync, logWarning });
     } else if (currentVersion === 0 && databaseHasLegacyData(db)) {
-      backupDatabaseBeforeMigration(db, dbPath, 1, {
+      return backupDatabaseBeforeMigration(db, dbPath, 1, {
         existsSync,
         copyFileSync,
         logWarning,
         allowMissingSchemaVersion: true,
       });
     }
-    return;
+    return null;
   }
 
   if (databaseHasLegacyData(db)) {
-    backupDatabaseBeforeMigration(db, dbPath, 1, {
+    return backupDatabaseBeforeMigration(db, dbPath, 1, {
       existsSync,
       copyFileSync,
       logWarning,
       allowMissingSchemaVersion: true,
     });
   }
+  return null;
 }
 
 function configureOpenConnection(db: DbAdapter, path: string): void {
@@ -399,7 +401,7 @@ function initSchema(
   fileBacked: boolean,
   dbPath: string | null,
   startupTransactionOpen = false,
-  migrationBackupPrepared = false,
+  preparedBackupPath?: string | null,
   forceMemoriesFtsRebuild = false,
 ): void {
   if (!startupTransactionOpen) configureSchemaConnection(db, fileBacked, dbPath);
@@ -474,7 +476,7 @@ function initSchema(
     throw err;
   }
 
-  migrateSchema(db, dbPath, startupTransactionOpen, migrationBackupPrepared);
+  migrateSchema(db, dbPath, startupTransactionOpen, preparedBackupPath);
   ensureCanonicalOutboxInvariantsV31(db);
   ensureLifecycleCoverageFence(db);
   ensureCloseoutPlanAttemptTrigger(db);
@@ -552,7 +554,7 @@ function migrateSchema(
   db: DbAdapter,
   dbPath: string | null,
   startupTransactionOpen = false,
-  migrationBackupPrepared = false,
+  preparedBackupPath?: string | null,
 ): void {
   const currentVersion = getCurrentSchemaVersion(db);
   if (currentVersion > SCHEMA_VERSION) {
@@ -560,13 +562,9 @@ function migrateSchema(
   }
   if (currentVersion === SCHEMA_VERSION) return;
 
-  if (!migrationBackupPrepared) {
-    backupDatabaseBeforeMigration(db, dbPath, currentVersion, {
-      existsSync,
-      copyFileSync,
-      logWarning,
-    });
-  }
+  const backupPath = preparedBackupPath === undefined
+    ? backupDatabaseBeforeMigration(db, dbPath, currentVersion, { existsSync, copyFileSync, logWarning })
+    : preparedBackupPath;
 
   // V50 (#2202) is hoisted above the migration transaction: relaxing the
   // lifecycle CHECK requires SQLite's foreign-keys-off table rebuild, and
@@ -577,6 +575,7 @@ function migrateSchema(
     rebuildWorkflowItemLifecyclesForBlockerAccepted(db);
   }
 
+  let sliceNames: ReturnType<typeof applyMigrationV52SliceArtifactNames> = { moved: [], reruns: [] };
   db.exec(startupTransactionOpen ? "SAVEPOINT schema_migration" : "BEGIN");
   try {
     if (currentVersion < 2) {
@@ -871,6 +870,13 @@ function migrateSchema(
       recordSchemaVersion(db, 51);
     }
 
+    if (currentVersion < 52) {
+      // V52 — no slice row has the file name of its milestone (#3237).
+      sliceNames = applyMigrationV52SliceArtifactNames(db);
+      stampStateCutoverPragmas(db, 52);
+      recordSchemaVersion(db, 52);
+    }
+
     if (_migrationFaultForTest) throw new Error("migration fault injected for test");
 
     db.exec(startupTransactionOpen ? "RELEASE SAVEPOINT schema_migration" : "COMMIT");
@@ -880,6 +886,17 @@ function migrateSchema(
       : "ROLLBACK");
     throw err;
   }
+
+  if (sliceNames.moved.length > 0) {
+    logWarning(
+      "db",
+      `Moved ${sliceNames.moved.length} slice artifact(s) that an older release stored under a milestone file name: ` +
+        `${sliceNames.moved.join(", ")}.` +
+        (backupPath ? ` Backup: ${basename(backupPath)}.` : "") +
+        " Run /gsd rebuild markdown to write the files now.",
+    );
+  }
+  for (const line of sliceNames.reruns) logWarning("db", line);
 }
 let currentDb: DbAdapter | null = null;
 let currentPath: string | null = null;
@@ -2331,12 +2348,12 @@ function runStartupRepair(adapter: DbAdapter, path: string, forceMemoriesFtsRebu
     _startupRepairBoundaryForTest?.("before-journal", path);
     configureSchemaConnection(adapter, true, path);
     _startupRepairBoundaryForTest?.("after-journal", path);
-    prepareStartupMigrationBackup(adapter, path);
+    const backupPath = prepareStartupMigrationBackup(adapter, path);
     _startupRepairBoundaryForTest?.("after-backup", path);
 
     function initialize(): void {
       _startupInitializationBoundaryForTest?.(path);
-      initSchema(adapter, true, path, false, true, forceMemoriesFtsRebuild);
+      initSchema(adapter, true, path, false, backupPath, forceMemoriesFtsRebuild);
     }
 
     try {

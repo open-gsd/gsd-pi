@@ -13,7 +13,7 @@ import {
   getWorkflowDatabasePath,
   refreshWorkflowDatabaseFromDisk,
 } from "./db-workspace.js";
-import { isDeferredStatus, isNeverWillRunTaskStatus } from "./status-guards.js";
+import { isNeverWillRunSliceStatus, isNeverWillRunTaskStatus } from "./status-guards.js";
 import {
   inspectQualityGatesFromEvidence,
   type QualityGateClosureOptions,
@@ -290,7 +290,9 @@ export function checkCloseoutConsistencyGate(
     : { repaired: [], unresolved: [] };
 
   for (const slice of slices) {
-    if (isDeferredStatus(slice.status)) continue;
+    // A deferred or skipped slice never runs, so its tasks and slice-scoped
+    // gates are never evaluated and must not block closeout (#3292).
+    if (isNeverWillRunSliceStatus(slice.status)) continue;
     if (!slice.closed) {
       return blocked(
         "slice-open",

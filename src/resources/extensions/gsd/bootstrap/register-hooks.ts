@@ -41,6 +41,7 @@ import {
   isToolSchemaValidationError,
   isToolInvocationError,
   isToolUnavailableError,
+  noteCompletedTool,
 } from "../auto-tool-tracking.js";
 import { TurnStatusTracker, type TurnStatusUi } from "../turn-status.js";
 import { applyProviderPayloadPolicy } from "../provider-payload-policy.js";
@@ -1277,8 +1278,21 @@ export function registerHooks(
 
   registerPlanMilestoneSchemaRecovery(pi);
 
+  const refreshQuickOwner = async (ctx: ExtensionContext, basePath: string, afterReentry = false) => {
+    const sessionId = ctx.sessionManager?.getSessionId?.();
+    if (!sessionId) return;
+    try {
+      const path = afterReentry ? process.cwd() : basePath;
+      if (afterReentry && path === basePath) return;
+      (await import("../quick.js")).refreshQuickOwner(path, sessionId);
+    } catch (error) {
+      ctx.ui.notify(`Cannot refresh quick task ownership: ${String(error)}. Do not retry while this session runs.`, "warning");
+    }
+  };
+
   pi.on("session_start", async (_event, ctx) => {
     const basePath = contextBasePath(ctx);
+    await refreshQuickOwner(ctx, basePath);
     const preserveCloseoutSurface = isAutoCompletionStopInProgress();
     initSessionNotifications(ctx);
     if (!isAutoActive() && !preserveCloseoutSurface) {
@@ -1371,6 +1385,8 @@ export function registerHooks(
         await reenterActiveWorktreeIfNeeded(basePath);
       } catch { /* non-fatal */ }
     }
+    // A worktree has its own Git directory for non-isolated claims.
+    await refreshQuickOwner(ctx, basePath, true);
   });
 
   pi.on("session_switch", async (event, ctx) => {
@@ -1419,7 +1435,8 @@ export function registerHooks(
 
     const beforeAgentBasePath = contextBasePath(ctx);
     const pendingApprovalGate = getPendingGate(beforeAgentBasePath);
-    if (pendingApprovalGate && isExplicitApprovalResponse(event.prompt, pendingApprovalGate)) {
+    const approvalPrompt = "prompt" in event ? event.prompt : "";
+    if (pendingApprovalGate && isExplicitApprovalResponse(approvalPrompt, pendingApprovalGate)) {
       // Host adapter explicitly: the ambient write-gate exports env-sniff the
       // adapter per call and are reserved for the MCP child's import surface.
       hostWriteGateAdapter.markApprovalGateVerified(pendingApprovalGate, beforeAgentBasePath);
@@ -1456,7 +1473,13 @@ export function registerHooks(
 
     // GSD's own context injection (existing behavior — unchanged).
     const { buildBeforeAgentStartResult } = await import("./system-context.js");
-    const gsdResult = await buildBeforeAgentStartResult({ ...event, systemPrompt }, ctx);
+    const gsdResult = await buildBeforeAgentStartResult(
+      {
+        prompt: "prompt" in event ? event.prompt : "",
+        systemPrompt,
+      },
+      ctx,
+    );
 
     // Refresh the snapshot used by ecosystem getPhase()/getActiveUnit().
     // deriveState has its own ~100ms cache so this is cheap on repeat calls.
@@ -1600,12 +1623,20 @@ export function registerHooks(
   // branch mid-task for providers that execute tools in the agent loop
   // (e.g. openai-codex). agent_end brackets the whole run for every
   // provider; headless quick tasks already resolve on the same signal.
-  pi.on("agent_end", async () => {
+  // Only the session that owns the task closes it out; every other session only
+  // tells the user (#3307). The same message is shown once, not on every turn.
+  let lastQuickCloseoutError = "";
+  pi.on("agent_end", async (_event, ctx: ExtensionContext) => {
     try {
+      const sessionId = ctx?.sessionManager?.getSessionId?.();
       const { cleanupQuickBranch } = await import("../quick.js");
-      cleanupQuickBranch();
-    } catch {
+      cleanupQuickBranch(process.cwd(), { sessionId });
+      lastQuickCloseoutError = "";
+    } catch (err) {
       // Best-effort: don't break the turn lifecycle if cleanup fails.
+      const message = err instanceof Error ? err.message : String(err);
+      if (message !== lastQuickCloseoutError) ctx?.ui?.notify?.(message, "warning");
+      lastQuickCloseoutError = message;
     }
   });
 
@@ -1669,6 +1700,15 @@ export function registerHooks(
         "warning",
       );
     }
+    // Compaction is proceeding (no cancel above): history re-roots into a
+    // summary, so the last injected memory block may no longer be in the
+    // payload. Drop the per-session reinjection hashes so the next
+    // before_agent_start re-injects the block even if its content is
+    // unchanged (PR #3202 content-addressed skip). Placed before the
+    // milestone/slice early-return below so it runs on every compaction.
+    const { resetMemoryReinjectionState } = await import("./system-context.js");
+    resetMemoryReinjectionState();
+
     const { ensureDbOpen } = await import("./dynamic-tools.js");
     await ensureDbOpen(basePath);
     const state = await deriveGsdState(basePath);
@@ -2113,7 +2153,8 @@ export function registerHooks(
   // engines do reach.
   pi.on("tool_result", async (event, ctx) => {
     if (isAutoActive() && typeof event.toolCallId === "string") {
-      markToolEnd(event.toolCallId);
+      const wasInFlight = markToolEnd(event.toolCallId);
+      if (wasInFlight && autoSession.currentUnit) noteCompletedTool(autoSession.currentUnit, { name: event.toolName, arguments: event.input });
     }
     const toolName = canonicalToolName(event.toolName);
     if (isAutoActive() && toolName === "read" && !event.isError) {

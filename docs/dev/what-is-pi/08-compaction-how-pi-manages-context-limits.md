@@ -10,7 +10,7 @@ LLMs have finite context windows. Pi's compaction system keeps conversations goi
 
 ### How It Works
 
-```
+```text
 Before compaction:
 
   Messages:  [user][assistant][tool][user][assistant][tool][tool][assistant][tool]

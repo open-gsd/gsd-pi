@@ -4,7 +4,7 @@ Workflow templates are pre-built patterns for common development tasks. Instead 
 
 ## Using Templates
 
-```
+```text
 /gsd start              # pick from available templates
 /gsd start resume       # resume an in-progress workflow
 ```
@@ -24,7 +24,7 @@ Workflow templates are pre-built patterns for common development tasks. Instead 
 
 ## Listing and Inspecting
 
-```
+```text
 /gsd templates                    # list all available templates
 /gsd templates info <name>        # show details for a template
 ```
@@ -33,7 +33,7 @@ Workflow templates are pre-built patterns for common development tasks. Instead 
 
 Create your own workflow definitions:
 
-```
+```text
 /gsd workflow new                  # create a new workflow YAML
 /gsd workflow run <name>           # start a workflow run
 /gsd workflow list                 # list active runs

@@ -7,7 +7,7 @@ import type { ReplacedSessionContext, SessionShutdownEvent, SessionStartEvent } 
 import { emitSessionShutdownEvent } from "@gsd/pi-coding-agent/core/extensions/runner.js";
 import type { CreateAgentSessionResult } from "./sdk.js";
 import { assertSessionCwdExists } from "@gsd/pi-coding-agent/core/session-cwd.js";
-import { SessionManager } from "@gsd/pi-coding-agent/core/session-manager.js";
+import { SessionManager } from "@gsd/pi-coding-agent";
 
 /**
  * Result returned by runtime creation.

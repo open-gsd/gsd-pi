@@ -1,0 +1,36 @@
+name: Check Pi upstream
+
+on:
+  schedule:
+    - cron: "23 9 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - name: Reproduce the reviewed engine
+        run: node scripts/verify-pi-engine.mjs
+      - name: Check for a new Pi release and report overlapping changes
+        shell: bash
+        run: |
+          set -euo pipefail
+          pin=$(node -p "require('./scripts/pi-upstream.json').pinnedRef")
+          latest="v$(npm view @earendil-works/pi-coding-agent@latest version)"
+          [[ "$latest" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid Pi version" >&2; exit 1; }
+          echo "GSD uses Pi $pin. The npm latest tag points to $latest." | tee -a "$GITHUB_STEP_SUMMARY"
+          if [[ "$latest" != "$pin" ]]; then
+            echo "::error::Review Pi $latest using docs/dev/pi-upstream.md. The pinned version has not changed."
+            node scripts/sync-pi-engine.cjs --ref "$latest" --dest "$(mktemp -d)"
+            exit 1
+          fi

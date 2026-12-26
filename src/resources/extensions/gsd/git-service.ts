@@ -460,6 +460,17 @@ export function readIntegrationBranch(basePath: string, milestoneId: string): st
   return readIntegrationBranchFile(basePath, milestoneId);
 }
 
+/**
+ * True when an integration branch was recorded for the milestone but the
+ * record holds no usable branch name. That is not the same as "never recorded".
+ */
+export function hasUnreadableIntegrationBranchRecord(basePath: string, milestoneId: string): boolean {
+  if (readIntegrationBranch(basePath, milestoneId)) return false;
+  return Boolean(getRecordedIntegrationBranch(milestoneId)) ||
+    existsSync(milestoneMetaPath(basePath, milestoneId)) ||
+    existsSync(legacyMilestoneMetaPath(basePath, milestoneId));
+}
+
 function readIntegrationBranchFile(basePath: string, milestoneId: string): string | null {
   try {
     let metaFile = milestoneMetaPath(basePath, milestoneId);
@@ -1107,16 +1118,14 @@ export class GitServiceImpl {
    * after automated snapshot commits are superseded by real work.
    *
    * Guards:
-   * - Opt-in via `absorb_snapshot_commits` preference (default: true).
-   * - Refuses to rewrite commits that have been pushed to the remote
-   *   tracking branch (checks merge-base ancestry).
+   * - Honors the `absorb_snapshot_commits` opt-out.
+   * - Preserves snapshots reachable from any remote-tracking ref.
    * - Saves HEAD SHA before reset; restores it if the re-commit fails.
    *
    * Does nothing if there are no snapshot commits to absorb.
    */
   private absorbSnapshotCommits(headMessage: string): void {
     try {
-      // Opt-in guard — users can disable to keep snapshot commits for forensics
       if (this.prefs.absorb_snapshot_commits === false) return;
 
       const GSD_SNAPSHOT_PREFIX = "gsd snapshot:";
@@ -1131,29 +1140,14 @@ export class GitServiceImpl {
 
       if (count === 0) return;
 
-      // Guard: don't rewrite history that has been pushed to the remote.
-      // Check whether the newest snapshot commit (HEAD~1) is already
-      // reachable from the remote tracking branch. If it is, the snapshots
-      // have been pushed and must not be squashed via local history rewrite.
-      // (Checking resetTarget instead would false-positive when the remote
-      // is at the pre-snapshot base but the snapshots themselves are local.)
-      const resetTarget = `HEAD~${count + 1}`;
-      try {
-        const branch = nativeGetCurrentBranch(this.basePath);
-        if (branch) {
-          const remoteBranch = `origin/${branch}`;
-          // merge-base --is-ancestor exits 0 if HEAD~1 is ancestor of remote
-          execFileSync("git", ["merge-base", "--is-ancestor", "HEAD~1", remoteBranch], {
-            cwd: this.basePath,
-            stdio: ["ignore", "pipe", "pipe"],
-          });
-          // If we get here, newest snapshot IS reachable from remote — already pushed
-          return;
-        }
-      } catch {
-        // Not an ancestor or remote doesn't exist — safe to proceed
-      }
+      // Every newer snapshot descends from the oldest one, even if only
+      // part of the batch was pushed. A failed lookup exits before the reset.
+      const published = runGit(this.basePath, [
+        "for-each-ref", "--count=1", "--contains", `HEAD~${count}`, "refs/remotes/",
+      ]);
+      if (published) return;
 
+      const resetTarget = `HEAD~${count + 1}`;
       // Save HEAD SHA so we can restore if the re-commit fails
       const savedHead = execFileSync("git", ["rev-parse", "HEAD"], {
         cwd: this.basePath,
