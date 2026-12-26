@@ -149,6 +149,7 @@ function canReuseBackup(source: string, backup: string, exact: boolean): boolean
   const saved = lstatSync(backup, { throwIfNoEntry: false });
   if (!saved) return !exact;
   const current = lstatSync(source);
+  if (current.isSymbolicLink()) return true; // the migration refuses links; do not copy again
   if (current.isFile()) {
     return saved.isFile() && current.size === saved.size && readFileSync(source).equals(readFileSync(backup));
   }
@@ -503,7 +504,7 @@ async function migrateToFlatPhaseLocked(basePath: string): Promise<void> {
   const backupDir = priorBackup ?? join(basePath, ".gsd-backups", `migrate-${Date.now()}`);
   try {
     mkdirSync(join(basePath, ".gsd-backups"), { recursive: true });
-    if (!priorBackup) mkdirSync(backupDir);
+    if (!priorBackup && lstatSync(legacySource).isDirectory()) mkdirSync(backupDir);
     cpSync(legacySource, backupDir, { recursive: true, force: false });
   } catch (err) {
     logWarning("migration", `flat-phase migration backup failed: ${(err as Error).message}`);
