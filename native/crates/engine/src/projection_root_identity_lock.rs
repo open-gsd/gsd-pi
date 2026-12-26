@@ -3356,6 +3356,8 @@ fn decode_windows_control_intent(bytes: &[u8]) -> Result<WindowsControlIntent> {
 #[cfg(windows)]
 fn windows_file_matches_content(file: &File, intent: &WindowsControlIntent) -> Result<bool> {
     let mut reader = file.try_clone().map_err(projection_error)?;
+    // Clones share the cursor, and replay may verify this handle twice.
+    std::io::Seek::rewind(&mut reader).map_err(projection_error)?;
     let mut bytes = Vec::new();
     reader.read_to_end(&mut bytes).map_err(projection_error)?;
     Ok(bytes.len() as u64 == intent.content_length
@@ -3614,7 +3616,23 @@ fn recover_windows_control_publication(
                         && prepared_record.phase == "evidence-retaining"
                     || current_record.phase == "temporary-durable"
                         && prepared_record.phase == "evidence-retaining";
-                if prepared_record.sequence != current_record.sequence + 1
+                // The initial write binds the newly flushed file within sequence one.
+                // Only later evidence updates advance the sequence.
+                let first_identity = current_record.sequence == 1
+                    && prepared_record.sequence == 1
+                    && current_record.phase == "prepared"
+                    && prepared_record.phase == "temporary-durable"
+                    && current_record.new_identity == "-"
+                    && [&current_record, prepared_record].iter().all(|record| {
+                        record.target_evidence == "pending"
+                            && record.temporary_evidence == "pending"
+                            && record.replacement_evidence == "pending"
+                    })
+                    && windows_identity_string(&open_windows_file(temporary, false)?)?
+                        == prepared_record.new_identity;
+                if (!first_identity
+                    && (current_record.sequence.checked_add(1) != Some(prepared_record.sequence)
+                        || current_record.new_identity != prepared_record.new_identity))
                     || current_record.target_name != prepared_record.target_name
                     || current_record.temporary_name != prepared_record.temporary_name
                     || current_record.replaced_name != prepared_record.replaced_name
@@ -3622,7 +3640,6 @@ fn recover_windows_control_publication(
                     || current_record.content_length != prepared_record.content_length
                     || current_record.content_digest != prepared_record.content_digest
                     || current_record.old_identity != prepared_record.old_identity
-                    || current_record.new_identity != prepared_record.new_identity
                     || !phase_progress
                     || !windows_evidence_state_progress(
                         &current_record.target_evidence,
@@ -6983,6 +7000,149 @@ mod tests {
                 identity
             );
         }
+    }
+
+    #[cfg(windows)]
+    fn interrupted_windows_write(
+        root: &TestRoot,
+        directory: &str,
+        name: &str,
+        replace: bool,
+        published: bool,
+    ) -> String {
+        let dir = root.path().join(directory);
+        fs::create_dir_all(&dir).unwrap();
+        let target = dir.join(name);
+        let temporary = format!(".gsd-control-{name}.temporary");
+        let replaced = format!(".gsd-control-{name}.replaced");
+        let intent = dir.join(format!(".gsd-control-{name}.intent"));
+        let old = if replace {
+            fs::write(&target, b"old").unwrap();
+            node_identity(&target)
+        } else {
+            "-".to_owned()
+        };
+        let encode = |identity, phase| {
+            encode_windows_control_intent(
+                name,
+                &temporary,
+                &replaced,
+                &format!(".gsd-control-{name}.later-evidence"),
+                &old,
+                identity,
+                phase,
+                b"reviewed",
+            )
+            .unwrap()
+        };
+        fs::write(dir.join(&temporary), b"reviewed").unwrap();
+        let identity = node_identity(&dir.join(&temporary));
+        let ready = encode(&identity, "temporary-durable");
+        if published {
+            if replace {
+                fs::rename(&target, dir.join(&replaced)).unwrap();
+            }
+            fs::rename(dir.join(&temporary), &target).unwrap();
+            fs::write(intent, ready).unwrap();
+        } else {
+            fs::write(intent, encode("-", "prepared")).unwrap();
+            fs::write(
+                dir.join(format!(".gsd-control-{name}.intent.prepared")),
+                ready,
+            )
+            .unwrap();
+        }
+        identity
+    }
+
+    #[cfg(windows)]
+    fn check_windows_write_replay(published: bool) {
+        for replace in [true, false] {
+            for (directory, name) in [
+                ("staging", "note.md"),
+                ("migration/projection-mutations", "entry.json"),
+                ("migration", "managed-outputs.json"),
+            ] {
+                let root = TestRoot::new("write");
+                let identity =
+                    interrupted_windows_write(&root, directory, name, replace, published);
+                let path = root.path().join(directory).join(name);
+                for _ in 0..2 {
+                    let lock = open_lock(&root);
+                    assert_eq!(lock.list_directory(directory.into()).unwrap(), [name]);
+                    assert_eq!(node_identity(&path), identity);
+                    assert_eq!(fs::read(&path).unwrap(), b"reviewed");
+                }
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_write_replay_binds_first_temporary_identity() {
+        check_windows_write_replay(false);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_write_replay_verifies_published_content() {
+        check_windows_write_replay(true);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_write_replay_refuses_conflicting_identities() {
+        for suffix in ["intent", "intent.prepared"] {
+            let root = TestRoot::new("conflict");
+            interrupted_windows_write(&root, "staging", "note.md", true, false);
+            let dir = root.path().join("staging");
+            let path = dir.join(format!(".gsd-control-note.md.{suffix}"));
+            let mut record = decode_windows_control_intent(&fs::read(&path).unwrap()).unwrap();
+            record.new_identity = root.write("other", b"reviewed");
+            fs::write(
+                &path,
+                encode_windows_control_intent_record(&record).unwrap(),
+            )
+            .unwrap();
+            let snapshot = || {
+                let mut entries: Vec<_> = fs::read_dir(&dir)
+                    .unwrap()
+                    .map(|entry| {
+                        let entry = entry.unwrap();
+                        (entry.file_name(), fs::read(entry.path()).unwrap())
+                    })
+                    .collect();
+                entries.sort();
+                entries
+            };
+            let before = snapshot();
+            for _ in 0..2 {
+                let error = open_lock(&root)
+                    .list_directory("staging".into())
+                    .unwrap_err();
+                assert!(error.reason.contains("intents conflict"), "{error}");
+                assert_eq!(snapshot(), before);
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_folder_wait_returns_after_five_seconds() {
+        let attempts = || {
+            let mut calls = 0;
+            retry_windows_tree_operation::<()>("held folder", || {
+                calls += 1;
+                Err(std::io::Error::from_raw_os_error(32))
+            })
+            .unwrap_err();
+            calls
+        };
+        let full = attempts();
+        assert!(full > 1);
+        assert_eq!(attempts(), 1);
+        std::thread::sleep(std::time::Duration::from_secs(5));
+        assert_eq!(attempts(), full);
     }
 
     #[cfg(windows)]
