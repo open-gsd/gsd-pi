@@ -12,7 +12,7 @@ GSD persists a lot of runtime evidence under `.gsd/`:
 
 - `activity/{seq}-{unit}.jsonl` — full tool-call and message stream per unit. Use the filenames in the forensic report for units with encoded names, such as post-unit hooks.
 - `journal/YYYY-MM-DD.jsonl` — iteration-level events. Orchestrator path emits `orchestrator-*` events (`orchestrator-dispatch-match`, `orchestrator-guard-block`, `orchestrator-terminal`, etc.); legacy loop events (`dispatch-match`, `stuck-detected`, `guard-block`, `unit-start/end`, `terminal`) can still appear on non-orchestrator paths.
-- `metrics.json` — token/cost ledger; duplicate `type/id` entries indicate a stuck loop
+- `metrics.json` — token/cost ledger; duplicate `type/id` entries can be a stuck loop, verification retries or pauses, or cross-session recovery; the journal shows how each start ended
 - `auto.lock` — JSON snapshot of the currently-owning PID; stale lock = crash mid-unit
 - `forensics/` — saved prior reports
 - `debug/` — debug logs if enabled
@@ -49,7 +49,7 @@ Read what's in `.gsd/`:
 1. `auto.lock` — is it stale? Check PID against `ps` (read-only inspection, allowed). Stale = crash.
 2. Most recent `.gsd/activity/*.jsonl` — sort by mtime, newest first. That's the last unit that ran.
 3. Today's `.gsd/journal/YYYY-MM-DD.jsonl` — the iteration-level view.
-4. `.gsd/metrics.json` — does any `type/id` appear more than once? (stuck loop signal)
+4. `.gsd/metrics.json` — does any `type/id` appear more than once? (possible stuck loop; check the journal)
 5. `.gsd/runtime/paused-session.json` — if present, what was the pause reason?
 
 ## Step 2: Reconstruct the failure from the activity log
@@ -73,7 +73,7 @@ For each symptom from the activity log, find the matching journal events:
 
 - `stuck-detected` + same `flowId` → the loop detected repetition. `data.reason` says why.
 - `guard-block` → a dispatch guard refused to run a unit. Check `data.reason` and trace to `dispatch-guard.ts` logic.
-- `unit-end` followed by another `unit-start` for the same `unitId` → re-dispatch. If tied to `stuck-detected`, the artifact verification failed after the unit succeeded.
+- `unit-end` followed by another `unit-start` for the same `unitId` → re-dispatch. The events after `unit-end` tell why, for example a verification retry or pause.
 - `terminal` → auto-mode decided to stop. `data.reason` tells you why.
 
 Use `flowId` to reconstruct one iteration; use `causedBy` to follow causal chains across iterations.
