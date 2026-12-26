@@ -8,6 +8,8 @@ import { getEffortThinkingLevelMap } from "../reasoning.ts";
 const IMPLIED_COSTS: Record<string, ModelCost> = {
 	k3: KIMI_K3_COST,
 	"k3-256k": KIMI_K3_COST,
+	// https://platform.kimi.ai/docs/pricing/chat (default five-minute cache write)
+	"k3.2-flash": { input: 0.3, output: 1.2, cacheRead: 0.006, cacheWrite: 0.3 },
 	"k3.1-pro": { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 0 },
 	"k3.1-pro-highspeed": { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 0 },
 	"kimi-for-coding": { input: 0.95, output: 4, cacheRead: 0.19, cacheWrite: 0 },
