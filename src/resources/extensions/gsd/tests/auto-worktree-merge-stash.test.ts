@@ -1,13 +1,15 @@
 // gsd-pi — Pre-merge stash characterization tests.
 
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import childProcess, { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 
 import { createPreMergeStash } from "../auto-worktree-merge-stash.ts";
+import { stashes, stopMessage } from "./helpers/local-edits-fixture.ts";
 
 function git(cwd: string, args: string[]): string {
   return execFileSync("git", args, {
@@ -18,11 +20,12 @@ function git(cwd: string, args: string[]): string {
 }
 
 function createRepo(t: { after: (fn: () => void) => void }): string {
-  const root = mkdtempSync(join(tmpdir(), "gsd-merge-stash-test-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  git(root, ["init"]);
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "gsd-merge-stash-test-")));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  git(root, ["init", "-b", "main"]);
   git(root, ["config", "user.email", "test@example.com"]);
   git(root, ["config", "user.name", "Test User"]);
+  git(root, ["config", "core.autocrlf", "false"]);
   writeFileSync(join(root, "tracked.txt"), "base\n");
   git(root, ["add", "."]);
   git(root, ["commit", "-m", "init"]);
@@ -97,4 +100,140 @@ test("authorization stash restore fails closed when protected files cannot be re
     /already exists|restore untracked|would be overwritten/i,
   );
   assert.match(git(root, ["stash", "list"]), /gsd: pre-merge stash for M004/);
+});
+
+test("pre-merge stash leaves the milestone shelter on disk when Git lists it", (t) => {
+  const root = createRepo(t);
+  const queued = join(root, ".gsd", ".milestone-shelter", "M011", "CONTEXT.md");
+  mkdirSync(dirname(queued), { recursive: true });
+  writeFileSync(queued, "queued\n");
+  writeFileSync(join(root, "tracked.txt"), "local edit\n");
+
+  const stash = createPreMergeStash(root, "M010", false);
+  stash.stash();
+
+  assert.equal(readFileSync(queued, "utf8"), "queued\n");
+  assert.equal(readFileSync(join(root, "tracked.txt"), "utf8"), "base\n");
+  stash.restoreForMergeFailure();
+  assert.equal(readFileSync(join(root, "tracked.txt"), "utf8"), "local edit\n");
+});
+
+test("a newer stash of the user's own stays when the pre-merge stash comes back", (t) => {
+  const root = createRepo(t);
+  writeFileSync(join(root, "tracked.txt"), "older\n");
+  git(root, ["stash", "push", "-m", "my older stash"]);
+  writeFileSync(join(root, "tracked.txt"), "local edit\n");
+  const stash = createPreMergeStash(root, "M010", false);
+  stash.stash();
+  writeFileSync(join(root, "tracked.txt"), "newer\n");
+  git(root, ["stash", "push", "-m", "my newer stash"]);
+
+  stash.restoreAfterCommit();
+
+  assert.equal(readFileSync(join(root, "tracked.txt"), "utf8"), "local edit\n");
+  assert.deepEqual(git(root, ["stash", "list", "--format=%s"]).trim().split("\n"), ["On main: my newer stash", "On main: my older stash"]);
+});
+
+test("a failed authorization stash does not stop the closeout and leaves its stash in the list", (t) => {
+  const root = createRepo(t);
+  writeFileSync(join(root, ".gitignore"), ".gsd\n");
+  mkdirSync(join(root, ".gsd"));
+  writeFileSync(join(root, "tracked.txt"), "milestone work\n");
+
+  createPreMergeStash(root, "M010", false, { excludeGsdState: true }).stash();
+
+  assert.equal(readFileSync(join(root, "tracked.txt"), "utf8"), "milestone work\n");
+  assert.equal(git(root, ["stash", "list"]).trim().split("\n").length, 1);
+});
+
+/**
+ * Makes Git fail half way on every platform: it has made the stash and removed the files when a
+ * required filter fails on hold.txt.
+ */
+function createHalfWayFailure(t: { after: (fn: () => void) => void }, autocrlf: boolean): string {
+  const root = createRepo(t);
+  git(root, ["config", "core.autocrlf", String(autocrlf)]);
+  for (const path of ["a.txt", "gone.txt", "hold.txt", "partial.txt", "z.txt"]) writeFileSync(join(root, path), "base\n");
+  writeFileSync(join(root, ".gitattributes"), "hold.txt filter=hold\n");
+  git(root, ["add", "."]);
+  git(root, ["commit", "-m", "files"]);
+  git(root, ["config", "filter.hold.clean", "cat"]);
+  git(root, ["config", "filter.hold.smudge", "false"]);
+  git(root, ["config", "filter.hold.required", "true"]);
+  writeFileSync(join(root, "partial.txt"), "staged version\n");
+  git(root, ["add", "partial.txt"]);
+  for (const path of ["a.txt", "hold.txt", "partial.txt", "z.txt", "note.md"]) writeFileSync(join(root, path), "local\n");
+  unlinkSync(join(root, "gone.txt"));
+  return root;
+}
+
+/** Every file with its bytes, the index included, without the objects and logs that Git itself adds. */
+function snapshot(root: string): Record<string, string> {
+  const files = readdirSync(root, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => join(entry.parentPath, entry.name));
+  return Object.fromEntries(files.map((file) => [file, readFileSync(file, "hex")]));
+}
+
+function stashError(root: string): string {
+  try {
+    createPreMergeStash(root, "M012", false).stash();
+  } catch (error) {
+    return (error as Error).message;
+  }
+  return "no error";
+}
+
+for (const autocrlf of [true, false]) {
+  test(`a failed stash leaves the index and all files byte for byte as Git left them (autocrlf ${autocrlf})`, (t) => {
+    const root = createHalfWayFailure(t, autocrlf);
+    const execFileSync = childProcess.execFileSync;
+    let left: Record<string, string> | undefined;
+    t.mock.method(childProcess, "execFileSync", (...args: Parameters<typeof execFileSync>) => {
+      try {
+        return execFileSync(...args);
+      } finally {
+        if (Array.isArray(args[1]) && args[1].slice(0, 2).join(" ") === "stash push") left = snapshot(root);
+      }
+    });
+    syncBuiltinESMExports();
+    t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+
+    const message = stashError(root);
+
+    assert.ok(left, "the stash was tried");
+    assert.deepEqual(snapshot(root), left);
+    assert.match(message, stopMessage(root, "error: external filter.*", stashes(root)[0]));
+    assert.doesNotMatch(message, /will be replaced by/);
+  });
+}
+
+/** The merge commits another .gsd/STATE.md than the local one, so that Git cannot bring the stash back whole. */
+function restoreBesideStateConflict(root: string, prepare: () => void): void {
+  mkdirSync(join(root, ".gsd"));
+  writeFileSync(join(root, ".gsd/STATE.md"), "base\n");
+  git(root, ["add", "."]);
+  git(root, ["commit", "-m", "state"]);
+  writeFileSync(join(root, ".gsd/STATE.md"), "local\n");
+  prepare();
+  const stash = createPreMergeStash(root, "M013", false);
+  stash.stash();
+  writeFileSync(join(root, ".gsd/STATE.md"), "milestone\n");
+  git(root, ["commit", "-am", "milestone"]);
+  stash.restoreAfterCommit();
+  assert.equal(readFileSync(join(root, ".gsd/STATE.md"), "utf8"), "milestone\n");
+}
+
+test("a stash with a staged version stays when only a .gsd file conflicts", (t) => {
+  const root = createRepo(t);
+  restoreBesideStateConflict(root, () => {
+    writeFileSync(join(root, "tracked.txt"), "staged version\n");
+    git(root, ["add", "tracked.txt"]);
+    writeFileSync(join(root, "tracked.txt"), "version on disk\n");
+  });
+  assert.equal(git(root, ["show", `${stashes(root)[0]}^2:tracked.txt`]), "staged version\n");
+});
+
+test("a stash with only .gsd files is dropped when they conflict", (t) => {
+  const root = createRepo(t);
+  restoreBesideStateConflict(root, () => {});
+  assert.deepEqual(stashes(root), []);
 });

@@ -264,7 +264,12 @@ export function mergeMilestoneToMain(
     milestoneId,
     process.platform === "win32" && isDbAvailable(),
   );
-  preMergeStash.stash();
+  try { preMergeStash.stash(); } catch (error) {
+    preMergeStash.reopenDbAfterMerge();
+    milestoneDirectoryShelter.restore();
+    process.chdir(previousCwd);
+    throw error;
+  }
 
   // 7b. Clean up stale merge state before attempting the merge (#2912).
   // A leftover MERGE_HEAD (from a previous failed merge, libgit2 native path,
