@@ -18,6 +18,7 @@ import {
   persistHookState,
   restoreHookState,
   reconcileRestoredHookDispatch,
+  reconcileRestoredGateBlock,
   clearPersistedHookState,
   getHookStatus,
   formatHookStatus,
@@ -493,47 +494,50 @@ test('Blocking hook lost dispatch does not steal a real-run cycle at max_cycles=
   }
 });
 
-test('Blocking hook needs-rework verdict requests trigger unit retry', () => {
-  resetHookState();
-  const base = createFixtureBase();
-  try {
-    writeHookPreferences(base, `  - name: review-arbiter
-    after:
-      - plan-slice
-    prompt: Review task
-    artifact: REVIEW-DEBATE.md
-    criticality: blocking
-    max_cycles: 2
-    on_block:
-      action: retry-unit
-`);
-    const dispatch = checkPostUnitHooks("plan-slice", "M001/S01/T01", base);
-    assert.ok(dispatch, "gate dispatches");
-    writeFileSync(
-      resolveHookArtifactPath(base, "M001/S01/T01", "REVIEW-DEBATE.md"),
-      "---\nverdict: needs-rework\n---\n\nRework required.\n",
-      "utf-8",
-    );
-    recordGateVerdict("review-arbiter", "M001/S01/T01", "needs-rework");
-
-    const afterHook = checkPostUnitHooks("hook/review-arbiter", "M001/S01/T01", base);
-    assert.deepStrictEqual(afterHook, null, "needs-rework routes via retry signal");
-    assert.ok(isRetryPending(), "retry is pending");
-    assert.deepStrictEqual(peekRetryTrigger(), {
-      unitType: "plan-slice",
-      unitId: "M001/S01/T01",
-    });
-    assert.ok(isRetryPending(), "peeking through the facade keeps the retry pending");
-    assert.deepStrictEqual(consumeRetryTrigger(), {
-      unitType: "plan-slice",
-      unitId: "M001/S01/T01",
-    });
-  } finally {
+for (const criticality of ["advisory", "blocking"]) {
+  test(`${criticality} retry_on after planning respects hook criticality`, t => {
     resetHookState();
-    invalidateAllCaches();
-    rmSync(base, { recursive: true, force: true });
-  }
-});
+    const base = createFixtureBase();
+    t.after(() => {
+      resetHookState();
+      invalidateAllCaches();
+      rmSync(base, { recursive: true, force: true });
+    });
+    writeHookPreferences(base, `  - name: review
+    after: [plan-slice]
+    criticality: ${criticality}
+    artifact: REVIEW.md
+    retry_on: CHANGES.md
+    max_cycles: 2
+    prompt: Review plan
+`);
+    const id = "M001/S01";
+    assert.ok(checkPostUnitHooks("plan-slice", id, base));
+    // A conflicting pass from before the refusal cannot accept the new block.
+    if (criticality === "blocking") recordGateVerdict("review", id, "pass");
+    writeFileSync(resolveHookArtifactPath(base, id, "CHANGES.md"), "Fix the plan");
+    assert.equal(checkPostUnitHooks("hook/review", id, base), null);
+    if (criticality === "blocking") {
+      assert.equal(peekRetryTrigger(), null);
+      persistHookState(base);
+      assert.equal(consumeGateBlock()?.retryArtifact, "CHANGES.md");
+      resetHookState();
+      restoreHookState(base);
+      reconcileRestoredGateBlock(base);
+      assert.equal(getActiveHook()?.hookName, "review");
+      recordGateVerdict("review", id, "pass");
+      writeFileSync(resolveHookArtifactPath(base, id, "REVIEW.md"), "Accepted");
+      assert.equal(checkPostUnitHooks("hook/review", id, base), null);
+      assert.equal(consumeGateBlock(), null);
+      assert.ok(existsSync(resolveHookArtifactPath(base, id, "CHANGES.md")));
+    } else {
+      const expected = { unitType: "plan-slice", unitId: id, retryArtifact: "CHANGES.md" };
+      assert.deepEqual(peekRetryTrigger(), expected);
+      assert.deepEqual(consumeRetryTrigger(), expected);
+      assert.equal(consumeGateBlock(), null);
+    }
+  });
+}
 
 // ─── Variable substitution in prompts ──────────────────────────────────────
 test('Variable substitution', () => {
