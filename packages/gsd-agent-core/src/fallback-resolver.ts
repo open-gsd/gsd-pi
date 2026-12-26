@@ -13,6 +13,7 @@ import type { Api, Model } from "@gsd/pi-ai";
 import type { AuthStorage } from "@gsd/pi-coding-agent/core/auth-storage.js";
 import type { ModelRegistry } from "@gsd/pi-coding-agent/core/model-registry.js";
 import type { FallbackChainEntry, SettingsManager } from "@gsd/pi-coding-agent/core/settings-manager.js";
+import { savedBedrockProfile } from "./bedrock-profile.js";
 
 export interface FallbackResult {
 	model: Model<Api>;
@@ -26,6 +27,11 @@ export class FallbackResolver {
 		private authStorage: AuthStorage,
 		private modelRegistry: ModelRegistry,
 	) {}
+
+	private matches(entry: FallbackChainEntry, provider: string, id: string): boolean {
+		if (entry.provider !== provider) return false;
+		return entry.model === id || savedBedrockProfile(this.modelRegistry, provider, entry.model, false)?.model?.id === id;
+	}
 
 	/**
 	 * Find the next available fallback for a model that just failed.
@@ -47,7 +53,7 @@ export class FallbackResolver {
 		// Search all chains for one containing the current model
 		for (const [chainName, entries] of Object.entries(chains)) {
 			const currentIndex = entries.findIndex(
-				(e) => e.provider === currentModel.provider && e.model === currentModel.id,
+				(e) => this.matches(e, currentModel.provider, currentModel.id),
 			);
 
 			if (currentIndex === -1) continue;
@@ -76,7 +82,7 @@ export class FallbackResolver {
 
 		for (const [chainName, entries] of Object.entries(chains)) {
 			const currentIndex = entries.findIndex(
-				(e) => e.provider === currentModel.provider && e.model === currentModel.id,
+				(e) => this.matches(e, currentModel.provider, currentModel.id),
 			);
 
 			if (currentIndex === -1) continue;
@@ -118,7 +124,7 @@ export class FallbackResolver {
 		const result: string[] = [];
 
 		for (const [chainName, entries] of Object.entries(chains)) {
-			if (entries.some((e) => e.provider === provider && e.model === modelId)) {
+			if (entries.some((e) => this.matches(e, provider, modelId))) {
 				result.push(chainName);
 			}
 		}
@@ -146,7 +152,8 @@ export class FallbackResolver {
 			}
 
 			// Check if model exists in registry
-			const model = this.modelRegistry.find(entry.provider, entry.model);
+			const model = this.modelRegistry.find(entry.provider, entry.model) ??
+				savedBedrockProfile(this.modelRegistry, entry.provider, entry.model)?.model;
 			if (!model) continue;
 
 			// Check if provider is request-ready for fallback (authMode-aware)
@@ -155,7 +162,7 @@ export class FallbackResolver {
 			return {
 				model,
 				chainName,
-				reason: `falling back to ${entry.provider}/${entry.model}`,
+				reason: `falling back to ${entry.provider}/${model.id}`,
 			};
 		}
 

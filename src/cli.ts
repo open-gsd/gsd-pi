@@ -22,6 +22,7 @@ import { applySecurityOverrides } from './security-overrides.js'
 import { formatModelFallbackNotice, validateConfiguredModel } from './startup-model-validation.js'
 import { migrateAnthropicDefaultToClaudeCode, migrateGeminiCliDefaultToAntigravity } from './provider-migrations.js'
 import { applyModelOverride } from './cli-model-override.js'
+import { savedBedrockProfile } from '@gsd/agent-core/bedrock-profile.js'
 import {
   buildHeadlessCommandArgs,
   parseCliArgs,
@@ -167,8 +168,9 @@ async function reapplyValidatedModelOnFallback(
   const validatedProvider = settingsManager.getDefaultProvider()
   const validatedModelId = settingsManager.getDefaultModel()
   if (!validatedProvider || !validatedModelId) return
+  const profile = savedBedrockProfile(modelRegistry, validatedProvider, validatedModelId)
   const correctModel = modelRegistry.getAvailable()
-    .find((m) => m.provider === validatedProvider && m.id === validatedModelId)
+    .find((m) => m.provider === validatedProvider && m.id === (profile?.model?.id ?? validatedModelId))
   if (!correctModel) return
   try {
     await session.setModel(correctModel, { persist: false })

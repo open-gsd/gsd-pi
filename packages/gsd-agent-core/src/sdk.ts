@@ -10,6 +10,7 @@ import { DEFAULT_THINKING_LEVEL } from "@gsd/pi-coding-agent/core/defaults.js";
 import type { ExtensionRunner, LoadExtensionsResult, SessionStartEvent, ToolDefinition } from "@gsd/pi-coding-agent/core/extensions/index.js";
 import { convertToLlm } from "@gsd/pi-coding-agent/core/messages.js";
 import { ModelRegistry, SessionManager, SettingsManager } from "@gsd/pi-coding-agent";
+import { savedBedrockProfile } from "./bedrock-profile.js";
 import { findSessionModel, savedCliModel } from "./session/agent-session-model.js";
 import type { ResourceLoader } from "@gsd/pi-coding-agent/core/resource-loader.js";
 import { DefaultResourceLoader } from "@gsd/pi-coding-agent/core/resource-loader.js";
@@ -188,20 +189,22 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 
 	let model = options.model;
 	let modelFallbackMessage: string | undefined;
+	const recorded = !model && hasExistingSession ? existingSession.model : undefined;
+	const profile = recorded && savedBedrockProfile(modelRegistry, recorded.provider, recorded.modelId);
 
 	// If session has data, try to restore model from it
-	if (!model && hasExistingSession && existingSession.model) {
-		const restoredModel = modelRegistry.find(existingSession.model.provider, existingSession.model.modelId);
+	if (recorded) {
+		const restoredModel = profile ? profile.model : modelRegistry.find(recorded.provider, recorded.modelId);
 		if (restoredModel && modelRegistry.hasConfiguredAuth(restoredModel)) {
 			model = restoredModel;
 		}
-		if (!model) {
-			modelFallbackMessage = `Could not restore model ${existingSession.model.provider}/${existingSession.model.modelId}`;
+		if (!model && !profile) {
+			modelFallbackMessage = `Could not restore model ${recorded.provider}/${recorded.modelId}`;
 		}
 	}
 
 	// Resolve the saved default after checking the resumed session.
-	if (!model) {
+	if (!model && !profile) {
 		model = await findSessionModel(modelRegistry, settingsManager);
 		if (!model) {
 			const saved = savedCliModel(modelRegistry, settingsManager);

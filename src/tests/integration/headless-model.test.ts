@@ -11,6 +11,8 @@ for (const model of ["local/missing", "local/broken", "local/ready", "ready", un
     t.after(() => rmSync(cwd, { recursive: true, force: true }));
     const child = join(cwd, "rpc.cjs");
     writeFileSync(child, `
+      console.error("unrelated RPC diagnostic");
+      console.error("[gsd] Bedrock profile for vendor.model in ca-central-1: global.vendor.model. Requests may be processed in any region.");
       const models = ["ready", "broken"].map(id => ({provider: "local", id}));
       const lines = require("node:readline").createInterface({ input: process.stdin });
       lines.on("line", line => {
@@ -19,6 +21,7 @@ for (const model of ["local/missing", "local/broken", "local/ready", "ready", un
         const success = modelId !== "broken";
         console.log(JSON.stringify({ type: "response", command: type, id, success,
           data: { models }, error: success ? undefined : "activation refused" }));
+        if (type === "init") console.log(JSON.stringify({ type: "extensions_ready" }));
         if (type === "prompt") console.log(JSON.stringify({type:"agent_end", messages:[]}));
       });
     `);
@@ -38,7 +41,12 @@ for (const model of ["local/missing", "local/broken", "local/ready", "ready", un
       assert.match(requests, /prompt/);
       if (model === "local/ready") assert.match(requests, /set_model local\/ready\nset_thinking_level high\nprompt/);
       else if (model) assert.match(requests, /set_model local\/ready\nprompt/);
-      else assert.doesNotMatch(requests, /set_model/);
+      else {
+        assert.doesNotMatch(requests, /set_model/);
+        assert.match(result.stderr, /Requests may be processed in any region/);
+        assert.doesNotMatch(result.stderr, /unrelated RPC diagnostic/);
+        assert.doesNotMatch(result.stdout, /Bedrock profile/);
+      }
     }
   });
 }

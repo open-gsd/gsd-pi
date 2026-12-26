@@ -25,6 +25,7 @@ import { runPackageCommand } from "@gsd/pi-coding-agent/core/package-commands.js
 import { DefaultPackageManager } from "@gsd/pi-coding-agent/core/package-manager.js";
 import { DefaultResourceLoader } from "@gsd/pi-coding-agent/core/resource-loader.js";
 import { type CreateAgentSessionOptions, createAgentSession } from "@gsd/agent-core";
+import { savedBedrockProfile } from "@gsd/agent-core/bedrock-profile.js";
 import { printTimings, time } from "@gsd/pi-coding-agent/core/timings.js";
 import { allTools } from "@gsd/pi-coding-agent/core/tools/index.js";
 import { runMigrations, showDeprecationWarnings } from "@gsd/pi-coding-agent/migrations.js";
@@ -332,7 +333,9 @@ function buildSessionOptions(
 		// Check if saved default is in scoped models - use it if so, otherwise first scoped model
 		const savedProvider = settingsManager.getDefaultProvider();
 		const savedModelId = settingsManager.getDefaultModel();
-		const savedModel = savedProvider && savedModelId ? modelRegistry.find(savedProvider, savedModelId) : undefined;
+		const savedModel = savedProvider && savedModelId
+			? modelRegistry.find(savedProvider, savedModelId) ?? savedBedrockProfile(modelRegistry, savedProvider, savedModelId)?.model
+			: undefined;
 		const savedInScope = savedModel ? scopedModels.find((sm) => modelsAreEqual(sm.model, savedModel)) : undefined;
 
 		if (savedInScope) {

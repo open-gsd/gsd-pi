@@ -9,14 +9,11 @@ import {
 } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import test from "node:test";
 
 const require = createRequire(import.meta.url);
-const root = resolve(new URL("../../", import.meta.url).pathname);
-const { prepareBackup, restoreStaleBackup } = require(
-	join(root, "scripts/bootstrap-pi-coding-agent-build.cjs"),
-);
+const { prepareBackup, restoreStaleBackup } = require("../bootstrap-pi-coding-agent-build.cjs");
 
 async function withFixture(prefix, run) {
 	const fixture = await mkdtemp(join(tmpdir(), prefix));
@@ -46,6 +43,30 @@ test("restores stale shim backups before building", async () => {
 		assert.equal(await readFile(shimPath, "utf8"), backupContent);
 		await assert.rejects(access(backupDir), /ENOENT|not found/);
 	});
+});
+
+test("restoring a bootstrap removes only the temporary Bedrock helper", async (t) => {
+	const dir = await mkdtemp(join(tmpdir(), "pi-shim-bedrock-"));
+	t.after(() => rm(dir, { recursive: true, force: true }));
+	const piCore = join(dir, "core");
+	const backupDir = join(dir, "backup");
+	const options = { piCore, backupDir, shims: ["fallback-resolver.ts", "bedrock-profile.ts"] };
+	await mkdir(piCore);
+	const resolver = join(piCore, "fallback-resolver.ts");
+	const helper = join(piCore, "bedrock-profile.ts");
+	await writeFile(resolver, "original shim");
+	prepareBackup(options);
+	await writeFile(resolver, "temporary resolver");
+	await writeFile(helper, "temporary dependency");
+	restoreStaleBackup(options);
+	assert.equal(await readFile(resolver, "utf8"), "original shim");
+	await assert.rejects(access(helper), { code: "ENOENT" });
+
+	await writeFile(helper, "existing helper");
+	prepareBackup(options);
+	await writeFile(helper, "temporary dependency");
+	restoreStaleBackup(options);
+	assert.equal(await readFile(helper, "utf8"), "existing helper");
 });
 
 test("snapshots restored originals after an interrupted run", async () => {

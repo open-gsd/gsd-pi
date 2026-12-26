@@ -1,8 +1,12 @@
 import type { ModelRegistry as ModelRegistryInstance } from '@gsd/pi-coding-agent'
+import { bedrockProfile } from '@gsd/agent-core/bedrock-profile.js'
 
 export function findModelOverride<T extends { provider: string; id: string }>(available: T[], modelFlag: string): T | undefined {
-  return available.find((m) => m.id === modelFlag) ||
+  const exact = available.find((m) => m.id === modelFlag) ||
     available.find((m) => `${m.provider}/${m.id}` === modelFlag)
+  if (exact) return exact
+  const slash = modelFlag.indexOf('/')
+  return bedrockProfile(slash < 0 ? undefined : modelFlag.slice(0, slash), modelFlag.slice(slash + 1), available)?.model
 }
 
 /**

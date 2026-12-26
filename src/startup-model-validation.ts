@@ -10,6 +10,7 @@
  */
 
 import { getPiDefaultModelAndProvider } from './pi-migration.js'
+import { bedrockProfile } from '@gsd/agent-core/bedrock-profile.js'
 
 interface MinimalModel {
   provider: string
@@ -82,6 +83,13 @@ export function validateConfiguredModel(
     availableModels.some((m) => m.provider === configuredProvider && m.id === configuredModel)
   const configuredInCatalog = configuredProvider && configuredModel &&
     catalogModels.some((m) => m.provider === configuredProvider && m.id === configuredModel)
+
+  // A profile is a runtime choice. Keep the short name even when no profile
+  // fits so the next start can resolve it again for the current AWS region.
+  if (configuredProvider && configuredModel && !configuredInCatalog && !configuredExists &&
+      bedrockProfile(configuredProvider, configuredModel, catalogModels)) {
+    return preserved
+  }
 
   // Preserve explicit settings when the model is still in the catalog but
   // temporarily absent from getAvailable() (#2077). Only rewrite when the
