@@ -19,7 +19,7 @@ import { gsdProjectionRoot, gsdRoot, resolveGsdPathContract } from "./paths.js";
 import { withProjectionMutationSync } from "./database-maintenance-fence.js";
 import { recordManagedProjectionFile } from "./managed-projection-history.js";
 import { removeProjectionFileSync } from "./atomic-write.js";
-import { preserveManagedProjectionBeforeMutation } from "./projection-mutation-guard.js";
+import { isInKnownProjectionFolder, preserveManagedProjectionBeforeMutation } from "./projection-mutation-guard.js";
 
 export interface OperationFencedProjectionCleanupInput {
   artifactPath: string;
@@ -44,6 +44,7 @@ function restoreTombstone(tombstonePath: string, artifactPath: string): void {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
     // A newer file took the place, so the pending bytes have no other home.
+    if (!isInKnownProjectionFolder(artifactPath)) return;
     preserveManagedProjectionBeforeMutation(artifactPath, null, tombstonePath);
   }
   try {
@@ -94,7 +95,13 @@ export function removeProjectionIfCurrent(input: OperationFencedProjectionCleanu
   const { artifactPath, operationId, isCurrent } = input;
   return withProjectionMutationSync(artifactPath, () => {
     const tombstonePath = `${artifactPath}.reopen-${operationId}.pending`;
-    if (lstatSync(tombstonePath, { throwIfNoEntry: false })) {
+    const pending = lstatSync(tombstonePath, { throwIfNoEntry: false });
+    if (!isInKnownProjectionFolder(artifactPath)) {
+      if (pending) restoreTombstone(tombstonePath, artifactPath);
+      if (!lstatSync(artifactPath, { throwIfNoEntry: false })) return isCurrent();
+      throw new Error(`${artifactPath} was left in place because its folder does not belong to a known project.`);
+    }
+    if (pending) {
       recordManagedProjectionFile(artifactPath);
       if (!removeTombstoneIfCurrent(tombstonePath, input)) return false;
     }

@@ -38,9 +38,13 @@ import { executeMilestoneReopen, executeSliceReopen } from "../tools/workflow-to
 import { _resetLogs, peekLogs } from "../workflow-logger.ts";
 import { seedSliceCompletionAuthority } from "./slice-completion-fixture.ts";
 
+const MILESTONE_SUMMARY = "phases/01-test/01-SUMMARY.md";
+const SLICE_SUMMARY = "phases/01-test/01-01-SUMMARY.md";
+
 test("operation-fenced cleanup removes a projection while the operation stays current", (t) => {
   const base = mkdtempSync(join(tmpdir(), "gsd-projection-cleanup-current-"));
-  const artifactPath = join(base, "SUMMARY.md");
+  const artifactPath = join(base, ".gsd", MILESTONE_SUMMARY);
+  mkdirSync(dirname(artifactPath), { recursive: true });
   t.after(() => rmSync(base, { recursive: true, force: true }));
   writeFileSync(artifactPath, "# Superseded summary\n");
 
@@ -57,7 +61,8 @@ test("operation-fenced cleanup removes a projection while the operation stays cu
 
 test("operation-fenced cleanup preserves a newer projection when ownership changes mid-delete", (t) => {
   const base = mkdtempSync(join(tmpdir(), "gsd-projection-cleanup-race-"));
-  const artifactPath = join(base, "SUMMARY.md");
+  const artifactPath = join(base, ".gsd", MILESTONE_SUMMARY);
+  mkdirSync(dirname(artifactPath), { recursive: true });
   let current = true;
   t.after(() => {
     _setProjectionCleanupInterleaveForTest(null);
@@ -82,7 +87,8 @@ test("operation-fenced cleanup preserves a newer projection when ownership chang
 
 test("superseded cleanup restores an interrupted tombstone", (t) => {
   const base = mkdtempSync(join(tmpdir(), "gsd-projection-cleanup-restart-"));
-  const artifactPath = join(base, "SUMMARY.md");
+  const artifactPath = join(base, ".gsd", MILESTONE_SUMMARY);
+  mkdirSync(dirname(artifactPath), { recursive: true });
   const tombstonePath = `${artifactPath}.reopen-operation-1.pending`;
   t.after(() => rmSync(base, { recursive: true, force: true }));
   writeFileSync(tombstonePath, "# Preserved summary\n");
@@ -183,9 +189,6 @@ async function completedProject(t: TestContext, scope: "milestone" | "slice"): P
   await flushWorkflowProjections(base, { milestoneId: "M001" });
   return base;
 }
-
-const MILESTONE_SUMMARY = "phases/01-test/01-SUMMARY.md";
-const SLICE_SUMMARY = "phases/01-test/01-01-SUMMARY.md";
 
 for (const scope of ["milestone", "slice"] as const) {
   for (const edited of [true, false]) {
@@ -424,5 +427,128 @@ for (const scope of ["milestone", "slice"] as const) {
     assert.equal(readFileSync(summaryPath, "utf8"), "# Edited summary\n");
     assert.deepEqual(readdirSync(elsewhere), []);
     assert.equal(peekLogs().filter((entry) => NOT_KEPT.test(entry.message)).length, 1);
+  });
+}
+
+const UNKNOWN_FOLDER = /SUMMARY\.md was left in place because its folder does not belong to a known project/;
+
+// A folder without `.gsd` in its path or a database in it, and one that only lies inside another project folder.
+for (const folder of ["local-projections", ".gsd/local-projections"]) {
+  const inUnknownFolder = (t: TestContext) => {
+    const base = mkdtempSync(join(tmpdir(), "gsd-projection-cleanup-unknown-"));
+    t.after(() => rmSync(base, { recursive: true, force: true }));
+    const artifactPath = join(base, folder, MILESTONE_SUMMARY);
+    mkdirSync(dirname(artifactPath), { recursive: true });
+    return {
+      base,
+      artifactPath,
+      tombstonePath: `${artifactPath}.reopen-operation-1.pending`,
+      cleanup: (current: boolean) =>
+        removeProjectionIfCurrent({ artifactPath, operationId: "operation-1", isCurrent: () => current }),
+    };
+  };
+
+  test(`cleanup leaves a summary in ${folder}, which belongs to no known project`, (t) => {
+    const { base, artifactPath, cleanup } = inUnknownFolder(t);
+    assert.equal(cleanup(true), true, "nothing to remove");
+    writeFileSync(artifactPath, "# Edited summary\n");
+    beforeFileCall(t, "renameSync", artifactPath, () => assert.fail("the summary was moved"));
+
+    assert.throws(() => cleanup(true), UNKNOWN_FOLDER);
+
+    assert.equal(readFileSync(artifactPath, "utf8"), "# Edited summary\n");
+    assert.deepEqual(quarantinedFiles(base), []);
+  });
+
+  for (const current of [true, false]) {
+    test(`a ${current ? "current" : "superseded"} retry keeps a pending file in ${folder}`, (t) => {
+      const { base, artifactPath, tombstonePath, cleanup } = inUnknownFolder(t);
+      const attempt = () => {
+        try {
+          return cleanup(current);
+        } catch (error) {
+          return (error as Error).message;
+        }
+      };
+      writeFileSync(artifactPath, "# Newer summary\n");
+      writeFileSync(tombstonePath, "# Pending edit\n");
+
+      const taken = attempt();
+      assert.equal(existsSync(tombstonePath) && readFileSync(tombstonePath, "utf8"), "# Pending edit\n");
+      assert.equal(readFileSync(artifactPath, "utf8"), "# Newer summary\n");
+      assert.match(String(taken), UNKNOWN_FOLDER);
+
+      rmSync(artifactPath);
+      assert.match(String(attempt()), UNKNOWN_FOLDER);
+      assert.equal(readFileSync(artifactPath, "utf8"), "# Pending edit\n");
+      assert.equal(existsSync(tombstonePath), false);
+      assert.deepEqual(quarantinedFiles(base), []);
+    });
+  }
+}
+
+test("cleanup still removes files the guard keeps no copy of in a known project folder", (t) => {
+  const { base } = editedSummary(t, "# Edited summary\n");
+  for (const path of [".gsd/phases/01-test/01-SUMMARY.txt", ".gsd/other.md", ".planning/codebase/other.md"]) {
+    const artifactPath = join(base, path);
+    mkdirSync(dirname(artifactPath), { recursive: true });
+    writeFileSync(artifactPath, "other\n");
+
+    assert.equal(removeProjectionIfCurrent({ artifactPath, operationId: "operation-1", isCurrent: () => true }), true, path);
+
+    assert.equal(existsSync(artifactPath), false, path);
+  }
+  assert.deepEqual(quarantinedFiles(base), []);
+});
+
+test("cleanup knows a state folder with another name by its database", (t) => {
+  const base = mkdtempSync(join(tmpdir(), "gsd-projection-cleanup-state-"));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const artifactPath = join(base, "state", MILESTONE_SUMMARY);
+  mkdirSync(dirname(artifactPath), { recursive: true });
+  writeFileSync(join(base, "state", "gsd.db"), "");
+  writeFileSync(artifactPath, "# Edited summary\n");
+
+  assert.equal(removeProjectionIfCurrent({ artifactPath, operationId: "operation-1", isCurrent: () => true }), true);
+
+  assert.equal(existsSync(artifactPath), false);
+  const [stamp] = readdirSync(join(base, "state", "quarantine", "projections"));
+  assert.equal(
+    readFileSync(join(base, "state", "quarantine", "projections", stamp!, "gsd", MILESTONE_SUMMARY), "utf8"),
+    "# Edited summary\n",
+  );
+});
+
+for (const shared of [false, true]) {
+  test(`slice reopen in a worktree whose .gsd is a link to ${shared ? "the project state" : "a folder without a database"}`, async (t) => {
+    const base = await completedProject(t, "slice");
+    const worktree = join(base, ".gsd-worktrees", "M001");
+    execFileSync("git", ["worktree", "add", "-q", "--detach", worktree], { cwd: base, stdio: "pipe" });
+    const target = join(base, shared ? ".gsd" : "local-projections");
+    const summaryPath = join(target, SLICE_SUMMARY);
+    mkdirSync(dirname(summaryPath), { recursive: true });
+    writeFileSync(summaryPath, "# Edited summary\n");
+    linkFolder(target, join(worktree, ".gsd"));
+    clearPathCache();
+    _resetLogs();
+    const before = quarantinedFiles(base);
+
+    const result = await executeSliceReopen(
+      { milestoneId: "M001", sliceId: "S01", reason: "Redo" },
+      worktree,
+      internalExecutionInvocation(`test/projection-cleanup/linked-worktree-${shared}`),
+    );
+
+    assert.equal(result.isError, undefined, JSON.stringify(result));
+    const copies = quarantinedFiles(base).filter((path) => !before.includes(path));
+    if (shared) {
+      assert.equal(existsSync(summaryPath), false);
+      assert.deepEqual(copies.map((path) => readFileSync(path, "utf8")), ["# Edited summary\n"]);
+    } else {
+      assert.equal(existsSync(summaryPath) && readFileSync(summaryPath, "utf8"), "# Edited summary\n");
+      assert.equal(result.details.stale, true);
+      assert.deepEqual(readdirSync(dirname(summaryPath)), ["01-01-SUMMARY.md"], "no pending file is left");
+    }
+    assert.equal(peekLogs().filter((entry) => UNKNOWN_FOLDER.test(entry.message)).length, shared ? 0 : 1);
   });
 }

@@ -38,6 +38,15 @@ function projectionLocation(filePath: string): {
   return null;
 }
 
+/** Whether the folder of this file is a projection folder of a project that can be told from its path. */
+export function isInKnownProjectionFolder(filePath: string): boolean {
+  const location = projectionLocation(filePath);
+  if (!location) return false;
+  return location.rootName === ".planning"
+    || !location.relPath.includes("/")
+    || classifyGsdLogicalPath(location.relPath) === "managed";
+}
+
 function isPlanningPassthrough(relPath: string): boolean {
   if (relPath.startsWith("codebase/") || relPath.startsWith("research/")) return true;
   const name = relPath.split("/").pop() ?? relPath;
