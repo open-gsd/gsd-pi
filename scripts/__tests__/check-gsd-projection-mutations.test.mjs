@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -61,4 +61,45 @@ test("projection mutation gate fails when it finds no source files", (t) => {
 
   assert.notEqual(result.status, 0, result.stderr || result.stdout);
   assert.match(result.stderr, /no source files/i);
+});
+
+function writeForbidden(dir, name) {
+  writeFileSync(join(dir, name), [
+    'import { writeFileSync } from "node:fs";',
+    'writeFileSync(".gsd/STATE.md", "x");',
+    "",
+  ].join("\n"));
+}
+
+test("projection mutation gate finds a write imported with another drive letter case", {
+  skip: process.platform !== "win32",
+}, (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "gsd-projection-drive-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeForbidden(dir, "z.ts");
+  const resolved = resolve(dir);
+  const upperImport = `${resolved[0].toUpperCase()}${resolved.slice(1).replaceAll("\\", "/")}/z.js`;
+  writeFileSync(join(dir, "a.ts"), `import "${upperImport}";\n`);
+  const lowerRoot = `${resolved[0].toLowerCase()}${resolved.slice(1)}`;
+
+  const result = runChecker(lowerRoot);
+
+  assert.equal(result.status, 1, result.stderr || result.stdout);
+  assert.match(result.stderr, /z\.ts:\d+/);
+});
+
+test("projection mutation gate finds a write imported with another file name case", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "gsd-projection-case-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeForbidden(dir, "z.ts");
+  if (!existsSync(join(dir, "Z.ts"))) {
+    t.skip("file system is case-sensitive");
+    return;
+  }
+  writeFileSync(join(dir, "a.ts"), 'import "./Z.js";\n');
+
+  const result = runChecker(dir);
+
+  assert.equal(result.status, 1, result.stderr || result.stdout);
+  assert.match(result.stderr, /z\.ts:\d+/i);
 });

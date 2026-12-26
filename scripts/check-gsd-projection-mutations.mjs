@@ -26,7 +26,7 @@ const ownedBoundaries = new Set(["atomic-write.ts", "managed-projection-history.
 function sourceFiles(directory) {
   const files = [];
   for (const entry of readdirSync(directory, { withFileTypes: true })) {
-    const path = join(directory, entry.name).replaceAll("\\", "/");
+    const path = join(directory, entry.name);
     if (entry.isDirectory()) {
       if (entry.name !== "tests") files.push(...sourceFiles(path));
     } else if (extname(entry.name) === ".ts" && !entry.name.endsWith(".test.ts")) {
@@ -43,7 +43,17 @@ const program = ts.createProgram(files, {
   moduleResolution: ts.ModuleResolutionKind.NodeNext,
   target: ts.ScriptTarget.ESNext,
 });
-const checkedSources = program.getSourceFiles().filter((source) => files.includes(source.fileName));
+const collectedPath = new Map();
+const checkedSources = [];
+for (const file of files) {
+  const source = program.getSourceFile(file);
+  if (source === undefined) {
+    process.stderr.write(`Source file not known to the program: ${file}\n`);
+    process.exit(1);
+  }
+  collectedPath.set(source, file);
+  checkedSources.push(source);
+}
 if (checkedSources.length === 0) {
   process.stderr.write(`No source files found under ${sourceRoot}\n`);
   process.exit(1);
@@ -266,7 +276,7 @@ while (changed) {
   changed = false;
   for (const source of checkedSources) {
     const imports = importedFsMutators(source);
-    const boundary = ownedBoundaries.has(relative(sourceRoot, source.fileName).replaceAll("\\", "/"));
+    const boundary = ownedBoundaries.has(relative(sourceRoot, collectedPath.get(source)).replaceAll("\\", "/"));
     if (boundary) continue;
     function visit(node) {
       if (ts.isCallExpression(node)) {
@@ -302,7 +312,7 @@ const failures = [];
 for (const site of violationSites) {
   const source = site.getSourceFile();
   const position = source.getLineAndCharacterOfPosition(site.getStart(source));
-  failures.push(`${relative(workspaceRoot, source.fileName)}:${position.line + 1}`);
+  failures.push(`${relative(workspaceRoot, collectedPath.get(source))}:${position.line + 1}`);
 }
 
 if (failures.length > 0) {
