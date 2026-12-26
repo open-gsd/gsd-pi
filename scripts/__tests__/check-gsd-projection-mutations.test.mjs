@@ -2,7 +2,8 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import ts from "typescript";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -102,4 +103,34 @@ test("projection mutation gate finds a write imported with another file name cas
 
   assert.equal(result.status, 1, result.stderr || result.stdout);
   assert.match(result.stderr, /z\.ts:\d+/i);
+});
+
+test("projection mutation gate fails when two collected files share one source", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "gsd-projection-dup-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const kelvin = "\u212A.ts";
+  writeFileSync(join(dir, "k.ts"), "export const k = 1;\n");
+  writeForbidden(dir, kelvin);
+  const names = readdirSync(dir);
+  if (!names.includes("k.ts") || !names.includes(kelvin)) {
+    t.skip("file system keeps k and Kelvin sign apart");
+    return;
+  }
+  const files = [join(dir, "k.ts"), join(dir, kelvin)];
+  const program = ts.createProgram(files, {
+    allowJs: false,
+    module: ts.ModuleKind.NodeNext,
+    moduleResolution: ts.ModuleResolutionKind.NodeNext,
+    target: ts.ScriptTarget.ESNext,
+  });
+  if (program.getSourceFile(files[0]) !== program.getSourceFile(files[1])) {
+    t.skip("TypeScript keeps k and Kelvin sign apart");
+    return;
+  }
+
+  const result = runChecker(dir);
+
+  assert.equal(result.status, 1, result.stderr || result.stdout);
+  assert.match(result.stderr, /k\.ts/);
+  assert.match(result.stderr, /\u212A\.ts/);
 });

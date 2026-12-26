@@ -51,6 +51,10 @@ for (const file of files) {
     process.stderr.write(`Source file not known to the program: ${file}\n`);
     process.exit(1);
   }
+  if (collectedPath.has(source) && collectedPath.get(source) !== file) {
+    process.stderr.write(`Two source files map to the same program source: ${collectedPath.get(source)} and ${file}\n`);
+    process.exit(1);
+  }
   collectedPath.set(source, file);
   checkedSources.push(source);
 }
