@@ -5,7 +5,7 @@
 // copilot-model-catalog.test.ts.
 
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -18,7 +18,6 @@ import {
   handleCopilotModels,
 } from "../commands/handlers/copilot-models.js";
 import { showHelp } from "../commands/handlers/core.js";
-import { readModelsCatalogOverlay } from "../copilot-overlay-writer.js";
 
 interface FakeModel {
   id: string;
@@ -241,15 +240,17 @@ test("handleCopilotModels: an add/remove cycle that repeats an earlier snapshot 
   assert.match(notifications[3].message, /\+ github-copilot\/claude-sonnet-5 added/);
 });
 
-test("handleCopilotModels: --register reports registration output even when an earlier plain sync already marked the unchanged catalog as notified", async (t) => {
-  // A permanent per-transition notified-set would mark the unchanged (A -> A)
-  // transition as "already notified" from the plain `sync` call below, then
-  // wrongly suppress the *different*, registration-specific content that a
-  // later `sync --register` call produces for that same unchanged catalog.
+test("handleCopilotModels: --register reports guidance even when an earlier plain sync already marked the unchanged catalog as notified", async (t) => {
   _resetCopilotModelsSessionStateForTests();
   const tmp = mkdtempSync(join(tmpdir(), "gsd-copilot-models-handler-"));
-  t.after(() => rmSync(tmp, { recursive: true, force: true }));
-  const overlayPath = join(tmp, "models-catalog.json");
+  const previousHome = process.env.GSD_HOME;
+  process.env.GSD_HOME = tmp;
+  t.after(() => {
+    if (previousHome === undefined) delete process.env.GSD_HOME;
+    else process.env.GSD_HOME = previousHome;
+    rmSync(tmp, { recursive: true, force: true });
+  });
+  const catalogPath = join(tmp, "agent", "models-catalog.json");
 
   const { ctx, notifications } = createFakeCtx({
     models: [{ id: "gpt-5.4", provider: "github-copilot" }],
@@ -260,17 +261,18 @@ test("handleCopilotModels: --register reports registration output even when an e
     { id: "brand-new-model", name: "Brand New Model", tool_call: true },
   ]) as unknown as typeof fetch;
 
-  await handleCopilotModels("", ctx, { fetchImpl, overlayPath }); // establishes the baseline snapshot
-  await handleCopilotModels("", ctx, { fetchImpl, overlayPath }); // unchanged (A -> A): "no new changes"
+  await handleCopilotModels("", ctx, { fetchImpl }); // establishes the baseline snapshot
+  await handleCopilotModels("", ctx, { fetchImpl }); // unchanged (A -> A): "no new changes"
   assert.match(notifications[1].message, /no new changes/);
 
-  await handleCopilotModels("--register", ctx, { fetchImpl, overlayPath }); // same unchanged catalog, but registers
+  await handleCopilotModels("--register", ctx, { fetchImpl }); // same unchanged catalog, shows retired notice
   assert.doesNotMatch(
     notifications[2].message,
     /no new changes/,
-    "registration output for the same unchanged catalog must not be suppressed by the earlier no-diff sync",
+    "--register output for the same unchanged catalog must not be suppressed by the earlier no-diff sync",
   );
-  assert.match(notifications[2].message, /quarantined|registered/i);
+  assert.equal(existsSync(catalogPath), false, "--register must not create models-catalog.json");
+  assert.match(notifications[2].message, /models\.json/);
 });
 
 test("handleCopilotModels: fetch failure preserves last-known-good snapshot", async () => {
@@ -873,20 +875,26 @@ test("handleCopilotModels: why succeeds even when fetchImpl throws", async () =>
   assert.match(notifications[0].message, /^GitHub Copilot: why github-copilot\/gpt-5\.4$/m);
 });
 
-test("handleCopilotModels: why never writes to the models-catalog.json overlay", async (t) => {
+test("handleCopilotModels: why never writes models-catalog.json", async (t) => {
   _resetCopilotModelsSessionStateForTests();
   const tmp = mkdtempSync(join(tmpdir(), "gsd-copilot-why-overlay-"));
-  t.after(() => rmSync(tmp, { recursive: true, force: true }));
-  const overlayPath = join(tmp, "models-catalog.json");
+  const previousHome = process.env.GSD_HOME;
+  process.env.GSD_HOME = tmp;
+  t.after(() => {
+    if (previousHome === undefined) delete process.env.GSD_HOME;
+    else process.env.GSD_HOME = previousHome;
+    rmSync(tmp, { recursive: true, force: true });
+  });
+  const catalogPath = join(tmp, "agent", "models-catalog.json");
 
   const { ctx } = createFakeCtx({
     models: [{ id: "gpt-5.4", provider: "github-copilot" }],
     apiKey: "token-abc",
   });
 
-  await handleCopilotModels("why gpt-5.4", ctx, { overlayPath });
+  await handleCopilotModels("why gpt-5.4", ctx, {});
 
-  assert.equal(readModelsCatalogOverlay(overlayPath), null, "why must never write the overlay");
+  assert.equal(existsSync(catalogPath), false, "why must never write models-catalog.json");
 });
 
 test("handleCopilotModels: why output never includes a token or API key", async () => {
@@ -919,8 +927,14 @@ test("handleCopilotModels: sync still works unaffected by the stricter why parse
 test("handleCopilotModels: --register quarantine still works unaffected by the stricter why parser", async (t) => {
   _resetCopilotModelsSessionStateForTests();
   const tmp = mkdtempSync(join(tmpdir(), "gsd-copilot-register-still-works-"));
-  t.after(() => rmSync(tmp, { recursive: true, force: true }));
-  const overlayPath = join(tmp, "models-catalog.json");
+  const previousHome = process.env.GSD_HOME;
+  process.env.GSD_HOME = tmp;
+  t.after(() => {
+    if (previousHome === undefined) delete process.env.GSD_HOME;
+    else process.env.GSD_HOME = previousHome;
+    rmSync(tmp, { recursive: true, force: true });
+  });
+  const catalogPath = join(tmp, "agent", "models-catalog.json");
 
   const { ctx, notifications } = createFakeCtx({
     models: [{ id: "gpt-5.4", provider: "github-copilot" }],
@@ -929,18 +943,16 @@ test("handleCopilotModels: --register quarantine still works unaffected by the s
 
   await handleCopilotModels("--register", ctx, {
     fetchImpl: jsonResponse([{ id: "gpt-5.4", name: "GPT-5.4", tool_call: true }]) as unknown as typeof fetch,
-    overlayPath,
   });
   await handleCopilotModels("--register", ctx, {
     fetchImpl: jsonResponse([
       { id: "gpt-5.4", name: "GPT-5.4", tool_call: true },
       { id: "another-remote-model", name: "Another Remote Model", tool_call: true },
     ]) as unknown as typeof fetch,
-    overlayPath,
   });
 
-  assert.equal(readModelsCatalogOverlay(overlayPath), null);
-  assert.match(notifications[1].message, /quarantined|remote-only|not persisted/i);
+  assert.equal(existsSync(catalogPath), false);
+  assert.match(notifications[1].message, /quarantined/i);
 });
 
 test("handleCopilotModels: newly added model with a known GSD capability tier is annotated", async () => {
@@ -990,11 +1002,17 @@ test("handleCopilotModels: newly added model without a GSD capability profile is
   );
 });
 
-test("handleCopilotModels: without --register, newly added models are never written to the overlay", async (t) => {
+test("handleCopilotModels: without --register, newly added models are never written to models-catalog.json", async (t) => {
   _resetCopilotModelsSessionStateForTests();
   const tmp = mkdtempSync(join(tmpdir(), "gsd-copilot-models-handler-"));
-  t.after(() => rmSync(tmp, { recursive: true, force: true }));
-  const overlayPath = join(tmp, "models-catalog.json");
+  const previousHome = process.env.GSD_HOME;
+  process.env.GSD_HOME = tmp;
+  t.after(() => {
+    if (previousHome === undefined) delete process.env.GSD_HOME;
+    else process.env.GSD_HOME = previousHome;
+    rmSync(tmp, { recursive: true, force: true });
+  });
+  const catalogPath = join(tmp, "agent", "models-catalog.json");
 
   const { ctx } = createFakeCtx({
     models: [{ id: "gpt-5.4", provider: "github-copilot" }],
@@ -1003,24 +1021,28 @@ test("handleCopilotModels: without --register, newly added models are never writ
 
   await handleCopilotModels("", ctx, {
     fetchImpl: jsonResponse([{ id: "gpt-5.4", name: "GPT-5.4", tool_call: true }]) as unknown as typeof fetch,
-    overlayPath,
   });
   await handleCopilotModels("", ctx, {
     fetchImpl: jsonResponse([
       { id: "gpt-5.4", name: "GPT-5.4", tool_call: true },
       { id: "brand-new-model", name: "Brand New Model", tool_call: true },
     ]) as unknown as typeof fetch,
-    overlayPath,
   });
 
-  assert.equal(readModelsCatalogOverlay(overlayPath), null, "no --register flag means no overlay file is ever written");
+  assert.equal(existsSync(catalogPath), false, "plain sync must never write models-catalog.json");
 });
 
-test("handleCopilotModels: --register quarantines remote-only models instead of persisting placeholders", async (t) => {
+test("handleCopilotModels: --register reports incomplete remote-only models as quarantined without writing a file", async (t) => {
   _resetCopilotModelsSessionStateForTests();
   const tmp = mkdtempSync(join(tmpdir(), "gsd-copilot-models-handler-"));
-  t.after(() => rmSync(tmp, { recursive: true, force: true }));
-  const overlayPath = join(tmp, "models-catalog.json");
+  const previousHome = process.env.GSD_HOME;
+  process.env.GSD_HOME = tmp;
+  t.after(() => {
+    if (previousHome === undefined) delete process.env.GSD_HOME;
+    else process.env.GSD_HOME = previousHome;
+    rmSync(tmp, { recursive: true, force: true });
+  });
+  const catalogPath = join(tmp, "agent", "models-catalog.json");
 
   const { ctx, notifications } = createFakeCtx({
     models: [{ id: "gpt-5.4", provider: "github-copilot" }],
@@ -1029,45 +1051,34 @@ test("handleCopilotModels: --register quarantines remote-only models instead of 
 
   await handleCopilotModels("--register", ctx, {
     fetchImpl: jsonResponse([{ id: "gpt-5.4", name: "GPT-5.4", tool_call: true }]) as unknown as typeof fetch,
-    overlayPath,
   });
   await handleCopilotModels("--register", ctx, {
     fetchImpl: jsonResponse([
       { id: "gpt-5.4", name: "GPT-5.4", tool_call: true },
       { id: "brand-new-model", name: "Brand New Model", tool_call: true },
     ]) as unknown as typeof fetch,
-    overlayPath,
   });
 
-  const onDisk = readModelsCatalogOverlay(overlayPath);
-  assert.equal(onDisk, null, "remote-only models are quarantined instead of persisting placeholder metadata");
-  assert.match(notifications[1].message, /brand-new-model.*quarantined|remote-only.*quarantined|not persisted/i);
+  assert.equal(existsSync(catalogPath), false, "remote-only models must not create models-catalog.json");
+  assert.match(notifications[1].message, /brand-new-model.*quarantined/i);
+  assert.match(notifications[1].message, /models\.json/);
+  assert.match(notifications[1].message, /docs\/user-docs\/custom-models\.md/);
 });
 
-test("handleCopilotModels: --register on a no-diff run makes no overlay writes", async (t) => {
+test("handleCopilotModels: --register on a no-diff run writes nothing and leaves an existing models-catalog.json untouched", async (t) => {
   _resetCopilotModelsSessionStateForTests();
   const tmp = mkdtempSync(join(tmpdir(), "gsd-copilot-models-handler-"));
-  t.after(() => rmSync(tmp, { recursive: true, force: true }));
-  const overlayPath = join(tmp, "models-catalog.json");
-
-  const { ctx } = createFakeCtx({
-    models: [{ id: "gpt-5.4", provider: "github-copilot" }],
-    apiKey: "token-abc",
+  const previousHome = process.env.GSD_HOME;
+  process.env.GSD_HOME = tmp;
+  t.after(() => {
+    if (previousHome === undefined) delete process.env.GSD_HOME;
+    else process.env.GSD_HOME = previousHome;
+    rmSync(tmp, { recursive: true, force: true });
   });
-
-  // First call establishes the cached snapshot (no diff computed yet).
-  await handleCopilotModels("--register", ctx, {
-    fetchImpl: jsonResponse([{ id: "gpt-5.4", name: "GPT-5.4", tool_call: true }]) as unknown as typeof fetch,
-    overlayPath,
-  });
-  assert.equal(readModelsCatalogOverlay(overlayPath), null, "first-run report has no diff.added, so nothing to register yet");
-});
-
-test("handleCopilotModels: --register keeps remote-only models quarantined and never persists placeholders", async (t) => {
-  _resetCopilotModelsSessionStateForTests();
-  const tmp = mkdtempSync(join(tmpdir(), "gsd-copilot-register-quarantine-"));
-  t.after(() => rmSync(tmp, { recursive: true, force: true }));
-  const overlayPath = join(tmp, "models-catalog.json");
+  const catalogPath = join(tmp, "agent", "models-catalog.json");
+  mkdirSync(join(tmp, "agent"), { recursive: true });
+  const sentinel = "{keep-untouched-and-unread";
+  writeFileSync(catalogPath, sentinel);
 
   const { ctx, notifications } = createFakeCtx({
     models: [{ id: "gpt-5.4", provider: "github-copilot" }],
@@ -1076,19 +1087,10 @@ test("handleCopilotModels: --register keeps remote-only models quarantined and n
 
   await handleCopilotModels("--register", ctx, {
     fetchImpl: jsonResponse([{ id: "gpt-5.4", name: "GPT-5.4", tool_call: true }]) as unknown as typeof fetch,
-    overlayPath,
   });
-
-  await handleCopilotModels("--register", ctx, {
-    fetchImpl: jsonResponse([
-      { id: "gpt-5.4", name: "GPT-5.4", tool_call: true },
-      { id: "brand-new-model", name: "Brand New Model", tool_call: true },
-    ]) as unknown as typeof fetch,
-    overlayPath,
-  });
-
-  assert.equal(readModelsCatalogOverlay(overlayPath), null, "no placeholder metadata may be persisted for remote-only models");
-  assert.match(notifications[1].message, /brand-new-model.*quarantined|remote-only.*quarantined|not persisted/i);
+  assert.equal(readFileSync(catalogPath, "utf-8"), sentinel, "existing models-catalog.json must stay untouched");
+  assert.match(notifications[0].message, /models\.json/);
+  assert.doesNotMatch(notifications[0].message, /registered into/i);
 });
 
 test("handleCopilotModels: changes reports the last accepted diff without another network request", async () => {
@@ -1354,10 +1356,16 @@ test("handleCopilotModels: why highlights a cheaper same-tier model when one is 
   assert.match(notifications[0].message, /saves \$0\.0010 input \/ \$0\.0070 output per 1K/i);
 });
 
-test("handleCopilotModels: doctor reports cache and quarantine state without a network request", async () => {
+test("handleCopilotModels: doctor reports cache and quarantine state without a network request", async (t) => {
   _resetCopilotModelsSessionStateForTests();
   const tmp = mkdtempSync(join(tmpdir(), "gsd-copilot-doctor-"));
-  const overlayPath = join(tmp, "models-catalog.json");
+  const previousHome = process.env.GSD_HOME;
+  process.env.GSD_HOME = tmp;
+  t.after(() => {
+    if (previousHome === undefined) delete process.env.GSD_HOME;
+    else process.env.GSD_HOME = previousHome;
+    rmSync(tmp, { recursive: true, force: true });
+  });
   const { ctx, notifications } = createFakeCtx({
     models: [{ id: "gpt-5.4", provider: "github-copilot" }],
     apiKey: "token-abc",
@@ -1368,7 +1376,6 @@ test("handleCopilotModels: doctor reports cache and quarantine state without a n
       { id: "gpt-5.4", name: "GPT-5.4", tool_call: true },
       { id: "brand-new-model", name: "Brand New Model", tool_call: true },
     ]) as unknown as typeof fetch,
-    overlayPath,
   });
   await handleCopilotModels("doctor", ctx, {});
 
@@ -1377,12 +1384,18 @@ test("handleCopilotModels: doctor reports cache and quarantine state without a n
   assert.match(notifications[1].message, /account isolation:/);
 });
 
-test("handleCopilotModels: --register on a first run writes complete remote-only candidates", async (t) => {
+test("handleCopilotModels: sync --register makes no file, does not claim registration, lists found models, and points to models.json", async (t) => {
   _resetCopilotModelsSessionStateForTests();
   const tmp = mkdtempSync(join(tmpdir(), "gsd-copilot-register-complete-"));
-  t.after(() => rmSync(tmp, { recursive: true, force: true }));
-  const overlayPath = join(tmp, "models-catalog.json");
-  const { ctx, notifications } = createFakeCtx({
+  const previousHome = process.env.GSD_HOME;
+  process.env.GSD_HOME = tmp;
+  t.after(() => {
+    if (previousHome === undefined) delete process.env.GSD_HOME;
+    else process.env.GSD_HOME = previousHome;
+    rmSync(tmp, { recursive: true, force: true });
+  });
+  const catalogPath = join(tmp, "agent", "models-catalog.json");
+  const { ctx, notifications, refreshCallCount } = createFakeCtx({
     models: [{ id: "gpt-5.4", provider: "github-copilot" }],
     apiKey: "token-abc",
   });
@@ -1401,69 +1414,19 @@ test("handleCopilotModels: --register on a first run writes complete remote-only
         cost: { input: 0.2, output: 1.2, cache_read: 0, cache_write: 0 },
       },
     ]) as unknown as typeof fetch,
-    overlayPath,
   });
 
-  const onDisk = readModelsCatalogOverlay(overlayPath);
-  assert.ok(onDisk?.models["github-copilot"]?.["brand-new-complete"]);
-  assert.match(notifications[0].message, /= github-copilot\/brand-new-complete registered into/);
+  assert.equal(existsSync(catalogPath), false, "--register must not create models-catalog.json");
+  assert.equal(refreshCallCount(), 0, "--register must not call modelRegistry.refresh()");
+  assert.equal(notifications[0].level, "info");
+  assert.match(notifications[0].message, /2 model\(s\) available/);
+  assert.match(notifications[0].message, /github-copilot\/brand-new-complete/);
+  assert.match(notifications[0].message, /~\/\.gsd\/agent\/models\.json/);
+  assert.match(notifications[0].message, /docs\/user-docs\/custom-models\.md/);
+  assert.doesNotMatch(notifications[0].message, /registered into/i, "must not claim registration succeeded");
 });
 
-test("handleCopilotModels: --register calls modelRegistry.refresh() so newly-registered models are immediately selectable in /gsd model", async (t) => {
-  _resetCopilotModelsSessionStateForTests();
-  const tmp = mkdtempSync(join(tmpdir(), "gsd-copilot-register-refresh-"));
-  t.after(() => rmSync(tmp, { recursive: true, force: true }));
-  const overlayPath = join(tmp, "models-catalog.json");
-  const { ctx, refreshCallCount } = createFakeCtx({
-    models: [{ id: "gpt-5.4", provider: "github-copilot" }],
-    apiKey: "token-abc",
-  });
-
-  await handleCopilotModels("sync --register", ctx, {
-    fetchImpl: jsonResponse([
-      { id: "gpt-5.4", name: "GPT-5.4", tool_call: true },
-      {
-        id: "brand-new-complete",
-        name: "Brand New Complete",
-        tool_call: true,
-        supported_endpoints: ["/responses"],
-        vision: false,
-        reasoning: true,
-        limit: { context: 400000, output: 128000 },
-        cost: { input: 0.2, output: 1.2, cache_read: 0, cache_write: 0 },
-      },
-    ]) as unknown as typeof fetch,
-    overlayPath,
-  });
-
-  assert.equal(
-    refreshCallCount(),
-    1,
-    "ctx.modelRegistry.refresh() must run after a successful registration, or the newly-registered model stays unavailable to /gsd model for the rest of the session",
-  );
-});
-
-test("handleCopilotModels: --register does not call modelRegistry.refresh() when nothing new was registered", async (t) => {
-  _resetCopilotModelsSessionStateForTests();
-  const tmp = mkdtempSync(join(tmpdir(), "gsd-copilot-register-no-refresh-"));
-  t.after(() => rmSync(tmp, { recursive: true, force: true }));
-  const overlayPath = join(tmp, "models-catalog.json");
-  const { ctx, refreshCallCount } = createFakeCtx({
-    models: [{ id: "gpt-5.4", provider: "github-copilot" }],
-    apiKey: "token-abc",
-  });
-
-  // Already-local model only -- registerCopilotModelsInOverlay has nothing
-  // remote-only to add, so registeredIds stays empty.
-  await handleCopilotModels("sync --register", ctx, {
-    fetchImpl: jsonResponse([{ id: "gpt-5.4", name: "GPT-5.4", tool_call: true }]) as unknown as typeof fetch,
-    overlayPath,
-  });
-
-  assert.equal(refreshCallCount(), 0, "refresh() is an avoidable no-op reload when there is nothing new to pick up");
-});
-
-test("getGsdArgumentCompletions: /gsd copilot-models completions include the expanded subcommand surface", () => {
+test("getGsdArgumentCompletions: /gsd copilot-models completions include the subcommand surface without --register", () => {
   const completions = getGsdArgumentCompletions("copilot-models ");
   const labels = completions.map((entry) => entry.label);
   assert.ok(labels.includes("sync"));
@@ -1472,11 +1435,11 @@ test("getGsdArgumentCompletions: /gsd copilot-models completions include the exp
   assert.ok(labels.includes("promos"));
   assert.ok(labels.includes("doctor"));
   assert.ok(labels.includes("why"));
-  assert.ok(labels.includes("--register"));
+  assert.equal(labels.includes("--register"), false, "--register must no longer be advertised in completions");
   assert.ok(completions.every((entry) => !/[\[<]model[\]>]/i.test(entry.value)));
 });
 
-test("showHelp: full help lists the expanded copilot-models subcommands", () => {
+test("showHelp: full help lists the expanded copilot-models subcommands without --register", () => {
   const lines: string[] = [];
   const mockCtx = {
     ui: {
@@ -1490,6 +1453,7 @@ test("showHelp: full help lists the expanded copilot-models subcommands", () => 
   showHelp(mockCtx as unknown as ExtensionCommandContext, "full");
 
   assert.ok(lines.some((line) => line.includes("/gsd copilot-models sync")));
+  assert.ok(lines.every((line) => !line.includes("--register")), "full help must not advertise --register");
   assert.ok(lines.some((line) => line.includes("/gsd copilot-models changes")));
   assert.ok(lines.some((line) => line.includes("/gsd copilot-models pricing")));
   assert.ok(lines.every((line) => !/pricing \[model\]/i.test(line)));

@@ -695,43 +695,24 @@ function resolveGsdBrowserPathVersionForCommand(env: NodeJS.ProcessEnv = process
   }
 }
 
-// In-session counterpart of `gsd update --models`: refresh the
-// models-catalog.json overlay from the published catalog, then reload the
-// registry so the new models/pricing are active without a restart (same
-// seam as `copilot-models sync --register`).
-async function updateModelsCatalogInSession(ctx: ExtensionCommandContext): Promise<void> {
-  const { refreshModelsCatalogOverlay } = await import("./models-catalog-refresh.js");
-  ctx.ui.notify("Fetching model catalog...", "info");
-  const result = await refreshModelsCatalogOverlay();
-  if (!result.ok) {
-    ctx.ui.notify(result.message, "error");
-    return;
-  }
-  ctx.modelRegistry.refresh();
-  const previous = result.previous
-    ? ` (was ${result.previous.providers} providers, ${result.previous.models} models)`
-    : "";
-  ctx.ui.notify(
-    `Updated model catalog: ${result.providers} providers, ${result.models} models${previous}. Model registry refreshed.`,
-    "info",
-  );
-}
-
 export async function handleUpdate(ctx: ExtensionCommandContext, args = ""): Promise<void> {
   const { execSync } = await import("node:child_process");
 
   const target = args.trim();
   if (target === "--models") {
-    await updateModelsCatalogInSession(ctx);
+    ctx.ui.notify(
+      "The model list ships with each GSD release and is no longer downloaded separately. Run `/gsd update` (or `gsd update`) for the latest release, or add missing models by hand in ~/.gsd/agent/models.json.",
+      "info",
+    );
     return;
   }
   if (target.includes("--models")) {
-    ctx.ui.notify("Usage: /gsd update [browser] [--models] — --models does not take a value", "warning");
+    ctx.ui.notify("Usage: /gsd update [browser] — --models does not take a value", "warning");
     return;
   }
   const browserUpdate = target === "browser" || target === "gsd-browser";
   if (target && !browserUpdate) {
-    ctx.ui.notify("Usage: /gsd update [browser] [--models]", "warning");
+    ctx.ui.notify("Usage: /gsd update [browser]", "warning");
     return;
   }
 

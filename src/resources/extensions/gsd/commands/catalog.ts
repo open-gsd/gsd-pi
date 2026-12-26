@@ -87,7 +87,7 @@ export const TOP_LEVEL_SUBCOMMANDS: readonly GsdCommandDefinition[] = [
   { cmd: "park", desc: "Park a milestone — skip without deleting" },
   { cmd: "unpark", desc: "Reactivate a parked milestone" },
   { cmd: "discard", desc: "Permanently discard one milestone (with confirmation)" },
-  { cmd: "update", desc: "Update GSD to the latest version; --models refreshes the model catalog" },
+  { cmd: "update", desc: "Update GSD to the latest version" },
   { cmd: "upgrade", desc: "Alias for update; installs the latest @opengsd package" },
   { cmd: "start", desc: "Start a workflow template (bugfix, spike, feature, etc.)" },
   { cmd: "templates", desc: "List available workflow templates" },
@@ -183,7 +183,6 @@ const NESTED_COMPLETIONS: CompletionMap = {
     { cmd: "promos", desc: "Show active, future, and expired Copilot promotions from the accepted live snapshot" },
     { cmd: "doctor", desc: "Local-only Copilot auth/cache/policy/quarantine diagnostics with no network request" },
     { cmd: "why", desc: "Explain a Copilot model's local status, routing eligibility, and economics without network access" },
-    { cmd: "--register", desc: "With sync, write only complete remote-only Copilot models into the local models-catalog.json overlay" },
   ],
   logs: [
     { cmd: "debug", desc: "List or view debug log files" },

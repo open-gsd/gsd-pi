@@ -279,71 +279,61 @@ Behavior notes:
 
 ## Updating the Model Catalog
 
-Run `gsd update --models` from the shell, or `/gsd update --models` in a running session, to fetch the latest published model catalog without a full npm upgrade:
+The built-in model catalog ships with each GSD release. To pick up new models, pricing, and context-window updates, upgrade GSD:
 
 ```bash
-gsd update --models
+gsd update
 # In a running GSD session:
-/gsd update --models
+/gsd update
 ```
 
-The command downloads the current generated catalog snapshot from the gsd-pi repository's `main` branch and stores it as a versioned JSON overlay at `~/.gsd/agent/models-catalog.json`. The fetch is auth-free, uses only the published all-provider catalog, and is bounded by a 15-second timeout. The flag is standalone; a trailing value is rejected before any fetch. `/gsd upgrade --models` is an alias for the in-session form.
+To add a missing model or override pricing and limits before the next release, configure it in `~/.gsd/agent/models.json` as shown above.
 
 At startup, models resolve in precedence order (lowest to highest):
 
 1. **Bundled catalog** shipped with the installed GSD version.
-2. **Overlay** from `~/.gsd/agent/models-catalog.json` — replaces bundled entries with the same provider + model `id` and adds new models and providers.
-3. **`models.json`** (this file) — custom providers, custom models, and `modelOverrides` always take highest precedence and are never modified by the update.
+2. **`models.json`** (this file) — custom providers, custom models, and `modelOverrides` always take precedence.
 
-This delivers new models, pricing, and context-window updates as they are published, without upgrading GSD itself. The in-session form reloads the model registry after a successful update, so the new catalog is active immediately without a restart. The overlay is replaced atomically only after a complete catalog passes validation, so a download, HTTP, validation, or write failure leaves an existing overlay unchanged. If the overlay is missing or malformed, it is ignored and startup continues with the bundled catalog and `models.json`.
+`gsd update --models` and `/gsd update --models` no longer download a separate catalog file; they make no network request and print this guidance without changing any existing files.
 
 ## GitHub Copilot Live Catalog Sync
 
-GitHub Copilot now has a separate live-catalog workflow in addition to `gsd update --models`.
+GitHub Copilot has a separate live-catalog workflow.
 
 Old workflow:
 
 1. GitHub Copilot exposes or changes a model.
 2. The next published bundled/generated catalog eventually learns about it.
-3. `gsd update --models` or a future GSD release makes it part of the effective local catalog.
+3. A future GSD release makes it part of the effective local catalog.
 
 New workflow:
 
 1. `/gsd copilot-models sync` fetches the authenticated account's live Copilot `/models` catalog.
 2. The response is normalized into a non-secret local snapshot with last-known-good protection.
 3. `/gsd copilot-models changes`, `pricing`, `promos`, `doctor`, and `why` inspect that accepted snapshot locally.
-4. `/gsd copilot-models sync --register` can add **complete** remote-only GitHub Copilot models to `~/.gsd/agent/models-catalog.json` immediately, without waiting for a published bundled catalog refresh.
+4. To use a remote-only Copilot model before the next GSD release, add it by hand in `~/.gsd/agent/models.json` as shown above.
 
-Registering a model reloads the in-memory model registry right away, so a newly-registered model is selectable via `/gsd model` (and usable for `tier_models` pins) in the same session — no restart required.
-
-This workflow is intentionally extension-first and provider-specific:
+This workflow is intentionally observational, extension-first, and provider-specific:
 
 - non-Copilot providers do not incur Copilot network traffic;
 - `why`, `changes`, `pricing`, `promos`, and `doctor` do not need a new network request once an accepted snapshot exists;
-- models are never auto-registered from a suspicious or failed sync.
+- `/gsd copilot-models sync` never edits `models.json` or writes any catalog overlay file (`--register` is retired and lists what was found without writing files).
 
 ### Effective local catalog precedence
 
-For GitHub Copilot, the effective local catalog still resolves in the same precedence order as every other provider:
+For GitHub Copilot, the effective local catalog resolves in the same precedence order as every other provider:
 
 1. **Bundled catalog** shipped with the installed GSD version.
-2. **Overlay** from `~/.gsd/agent/models-catalog.json`.
-3. **`models.json`** user overrides and custom models.
-
-That means `/gsd copilot-models sync` is observational by default, while `sync --register` only writes into the same overlay layer that `gsd update --models` already uses. It never edits `models.json`, never rewrites user overrides, and never mutates unrelated providers.
+2. **`models.json`** user overrides and custom models.
 
 ### Complete versus quarantined models
 
-Remote-only Copilot models are classified before any write is attempted.
+Remote-only Copilot models are classified during inspection (`sync`, `changes`, `doctor`, and `why`):
 
-- **Complete**: the live provider response and existing provider-static compatibility data together prove a usable runtime API/endpoint mapping, tool-call support, context/output limits, and provider-aware token pricing. These models can be registered safely into the local overlay.
-- **Quarantined**: any missing, conflicting, preview-disabled, policy-blocked, or suspicious metadata keeps the model out of the effective local catalog. The model remains visible in `changes`, `doctor`, and `why`, together with its concrete blockers.
+- **Complete**: the live provider response and existing provider-static compatibility data together prove a usable runtime API/endpoint mapping, tool-call support, context/output limits, and provider-aware token pricing.
+- **Quarantined**: any missing, conflicting, preview-disabled, policy-blocked, or suspicious metadata keeps the model flagged with its concrete blockers in `changes`, `doctor`, and `why`.
 
-Quarantined models are intentionally **not** written as placeholder entries with invented zero pricing, invented limits, or guessed protocols.
-
-Reasoning levels in a synthesized overlay are limited to the live effort metadata when present; an explicit empty or invalid list does not fall back to bundled levels. Otherwise, static aliases and unsupported-level markers are preserved only when the static transport compatibility allows them. OpenAI Completions effort is enabled only when live support matches a recognized live Completions endpoint; unknown-only endpoints such as `/embeddings` do not establish that support through static API fallback. Missing, contradictory, or mismatched evidence stays disabled. This is a local compatibility decision, not proof that a particular Copilot account or backend accepts every advertised effort.
-
-The normalizer accepts `supportedReasoningEfforts`, the snake-case effort-list fields, and `capabilities.supports.reasoning_effort` lists. Multiple declarations are intersected rather than combined. Legacy normalized records without the new reasoning metadata are quarantined during registration until a fresh sync. Registration remains insert-only: it does not replace bundled or user-defined models. Bundled Copilot Completions models with `supportsReasoningEffort: false` offer only `off`, because their adapter cannot transmit a selectable effort; an explicit custom compatibility override remains supported. Claude adaptive effort aliases and budget-based thinking remain unchanged.
+The normalizer accepts `supportedReasoningEfforts`, the snake-case effort-list fields, and `capabilities.supports.reasoning_effort` lists. Multiple declarations are intersected rather than combined. Bundled Copilot Completions models with `supportsReasoningEffort: false` offer only `off`, because their adapter cannot transmit a selectable effort; an explicit custom compatibility override in `models.json` remains supported. Claude adaptive effort aliases and budget-based thinking remain unchanged.
 
 ### Provider-aware economics precedence
 
@@ -374,7 +364,6 @@ Live Copilot discovery does **not** mean every new model is automatically routed
 
 ```bash
 /gsd copilot-models sync
-/gsd copilot-models sync --register
 /gsd copilot-models changes
 /gsd copilot-models pricing
 /gsd copilot-models pricing github-copilot/mai-code-1.1-flash
@@ -390,7 +379,7 @@ The live Copilot snapshot is protected by fail-closed rules:
 - auth failure, network failure, malformed JSON, or provider errors do not overwrite a known-good snapshot;
 - a suspicious shrink (for example, a known-good catalog collapsing to zero models) is rejected rather than accepted blindly;
 - `doctor` reports whether the accepted snapshot is cached, stale, suspicious, or absent;
-- secrets are never written into the snapshot, overlay, or diagnostics.
+- secrets are never written into the snapshot or diagnostics.
 
 ### Current limitations
 

@@ -1,29 +1,16 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 
-import { getModels, getSupportedThinkingLevels, normalizeContext, streamSimpleOpenAICompletions } from "@gsd/pi-ai";
-import type { Api, Model } from "@gsd/pi-ai";
+import { getModels, getSupportedThinkingLevels } from "@gsd/pi-ai";
+import type { Model } from "@gsd/pi-ai";
 import {
   applyLastKnownGood,
   computeCatalogRegistrationCandidates,
+  CopilotCatalogFetchError,
   dedupeShellNotifications,
   diffCatalogSnapshots,
   fetchGitHubCopilotModels,
-  registerCopilotModelsInOverlay,
   sanitizeGitHubCopilotModels,
-  synthesizeCopilotOverlayEntry,
-} from "../copilot-overlay-writer.js";
-
-import {
-  applyLastKnownGood as applyLastKnownGoodSnapshot,
-  CopilotCatalogFetchError,
-  dedupeShellNotifications as dedupeShellNotificationsSnapshot,
-  diffCatalogSnapshots as diffCatalogSnapshotsSnapshot,
-  fetchGitHubCopilotModels as fetchGitHubCopilotModelsSnapshot,
-  sanitizeGitHubCopilotModels as sanitizeGitHubCopilotModelsSnapshot,
 } from "../copilot-model-catalog.js";
 
 function normalizedRecord(id: string, overrides: Record<string, unknown> = {}) {
@@ -46,35 +33,8 @@ function normalizedRecord(id: string, overrides: Record<string, unknown> = {}) {
   return record;
 }
 
-function isCompletionsModel(model: Model<Api>): model is Model<"openai-completions"> {
+function isCompletionsModel(model: Model<any>): model is Model<"openai-completions"> {
   return model.api === "openai-completions";
-}
-
-function assertCompletionsModel(model: Model<Api>): asserts model is Model<"openai-completions"> {
-  if (!isCompletionsModel(model)) throw new Error(`Unexpected synthesized API: ${model.api}`);
-}
-
-async function captureCompletionsPayload(
-  model: Model<"openai-completions">,
-  reasoning: "minimal" | "low" | "high" | "xhigh" | "max",
-): Promise<Record<string, unknown>> {
-  let payload: unknown;
-  const result = await streamSimpleOpenAICompletions(
-    model,
-    normalizeContext({ systemPrompt: "", messages: [{ role: "user", content: "hello", timestamp: Date.now() }] }),
-    {
-      apiKey: "test-key",
-      reasoning,
-      onPayload(value) {
-        payload = structuredClone(value);
-        throw new Error("COPILOT_TEST_PAYLOAD_CAPTURE");
-      },
-    },
-  ).result();
-
-  assert.ok(payload, result.errorMessage);
-  assert.match(result.errorMessage ?? "", /COPILOT_TEST_PAYLOAD_CAPTURE/);
-  return payload as Record<string, unknown>;
 }
 
 test("sanitizeGitHubCopilotModels parses the input_cost_per_token/output_cost_per_token per-token pricing shape", () => {
@@ -376,63 +336,51 @@ test("computeCatalogRegistrationCandidates subtracts the effective local catalog
   assert.deepEqual(candidates.map((model) => model.id), ["brand-new-model"]);
 });
 
-test("registerCopilotModelsInOverlay quarantines remote-only candidates instead of writing fabricated metadata", (t) => {
-  const tmp = mkdtempSync(join(tmpdir(), "gsd-copilot-quarantine-"));
-  t.after(() => rmSync(tmp, { recursive: true, force: true }));
-  const overlayPath = join(tmp, "models-catalog.json");
-  const plan = registerCopilotModelsInOverlay(
-    overlayPath,
+test("computeCatalogRegistrationCandidates quarantines remote-only candidates with missing metadata", () => {
+  const candidates = computeCatalogRegistrationCandidates(
     [normalizedRecord("brand-new-model", { supported_endpoints: [], reasoning: undefined, limit: {}, cost: {} })],
     [{ id: "gpt-5.4", provider: "github-copilot" }],
   );
 
-  assert.deepEqual(plan.registeredIds, []);
-  assert.deepEqual(plan.quarantined.map((model) => model.id), ["brand-new-model"]);
-  assert.equal(plan.overlayPath, overlayPath);
+  assert.equal(candidates.length, 1);
+  assert.equal(candidates[0]?.id, "brand-new-model");
+  assert.equal(candidates[0]?.complete, false);
 });
 
-test("registerCopilotModelsInOverlay quarantines candidates with unknown input modality", (t) => {
-  const tmp = mkdtempSync(join(tmpdir(), "gsd-copilot-quarantine-vision-"));
-  t.after(() => rmSync(tmp, { recursive: true, force: true }));
-  const overlayPath = join(tmp, "models-catalog.json");
-  const plan = registerCopilotModelsInOverlay(
-    overlayPath,
+test("computeCatalogRegistrationCandidates quarantines candidates with unknown input modality", () => {
+  const candidates = computeCatalogRegistrationCandidates(
     [normalizedRecord("brand-new-unknown-vision", { supports_vision: undefined, vision: undefined })],
     [],
   );
 
-  assert.deepEqual(plan.registeredIds, []);
-  assert.deepEqual(plan.quarantined.map((model) => model.id), ["brand-new-unknown-vision"]);
-  assert.deepEqual(plan.quarantined[0]?.blockers, ["missing authoritative input modality"]);
+  assert.equal(candidates.length, 1);
+  assert.equal(candidates[0]?.complete, false);
+  assert.deepEqual(candidates[0]?.blockers, ["missing authoritative input modality"]);
 });
 
-test("registerCopilotModelsInOverlay writes complete remote-only candidates into the overlay", (t) => {
-  const tmp = mkdtempSync(join(tmpdir(), "gsd-copilot-complete-candidate-"));
-  t.after(() => rmSync(tmp, { recursive: true, force: true }));
-  const overlayPath = join(tmp, "models-catalog.json");
-  const plan = registerCopilotModelsInOverlay(
-    overlayPath,
+test("computeCatalogRegistrationCandidates marks complete remote-only candidates without blockers", () => {
+  const candidates = computeCatalogRegistrationCandidates(
     [normalizedRecord("brand-new-complete", { name: "Brand New Complete" })],
     [{ id: "gpt-5.4", provider: "github-copilot" }],
   );
 
-  assert.deepEqual(plan.registeredIds, ["brand-new-complete"]);
-  assert.deepEqual(plan.quarantined, []);
+  assert.equal(candidates.length, 1);
+  assert.equal(candidates[0]?.id, "brand-new-complete");
+  assert.equal(candidates[0]?.complete, true);
+  assert.deepEqual(candidates[0]?.blockers, []);
 });
 
-test("normalizes SDK effort aliases and nested transport support through a real Completions payload", async () => {
+test("normalizes SDK effort aliases and nested transport support", () => {
   const record = normalizedRecord("live-completions-efforts", {
     supported_endpoints: ["/chat/completions"],
     supportedReasoningEfforts: ["low", "high"],
     capabilities: { supports: { reasoning_effort: true } },
   });
 
+  assert.equal(record.execution.api, "openai-completions");
   assert.deepEqual(record.execution.reasoningLevels, ["low", "high"]);
   assert.equal(record.execution.reasoningEffortCompatible, true);
-
-  const model = synthesizeCopilotOverlayEntry(record);
-  assert.deepEqual(getSupportedThinkingLevels(model), ["low", "high"]);
-  assert.deepEqual(model.thinkingLevelMap, {
+  assert.deepEqual(record.execution.reasoningLevelMap, {
     off: null,
     minimal: null,
     low: "low",
@@ -441,11 +389,6 @@ test("normalizes SDK effort aliases and nested transport support through a real 
     xhigh: null,
     max: null,
   });
-  assertCompletionsModel(model);
-  assert.equal(model.compat?.supportsReasoningEffort, true);
-
-  const payload = await captureCompletionsPayload(model, "xhigh");
-  assert.equal(payload.reasoning_effort, "high");
 });
 
 test("explicitly empty live efforts suppress static fallback and synthesized efforts", () => {
@@ -481,48 +424,29 @@ test("conflicting live effort aliases are intersected instead of broadened", () 
   assert.deepEqual(record.execution.reasoningLevels, ["low"]);
 });
 
-test("live levels preserve static aliases and do not invent Anthropic adaptive compatibility", () => {
-  const alias = synthesizeCopilotOverlayEntry(normalizedRecord("mai-code-1.1-flash", {
-    supportedReasoningEfforts: ["minimal", "low", "high", "xhigh"],
-  }));
-  assert.equal(alias.thinkingLevelMap?.minimal, "low");
-  assert.equal(alias.thinkingLevelMap?.xhigh, "high");
-
-  const unknown = synthesizeCopilotOverlayEntry(normalizedRecord("unknown-anthropic-efforts", {
-    supported_endpoints: ["/v1/messages"],
-    supportedReasoningEfforts: ["high", "xhigh"],
-  }));
-  assert.deepEqual(getSupportedThinkingLevels(unknown), []);
-  assert.equal(unknown.compat, undefined);
-});
-
-test("a static Completions model inherits bundled effort metadata and accepts matching live evidence", async () => {
+test("a static Completions model inherits bundled effort metadata and accepts matching live evidence", () => {
   const staticModel = getModels("github-copilot").find(
     (model) => isCompletionsModel(model) && model.compat?.supportsReasoningEffort === true,
   );
   assert.ok(staticModel, "fixture requires a bundled Completions model with reasoning effort support");
-  assertCompletionsModel(staticModel);
 
-  const fallback = synthesizeCopilotOverlayEntry(normalizedRecord(staticModel.id, {
+  const fallback = normalizedRecord(staticModel.id, {
     supported_endpoints: ["/chat/completions"],
-  }));
-  assertCompletionsModel(fallback);
-  assert.equal(fallback.compat?.supportsReasoningEffort, false);
-  assert.deepEqual(getSupportedThinkingLevels(fallback), []);
+  });
+  assert.equal(fallback.execution.api, "openai-completions");
+  assert.equal(fallback.execution.reasoningEffortCompatible, false);
 
-  const live = synthesizeCopilotOverlayEntry(normalizedRecord(staticModel.id, {
+  const live = normalizedRecord(staticModel.id, {
     supported_endpoints: ["/chat/completions"],
     supported_reasoning_efforts: ["low", "high"],
     capabilities: { supports: { reasoning_effort: true } },
-  }));
-  assertCompletionsModel(live);
-  assert.equal(live.compat?.supportsReasoningEffort, true);
-  assert.deepEqual(getSupportedThinkingLevels(live), ["low", "high"]);
-  const payload = await captureCompletionsPayload(live, "high");
-  assert.equal(payload.reasoning_effort, "high");
+  });
+  assert.equal(live.execution.api, "openai-completions");
+  assert.equal(live.execution.reasoningEffortCompatible, true);
+  assert.deepEqual(live.execution.reasoningLevels, ["low", "high"]);
 });
 
-test("unknown-only live endpoints do not enable static Completions effort compatibility", async () => {
+test("unknown-only live endpoints do not enable static Completions effort compatibility", () => {
   const fixtureId = getModels("github-copilot").find((model) => isCompletionsModel(model))?.id;
   assert.ok(fixtureId, "fixture requires a bundled Completions-routed Copilot model");
 
@@ -536,21 +460,14 @@ test("unknown-only live endpoints do not enable static Completions effort compat
     });
     assert.equal(record.execution.api, "openai-completions");
     assert.equal(record.execution.reasoningEffortCompatible, false);
-    const model = synthesizeCopilotOverlayEntry(record);
-    assertCompletionsModel(model);
-    assert.equal(model.compat?.supportsReasoningEffort, false);
-    assert.deepEqual(getSupportedThinkingLevels(model), []);
-    assert.equal((await captureCompletionsPayload(model, "high")).reasoning_effort, undefined);
   }
 
   const recognized = normalizedRecord(fixtureId, {
     supported_endpoints: ["/embeddings", "/chat/completions"],
     supported_reasoning_efforts: ["high"],
   });
+  assert.equal(recognized.execution.api, "openai-completions");
   assert.equal(recognized.execution.reasoningEffortCompatible, true);
-  const model = synthesizeCopilotOverlayEntry(recognized);
-  assertCompletionsModel(model);
-  assert.equal((await captureCompletionsPayload(model, "high")).reasoning_effort, "high");
 });
 
 test("static fallback preserves mapped aliases and explicitly disables unsupported levels", () => {
@@ -577,17 +494,13 @@ test("static fallback preserves mapped aliases and explicitly disables unsupport
   }
 });
 
-test("nested effort lists are authoritative, including empty and conflicting declarations", async () => {
+test("nested effort lists are authoritative, including empty and conflicting declarations", () => {
   const record = normalizedRecord("diagnostic-nested-effort", {
     supported_endpoints: ["/chat/completions"],
     capabilities: { supports: { reasoning_effort: ["low", "high", "xhigh", "max"] } },
   });
   assert.deepEqual(record.execution.reasoningLevels, ["low", "high", "xhigh", "max"]);
-  const model = synthesizeCopilotOverlayEntry(record);
-  assertCompletionsModel(model);
-  for (const level of ["low", "high", "xhigh", "max"] as const) {
-    assert.equal((await captureCompletionsPayload(model, level)).reasoning_effort, level);
-  }
+  assert.equal(record.execution.reasoningEffortCompatible, true);
 
   for (const nested of [[], "high", null, ["high", 1], ["low", "future-effort"]]) {
     const empty = normalizedRecord("gpt-5.6-sol", {
@@ -602,7 +515,7 @@ test("nested effort lists are authoritative, including empty and conflicting dec
   assert.deepEqual(conflicting.execution.reasoningLevels, ["max"]);
 });
 
-test("unknown or conflicting Completions effort evidence fails closed at the production adapter", async () => {
+test("unknown or conflicting Completions effort evidence fails closed", () => {
   for (const overrides of [
     { supported_endpoints: ["/chat/completions"] },
     {
@@ -616,19 +529,16 @@ test("unknown or conflicting Completions effort evidence fails closed at the pro
       capabilities: { supports: { reasoning_effort: true } },
     },
   ]) {
-    const model = synthesizeCopilotOverlayEntry(normalizedRecord("unknown-completions-efforts", overrides));
-    assertCompletionsModel(model);
-    assert.equal(model.compat?.supportsReasoningEffort, false);
-    assert.deepEqual(getSupportedThinkingLevels(model), []);
-    const payload = await captureCompletionsPayload(model, "high");
-    assert.equal(payload.reasoning_effort, undefined);
+    const record = normalizedRecord("unknown-completions-efforts", overrides);
+    assert.equal(record.execution.api, "openai-completions");
+    assert.equal(record.execution.reasoningEffortCompatible, false);
   }
 
-  const responseModel = synthesizeCopilotOverlayEntry(normalizedRecord("responses-efforts", {
+  const responseRecord = normalizedRecord("responses-efforts", {
     supported_endpoints: ["/responses"],
     supported_reasoning_efforts: ["low", "high"],
     capabilities: { supports: { reasoning_effort: true } },
-  }));
-  assert.equal(responseModel.api, "openai-responses");
-  assert.deepEqual(getSupportedThinkingLevels(responseModel), ["low", "high"]);
+  });
+  assert.equal(responseRecord.execution.api, "openai-responses");
+  assert.deepEqual(responseRecord.execution.reasoningLevels, ["low", "high"]);
 });

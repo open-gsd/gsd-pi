@@ -114,7 +114,7 @@ Override specific model settings without redefining the entire model:
 
 ## Updating the Model Catalog
 
-See the [authoritative model catalog update guide](../../docs/user-docs/custom-models.md#updating-the-model-catalog) for the command, precedence, and failure behavior.
+See the [authoritative model catalog update guide](../../docs/user-docs/custom-models.md#updating-the-model-catalog) for how built-in catalog updates ship and how to add custom models.
 
 ## Cost Tracking
 

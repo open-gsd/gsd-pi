@@ -297,67 +297,61 @@ export GSD_ALLOWED_COMMAND_PREFIXES="pass,op,sops,doppler"
 
 ## 更新 Model 目录
 
-在 shell 中运行 `gsd update --models`，或在 GSD 会话中运行 `/gsd update --models`，即可在不进行完整 npm 升级的情况下获取最新发布的 model 目录：
+内置 model 目录随每个 GSD 版本一同发布。如需获取新增的 models、定价和上下文窗口更新，请升级 GSD：
 
 ```bash
-gsd update --models
+gsd update
 # 在正在运行的 GSD 会话中：
-/gsd update --models
+/gsd update
 ```
 
-该命令会从 gsd-pi 仓库的 `main` 分支下载当前生成的目录快照，并将其存储为一个带版本号的 JSON 覆盖文件，位于 `~/.gsd/agent/models-catalog.json`。获取过程无需认证，只使用已发布的全 provider 目录，超时时间为 15 秒。该参数是独立的；如果附加值，命令会在发起请求前拒绝执行。`/gsd upgrade --models` 是会话内命令的别名。
+如果需要在下一个版本发布前添加缺失的 model 或覆盖定价与限制，请按上文说明在 `~/.gsd/agent/models.json` 中手动配置。
 
 启动时，models 按以下优先级解析（从低到高）：
 
 1. **内置目录**：随所安装的 GSD 版本一同提供。
-2. **覆盖文件**：来自 `~/.gsd/agent/models-catalog.json`——会用相同 provider + model `id` 的条目替换内置条目，并新增 models 和 providers。
-3. **`models.json`**（本文件）——自定义 providers、自定义 models 和 `modelOverrides` 始终具有最高优先级，且更新过程永远不会修改它。
+2. **`models.json`**（本文件）——自定义 providers、自定义 models 和 `modelOverrides` 始终具有最高优先级。
 
-这样就能在不升级 GSD 本身的情况下，随着新 model、定价和上下文窗口更新的发布而获得它们。会话内命令成功后会重新加载 model registry，因此新目录会立即生效，无需重启。只有在完整目录通过校验之后，覆盖文件才会被原子替换，因此下载、HTTP、校验或写入失败都不会影响现有的覆盖文件。如果覆盖文件缺失或格式错误，会被忽略，启动过程会继续使用内置目录和 `models.json`。
+`gsd update --models` 和 `/gsd update --models` 不再单独下载目录文件；它们不会发起网络请求，只会打印上述说明，且不会修改任何现有文件。
 
 ## GitHub Copilot 实时目录同步
 
-除了 `gsd update --models` 之外，GitHub Copilot 现在还有一套独立的实时目录（live-catalog）工作流程。
+GitHub Copilot 有一套独立的实时目录（live-catalog）工作流程。
 
 旧的工作流程：
 
 1. GitHub Copilot 上线或变更了某个 model。
 2. 下一次发布的内置/生成目录最终会获知这一变化。
-3. `gsd update --models` 或未来的 GSD 版本会将其纳入生效的本地目录。
+3. 未来的 GSD 版本会将其纳入生效的本地目录。
 
 新的工作流程：
 
 1. `/gsd copilot-models sync` 会获取当前已认证账号的实时 Copilot `/models` 目录。
 2. 响应会被规范化为一个不含密钥的本地快照，并具备“最后已知良好状态”保护。
 3. `/gsd copilot-models changes`、`pricing`、`promos`、`doctor` 和 `why` 都会在本地检查该已接受的快照。
-4. `/gsd copilot-models sync --register` 可以立即将**完整的**、仅存在于远端的 GitHub Copilot models 添加到 `~/.gsd/agent/models-catalog.json`，无需等待内置目录的发布更新。
+4. 如需在下一个 GSD 版本发布前使用仅存在于远端的 Copilot model，请按上文说明在 `~/.gsd/agent/models.json` 中手动添加。
 
-注册 model 会立即重新加载内存中的 model registry，因此新注册的 model 在同一会话中即可通过 `/gsd model` 选中（也可用于 `tier_models` 固定配置）——无需重启。
-
-该工作流程有意做成以 extension 优先、且仅针对特定 provider：
+该工作流程有意做成观察性、以 extension 优先、且仅针对特定 provider：
 
 - 非 Copilot provider 不会产生 Copilot 的网络请求；
 - 一旦已存在被接受的快照，`why`、`changes`、`pricing`、`promos` 和 `doctor` 就不需要再发起新的网络请求；
-- models 永远不会因为一次可疑或失败的同步而被自动注册。
+- `/gsd copilot-models sync` 永远不会编辑 `models.json` 或写入本地覆盖文件（`--register` 已停用，只会列出发现的 models 而不会写入任何文件）。
 
 ### 生效本地目录的优先级
 
-对于 GitHub Copilot，生效的本地目录仍然遵循与其他所有 provider 相同的优先级顺序：
+对于 GitHub Copilot，生效的本地目录遵循与其他所有 provider 相同的优先级顺序：
 
 1. **内置目录**：随所安装的 GSD 版本一同提供。
-2. **覆盖文件**：来自 `~/.gsd/agent/models-catalog.json`。
-3. **`models.json`**：用户覆盖配置和自定义 models。
-
-这意味着 `/gsd copilot-models sync` 默认只是观察性的，而 `sync --register` 只会写入 `gsd update --models` 已经在使用的同一层覆盖文件。它永远不会编辑 `models.json`，不会重写用户的覆盖配置，也不会影响无关的 provider。
+2. **`models.json`**：用户覆盖配置和自定义 models。
 
 ### 完整 model 与隔离（quarantined）model
 
-仅存在于远端的 Copilot models，会在任何写入操作发生之前先被分类。
+仅存在于远端的 Copilot models 会在检查命令（`sync`、`changes`、`doctor` 和 `why`）中被分类：
 
-- **完整（Complete）**：远端 provider 的响应，加上现有的 provider 静态兼容性数据，两者共同证明了一个可用的运行时 API / endpoint 映射、工具调用（tool-call）支持、上下文/输出限制，以及具备 provider 感知能力的 token 定价。这些 models 可以被安全地注册进本地覆盖文件。
-- **隔离（Quarantined）**：只要存在缺失、冲突、预览版被禁用、策略被阻止，或可疑的元数据，该 model 就会被排除在生效的本地目录之外。该 model 仍然会在 `changes`、`doctor` 和 `why` 中可见，并附带具体的阻塞原因。
+- **完整（Complete）**：远端 provider 的响应，加上现有的 provider 静态兼容性数据，两者共同证明了一个可用的运行时 API / endpoint 映射、工具调用（tool-call）支持、上下文/输出限制，以及具备 provider 感知能力的 token 定价。
+- **隔离（Quarantined）**：只要存在缺失、冲突、预览版被禁用、策略被阻止，或可疑的元数据，该 model 就会在 `changes`、`doctor` 和 `why` 中附带具体的阻塞原因显示出来。
 
-被隔离的 models 不会被写入带有虚构的零定价、虚构的限制或猜测协议的占位条目——这是有意为之的设计。
+规范化器会接受 `supportedReasoningEfforts`、下划线命名的 effort 列表字段以及 `capabilities.supports.reasoning_effort` 列表；多个声明会取交集而非合并。`supportsReasoningEffort: false` 的内置 Copilot Completions models 仅提供 `off`，因为其适配器无法发送可选 effort；仍支持在 `models.json` 中显式配置自定义兼容性覆盖。Claude 自适应 effort 别名和基于预算的思考保持不变。
 
 ### provider 感知的定价优先级
 
@@ -388,7 +382,6 @@ Copilot 有意不使用通用的跨 provider 内置回退定价档位：共享�
 
 ```bash
 /gsd copilot-models sync
-/gsd copilot-models sync --register
 /gsd copilot-models changes
 /gsd copilot-models pricing
 /gsd copilot-models pricing github-copilot/mai-code-1.1-flash
@@ -404,7 +397,7 @@ Copilot 有意不使用通用的跨 provider 内置回退定价档位：共享�
 - 认证失败、网络失败、JSON 格式错误或 provider 错误都不会覆盖已知良好的快照；
 - 可疑的收缩（例如一个已知良好的目录突然坍缩为零个 models）会被拒绝，而不是被盲目接受；
 - `doctor` 会报告已接受的快照是缓存的、过期的、可疑的，还是不存在的；
-- 密钥永远不会被写入快照、覆盖文件或诊断信息中。
+- 密钥永远不会被写入快照或诊断信息中。
 
 ### 当前限制
 

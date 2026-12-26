@@ -957,3 +957,58 @@ export function isSuspiciousCatalogShrink(
   if (previous.modelCount < 4) return false;
   return next.modelCount <= Math.floor(previous.modelCount / 2);
 }
+
+export interface CatalogRegistrationCandidate extends CopilotModelRecord {
+  complete: boolean;
+  blockers: string[];
+  reason: string;
+}
+
+function registrationBlockers(record: CopilotModelRecord): string[] {
+  const blockers: string[] = [...(record.conflicts ?? [])];
+  if (record.availability?.enabled === false) blockers.push("provider reports the model as disabled");
+  if (record.availability?.policyState === "disabled") blockers.push("provider policy disables the model");
+  if (record.availability?.policyState === "restricted") blockers.push("provider policy restricts the model");
+  if (record.availability?.preview === true && record.availability?.pickerEnabled === false) {
+    blockers.push("preview model is not enabled in the model picker");
+  }
+  if (!record.execution?.api) blockers.push("missing authoritative runtime API/endpoint mapping");
+  if (!record.execution?.reasoningLevelMap || record.execution.reasoningEffortCompatible === undefined) {
+    blockers.push("missing normalized reasoning metadata; refresh the Copilot catalog");
+  }
+  if (record.execution?.toolCalls === false) blockers.push("provider reports tool calling is unavailable");
+  else if (record.execution?.toolCalls === undefined) blockers.push("tool-call support is unknown");
+  if (!record.execution?.contextWindow) blockers.push("missing authoritative context window");
+  if (!record.execution?.maxTokens) blockers.push("missing authoritative max output tokens");
+  if (record.execution?.reasoning === undefined) blockers.push("missing authoritative reasoning support flag");
+  if (record.execution?.vision === undefined) blockers.push("missing authoritative input modality");
+  if (record.billing?.inputPer1k === undefined) blockers.push("missing authoritative input token price");
+  if (record.billing?.outputPer1k === undefined) blockers.push("missing authoritative output token price");
+  if (record.billing?.cacheReadPer1k === undefined) blockers.push("missing authoritative cache-read token price");
+  if (record.billing?.cacheWritePer1k === undefined) blockers.push("missing authoritative cache-write token price");
+  return blockers;
+}
+
+/** Remote-only Copilot models not present in the effective local catalog, with metadata completeness blockers. */
+export function computeCatalogRegistrationCandidates(
+  remoteModels: CopilotModelRecord[],
+  localModels: Array<{ id: string; provider?: string }>,
+): CatalogRegistrationCandidate[] {
+  const localIds = new Set(
+    localModels.filter((model) => !model.provider || model.provider === "github-copilot").map((model) => model.id),
+  );
+  return remoteModels
+    .filter((model) => !localIds.has(model.id))
+    .map((model) => {
+      const blockers = registrationBlockers(model);
+      const complete = blockers.length === 0;
+      return {
+        ...model,
+        complete,
+        blockers,
+        reason: complete
+          ? "remote-only GitHub Copilot model has complete authoritative metadata; add it by hand in ~/.gsd/agent/models.json"
+          : `remote-only GitHub Copilot model kept quarantined: ${blockers.join("; ")}`,
+      };
+    });
+}
