@@ -5,6 +5,7 @@ import { toRecordHeaders } from "../provider-headers.js";
 import { formatNoApiKeyFoundMessage } from "@gsd/pi-coding-agent/core/auth-guidance.js";
 import { DEFAULT_THINKING_LEVEL } from "@gsd/pi-coding-agent/core/defaults.js";
 import { findInitialModel } from "@gsd/pi-coding-agent/core/model-resolver.js";
+import { savedBedrockProfile } from "../bedrock-profile.js";
 import type { ModelCycleResult } from "./agent-session-types.js";
 import { THINKING_LEVELS } from "./agent-session-types.js";
 import type { AgentSessionHost } from "./agent-session-host.js";
@@ -28,6 +29,10 @@ export async function findSessionModel(
 		await registry.settleProviderReadiness(saved.provider);
 		const model = registry.find(saved.provider, saved.modelId);
 		return model && registry.hasConfiguredAuth(model) ? model : undefined;
+	}
+	const profile = savedBedrockProfile(registry, settings.getDefaultProvider(), settings.getDefaultModel());
+	if (profile) {
+		return profile.model && registry.hasConfiguredAuth(profile.model) ? profile.model : undefined;
 	}
 	const result = await findInitialModel({
 		scopedModels: [],
@@ -140,9 +145,12 @@ export class AgentSessionModelModule {
 		try {
 			const recorded = this.host.sessionManager.buildSessionContext().model;
 			if (recorded) {
-				const restored = this.host.modelRegistry.find(recorded.provider, recorded.modelId);
+				const profile = savedBedrockProfile(this.host.modelRegistry, recorded.provider, recorded.modelId);
+				const restored = profile ? profile.model : this.host.modelRegistry.find(recorded.provider, recorded.modelId);
 				if (restored && this.host.modelRegistry.hasConfiguredAuth(restored)) {
 					resolved = restored;
+				} else if (profile) {
+					return;
 				}
 			}
 		} catch {

@@ -5,6 +5,7 @@
  */
 
 import type { Api, Model, ModelThinkingLevel } from "@gsd/pi-ai";
+import { bedrockProfile } from "@gsd/agent-core/bedrock-profile.js";
 import { getProviderCapabilities, clampThinkingLevel } from "@gsd/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@gsd/pi-coding-agent";
 import type { GSDPreferences } from "./preferences.js";
@@ -1143,6 +1144,8 @@ export function resolveModelId<T extends { id: string; provider: string }>(
           && normalizeModelIdToken(m.id) === normalizedId,
       );
       if (match) return match;
+      const profile = bedrockProfile(maybeProvider.toLowerCase(), normalizedId, availableModels);
+      if (profile) return profile.model;
     }
 
     // Try matching the full string as a model ID (OpenRouter-style)
@@ -1161,7 +1164,7 @@ export function resolveModelId<T extends { id: string; provider: string }>(
   // extension wrapper that happens to be the current session provider.
   const normalizedBareId = normalizeModelIdToken(requestedModelId);
   const candidates = availableModels.filter(m => normalizeModelIdToken(m.id) === normalizedBareId);
-  if (candidates.length === 0) return undefined;
+  if (candidates.length === 0) return bedrockProfile(undefined, normalizedBareId, availableModels)?.model;
   if (candidates.length === 1) return candidates[0];
 
   // When the user's current provider is claude-code (set by startup migration
