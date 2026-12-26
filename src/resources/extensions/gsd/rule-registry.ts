@@ -255,6 +255,12 @@ function hookCycleKey(config: PostUnitHookConfig, trigger: HookTriggerRef): stri
   return `${config.name}/${trigger.triggerUnitType}/${trigger.triggerUnitId}`;
 }
 
+function retryPauseReason(type: string, request: string): string {
+  if (type === "execute-task") return `gate cycle budget exhausted after ${request}`;
+  const action = type === "plan-slice" || type === "plan-milestone" ? "Plan again manually" : "Resolve the findings manually";
+  return `${request}. ${action} for another review, or ask the agent to accept the result with gsd_hook_verdict_save using verdict "pass", the hook name and unit ID above, and your rationale`;
+}
+
 export class RuleRegistry {
   /** Static dispatch rules provided at construction time. */
   private readonly dispatchRules: UnifiedRule[];
@@ -504,13 +510,19 @@ export class RuleRegistry {
     if (config.retry_on) {
       const retryArtifactPath = resolveHookArtifactPath(basePath, hook.triggerUnitId, config.retry_on);
       if (existsSync(retryArtifactPath)) {
+        if (isBlockingHook(config) && hook.triggerUnitType !== "execute-task") {
+          const verdict = getHookGateVerdict(config.name, hook.triggerUnitId)?.verdict;
+          // Only a pass recorded after the file blocked the gate can override it.
+          if (hook.pendingRetry && verdict === "pass") return this._handleBlockingGateCompletion(config, hook, basePath, observedCleanExecution);
+          if (verdict === "pass" || verdict === "advisory") deleteHookGateVerdict(config.name, hook.triggerUnitId);
+        }
         if (this._requestTriggerRetry(config, hook, config.retry_on)) {
           return null;
         }
         if (isBlockingHook(config)) {
           this._setGateBlock(config, hook, {
             action: "pause",
-            reason: `gate cycle budget exhausted after ${config.retry_on} requested rework`,
+            reason: retryPauseReason(hook.triggerUnitType, `${config.retry_on} requested rework`),
             retryArtifact: config.retry_on,
           });
           this.activeHook = null;
@@ -636,7 +648,7 @@ export class RuleRegistry {
       triggerUnitType: block.triggerUnitType,
       triggerUnitId: block.triggerUnitId,
       cycle: this.cycleCounts.get(hookCycleKey(config, block)) ?? 1,
-      pendingRetry: false,
+      pendingRetry: block.triggerUnitType !== "execute-task" && !!block.retryArtifact && block.retryArtifact === config.retry_on,
       ...(block.completionOperationId ? { completionOperationId: block.completionOperationId } : {}),
       ...(block.legacyCompletedAt ? { legacyCompletedAt: block.legacyCompletedAt } : {}),
     };
@@ -800,7 +812,7 @@ export class RuleRegistry {
       }
       this._setGateBlock(config, trigger, {
         action: "pause",
-        reason: "gate cycle budget exhausted after needs-rework",
+        reason: retryPauseReason(trigger.triggerUnitType, outcome.reason || "needs-rework"),
         outcome,
         retryArtifact: config.on_block?.artifact,
       });
@@ -833,6 +845,7 @@ export class RuleRegistry {
     hook: HookTriggerRef,
     retryArtifact?: string,
   ): boolean {
+    if (isBlockingHook(config) && hook.triggerUnitType !== "execute-task") return false;
     const cycleKey = hookCycleKey(config, hook);
     const currentCycle = this.cycleCounts.get(cycleKey) ?? 1;
     const maxCycles = hookMaxCycles(config);
@@ -928,6 +941,7 @@ export class RuleRegistry {
     return {
       artifact: config.artifact,
       verdict: rawVerdict as PostUnitHookOutcomeVerdict,
+      reason: rawVerdict === "needs-rework" && trigger.triggerUnitType !== "execute-task" ? recorded.rationale : undefined,
     };
   }
 

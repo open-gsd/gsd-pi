@@ -18,6 +18,13 @@ import { mock } from "node:test";
 
 import { handlePendingHookOutcome, postUnitPostVerification, type PostUnitContext } from "../auto-post-unit.ts";
 import { AutoSession } from "../auto/session.ts";
+import { DISPATCH_RULES, resolveDispatch } from "../auto-dispatch.ts";
+import { convertDispatchRules, initRegistry, resetRegistry } from "../rule-registry.ts";
+import { deriveState } from "../state.ts";
+import { registerDbTools } from "../bootstrap/db-tools.ts";
+import { executePlanSlice } from "../tools/workflow-tool-executors.ts";
+import { internalPlanningInvocation } from "../planning-invocation.ts";
+import { seedLifecycles } from "./helpers/authority-cutover.ts";
 import {
   checkPostUnitHooks,
   consumeGateBlock,
@@ -200,6 +207,138 @@ function setupFixture(prefix: string, hookYaml: string): string {
   insertSlice({ id: "S01", milestoneId: "M001", title: "Slice", status: "active" });
   return base;
 }
+
+for (const [type, id, step] of [
+  ["plan-slice", "M001/S01", false],
+  ["plan-milestone", "M001", true],
+  ["research-slice", "M001/S01", true],
+] as const) {
+  test(`blocking retry-unit pauses ${type} until acceptance and checks its sibling`, async t => {
+    const base = setupFixture("gsd-review-block-", TWO_BLOCKING_PLAN_SLICE_HOOKS
+      .replaceAll("plan-slice", type)
+      .replaceAll("max_cycles: 1", "max_cycles: 3\n    on_block: { action: retry-unit }"));
+    const cwd = process.cwd();
+    t.after(() => {
+      closeDatabase();
+      process.chdir(cwd);
+      resetRegistry();
+      invalidateAllCaches();
+      _clearGsdRootCache();
+      rmSync(base, { recursive: true, force: true });
+    });
+    process.chdir(base);
+    _clearGsdRootCache();
+    initRegistry(convertDispatchRules(DISPATCH_RULES));
+    insertTask({ milestoneId: "M001", sliceId: "S01", id: "T01", title: "First", status: "pending" });
+    const { session, pctx, pauseAuto } = createStepModeHarness(base, type, id);
+    session.stepMode = step;
+    const notices: string[] = [];
+    pctx.ctx.ui.notify = message => { notices.push(message); };
+    const retry = mock.fn(async () => {});
+    session.orchestration = { retryActiveUnit: retry } as unknown as AutoSession["orchestration"];
+
+    assert.equal(await postUnitPostVerification(pctx), "continue");
+    assert.deepEqual(queuedItems().map(item => item.unitType), ["hook/gate-a"]);
+    drainQueue();
+    recordGateVerdict("gate-a", id, "needs-rework");
+    session.currentUnit = { type: "hook/gate-a", id, startedAt: Date.now() };
+    assert.equal(await postUnitPostVerification(pctx), "stopped");
+    assert.equal(pauseAuto.mock.callCount(), 1);
+    assert.equal(retry.mock.callCount(), 0);
+    assert.deepEqual(queuedItems(), []);
+    const warning = notices.find(message => message.includes(`"gate-a" blocked ${type} ${id}`)) ?? "";
+    assert.match(warning, /GATE-A.md/);
+    assert.match(warning, /recorded needs-rework in test/);
+    assert.match(warning, /accept/i);
+    if (type.startsWith("plan-")) assert.match(warning, /plan again manually/i);
+
+    // The user can accept the result before resuming in the same session.
+    initRegistry(convertDispatchRules(DISPATCH_RULES));
+    const tools: { name: string; execute(...args: unknown[]): Promise<{ isError?: boolean }> }[] = [];
+    registerDbTools({ registerTool: (tool: typeof tools[number]) => tools.push(tool) } as never);
+    const save = tools.find(tool => tool.name === "gsd_hook_verdict_save");
+    assert.ok(save);
+    const accepted = await save.execute("accept-review", {
+      hookName: "gate-a", unitId: id, verdict: "pass", rationale: "User accepted the result.",
+    }, undefined, undefined, { cwd: base });
+    assert.equal(accepted.isError, undefined);
+    assert.doesNotMatch(warning, /\/gsd status/);
+    assert.match(warning, /ask the agent.*gsd_hook_verdict_save.*pass.*rationale/i);
+    assert.match(warning, /\/gsd auto/);
+    assert.match(warning, /same session/i);
+    assert.match(warning, /fresh start can skip/i);
+    restoreHookState(base);
+    reconcileRestoredGateBlock(base);
+    assert.deepEqual(queuedItems().map(item => item.unitType), ["hook/gate-b"]);
+    drainQueue();
+    recordGateVerdict("gate-b", id, "pass");
+    session.currentUnit = { type: "hook/gate-b", id, startedAt: Date.now() };
+    assert.equal(await postUnitPostVerification(pctx), step ? "step-wizard" : "continue");
+    assert.equal(getActiveHook(), null);
+    assert.equal(consumeGateBlock(), null);
+    const next = await resolveDispatch({
+      basePath: base, mid: "M001", midTitle: "First", state: await deriveState(base),
+      prefs: undefined, session,
+    });
+    assert.equal(next.action, "dispatch");
+    assert.equal(next.unitType, "execute-task");
+  });
+}
+
+test("a refused slice stays paused on another refusal and proceeds after manual replanning and a pass", async t => {
+  const cwd = process.cwd();
+  const base = setupFixture("gsd-manual-replan-", BLOCKING_PLAN_SLICE_HOOK);
+  t.after(() => {
+    closeDatabase();
+    process.chdir(cwd);
+    resetRegistry();
+    invalidateAllCaches();
+    _clearGsdRootCache();
+    rmSync(base, { recursive: true, force: true });
+  });
+  process.chdir(base);
+  _clearGsdRootCache();
+  initRegistry(convertDispatchRules(DISPATCH_RULES));
+  const id = "M001/S01";
+  const { session, pctx, pauseAuto } = createStepModeHarness(base, "plan-slice", id);
+  seedLifecycles("manual-replan", [
+    { itemKind: "milestone", milestoneId: "M001", lifecycleStatus: "ready" },
+    { itemKind: "slice", milestoneId: "M001", sliceId: "S01", lifecycleStatus: "ready" },
+  ]);
+  async function planSlice(title: string) {
+    const plan = await executePlanSlice({
+      milestoneId: "M001", sliceId: "S01", goal: "Cover acceptance criteria",
+      tasks: [{ taskId: "T01", title, description: "Add coverage", estimate: "15m",
+        files: ["test.ts"], verify: "node --test", inputs: [], expectedOutput: ["test.ts"] }],
+    }, base, internalPlanningInvocation());
+    assert.equal(plan.isError, undefined, JSON.stringify(plan.details));
+    assert.equal(getTask("M001", "S01", "T01")?.title, title);
+  }
+  await planSlice("First");
+  session.orchestration = { retryActiveUnit: async () => {} } as unknown as AutoSession["orchestration"];
+  assert.equal(await postUnitPostVerification(pctx), "continue");
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    assert.deepEqual(queuedItems().map(row => row.unitType), ["hook/slice-plan-review"]);
+    drainQueue();
+    recordGateVerdict("slice-plan-review", id, "needs-rework");
+    session.currentUnit = { type: "hook/slice-plan-review", id, startedAt: Date.now() };
+    assert.equal(await postUnitPostVerification(pctx), "stopped");
+    assert.equal(pauseAuto.mock.callCount(), attempt);
+    assert.deepEqual(queuedItems(), []);
+    assert.equal(getTask("M001", "S01", "T01")?.status, "pending");
+    if (attempt === 2) await planSlice("Test the new criteria");
+    initRegistry(convertDispatchRules(DISPATCH_RULES));
+    restoreHookState(base);
+    reconcileRestoredGateBlock(base);
+  }
+  assert.deepEqual(queuedItems().map(row => row.unitType), ["hook/slice-plan-review"]);
+  drainQueue();
+  recordGateVerdict("slice-plan-review", id, "pass");
+  session.currentUnit = { type: "hook/slice-plan-review", id, startedAt: Date.now() };
+  assert.equal(await postUnitPostVerification(pctx), "step-wizard");
+  assert.equal(consumeGateBlock(), null);
+  assert.equal(getActiveHook(), null);
+});
 
 test("step mode dispatches a blocking plan-slice hook before any execute-task unit can be selected", async () => {
   const originalCwd = process.cwd();

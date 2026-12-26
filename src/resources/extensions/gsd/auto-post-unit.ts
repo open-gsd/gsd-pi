@@ -496,10 +496,13 @@ export async function handlePendingHookOutcome(
   if (gateBlock) {
     const verdict = gateBlock.verdict ? ` verdict=${gateBlock.verdict};` : "";
     const artifact = gateBlock.artifact ? ` artifact=${gateBlock.artifact};` : "";
+    const recovery = gateBlock.triggerUnitType === "execute-task"
+      ? "Run /gsd status to inspect, then /gsd auto after recovery."
+      : "Run /gsd auto in the same session after recovery. A fresh start can skip the review.";
     const message =
       `Post-unit gate "${gateBlock.hookName}" blocked ${gateBlock.triggerUnitType} ${gateBlock.triggerUnitId} ` +
       (s.currentUnit ? `(detected on completion of ${s.currentUnit.type} ${s.currentUnit.id}):` : "(detected on resume):") +
-      `${verdict}${artifact} ${gateBlock.reason}. Run /gsd status to inspect, then /gsd auto after recovery.`;
+      `${verdict}${artifact} ${gateBlock.reason}. ${recovery}`;
     ctx.ui.notify(message, "warning");
     await pauseAuto(ctx, pi, "machine_fixable");
     return "stopped";

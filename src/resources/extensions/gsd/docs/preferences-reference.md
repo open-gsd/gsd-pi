@@ -375,7 +375,7 @@ In `"parent"` mode, slice/task `targetRepositories` default to the declared chil
 
   Blocking hook artifacts must begin with YAML frontmatter containing either `verdict` or `outcome.verdict`.
   Supported verdicts are `pass`, `advisory`, `needs-rework`, `needs-remediation`, and `needs-attention`.
-  `pass` and `advisory` continue; `needs-rework` retries the trigger unit when routed with `retry-unit`/`retry-task`; `needs-remediation` and `needs-attention` pause with recovery guidance.
+  `pass` and `advisory` continue. For blocking `needs-rework`, `retry-unit` (alias `retry-task`) retries `execute-task` within the cycle budget, pauses `plan-slice` and `plan-milestone` for manual replanning, and pauses other units for manual correction. Resume in the same session for review. To accept the result first, ask the agent to record a `pass` for that hook and unit with your rationale. A fresh start can skip the review. `needs-remediation` and `needs-attention` pause with recovery guidance.
   Pending gate blocks survive pause/resume, including queued sibling gates and
   the trigger's completion identity for retry routing. Resume reconciles these
   gates before selecting the next unit: a resolved gate releases its siblings;
