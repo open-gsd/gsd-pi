@@ -859,3 +859,26 @@ test("flat migration skips a damaged evidence index when the native lock is off"
   await migrateToFlatPhase(base);
   assert.ok(existsSync(join(root, "phases", "01-foundation")));
 });
+
+test("flat migration reuses its backup when a link prevents migration", async () => {
+  const base = makeTmp();
+  const outside = mkdtempSync(join(tmpdir(), "gsd-mig-outside-"));
+  tmpDirs.push(outside);
+  const original = Buffer.from([0, 255, 7, 9]);
+  writeFileSync(join(outside, "note.txt"), original);
+  const link = join(base, ".gsd", "milestones", "M001", "extra");
+  symlinkSync(outside, link, DIRECTORY_SYMLINK_TYPE);
+
+  const backups = join(base, ".gsd-backups");
+  let first: string[] | undefined;
+  for (let pass = 0; pass < 2; pass++) {
+    await assert.rejects(migrateToFlatPhase(base));
+    assert.ok(existsSync(link));
+    assert.deepEqual(readdirSync(outside), ["note.txt"]);
+    assert.deepEqual(readFileSync(join(outside, "note.txt")), original);
+    const names = readdirSync(backups).filter(name => name.startsWith("migrate-"));
+    assert.equal(names.length, 1);
+    first ??= names;
+    assert.deepEqual(names, first);
+  }
+});
