@@ -247,6 +247,10 @@ function isBlockingHook(config: PostUnitHookConfig | undefined): boolean {
   return config?.criticality === "blocking";
 }
 
+function hookGateVerdictContinues(verdict: string | undefined): boolean {
+  return verdict === "pass" || verdict === "advisory";
+}
+
 function hookMaxCycles(config: PostUnitHookConfig): number {
   return config.max_cycles ?? 1;
 }
@@ -512,9 +516,9 @@ export class RuleRegistry {
       if (existsSync(retryArtifactPath)) {
         if (isBlockingHook(config) && hook.triggerUnitType !== "execute-task") {
           const verdict = getHookGateVerdict(config.name, hook.triggerUnitId)?.verdict;
-          // Only a pass recorded after the file blocked the gate can override it.
-          if (hook.pendingRetry && verdict === "pass") return this._handleBlockingGateCompletion(config, hook, basePath, observedCleanExecution);
-          if (verdict === "pass" || verdict === "advisory") deleteHookGateVerdict(config.name, hook.triggerUnitId);
+          // A pass or advisory recorded after the file blocked the gate can override it.
+          if (hook.pendingRetry && hookGateVerdictContinues(verdict)) return this._handleBlockingGateCompletion(config, hook, basePath, observedCleanExecution);
+          if (hookGateVerdictContinues(verdict)) deleteHookGateVerdict(config.name, hook.triggerUnitId);
         }
         if (this._requestTriggerRetry(config, hook, config.retry_on)) {
           return null;
@@ -640,7 +644,7 @@ export class RuleRegistry {
     const config = resolvePostUnitHooks(basePath).find(h => h.name === block.hookName);
     if (!config) return this._dequeueNextHook(basePath);
     const outcome = this._readGateOutcome(config, block, basePath);
-    if (outcome.verdict === "pass" || outcome.verdict === "advisory") {
+    if (hookGateVerdictContinues(outcome.verdict)) {
       return this._dequeueNextHook(basePath);
     }
     this.activeHook = {
@@ -717,10 +721,8 @@ export class RuleRegistry {
     basePath: string,
   ): "skip" | HookDispatchResult | null {
     const outcome = this._readGateOutcome(config, trigger, basePath);
+    if (hookGateVerdictContinues(outcome.verdict)) return "skip";
     switch (outcome.verdict) {
-      case "pass":
-      case "advisory":
-        return "skip";
       case "needs-rework":
         return this._routeNeedsRework(config, trigger, outcome);
       case "needs-remediation":
@@ -777,11 +779,11 @@ export class RuleRegistry {
     }
 
     const outcome = this._readGateOutcome(config, hook, basePath);
+    if (hookGateVerdictContinues(outcome.verdict)) {
+      this.activeHook = null;
+      return this._dequeueNextHook(basePath);
+    }
     switch (outcome.verdict) {
-      case "pass":
-      case "advisory":
-        this.activeHook = null;
-        return this._dequeueNextHook(basePath);
       case "needs-rework":
         return this._routeNeedsRework(config, hook, outcome);
       case "needs-remediation":
