@@ -17,6 +17,7 @@ export function checkResults(expected, reported, label = 'Unit') {
 export default class CompactReporter extends Transform {
   #files = [];
   #summaries = new Set();
+  #stderr = new Map();
   #rootSummary = null;
   #pass = 0;
   #fail = 0;
@@ -37,6 +38,13 @@ export default class CompactReporter extends Transform {
 
   _transform(event, _enc, cb) {
     switch (event.type) {
+      case 'test:stderr':
+        if (event.data.file) {
+          const key = this.#rel(event.data.file);
+          const prev = this.#stderr.get(key) ?? '';
+          if (prev.length < 4096) this.#stderr.set(key, (prev + event.data.message).slice(0, 4096));
+        }
+        break;
       case 'test:summary':
         if (event.data.file) this.#summaries.add(this.#rel(event.data.file));
         else this.#rootSummary = event.data;
@@ -56,11 +64,16 @@ export default class CompactReporter extends Transform {
         break;
       case 'test:fail': {
         this.#fail++;
-        const { name, details } = event.data;
+        const { name, details, file, nesting, entryFile } = event.data;
         const err = details?.error;
         const msg = err?.message ?? String(err ?? 'unknown');
         const loc = err?.cause?.stack?.split('\n')[1]?.trim() ?? '';
-        this.#failures.push(`  ✖ ${name}\n    ${msg}${loc ? `\n    ${loc}` : ''}`);
+        const cwd = this.#shard?.cwd ?? process.cwd();
+        const isFileFail = !entryFile && nesting === 0 && file && resolve(cwd, name) === resolve(cwd, file);
+        const stderr = isFileFail ? this.#stderr.get(this.#rel(file))?.trim() : '';
+        this.#failures.push(
+          `  ✖ ${name}\n    ${msg}${loc ? `\n    ${loc}` : ''}${stderr ? `\n    ${stderr.replace(/\n/g, '\n    ')}` : ''}`
+        );
         break;
       }
     }

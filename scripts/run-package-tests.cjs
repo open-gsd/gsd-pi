@@ -9,6 +9,9 @@ const { getLinkablePackages, REPO_ROOT } = require('./lib/workspace-manifest.cjs
 const DEFAULT_PACKAGE_TEST_TIMEOUT_MS = parsePositiveInt(process.env.PACKAGE_TEST_TIMEOUT_MS, 180_000)
 const NATIVE_PACKAGE_TEST_TIMEOUT_MS = parsePositiveInt(process.env.NATIVE_PACKAGE_TEST_TIMEOUT_MS, 600_000)
 const PACKAGE_TEST_CONCURRENCY = parsePositiveInt(process.env.PACKAGE_TEST_CONCURRENCY, 0) || true
+const ALLOWED_PACKAGES_WITHOUT_COMPILED_TESTS = new Set([
+	'@gsd/pi-agent-core', '@gsd/pi-codemode', '@gsd/pi-mcp', '@gsd/pi-schema', '@gsd/pi-telemetry', '@gsd/pi-tui',
+])
 
 function parsePositiveInt(value, fallback) {
 	const parsed = Number.parseInt(value ?? '', 10)
@@ -60,16 +63,25 @@ function hasNativeAddon() {
 	)
 }
 
-function hasCompleteTestSummary(output) {
-	if (!output) return false
-	const text = output.replace(/\r\n/g, '\n')
-	if (/(✖ failing tests:|^not ok\b|^[ℹ#] fail\s+[1-9]\d*|^[ℹ#] cancelled\s+[1-9]\d*)/m.test(text)) return false
-	const read = (key) => {
-		const m = [...text.matchAll(new RegExp(`^[ℹ#] ${key}\\s+(\\d+(?:\\.\\d+)?)$`, 'gm'))]
-		return m.length ? Number(m.at(-1)[1]) : null
-	}
-	const [tests, pass, fail, cancelled, duration] = ['tests', 'pass', 'fail', 'cancelled', 'duration_ms'].map(read)
-	return tests > 0 && pass !== null && pass <= tests && fail === 0 && cancelled === 0 && duration !== null
+function findNativeTestFiles(pkgDir) {
+	return findTestFiles(join(pkgDir, 'src', '__tests__')).sort()
+}
+
+function runBuildStep(command, args, cwd = REPO_ROOT, label = command, timeoutMs = NATIVE_PACKAGE_TEST_TIMEOUT_MS, io = process) {
+	const result = spawnSync(command, args, {
+		cwd,
+		encoding: 'utf8',
+		maxBuffer: 50 * 1024 * 1024,
+		shell: process.platform === 'win32',
+		timeout: timeoutMs,
+	})
+	if (result.stdout) io.stdout.write(result.stdout)
+	if (result.stderr) io.stderr.write(result.stderr)
+	if (result.error) io.stderr.write(`Failed to run ${label}: ${result.error.message}\n`)
+	if (result.signal) io.stderr.write(`${label} terminated by signal ${result.signal}.\n`)
+	if (result.error?.code === 'ETIMEDOUT') io.stderr.write(`${label} timed out after ${timeoutMs}ms.\n`)
+	if (result.error || result.signal) return 1
+	return result.status ?? 1
 }
 
 async function runPackageTestFiles(files, label, options = {}) {
@@ -98,30 +110,26 @@ async function runPackageTestFiles(files, label, options = {}) {
 	}
 }
 
-function runPackageScript(command, args, cwd = REPO_ROOT, label = command, timeoutMs = DEFAULT_PACKAGE_TEST_TIMEOUT_MS, io = process) {
-	const result = spawnSync(command, args, {
-		cwd,
-		encoding: 'utf8',
-		maxBuffer: 50 * 1024 * 1024,
-		shell: process.platform === 'win32',
-		timeout: timeoutMs,
-	})
-	if (result.stdout) io.stdout.write(result.stdout)
-	if (result.stderr) io.stderr.write(result.stderr)
-	if (result.error) io.stderr.write(`Failed to run ${label}: ${result.error.message}\n`)
-	if (result.signal) io.stderr.write(`${label} terminated by signal ${result.signal}.\n`)
-	if (result.error?.code === 'ETIMEDOUT') io.stderr.write(`${label} timed out after ${timeoutMs}ms.\n`)
-	if (result.error || result.signal) return 1
-	if ((result.status ?? 1) !== 0) return result.status ?? 1
-	if (!hasCompleteTestSummary(`${result.stdout ?? ''}\n${result.stderr ?? ''}`)) {
-		io.stderr.write(`${label}: Missing or incomplete test summary.\n`)
-		return 1
+async function runNativePackageTests(pkg, options = {}) {
+	const build = options.runBuildStep ?? runBuildStep
+	const runFiles = options.runPackageTestFiles ?? runPackageTestFiles
+	const findFiles = options.findNativeTestFiles ?? findNativeTestFiles
+	const pnpm = getPnpmCommand()
+	const buildSteps = [['--filter', pkg.packageName, 'run', 'build']]
+	if ((options.hasCargo ?? commandExists('cargo')) || !(options.hasAddon ?? hasNativeAddon())) {
+		buildSteps.push(['--filter', pkg.packageName, 'run', 'build:native:dev'])
 	}
-	return 0
+	for (const args of buildSteps) {
+		if (build(pnpm, args, REPO_ROOT, `${pkg.packageName} ${args.at(-1)}`, NATIVE_PACKAGE_TEST_TIMEOUT_MS) !== 0) return 1
+	}
+	return runFiles(findFiles(pkg.path), pkg.packageName, { timeoutMs: NATIVE_PACKAGE_TEST_TIMEOUT_MS, ...options })
 }
 
-async function main(argv = process.argv.slice(2)) {
-	let packages = getLinkablePackages()
+async function main(argv = process.argv.slice(2), options = {}) {
+	const findFiles = options.findDistTestFiles ?? findDistTestFiles
+	const runFiles = options.runPackageTestFiles ?? runPackageTestFiles
+	const runNative = options.runNativePackageTests ?? runNativePackageTests
+	let packages = options.packages ?? getLinkablePackages()
 	if (argv.length > 0) {
 		const wanted = new Set(argv)
 		packages = packages.filter((pkg) => wanted.has(pkg.packageName) || wanted.has(pkg.name) || wanted.has(pkg.dir))
@@ -147,12 +155,12 @@ async function main(argv = process.argv.slice(2)) {
 			summary.push({
 				pkg: pkg.packageName,
 				dir: pkg.dir,
-				count: canRunNative ? 'package-script' : 'skipped',
+				count: canRunNative ? findNativeTestFiles(pkg.path).length : 'skipped',
 			})
 			continue
 		}
 
-		const files = findDistTestFiles(pkg.path)
+		const files = findFiles(pkg.path)
 		summary.push({ pkg: pkg.packageName, dir: pkg.dir, count: files.length })
 	}
 
@@ -179,29 +187,26 @@ async function main(argv = process.argv.slice(2)) {
 				)
 				continue
 			}
-			process.stderr.write(`\nRunning ${pkg.packageName} package tests via workspace script...\n`)
-			if (
-				runPackageScript(
-					getPnpmCommand(),
-					['--filter', pkg.packageName, 'run', 'test'],
-					REPO_ROOT,
-					pkg.packageName,
-					NATIVE_PACKAGE_TEST_TIMEOUT_MS
-				) !== 0
-			) {
+			process.stderr.write(`\nRunning ${pkg.packageName} package tests...\n`)
+			if ((await runNative(pkg)) !== 0) {
 				failureCount += 1
 			}
 			continue
 		}
 
-		const files = findDistTestFiles(pkg.path)
+		const files = findFiles(pkg.path)
 		if (files.length === 0) {
-			process.stderr.write(`Skipping ${pkg.packageName}: no compiled test files found.\n`)
+			if (ALLOWED_PACKAGES_WITHOUT_COMPILED_TESTS.has(pkg.packageName)) {
+				process.stderr.write(`Skipping ${pkg.packageName}: no compiled test files expected.\n`)
+				continue
+			}
+			process.stderr.write(`${pkg.packageName}: no compiled test files found.\n`)
+			failureCount += 1
 			continue
 		}
 
 		process.stderr.write(`\nRunning ${pkg.packageName} package tests...\n`)
-		if ((await runPackageTestFiles(files, pkg.packageName)) !== 0) {
+		if ((await runFiles(files, pkg.packageName)) !== 0) {
 			failureCount += 1
 		}
 	}
@@ -211,22 +216,19 @@ async function main(argv = process.argv.slice(2)) {
 
 if (require.main === module) {
 	main().then(
-		(code) => {
-			process.exitCode = code
-		},
-		(err) => {
-			process.stderr.write(`${err?.stack ?? err}\n`)
-			process.exitCode = 1
-		}
+		(code) => { process.exitCode = code },
+		(err) => { process.stderr.write(`${err?.stack ?? err}\n`); process.exitCode = 1 }
 	)
 }
 
 module.exports = {
+	ALLOWED_PACKAGES_WITHOUT_COMPILED_TESTS,
 	findTestFiles,
 	selectPackageTestFiles,
 	findDistTestFiles,
-	hasCompleteTestSummary,
+	findNativeTestFiles,
+	runBuildStep,
 	runPackageTestFiles,
-	runPackageScript,
+	runNativePackageTests,
 	main,
 }

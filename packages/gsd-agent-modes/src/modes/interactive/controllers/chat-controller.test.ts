@@ -147,12 +147,13 @@ for (const reverse of [false, true]) {
 
 // ── activity indicator tests ─────────────────────────────────────────
 
-test("startActivityIndicator: creates Loader and adds to statusContainer", () => {
+test("startActivityIndicator: creates Loader and adds to statusContainer", (t) => {
 	const statusContainer = new Container();
 	const renderCalls: number[] = [];
 	const ui = new TUI(makeTerminal());
 	ui.requestRender = () => renderCalls.push(1);
 	const host = makeActivityHost(statusContainer, ui);
+	t.after(() => stopActivityIndicator(host));
 
 	startActivityIndicator(host, "Processing…");
 
@@ -161,22 +162,24 @@ test("startActivityIndicator: creates Loader and adds to statusContainer", () =>
 	assert.ok(renderCalls.length > 0, "requestRender must be called");
 });
 
-test("startActivityIndicator: uses default message when no message provided", () => {
+test("startActivityIndicator: uses default message when no message provided", (t) => {
 	const statusContainer = new Container();
 	const ui = new TUI(makeTerminal());
 	const host = makeActivityHost(statusContainer, ui);
+	t.after(() => stopActivityIndicator(host));
 
 	startActivityIndicator(host);
 
 	assert.ok(host.activityLoader, "activityLoader must be set");
 });
 
-test("startActivityIndicator: picks up phase from gsdProgressState", () => {
+test("startActivityIndicator: picks up phase from gsdProgressState", (t) => {
 	const statusContainer = new Container();
 	const ui = new TUI(makeTerminal());
 	const host = makeActivityHost(statusContainer, ui, {
 		gsdProgressState: { phase: "Running tests…" },
 	});
+	t.after(() => stopActivityIndicator(host));
 
 	startActivityIndicator(host);
 

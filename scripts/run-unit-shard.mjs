@@ -51,30 +51,17 @@ export function parseCommand(script) {
 }
 
 export async function runTestFiles(files, options = {}) {
-  const {
-    cwd = process.cwd(),
-    label = 'Unit',
-    part,
-    execArgv = [],
-    concurrency = true,
-    timeout,
-    output = process.stdout,
-    Reporter,
-  } = options;
+  const { cwd = process.cwd(), label = 'Unit', part, execArgv = [], concurrency = true, timeout, output = process.stdout, Reporter } = options;
   const ReporterClass = Reporter ?? (await import(new URL('./test-reporter-compact.mjs', import.meta.url))).default;
   const hook = new URL('./unit-test-summary.mjs', import.meta.url).href;
   const resolved = files.map(file => resolve(cwd, file));
   const stream = run({
-    files: resolved,
-    isolation: 'process',
-    concurrency,
-    ...(timeout !== undefined ? { timeout } : {}),
+    files: resolved, isolation: 'process', concurrency,
+    ...(timeout !== undefined ? { timeout, signal: AbortSignal.timeout(timeout) } : {}),
     execArgv: ['--import', hook, ...execArgv],
   });
   let summary = null;
-  stream.on('test:summary', data => {
-    if (!data.file) summary = data;
-  });
+  stream.on('test:summary', data => { if (!data.file) summary = data; });
   await pipeline(stream, new ReporterClass({ files: resolved, part, label, cwd }), output, { end: false });
   if (!summary) throw new Error(`${label}: Missing final test summary`);
   return { ok: Boolean(summary.success), summary };

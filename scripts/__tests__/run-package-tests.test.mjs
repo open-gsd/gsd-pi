@@ -11,8 +11,9 @@ import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 const {
-  hasCompleteTestSummary,
-  runPackageScript,
+  ALLOWED_PACKAGES_WITHOUT_COMPILED_TESTS,
+  main,
+  runNativePackageTests,
   selectPackageTestFiles,
 } = require('../run-package-tests.cjs');
 
@@ -25,7 +26,10 @@ function makeTempDir(t) {
   return root;
 }
 
-function runPackageHarness(cwd, files, label, reporterOverride = '') {
+function runPackageHarness(cwd, files, label, options = {}) {
+  const { reporterOverride = '', timeoutMs } = typeof options === 'string'
+    ? { reporterOverride: options }
+    : options;
   const harness = join(cwd, `harness-${Math.random().toString(16).slice(2)}.mjs`);
   writeFileSync(harness, `
     import { createRequire } from 'node:module';
@@ -36,6 +40,7 @@ function runPackageHarness(cwd, files, label, reporterOverride = '') {
     process.exitCode = await runPackageTestFiles(${JSON.stringify(files)}, ${JSON.stringify(label)}, {
       cwd: ${JSON.stringify(cwd)},
       concurrency: 1,
+      ${timeoutMs !== undefined ? `timeoutMs: ${timeoutMs},` : ''}
       Reporter,
     });
   `);
@@ -173,7 +178,7 @@ test('runPackageTestFiles fails when output is cut off mid-stream (lost file or 
   assert.match(lostFinal.stderr, /@gsd\/fixture: Missing final test summary/);
 });
 
-test('runPackageTestFiles fails on a real test failure', (t) => {
+test('runPackageTestFiles fails on a real test failure and surfaces crash stderr', (t) => {
   const root = makeTempDir(t);
   const failing = join(root, 'real-fail.test.mjs');
   writeFileSync(failing, "import assert from 'node:assert/strict'; import test from 'node:test'; test('boom', () => { assert.equal(1, 2); });\n");
@@ -182,52 +187,94 @@ test('runPackageTestFiles fails on a real test failure', (t) => {
   assert.equal(result.status, 1);
   assert.match(result.stdout, /boom/);
   assert.match(result.stdout, /@gsd\/fixture: 1 tests, 0 suites, 0 passed, 1 failed/);
+
+  const crash = join(root, 'missing-import.test.mjs');
+  writeFileSync(crash, "import './does-not-exist.mjs';\n");
+  const crashed = runPackageHarness(root, [crash], '@gsd/fixture');
+  assert.equal(crashed.status, 1);
+  assert.match(crashed.stdout, /ERR_MODULE_NOT_FOUND/);
+  assert.match(crashed.stderr, /@gsd\/fixture.*Missing test summary.*missing-import\.test\.mjs/);
 });
 
-test('runPackageScript rejects missing/truncated summaries and never turns non-zero exits into passes', (t) => {
+test('runPackageTestFiles aborts a hanging file with an open timer at timeoutMs', (t) => {
   const root = makeTempDir(t);
-  const complete = [
-    '✔ ok (1ms)',
-    'ℹ tests 2',
-    'ℹ suites 0',
-    'ℹ pass 2',
-    'ℹ fail 0',
-    'ℹ cancelled 0',
-    'ℹ skipped 0',
-    'ℹ todo 0',
-    'ℹ duration_ms 12.5',
-  ].join('\n');
-  const cutMidLine = '✔ first (1ms)\n✔ second truncated without newli';
-  const cutMidSummary = 'ℹ tests 2\nℹ pass 2\nℹ fail 0\n';
+  const hanging = join(root, 'hanging-timer.test.mjs');
+  writeFileSync(hanging, "import test from 'node:test'; test('open timer', () => { setInterval(() => {}, 1000); });\n");
 
-  assert.equal(hasCompleteTestSummary(complete), true);
-  assert.equal(hasCompleteTestSummary(cutMidLine), false);
-  assert.equal(hasCompleteTestSummary(cutMidSummary), false);
-  assert.equal(hasCompleteTestSummary(''), false);
+  const start = Date.now();
+  const result = runPackageHarness(root, [hanging], '@gsd/fixture', { timeoutMs: 1500 });
+  const elapsed = Date.now() - start;
+  assert.equal(result.status, 1);
+  assert.ok(elapsed < 10_000, `expected timeout to stop hang quickly, took ${elapsed}ms`);
+  assert.match(result.stdout + result.stderr, /hanging-timer\.test\.mjs/);
+  assert.match(result.stderr, /@gsd\/fixture.*Missing test summary.*hanging-timer\.test\.mjs/);
+});
 
-  const runScript = (body, exitCode = 0) => {
-    const file = join(root, `script-${Math.random().toString(16).slice(2)}.cjs`);
-    writeFileSync(file, `process.stdout.write(${JSON.stringify(body)}); process.exitCode = ${exitCode};\n`);
-    let out = '';
-    let err = '';
-    const io = {
-      stdout: { write: (s) => { out += s; } },
-      stderr: { write: (s) => { err += s; } },
-    };
-    const status = runPackageScript('node', [file], root, '@gsd/native', 10_000, io);
-    return { status, out, err };
-  };
+test('runNativePackageTests runs native build steps then checks every test file for early exit', (t) => {
+  const root = makeTempDir(t);
+  const testsDir = join(root, 'src', '__tests__');
+  mkdirSync(testsDir, { recursive: true });
+  writeFileSync(join(testsDir, 'a.test.mjs'), "import test from 'node:test'; test('ok', () => {});\n");
+  writeFileSync(
+    join(testsDir, 'b.test.mjs'),
+    "import test from 'node:test'; test('early', () => { process.exit(0); }); test('hidden', () => { throw new Error('hidden'); });\n"
+  );
 
-  assert.equal(runScript(complete, 0).status, 0);
-  const truncated = runScript(cutMidLine, 0);
-  assert.equal(truncated.status, 1);
-  assert.match(truncated.err, /@gsd\/native: Missing or incomplete test summary/);
+  const harness = join(root, 'native-harness.mjs');
+  writeFileSync(harness, `
+    import { createRequire } from 'node:module';
+    const require = createRequire(import.meta.url);
+    const { runNativePackageTests } = require(${JSON.stringify(runnerPath)});
+    const buildCalls = [];
+    const status = await runNativePackageTests(
+      { packageName: '@gsd/native', path: ${JSON.stringify(root)} },
+      {
+        cwd: ${JSON.stringify(root)},
+        concurrency: 1,
+        hasCargo: true,
+        hasAddon: false,
+        runBuildStep: (_cmd, args) => { buildCalls.push(args.at(-1)); return 0; },
+      }
+    );
+    process.stdout.write('BUILD_CALLS=' + buildCalls.join(',') + '\\n');
+    process.exitCode = status;
+  `);
+  const env = { ...process.env };
+  delete env.NODE_TEST_CONTEXT;
+  delete env.GITHUB_OUTPUT;
+  const result = spawnSync(process.execPath, [harness], { cwd: root, env, encoding: 'utf8' });
+  assert.ifError(result.error);
+  assert.equal(result.status, 1);
+  assert.match(result.stdout, /BUILD_CALLS=build,build:native:dev/);
+  assert.match(result.stderr, /@gsd\/native.*Missing test summary.*b\.test\.mjs/);
+});
 
-  const missing = runScript('', 0);
-  assert.equal(missing.status, 1);
-  assert.match(missing.err, /@gsd\/native: Missing or incomplete test summary/);
+test('main fails on a failing package or unexpected empty package and allows listed empty packages', async () => {
+  const pkgOk = { packageName: '@gsd/ok', name: 'ok', dir: 'ok', path: '/ok' };
+  const pkgBad = { packageName: '@gsd/bad', name: 'bad', dir: 'bad', path: '/bad' };
+  const pkgEmptyUnexpected = { packageName: '@gsd/missing', name: 'missing', dir: 'missing', path: '/missing' };
+  const pkgEmptyAllowed = { packageName: '@gsd/pi-tui', name: 'pi-tui', dir: 'pi-tui', path: '/pi-tui' };
 
-  assert.equal(runScript(cutMidSummary, 1).status, 1);
-  assert.equal(runScript(complete, 1).status, 1);
-  assert.equal(runScript(complete.replace('ℹ fail 0', 'ℹ fail 1'), 0).status, 1);
+  assert.equal(ALLOWED_PACKAGES_WITHOUT_COMPILED_TESTS.has('@gsd/pi-tui'), true);
+
+  const okCode = await main([], {
+    packages: [pkgOk, pkgEmptyAllowed],
+    findDistTestFiles: (p) => (p === '/ok' ? ['/ok/a.test.js'] : []),
+    runPackageTestFiles: async () => 0,
+  });
+  assert.equal(okCode, 0);
+
+  const failPkgCode = await main([], {
+    packages: [pkgOk, pkgBad],
+    findDistTestFiles: (p) => [`${p}/a.test.js`],
+    runPackageTestFiles: async (_files, name) => (name === '@gsd/bad' ? 1 : 0),
+  });
+  assert.equal(failPkgCode, 1);
+
+  const unexpectedEmptyCode = await main([], {
+    packages: [pkgOk, pkgEmptyUnexpected],
+    findDistTestFiles: (p) => (p === '/ok' ? ['/ok/a.test.js'] : []),
+    runPackageTestFiles: async () => 0,
+  });
+  assert.equal(unexpectedEmptyCode, 1);
 });
