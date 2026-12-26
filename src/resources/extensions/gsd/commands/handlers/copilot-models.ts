@@ -10,6 +10,8 @@ import { getGitHubCopilotBaseUrl } from "@gsd/pi-ai/oauth";
 import type { ExtensionCommandContext, ExtensionContext } from "@gsd/pi-coding-agent";
 
 import {
+  type CatalogRegistrationCandidate,
+  computeCatalogRegistrationCandidates,
   CopilotCatalogFetchError,
   type CopilotModelRecord,
   type CopilotModelSnapshot,
@@ -19,12 +21,6 @@ import {
   findStaticCopilotModel,
   isSuspiciousCatalogShrink,
 } from "../../copilot-model-catalog.js";
-import {
-  type CatalogRegistrationCandidate,
-  computeCatalogRegistrationCandidates,
-  registerCopilotModelsInOverlay,
-  resolveGsdModelsCatalogPath,
-} from "../../copilot-overlay-writer.js";
 import { lookupModelCost, resolveModelEconomics, type RuntimeModelEconomics } from "../../model-cost-table.js";
 import {
   canonicalizeModelId,
@@ -42,7 +38,6 @@ interface CopilotCatalogDiffState {
   removed: CopilotModelRecord[];
   changed: CopilotModelRecord[];
   candidates: CatalogRegistrationCandidate[];
-  registeredIds: string[];
 }
 
 interface CopilotRefreshState {
@@ -60,8 +55,6 @@ interface CopilotSessionState {
 
 export interface HandleCopilotModelsOptions {
   fetchImpl?: typeof fetch;
-  /** Test-only override for the models-catalog.json overlay path used by `--register`. */
-  overlayPath?: string;
 }
 
 let sessionStates = new Map<string, CopilotSessionState>();
@@ -105,7 +98,6 @@ function parseCommand(args: string): CopilotModelsCommand {
 const COPILOT_MODELS_USAGE = [
   "GitHub Copilot model catalog — usage:",
   "  /gsd copilot-models sync              Refresh the accepted live catalog snapshot",
-  "  /gsd copilot-models sync --register   Register complete remote-only models into the local overlay",
   "  /gsd copilot-models changes           Show the last accepted catalog diff",
   "  /gsd copilot-models pricing           Show provider-aware pricing for one model or the accepted snapshot",
   "  /gsd copilot-models promos            Show active, future, and expired promotions",
@@ -386,13 +378,13 @@ function tokenPricesFromCost(cost: Model<Api>["cost"]): RuntimeModelEconomics["t
 }
 
 /**
- * The effective local model can come from bundled data, the models-catalog.json
- * overlay, or a genuine models.json cost override — ModelRegistry itself already
- * applies bundled < overlay < models.json precedence when building it, so its
- * cost is at least as authoritative as this module's own separate hardcoded
- * static reference list. It is NOT necessarily user-authored, though, so it
- * stays in the same (stale, provider-static) precedence tier as staticModel —
- * just preferred over it when present, rather than always losing to it.
+ * The effective local model can come from bundled data or a genuine models.json
+ * cost override — ModelRegistry itself already applies bundled < models.json
+ * precedence when building it, so its cost is at least as authoritative as this
+ * module's own separate hardcoded static reference list. It is NOT necessarily
+ * user-authored, though, so it stays in the same (stale, provider-static)
+ * precedence tier as staticModel — just preferred over it when present, rather
+ * than always losing to it.
  */
 function buildStaticEconomics(modelId: string, localModel?: Model<Api>): Partial<RuntimeModelEconomics> | undefined {
   const staticModel = findStaticCopilotModel(modelId);
@@ -678,7 +670,6 @@ function buildDiffState(
   previousSnapshot: CopilotModelSnapshot | null,
   nextSnapshot: CopilotModelSnapshot,
   candidates: CatalogRegistrationCandidate[],
-  registeredIds: string[],
 ): CopilotCatalogDiffState {
   if (!previousSnapshot) {
     return {
@@ -688,7 +679,6 @@ function buildDiffState(
       removed: [],
       changed: [],
       candidates,
-      registeredIds,
     };
   }
 
@@ -700,7 +690,6 @@ function buildDiffState(
     removed: diff.removed,
     changed: diff.changed,
     candidates,
-    registeredIds,
   };
 }
 
@@ -727,12 +716,9 @@ function formatChanges(diff: CopilotCatalogDiffState | null): string {
   for (const model of diff.candidates.filter((candidate) => !candidate.complete)) {
     lines.push(`! ${model.registryId} quarantined — ${model.blockers.join("; ")}`);
   }
-  for (const modelId of diff.registeredIds) {
-    lines.push(`= github-copilot/${modelId} registered into the effective local catalog overlay`);
-  }
 
   if (lines.length === 3) {
-    lines.push("- no additions, removals, changes, quarantines, or registrations recorded");
+    lines.push("- no additions, removals, changes, or quarantines recorded");
   }
 
   return lines.join("\n");
@@ -785,13 +771,13 @@ function buildWhyExplanation(
   if (!effectiveLocal) {
     if (candidate?.complete) {
       routingReason = "remote-only complete candidate";
-      guidance = "Live catalog metadata is complete enough to register safely — run /gsd copilot-models sync --register to make it selectable locally.";
+      guidance = "Live catalog metadata is complete — add it by hand in ~/.gsd/agent/models.json (see docs/user-docs/custom-models.md) to make it selectable locally.";
     } else if (candidate) {
       routingReason = "remote-only and quarantined";
-      guidance = `Live catalog metadata is incomplete for safe registration: ${candidate.blockers.join("; ")}`;
+      guidance = `Live catalog metadata is incomplete for safe manual setup: ${candidate.blockers.join("; ")}`;
     } else {
       routingReason = "not in effective local catalog";
-      guidance = "Not present in the effective local catalog — add it explicitly or register it from a live sync when authoritative metadata is available.";
+      guidance = "Not present in the effective local catalog — add it by hand in ~/.gsd/agent/models.json (see docs/user-docs/custom-models.md).";
     }
   } else if (!sessionAvailable) {
     routingReason = "unavailable in this session";
@@ -953,41 +939,12 @@ async function runSync(
     const previousSnapshot = state.lastKnownGoodSnapshot;
 
     const effectiveLocalModels = localCopilotModels(ctx);
-    const overlayPath = options.overlayPath ?? resolveGsdModelsCatalogPath();
-    const registerResult = hasRegisterFlag(args)
-      ? registerCopilotModelsInOverlay(overlayPath, result.snapshot.models, effectiveLocalModels)
-      : (() => {
-          const candidates = computeCatalogRegistrationCandidates(result.snapshot.models, effectiveLocalModels);
-          return {
-            registeredIds: [] as string[],
-            candidates,
-            quarantined: candidates.filter((candidate) => !candidate.complete),
-            overlayPath,
-            overlayError: undefined as string | undefined,
-          };
-        })();
+    const candidates = computeCatalogRegistrationCandidates(result.snapshot.models, effectiveLocalModels);
+    const completeCandidates = candidates.filter((candidate) => candidate.complete);
+    const quarantinedCandidates = candidates.filter((candidate) => !candidate.complete);
 
-    // Registering into the overlay only writes models-catalog.json; ModelRegistry
-    // only re-reads that file on refresh(), so without this the newly-registered
-    // model stays unavailable to selection/`why` for the rest of this session.
-    if (registerResult.registeredIds.length > 0) {
-      ctx.modelRegistry.refresh();
-    }
-
-    // Only commit the new snapshot once registration and the registry refresh
-    // above have both succeeded — committing earlier would let a mid-sync
-    // failure (permission denied, disk full) land in the catch block below
-    // while state.lastKnownGoodSnapshot already holds the very snapshot that
-    // failed, so "keeping the last known good snapshot" would be a lie and
-    // the next sync's diff would silently absorb the change instead of
-    // surfacing it again.
     state.lastKnownGoodSnapshot = result.snapshot;
-    state.lastAcceptedDiff = buildDiffState(
-      previousSnapshot,
-      result.snapshot,
-      registerResult.candidates,
-      registerResult.registeredIds,
-    );
+    state.lastAcceptedDiff = buildDiffState(previousSnapshot, result.snapshot, candidates);
     state.lastRefresh = { attemptedAt, status: "success" };
 
     const messages: string[] = [];
@@ -1006,19 +963,18 @@ async function runSync(
     }
 
     if (hasRegisterFlag(args)) {
-      if (registerResult.overlayError) {
-        messages.push(`! registration skipped: ${registerResult.overlayError}`);
-      } else if (registerResult.registeredIds.length > 0) {
-        for (const modelId of registerResult.registeredIds) {
-          messages.push(`= github-copilot/${modelId} registered into ${registerResult.overlayPath}`);
-        }
+      for (const candidate of completeCandidates) {
+        messages.push(`= ${candidate.registryId} (remote-only; add by hand in ~/.gsd/agent/models.json)`);
       }
-      for (const candidate of registerResult.quarantined) {
+      for (const candidate of quarantinedCandidates) {
         messages.push(`! ${candidate.registryId} quarantined — ${candidate.blockers.join("; ")}`);
       }
-      if (!registerResult.overlayError && registerResult.registeredIds.length === 0 && registerResult.quarantined.length === 0) {
-        messages.push("GitHub Copilot registration: no remote-only models were found; the effective local catalog already covers the accepted live snapshot.");
+      if (completeCandidates.length === 0 && quarantinedCandidates.length === 0) {
+        messages.push("No remote-only models were found; the effective local catalog already covers the accepted live snapshot.");
       }
+      messages.push(
+        "--register no longer writes a local overlay file. Add missing models by hand in ~/.gsd/agent/models.json (see docs/user-docs/custom-models.md).",
+      );
     }
 
     const deduped = dedupeShellNotifications(messages);

@@ -99,8 +99,6 @@ const ALLOWED_FILES: Record<string, string> = {
     "github-copilot-specific live model catalog check — needs transport identity, not API shape",
   "src/resources/extensions/gsd/copilot-model-catalog.ts":
     "github-copilot-only fetch gate — the whole module exists to talk to the Copilot /models endpoint",
-  "src/resources/extensions/gsd/copilot-overlay-writer.ts":
-    "remote-only GitHub Copilot candidate subtraction is a transport-specific quarantine check and must not fabricate metadata",
   "src/resources/extensions/gsd/copilot-catalog-session-refresh.ts":
     "session-start refresh coordinator needs the github-copilot provider specifically to resolve its own auth token, not API shape",
   "src/resources/extensions/gsd/bootstrap/register-hooks.ts":

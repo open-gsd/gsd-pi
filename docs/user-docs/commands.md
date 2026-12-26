@@ -43,7 +43,7 @@
 | `/gsd report` | Generate HTML reports for all milestones and open the reports index in a browser |
 | `/gsd report --html` | Generate self-contained HTML report for current or completed milestone |
 | `/gsd report --html --all` | Generate retrospective reports for all milestones at once |
-| `/gsd update` | Update GSD in-session; `--models` refreshes models and pricing without a restart |
+| `/gsd update` | Update GSD in-session |
 | `/gsd upgrade` | Alias for `/gsd update` |
 | `/gsd knowledge` | Add persistent project knowledge. Rules, patterns and lessons are stored as memories with a K/P/L id; `KNOWLEDGE.md` is rendered from the database after each capture and on rebuild. |
 | `/gsd memory` | Query and forget project memories |
@@ -806,7 +806,7 @@ There is no separate `autonomous` alias: `/gsd auto` is the autonomous entry poi
 | `gsd --help` (`-h`) | Print help and exit |
 | `gsd sessions` | Interactive session picker — list all saved sessions for the current directory and choose one to resume |
 | `gsd config` | Set up global API keys for search and docs tools (saved to `~/.gsd/agent/auth.json`, applies to all projects). See [Global API Keys](./configuration.md#global-api-keys-gsd-config). |
-| `gsd update` | Update GSD to the latest version (use `gsd update browser` to update the managed browser, or [`gsd update --models`](./custom-models.md#updating-the-model-catalog) to refresh the model catalog) |
+| `gsd update` | Update GSD to the latest version (use `gsd update browser` to update the managed browser) |
 | `gsd install <source> [-l\|--local]` | Install a package from npm, git, a URL, or a local path (e.g. `gsd install npm:@foo/bar`). The default scope is user-wide; `--local` installs into the current project and registers its extensions as project entries. |
 | `gsd remove <source> [-l\|--local]` | Remove a package from the matching user or project scope and unregister its extensions. Use `--local` for a project-local install. |
 | `gsd list` | List installed user/project packages, followed by separate user/project extension sections. |
@@ -985,7 +985,7 @@ When the `claude-code` provider is configured, update may also warn if the local
 
 If already up to date, it reports so and takes no action.
 
-Use `/gsd update --models` to fetch the published all-provider model catalog, atomically replace `~/.gsd/agent/models-catalog.json`, and reload the model registry in the current session. New models and pricing become available without an npm upgrade or restart. The command does not require provider authentication, and `/gsd upgrade --models` is an alias. See [Updating the Model Catalog](./custom-models.md#updating-the-model-catalog) for validation, precedence, and failure behavior.
+The built-in model catalog ships with each GSD release. Run `gsd update` (or `/gsd update`) to pick up new models, or add custom models in `~/.gsd/agent/models.json` — see [Updating the Model Catalog](./custom-models.md#updating-the-model-catalog). `/gsd update --models` no longer downloads a separate catalog file.
 
 ## Report
 
