@@ -33,6 +33,7 @@ import {
   relTaskFile,
   normalizeRealPath,
   resolveVerificationFailureMarker,
+  resolveMilestonePath,
 } from "./paths.js";
 import { invalidateAllCaches } from "./cache.js";
 import { rebuildState } from "./doctor.js";
@@ -522,6 +523,13 @@ function hookRetryIdempotencyKey(trigger: PendingHookRetry): string | null {
   return null;
 }
 
+/** True when a file the hook lookup found lies in the milestone folder of its unit. Only .gsd itself may be a link on the way to that folder. */
+function isInMilestoneFolder(projectRoot: string, mid: string, path: string): boolean {
+  if (!isSafePathSegment(mid)) return false;
+  const folder = [resolveMilestonePath(projectRoot, mid), join(projectRoot, ".gsd", "milestones", mid)].find((dir) => dir && path.startsWith(dir + sep));
+  return !!folder && ![dirname(folder), folder].some((dir) => lstatSync(dir).isSymbolicLink()) && isStrictlyBelow(folder, path);
+}
+
 async function prepareHookRetry(
   trigger: PendingHookRetry,
   projectRoot: string,
@@ -589,7 +597,12 @@ async function prepareHookRetry(
 
   if (trigger.retryArtifact) {
     const retryArtifactPath = resolveHookArtifactPath(projectRoot, trigger.unitId, trigger.retryArtifact);
-    if (existsSync(retryArtifactPath)) removeProjectionFileSync(retryArtifactPath);
+    if (existsSync(retryArtifactPath)) {
+      if (isAbsolute(trigger.retryArtifact) || !isInMilestoneFolder(projectRoot, mid, retryArtifactPath)) {
+        throw new Error(`Hook retry of ${trigger.unitId} does not remove "${trigger.retryArtifact}": not in the folder of ${mid}. Correct the file name in post_unit_hooks or the link that leads there.`);
+      }
+      removeProjectionFileSync(retryArtifactPath);
+    }
   }
   invalidateAllCaches();
   return "retry";
@@ -871,9 +884,10 @@ import {
   setAutoOutcomeWidget,
   type AutoOutcomeSurfaceSnapshot,
 } from "./auto-dashboard.js";
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync } from "node:fs";
 import { getOperationIdByIdempotencyKey, getTaskLifecycleHead } from "./db/lifecycle-queries.js";
-import { basename, join, relative } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
+import { isSafePathSegment, isStrictlyBelow } from "./safe-path.js";
 import { _resetHasChangesCache } from "./native-git-bridge.js";
 import { autoCommitCurrentBranch } from "./worktree.js";
 import { isTaskSourceCommitSettled } from "./auto/task-source-commit.js";

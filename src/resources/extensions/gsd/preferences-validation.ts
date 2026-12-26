@@ -49,6 +49,11 @@ const VALID_UOK_TURN_ACTIONS = new Set<"commit" | "snapshot" | "status-only">([
   "snapshot",
   "status-only",
 ]);
+/** True when a hook file name is rooted or leads up: `/x.md`, `C:x.md`, `reports/../../x.md`. */
+function leavesHookFolder(name: string): boolean {
+  return win32.parse(name).root !== "" || win32.normalize(name).split("\\")[0] === "..";
+}
+
 /**
  * Sanitize a single model field that accepts either a bare model ID or the
  * extended `{ model, provider?, fallbacks? }` object form used by phase buckets
@@ -830,6 +835,9 @@ export function validatePreferences(preferences: GSDPreferences): {
         errors.push(`post_unit_hooks "${name}" criticality blocking requires artifact`);
         continue;
       }
+      for (const file of new Set([validHook.artifact, validHook.retry_on, validHook.on_block?.artifact])) {
+        if (file && leavesHookFolder(file)) errors.push(`post_unit_hooks "${name}" file must be a relative name in the unit folder: ${file}`);
+      }
       if (typeof hook.agent === "string" && hook.agent.trim()) {
         validHook.agent = hook.agent.trim();
       }
@@ -885,6 +893,7 @@ export function validatePreferences(preferences: GSDPreferences): {
       if (typeof hook.prompt === "string" && hook.prompt.trim()) validHook.prompt = hook.prompt.trim();
       if (typeof hook.unit_type === "string" && hook.unit_type.trim()) validHook.unit_type = hook.unit_type.trim();
       if (typeof hook.skip_if === "string" && hook.skip_if.trim()) validHook.skip_if = hook.skip_if.trim();
+      if (validHook.skip_if && leavesHookFolder(validHook.skip_if)) errors.push(`pre_dispatch_hooks "${name}" file must be a relative name in the unit folder: ${validHook.skip_if}`);
       if (typeof hook.model === "string" && hook.model.trim()) validHook.model = hook.model.trim();
       if (hook.enabled !== undefined) validHook.enabled = !!hook.enabled;
 
