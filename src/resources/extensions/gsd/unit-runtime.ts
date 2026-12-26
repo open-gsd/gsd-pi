@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { atomicWriteSync } from "./atomic-write.js";
 import { gsdRoot, normalizeRealPath } from "./paths.js";
 import { parseUnitId } from "./unit-id.js";
+import { unitFileStem } from "./unit-file-name.js";
 import { isDbAvailable } from "./gsd-db.js";
 import { readTask } from "./db/lifecycle-read.js";
 import { refreshWorkflowDatabaseFromDisk } from "./db-workspace.js";
@@ -89,9 +90,7 @@ export interface AutoUnitRuntimeRecord {
 
 /** File name of the diagnostic copy of one unit runtime record. */
 export function unitRuntimeFileName(unitType: string, unitId: string): string {
-  const sanitizedUnitType = unitType.replace(/[\/]/g, "-");
-  const sanitizedUnitId = unitId.replace(/[\/]/g, "-");
-  return `${sanitizedUnitType}-${sanitizedUnitId}.json`;
+  return `${unitFileStem(unitType, unitId)}.json`;
 }
 
 function diagnosticPath(basePath: string, unitType: string, unitId: string): string {

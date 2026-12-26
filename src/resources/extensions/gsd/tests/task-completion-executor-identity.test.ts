@@ -485,7 +485,7 @@ test("a canonical escalation is stored as an Open Question, pauses the slice, an
   assert.notEqual(result.isError, true, String(result.content[0]?.text));
   assert.equal((result.details as Record<string, unknown>).attemptId, attemptId);
   assert.match(String(result.content[0]?.text), /Escalation decision required: Which recovery should run\?/);
-  assert.match(String(result.content[0]?.text), /Resolve with: \/gsd escalate resolve T01 <A\|B\|accept\|reject-blocker>/);
+  assert.match(String(result.content[0]?.text), /Resolve with: \/gsd escalate resolve S01\/T01 <A\|B\|accept\|reject-blocker>/);
   assert.equal(row("SELECT outcome FROM workflow_attempt_results").outcome, "succeeded");
   assert.deepEqual(row(`
     SELECT question.question_text, question.question_status, interaction.interaction_kind,

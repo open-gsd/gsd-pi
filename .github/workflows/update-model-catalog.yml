@@ -1,6 +1,6 @@
 # Weekly refresh of the generated model catalog in packages/pi-ai
-# (src/models.generated.ts, plus src/models.generated.json once the generator
-# emits it). Opens a bot PR with the diff so the change ships through normal
+# (catalog/generate.ts → src/models.generated.ts, provider shards, and data JSON).
+# Opens a bot PR with the diff so the change ships through normal
 # review + CI instead of an unreviewed push to main.
 #
 # Token note: PRs opened with the default GITHUB_TOKEN do not trigger CI
@@ -138,9 +138,8 @@ jobs:
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git checkout -B "$BRANCH"
           git add packages/pi-ai/src/models.generated.ts
-          JSON_CATALOG="packages/pi-ai/src/models.generated.json"
-          if [ -f "$JSON_CATALOG" ] || git ls-files --error-unmatch "$JSON_CATALOG" >/dev/null 2>&1; then
-            git add -A "$JSON_CATALOG"
+          if [ -d packages/pi-ai/src/providers ]; then
+            git add packages/pi-ai/src/providers
           fi
           git commit -m "chore(models): refresh generated model catalog"
           if [ -n "$REMOTE_BRANCH_SHA" ]; then

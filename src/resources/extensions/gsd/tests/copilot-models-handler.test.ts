@@ -381,14 +381,14 @@ test("handleCopilotModels: placeholder syntax is never completed or accepted as 
 
 test("getGsdArgumentCompletions: copilot-models pricing and why complete real model IDs after the subcommand", () => {
   const pricing = getGsdArgumentCompletions("copilot-models pricing gpt-5");
-  const why = getGsdArgumentCompletions("copilot-models why kimi");
+  const why = getGsdArgumentCompletions("copilot-models why gemini-4");
 
   assert.ok(
     pricing.some((entry) => entry.value === "copilot-models pricing gpt-5.3-codex"),
     "pricing subcommand should complete concrete GitHub Copilot model IDs",
   );
   assert.ok(
-    why.some((entry) => entry.value === "copilot-models why kimi-k3"),
+    why.some((entry) => entry.value === "copilot-models why gemini-4-carbon"),
     "why subcommand should complete concrete GitHub Copilot model IDs",
   );
   assert.ok(pricing.every((entry) => !/[\[<]model[\]>]/i.test(entry.value)));
@@ -675,13 +675,13 @@ test("handleCopilotModels: why marks an unknown capability tier/confidence as no
 test("handleCopilotModels: why reports known economics with source and freshness", async () => {
   _resetCopilotModelsSessionStateForTests();
   const { ctx, notifications } = createFakeCtx({
-    models: [{ id: "mai-code-1.1-flash", provider: "github-copilot" }],
+    models: [{ id: "mai-code-2-flash", provider: "github-copilot" }],
     apiKey: undefined,
   });
 
-  await handleCopilotModels("why mai-code-1.1-flash", ctx, {});
+  await handleCopilotModels("why mai-code-2-flash", ctx, {});
 
-  assert.match(notifications[0].message, /^- economics: \$0\.0002 per 1K input \/ \$0\.0012 per 1K output$/m);
+  assert.match(notifications[0].message, /^- economics: \$0\.0001 per 1K input \/ \$0\.0005 per 1K output$/m);
   assert.match(notifications[0].message, /^- source: provider-static$/m);
   assert.match(notifications[0].message, /^- freshness: stale$/m);
 });
@@ -1134,13 +1134,13 @@ test("handleCopilotModels: pricing rejects non-GitHub-Copilot provider-qualified
 test("handleCopilotModels: pricing explains provider-aware economics locally", async () => {
   _resetCopilotModelsSessionStateForTests();
   const { ctx, notifications } = createFakeCtx({
-    models: [{ id: "mai-code-1.1-flash", provider: "github-copilot" }],
+    models: [{ id: "mai-code-2-flash", provider: "github-copilot" }],
     apiKey: undefined,
   });
 
-  await handleCopilotModels("pricing mai-code-1.1-flash", ctx, {});
+  await handleCopilotModels("pricing mai-code-2-flash", ctx, {});
 
-  assert.match(notifications[0].message, /^GitHub Copilot pricing: github-copilot\/mai-code-1\.1-flash$/m);
+  assert.match(notifications[0].message, /^GitHub Copilot pricing: github-copilot\/mai-code-2-flash$/m);
   assert.match(notifications[0].message, /^- source: provider-static$/m);
   assert.match(notifications[0].message, /^- freshness: stale$/m);
 });

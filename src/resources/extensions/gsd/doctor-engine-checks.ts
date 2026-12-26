@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import { hostname } from "node:os";
-import { isAbsolute, join, relative, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 
 import type { DoctorIssue, DoctorIssueCode } from "./doctor-types.js";
 import {
@@ -9,6 +9,7 @@ import {
   getMilestoneSlices,
   getSliceTasks,
   findWrongKindLifecycleProjectionHeads,
+  getArtifact,
   isDbAvailable,
   isMemoriesFtsAvailable,
   repairWrongKindLifecycleProjections,
@@ -17,6 +18,7 @@ import {
   pruneArtifactRows,
 } from "./gsd-db.js";
 import { moveProjectionFileToQuarantineSync } from "./atomic-write.js";
+import { unparkedType } from "./db/writers/slice-artifact-names.js";
 import { MEMORIES_FTS_REBUILT_KEY } from "./db-memory-fts-schema.js";
 import {
   completedEventCoversDispatch,
@@ -27,6 +29,8 @@ import {
   unimportedLegacyMilestoneEvents,
 } from "./milestone-reopen-events.js";
 import {
+  buildMilestoneFileName,
+  buildSliceFileName,
   gsdProjectionRoot,
   gsdRoot,
   resolveGsdPathContract,
@@ -50,7 +54,7 @@ import { importFileBacklogItems, unimportedFileBacklogItems } from "./backlog.js
 import { formatCost, unimportedLedgerUnits } from "./metrics.js";
 import { recordUnitMetricsRows } from "./db/writers/unit-metrics.js";
 import { convertResolvedLegacyEscalation, readConvertibleLegacyEscalation } from "./escalation.js";
-import { isUnplannedMilestone, milestoneRenderArtifactPaths } from "./markdown-renderer.js";
+import { comparableProjectionContent, isUnplannedMilestone, milestoneRenderArtifactPaths } from "./markdown-renderer.js";
 import { parseRoadmapSlices } from "./roadmap-slices.js";
 import { parseProjectionPlan } from "./schemas/parsers.js";
 import { LAYOUT_SEGMENTS } from "./layout-policy.js";
@@ -664,6 +668,56 @@ function staleArtifactRowFixable(basePath: string, row: ArtifactRow, artifactRow
     stalePhasesArtifactRowFixable(basePath, row, artifactRows);
 }
 
+/** Artifact types that only a slice has, so a milestone cannot save one. */
+const SLICE_ONLY_ARTIFACT_TYPES = new Set(["PLAN", "REPLAN", "UAT"]);
+
+/**
+ * Older releases wrote S02 of M002 to the milestone's file 02-RESEARCH.md
+ * (#3237). The database step gave the row its own name; the old file stays and
+ * reads as research of the milestone. Reports it only while the milestone has
+ * no row at that name and the text is still the slice's text.
+ */
+function checkSliceCopiesUnderMilestoneName(
+  basePath: string,
+  artifactRows: ArtifactRow[],
+  issues: DoctorIssue[],
+  fixesApplied: string[],
+  repair: boolean,
+): void {
+  const paths = new Set(artifactRows.map((row) => row.path));
+  for (const row of artifactRows) {
+    if (!row.milestone_id || !row.slice_id || row.task_id) continue;
+    if (!row.path.startsWith(`${LAYOUT_SEGMENTS.level1}/`)) continue;
+    const type = unparkedType(normalizedArtifactType(row.artifact_type));
+    const copyPath = `${dirname(row.path)}/${buildMilestoneFileName(row.milestone_id, type)}`;
+    if (buildSliceFileName(row.slice_id, type) !== basename(copyPath) || paths.has(copyPath)) continue;
+    const text = comparableProjectionContent(getArtifact(row.path)?.full_content ?? "");
+    const copies = resolveAllArtifactDiskPaths(basePath, copyPath, row)
+      .filter((file) => comparableProjectionContent(readFileSync(file, "utf-8")) === text);
+    if (copies.length === 0) continue;
+    if (repair) {
+      for (const file of copies) {
+        moveProjectionFileToQuarantineSync(file, join(basePath, ".gsd", "quarantine", "artifacts"));
+      }
+      fixesApplied.push(`moved ${copyPath}, an old copy of the ${row.slice_id} ${type}, to .gsd/quarantine/artifacts`);
+      continue;
+    }
+    issues.push({
+      severity: "warning",
+      code: "slice_copy_under_milestone_name",
+      scope: "milestone",
+      unitId: row.milestone_id,
+      message: `${copyPath} is a copy of the ${row.slice_id} ${type} that an older release wrote under the ${row.milestone_id} name. ` +
+        `${row.milestone_id} has no ${type} of its own in the database. Repair removes the copy.` +
+        (SLICE_ONLY_ARTIFACT_TYPES.has(type)
+          ? ""
+          : ` If ${row.milestone_id} had its own ${type}, restore it from Git history and save it again for ${row.milestone_id}.`),
+      file: copyPath,
+      fixable: true,
+    });
+  }
+}
+
 function staleArtifactPruneMessage(row: ArtifactRow): string {
   return isMilestonesArtifactPath(row.path)
     ? `pruned stale legacy artifact row ${row.path}`
@@ -745,12 +799,27 @@ export function createValidationSourceDriftDoctorIssue(
   };
 }
 
-export function reportMilestoneValidationSourceDrift(basePath: string, issues: DoctorIssue[]): void {
+export function reportMilestoneValidationSourceDrift(
+  basePath: string,
+  issues: DoctorIssue[],
+  capture = captureMilestoneVerificationSourceRevision,
+): void {
+  // Merged milestones often share the project root. Reuse its stable snapshot
+  // only within this scan, while checking each milestone's own receipt.
+  const snapshot = (root: string) => {
+    const preferences = loadEffectiveGSDPreferences(root)?.preferences;
+    return { preferences, source: capture(root, preferences) };
+  };
+  const snapshots = new Map<string, ReturnType<typeof snapshot>>();
   for (const milestone of readMilestones()) {
     if (!milestone.closed) continue;
     const sourceRoot = resolveCanonicalMilestoneRoot(basePath, milestone.id);
-    const preferences = loadEffectiveGSDPreferences(sourceRoot)?.preferences;
-    const source = captureMilestoneVerificationSourceRevision(sourceRoot, preferences);
+    let current = snapshots.get(sourceRoot);
+    if (!current) {
+      current = snapshot(sourceRoot);
+      snapshots.set(sourceRoot, current);
+    }
+    const { preferences, source } = current;
     if (!source.ok) continue;
     const authorization = readMilestoneCloseoutAuthorization({
       milestoneId: milestone.id,
@@ -1321,6 +1390,8 @@ export async function checkEngineHealth(
              ORDER BY path`,
           )
           .all() as ArtifactRow[];
+
+        checkSliceCopiesUnderMilestoneName(basePath, artifactRows, issues, fixesApplied, options?.repair === true);
 
         const discardedMilestoneIds = new Set(
           readMilestones()

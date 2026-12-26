@@ -135,12 +135,18 @@ import {
   readLatestTaskAttempt,
 } from "./task-execution-domain-operation.js";
 import { recordFailureAndSelectRecovery } from "./task-recovery-domain-operation.js";
+import { TASK_ROUTE_CONFLICT_PREFIX } from "./auto-task-failure-route.js";
 import { isTaskExecutionReadyForHostVerification } from "./auto/task-execution-cutover.js";
 import { recaptureVerifiedSourceAfterDeferredCloseout } from "./auto/verified-source-recapture.js";
 import {
   routeEvidenceCrossReferenceBlock,
   type EvidenceCrossReferenceBlockResult,
 } from "./auto-verification.js";
+
+/** Every new start of auto mode stops at the same route conflict, so never advise one. */
+function isTaskRouteConflict(routeFailure: string | null): boolean {
+  return routeFailure?.startsWith(TASK_ROUTE_CONFLICT_PREFIX) ?? false;
+}
 
 export function resolveEvidenceRoutePresentation(
   routed: EvidenceCrossReferenceBlockResult | null,
@@ -149,7 +155,9 @@ export function resolveEvidenceRoutePresentation(
   recovery: { recoveryActionId?: string; resumeInstruction: string };
   exitInstruction: string;
 } {
-  let resumeInstruction = "resume with /gsd auto to retry evidence recovery routing";
+  let resumeInstruction = isTaskRouteConflict(routeFailure)
+    ? "report the task recovery conflict; /gsd auto stops at it again"
+    : "resume with /gsd auto to retry evidence recovery routing";
   if (routed?.outcome === "abort") {
     resumeInstruction = `resume with /gsd recover ${routed.recoveryActionId}`;
   } else if (routed) {
@@ -2055,7 +2063,10 @@ export async function postUnitPreVerification(pctx: PostUnitContext, opts?: PreV
                   if (gitActionResult === "dispatched") {
                     return "evidence-xref-blocked";
                   }
-                  await pauseAuto(ctx, pi, "machine_fixable");
+                  // A pause without a message tells the user to resume with /gsd auto.
+                  await pauseAuto(ctx, pi, "machine_fixable", isTaskRouteConflict(routeFailure)
+                    ? { message: routePresentation.recovery.resumeInstruction, category: "unknown" }
+                    : undefined);
                   return "evidence-xref-blocked";
                 }
               }

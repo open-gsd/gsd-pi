@@ -4,7 +4,7 @@ Every event handler receives `ctx: ExtensionContext`. This is your window into p
 
 ### ctx.ui — User Interaction
 
-The primary way to interact with the user. See [Section 12: Custom UI](#12-custom-ui--visual-components) for full details.
+The primary way to interact with the user. See [Section 12: Custom UI](12-custom-ui-visual-components.md) for full details.
 
 ```typescript
 // Dialogs (blocking, wait for user response)

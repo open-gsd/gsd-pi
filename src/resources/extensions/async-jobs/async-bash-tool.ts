@@ -9,6 +9,7 @@
 import type { ToolDefinition } from "@gsd/pi-coding-agent";
 import {
 	getShellConfig,
+	SHELL_COMMAND_ENV_VAR,
 	sanitizeCommand,
 	killProcessTree,
 	SIGKILL_GRACE_MS,
@@ -101,7 +102,7 @@ function executeBashInBackground(
 		const safeResolve = (value: string) => { if (!settled) { settled = true; resolve(value); } };
 		const safeReject = (err: unknown) => { if (!settled) { settled = true; reject(err); } };
 
-		const { shell, args } = getShellConfig();
+		const { shell, args, commandTransport } = getShellConfig();
 		const rewrittenCommand = rewriteCommandWithRtk(command);
 		const resolvedCommand = sanitizeCommand(rewrittenCommand);
 
@@ -109,10 +110,11 @@ function executeBashInBackground(
 		// cause EINVAL in VSCode/ConPTY terminal contexts.  The bg-shell
 		// extension already guards this (process-manager.ts); align here.
 		// Process-tree cleanup uses taskkill /F /T on Windows regardless.
-		const child = spawn(shell, [...args, resolvedCommand], {
+		const commandInEnv = commandTransport === "env";
+		const child = spawn(shell, commandInEnv ? args : [...args, resolvedCommand], {
 			cwd,
 			detached: process.platform !== "win32",
-			env: { ...process.env },
+			env: commandInEnv ? { ...process.env, [SHELL_COMMAND_ENV_VAR]: resolvedCommand } : { ...process.env },
 			stdio: ["ignore", "pipe", "pipe"],
 		});
 

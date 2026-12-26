@@ -79,7 +79,7 @@ function collectSliceSummaries(basePath: string, milestoneId: string): string[] 
 }
 
 /**
- * Discriminated result of inspecting a slice's `<sliceId>-EVAL-REVIEW.md`
+ * Discriminated result of inspecting a slice's EVAL-REVIEW.md
  * for the pre-ship soft warning. Pure data — the caller decides how to
  * surface each variant to the user.
  */

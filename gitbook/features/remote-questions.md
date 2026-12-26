@@ -6,7 +6,7 @@ Remote questions let GSD ask for your input via Slack, Discord, or Telegram when
 
 ### Discord
 
-```
+```text
 /gsd remote discord
 ```
 
@@ -20,7 +20,7 @@ The wizard prompts for your bot token, validates it, lets you pick a server and 
 
 ### Slack
 
-```
+```text
 /gsd remote slack
 ```
 
@@ -32,7 +32,7 @@ The wizard prompts for your bot token, validates it, lets you pick a server and 
 
 ### Telegram
 
-```
+```text
 /gsd remote telegram
 ```
 

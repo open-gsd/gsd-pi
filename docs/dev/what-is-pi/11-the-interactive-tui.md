@@ -4,7 +4,7 @@ Pi's terminal interface is built with a custom TUI framework (`@gsd/pi-tui`).
 
 ### Layout (top to bottom)
 
-```
+```text
 ┌─────────────────────────────────────────────────────────────┐
 │  Startup Header                                              │
 │  Shows: shortcuts, loaded AGENTS.md files, prompts,          │

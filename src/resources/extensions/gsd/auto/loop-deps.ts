@@ -349,7 +349,7 @@ export interface LoopDeps {
   }) => void;
 
   // Prompt helpers
-  getDeepDiagnostic: (basePath: string) => string | null;
+  getDeepDiagnostic: (basePath: string, unit: { type: string; id: string }) => string | null;
   isDbAvailable: () => boolean;
   reorderForCaching: (prompt: string) => string;
 

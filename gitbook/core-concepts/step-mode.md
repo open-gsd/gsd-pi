@@ -4,7 +4,7 @@ Step mode is GSD's interactive, one-step-at-a-time workflow. You stay in the loo
 
 ## Starting Step Mode
 
-```
+```text
 /gsd
 ```
 
@@ -47,7 +47,7 @@ Between steps, you can:
 
 Once you're comfortable with GSD's approach, switch to auto mode:
 
-```
+```text
 /gsd auto
 ```
 

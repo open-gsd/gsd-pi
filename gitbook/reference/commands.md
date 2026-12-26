@@ -20,11 +20,11 @@
 | `/gsd debug list` | List persisted debug sessions |
 | `/gsd debug status <slug>` | Show status for one debug session slug |
 | `/gsd debug continue <slug>` | Resume an existing debug session slug |
-| `/gsd debug --diagnose` | Inspect malformed artifacts and session health (`--diagnose [<slug> | <issue text>]`) |
+| `/gsd debug --diagnose` | Inspect malformed artifacts and session health (`--diagnose [<slug> \| <issue text>]`) |
 | `/gsd dispatch` | Dispatch a specific phase directly |
 | `/gsd history` | View execution history (supports `--cost`, `--phase`, `--model` filters) |
 | `/gsd forensics` | Full debugger for auto-mode failures (includes worktree lifecycle telemetry) |
-| `/gsd cleanup` | Clean up state files and stale worktrees |
+| `/gsd cleanup` | Clean up state files and stale worktrees; `/gsd cleanup quick` merges the quick task of a session that no longer runs |
 | `/gsd worktree` (`/gsd wt`) | Manage GSD worktrees from the TUI |
 | `/gsd visualize` | Open workflow visualizer (progress, timeline, deps, metrics, health, agent, changes, knowledge, memories, captures, export) |
 | `/gsd export --html` | Generate HTML report for current milestone |
@@ -206,7 +206,7 @@ Safety behavior:
 
 ## In-Session Update
 
-```
+```text
 /gsd update
 ```
 

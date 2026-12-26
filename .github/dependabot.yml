@@ -2,6 +2,11 @@ version: 2
 updates:
   # pnpm monorepo: single root entry only. Subdirectory npm entries fail when
   # pnpm-workspace.yaml and pnpm-lock.yaml live at repo root (see /web, /vscode-extension).
+  # open-pull-requests-limit: 0 => version PRs are off; security advisories still open PRs.
+  # Those security PRs sometimes touch only a workspace package.json without refreshing
+  # pnpm-lock.yaml — dependabot-auto-merge.yml runs pnpm install --lockfile-only and pushes.
+  # Direct bumps in packages/pi-*/package.json still fail verify:pi-engine; prefer
+  # pnpm-workspace.yaml overrides (see plans/016-dependency-security-overrides.md).
   - package-ecosystem: "npm"
     directory: "/"
     schedule:

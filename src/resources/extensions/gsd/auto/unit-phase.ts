@@ -27,7 +27,7 @@ import { isDbAvailable, getTask, getGateResults } from "../gsd-db.js";
 import { getGateIdsForTurn } from "../gate-registry.js";
 import { getLatestForUnit } from "../db/unit-dispatches.js";
 import { readUnitBudget, resetUnitBudget, spendUnitBudget } from "../db/unit-dispatch-budgets.js";
-import { readStoredUnitRetry } from "../db/unit-dispatch-retries.js";
+import { getSupersedingVerifyContract, readStoredUnitRetry } from "../db/unit-dispatch-retries.js";
 import { markWorkerStopping } from "../db/auto-workers.js";
 import { releaseMilestoneLease } from "../db/milestone-leases.js";
 import type { MinimalModelRegistry } from "../context-budget.js";
@@ -129,6 +129,18 @@ function observeTaskPlan(s: AutoSession, unitType: string, unitId: string): void
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     logWarning("prompt", `failed to preload source observations for ${unitId}: ${message}`);
+  }
+}
+
+/** The Verify contract a Task currently owns, or null when it cannot be read. */
+function resolveCurrentTaskVerify(unitType: string, unitId: string): string | null {
+  if (unitType !== "execute-task" || !isDbAvailable()) return null;
+  const { milestone, slice, task } = parseUnitId(unitId);
+  if (!milestone || !slice || !task) return null;
+  try {
+    return getTask(milestone, slice, task)?.verify ?? null;
+  } catch {
+    return null;
   }
 }
 
@@ -290,7 +302,12 @@ export async function runUnitPhase(
   // of the unit (ADR-048) when a restart lost the session.
   const sessionRetry = s.pendingVerificationRetry?.unitId === unitId ? s.pendingVerificationRetry : null;
   if (sessionRetry) s.pendingVerificationRetry = null;
-  const retryCtx = sessionRetry ?? readStoredUnitRetry(unitType, unitId);
+  const storedRetry = readStoredUnitRetry(unitType, unitId);
+  const replacementVerify = getSupersedingVerifyContract(
+    storedRetry?.verifyContract,
+    storedRetry?.verifyContract ? resolveCurrentTaskVerify(unitType, unitId) : null,
+  );
+  const retryCtx = replacementVerify ? null : sessionRetry ?? storedRetry;
   if (retryCtx) {
     const capped =
       retryCtx.failureContext.length > MAX_RECOVERY_CHARS
@@ -298,6 +315,18 @@ export async function runUnitPhase(
           "\n\n[...failure context truncated]"
         : retryCtx.failureContext;
     finalPrompt = `**VERIFICATION FAILED — AUTO-FIX ATTEMPT ${retryCtx.attempt}**\n\nThe verification gate ran after your previous attempt and found failures. Fix these issues before completing the task.${unitType === "execute-task" ? DEFECTIVE_VERIFY_GUIDANCE : ""}\n\n${capped}\n\n---\n\n${finalPrompt}`;
+  } else if (replacementVerify && storedRetry) {
+    const capped =
+      storedRetry.failureContext.length > MAX_RECOVERY_CHARS
+        ? storedRetry.failureContext.slice(0, MAX_RECOVERY_CHARS) +
+          "\n\n[...failure context truncated]"
+        : storedRetry.failureContext;
+    finalPrompt = `**VERIFICATION CONTRACT CHANGED — PREVIOUS FAILURE SUPERSEDED**\n\n` +
+      `The Task Verify field changed after the recorded failure. Treat that failure as historical evidence. ` +
+      `The host gate will run the current Verify contract:\n\n\`${replacementVerify}\`\n\n` +
+      `Do not report a defective Verify or call \`gsd_task_complete\` with \`blockerDiscovered: true\` based on ` +
+      `the recorded failure alone. Run the current contract and complete the Task on its result.\n\n` +
+      `### Superseded failure (historical)\n\n${capped}\n\n---\n\n${finalPrompt}`;
   }
 
   if (s.pendingCrashRecovery) {
@@ -309,7 +338,7 @@ export async function runUnitPhase(
     finalPrompt = `${capped}\n\n---\n\n${finalPrompt}`;
     s.pendingCrashRecovery = null;
   } else if (nextDispatchCount > 1) {
-    const diagnostic = deps.getDeepDiagnostic(s.basePath);
+    const diagnostic = deps.getDeepDiagnostic(s.basePath, { type: unitType, id: unitId });
     if (diagnostic) {
       const cappedDiag =
         diagnostic.length > MAX_RECOVERY_CHARS

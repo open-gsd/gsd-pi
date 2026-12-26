@@ -4,7 +4,7 @@
 
 The built-in diagnostic tool validates `.gsd/` integrity:
 
-```
+```text
 /gsd doctor
 ```
 
@@ -251,13 +251,13 @@ Then `/gsd auto` to restart from current state.
 
 ### Reset routing history
 
-```
+```text
 /gsd rate reset
 ```
 
 ### Refresh rendered state
 
-```
+```text
 /gsd doctor
 ```
 

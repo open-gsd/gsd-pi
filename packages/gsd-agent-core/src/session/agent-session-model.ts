@@ -1,12 +1,44 @@
 import type { ThinkingLevel } from "@gsd/pi-agent-core";
 import type { AssistantMessage, Model } from "@gsd/pi-ai";
 import { clampThinkingLevel, getSupportedThinkingLevels, modelsAreEqual, streamSimple } from "@gsd/pi-ai";
+import { toRecordHeaders } from "../provider-headers.js";
 import { formatNoApiKeyFoundMessage } from "@gsd/pi-coding-agent/core/auth-guidance.js";
 import { DEFAULT_THINKING_LEVEL } from "@gsd/pi-coding-agent/core/defaults.js";
 import { findInitialModel } from "@gsd/pi-coding-agent/core/model-resolver.js";
 import type { ModelCycleResult } from "./agent-session-types.js";
 import { THINKING_LEVELS } from "./agent-session-types.js";
 import type { AgentSessionHost } from "./agent-session-host.js";
+
+export function savedCliModel(
+	registry: AgentSessionHost["modelRegistry"],
+	settings: AgentSessionHost["settingsManager"],
+) {
+	const provider = settings.getDefaultProvider();
+	const modelId = settings.getDefaultModel();
+	return provider && modelId && registry.getProviderAuthMode(provider) === "externalCli" ? { provider, modelId } : undefined;
+}
+
+// CLI sign-in belongs to the extension. Pi's credential snapshot only sees stored keys and OAuth.
+export async function findSessionModel(
+	registry: AgentSessionHost["modelRegistry"],
+	settings: AgentSessionHost["settingsManager"],
+) {
+	const saved = savedCliModel(registry, settings);
+	if (saved) {
+		await registry.settleProviderReadiness(saved.provider);
+		const model = registry.find(saved.provider, saved.modelId);
+		return model && registry.hasConfiguredAuth(model) ? model : undefined;
+	}
+	const result = await findInitialModel({
+		scopedModels: [],
+		isContinuing: false,
+		defaultProvider: settings.getDefaultProvider(),
+		defaultModelId: settings.getDefaultModel(),
+		defaultThinkingLevel: settings.getDefaultThinkingLevel(),
+		modelRuntime: registry.getModelRuntime(),
+	});
+	return result.model;
+}
 
 export class AgentSessionModelModule {
 	constructor(readonly host: AgentSessionHost) {}
@@ -23,7 +55,7 @@ export class AgentSessionModelModule {
 			throw new Error(result.error);
 		}
 		if (result.apiKey) {
-			return { apiKey: result.apiKey, headers: result.headers };
+			return { apiKey: result.apiKey, headers: toRecordHeaders(result.headers) };
 		}
 
 		const isOAuth = this.host.modelRegistry.isUsingOAuth(model);
@@ -41,12 +73,12 @@ export class AgentSessionModelModule {
 		apiKey?: string;
 		headers?: Record<string, string>;
 	}> {
-		if (this.host.agent.streamFn === streamSimple) {
+		if (this.host.agent.streamFunction === streamSimple) {
 			return this.getRequiredRequestAuth(model);
 		}
 
 		const result = await this.host.modelRegistry.getApiKeyAndHeaders(model);
-		return result.ok ? { apiKey: result.apiKey, headers: result.headers } : {};
+		return result.ok ? { apiKey: result.apiKey, headers: toRecordHeaders(result.headers) } : {};
 	}
 
 	async emitModelSelect(
@@ -118,15 +150,7 @@ export class AgentSessionModelModule {
 		}
 
 		if (!resolved) {
-			const result = await findInitialModel({
-				scopedModels: [],
-				isContinuing: false,
-				defaultProvider: this.host.settingsManager.getDefaultProvider(),
-				defaultModelId: this.host.settingsManager.getDefaultModel(),
-				defaultThinkingLevel: this.host.settingsManager.getDefaultThinkingLevel(),
-				modelRegistry: this.host.modelRegistry,
-			});
-			resolved = result.model;
+			resolved = await findSessionModel(this.host.modelRegistry, this.host.settingsManager);
 		}
 
 		// The registry lookup above can await — re-check so a model selected

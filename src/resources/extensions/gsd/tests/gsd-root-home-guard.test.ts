@@ -67,6 +67,12 @@ describe('gsdRoot() refuses ~/.gsd as project state when basePath is $HOME (#518
     );
   });
 
+  test('quick ownership refresh quietly skips the global home', async () => {
+    const { refreshQuickOwner } = await import('../quick.ts');
+    assert.throws(() => gsdRoot(fakeHome), /global GSD home/);
+    assert.doesNotThrow(() => refreshQuickOwner(fakeHome, 'session'));
+  });
+
   test('does NOT throw for paths under ~/.gsd/projects/<hash>/', () => {
     const projectStateDir = join(fakeHome, '.gsd', 'projects', 'abcdef123456');
     mkdirSync(join(projectStateDir, '.gsd'), { recursive: true });

@@ -56,6 +56,16 @@ test("git.merge_to_main produces deprecation warning", () => {
   }
 });
 
+test("#3110: git.absorb_snapshot_commits preserves the opt-out and validates booleans", () => {
+  const git = { remote: "github", absorb_snapshot_commits: false };
+  const { preferences, errors } = validatePreferences({ git });
+  assert.deepEqual(errors, []);
+  assert.equal(preferences.git?.absorb_snapshot_commits, false);
+
+  const invalid = validatePreferences({ git: { absorb_snapshot_commits: "false" } } as any);
+  assert.ok(invalid.errors.includes("git.absorb_snapshot_commits must be a boolean"));
+});
+
 test("#2888: git.preserve_worktree_on_stop accepts booleans and rejects other types", () => {
   const accepted = validatePreferences({ git: { preserve_worktree_on_stop: true } });
   assert.equal(accepted.errors.length, 0);
@@ -2300,6 +2310,17 @@ test("codebase preferences reject invalid types", () => {
   assert.ok(result.errors.some(e => e.includes("exclude_patterns must be an array")));
   assert.ok(result.errors.some(e => e.includes("max_files must be a positive")));
   assert.ok(result.errors.some(e => e.includes("collapse_threshold must be a positive")));
+});
+
+test("codebase preferences validate inject mode (inline/lazy)", () => {
+  const inline = validatePreferences({ codebase: { inject: "inline" } });
+  assert.equal(inline.errors.length, 0);
+  assert.equal(inline.preferences.codebase?.inject, "inline");
+  const lazy = validatePreferences({ codebase: { inject: "lazy" } });
+  assert.equal(lazy.errors.length, 0);
+  assert.equal(lazy.preferences.codebase?.inject, "lazy");
+  const bad = validatePreferences({ codebase: { inject: "always" } } as any);
+  assert.ok(bad.errors.some(e => e.includes("codebase.inject")));
 });
 
 test("codebase preferences warn on unknown keys", () => {

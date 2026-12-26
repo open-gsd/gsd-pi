@@ -4,7 +4,7 @@ Auto mode is GSD's autonomous execution engine. Run `/gsd auto`, walk away, come
 
 ## Starting Auto Mode
 
-```
+```text
 /gsd auto
 ```
 
@@ -14,7 +14,7 @@ GSD derives the next unit of work from the authoritative SQLite database at the 
 
 Each slice flows through phases automatically:
 
-```
+```text
 Plan → Execute (per task) → Complete → Reassess Roadmap → Next Slice
                                                            ↓ (all done)
                                            UAT PASS → Validate Milestone
@@ -85,7 +85,7 @@ Press **Escape**. The conversation is preserved. You can interact with the agent
 
 ### Resume
 
-```
+```text
 /gsd auto
 ```
 
@@ -93,7 +93,7 @@ Auto mode derives the latest database state and picks up where it left off.
 
 ### Stop
 
-```
+```text
 /gsd stop
 ```
 
@@ -101,7 +101,7 @@ Stops auto mode gracefully. Can be run from a different terminal.
 
 ### Steer
 
-```
+```text
 /gsd steer
 ```
 
@@ -109,7 +109,7 @@ Modify plan documents during execution without stopping. Changes are picked up a
 
 ### Capture Thoughts
 
-```
+```text
 /gsd capture "add rate limiting to API endpoints"
 ```
 
@@ -282,7 +282,7 @@ Every unit's token usage and cost is captured, broken down by phase, slice, and 
 
 After a milestone completes, GSD generates a self-contained HTML report in `.gsd/reports/` with project summary, progress tree, dependency graph, cost metrics, timeline, changelog, knowledge, and active memories. Generate manually with:
 
-```
+```text
 /gsd export --html
 /gsd export --html --all    # all milestones
 ```
@@ -294,7 +294,7 @@ If auto mode has issues, GSD provides two diagnostic tools:
 - **`/gsd doctor`** — validates `.gsd/` integrity, checks referential consistency, fixes structural issues
 - **`/gsd forensics`** — full post-mortem debugger with anomaly detection, unit traces, metrics analysis, worktree lifecycle telemetry, and AI-guided investigation
 
-```
+```text
 /gsd doctor
 /gsd forensics [optional problem description]
 ```

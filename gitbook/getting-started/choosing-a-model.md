@@ -6,7 +6,7 @@ GSD auto-selects a default model after you log in to a provider. You can switch 
 
 Inside a GSD session, type:
 
-```
+```text
 /model
 ```
 

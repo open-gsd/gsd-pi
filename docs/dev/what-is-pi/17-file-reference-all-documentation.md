@@ -2,7 +2,7 @@
 
 All paths relative to:
 
-```
+```text
 ~/.nvm/versions/node/v22.20.0/lib/node_modules/@gsd/pi-coding-agent/
 ```
 
@@ -38,7 +38,7 @@ All paths relative to:
 
 See the companion doc **Pi-Extensions-Complete-Guide.md** for a categorized reference of all 50+ example extensions.
 
-```
+```text
 examples/extensions/          # All example extensions
 examples/sdk/                 # SDK usage examples
 ```

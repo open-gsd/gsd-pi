@@ -2,9 +2,9 @@ import { access, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promi
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { createEditTool } from "../src/core/tools/edit.ts";
-import { withFileMutationQueue } from "../src/core/tools/file-mutation-queue.ts";
-import { createWriteTool } from "../src/core/tools/write.ts";
+import { createEditTool } from "../src/core/tools/edit.js";
+import { withFileMutationQueue } from "../src/core/tools/file-mutation-queue.js";
+import { createWriteTool } from "../src/core/tools/write.js";
 
 function delay(ms: number): Promise<void> {
 	return new Promise((resolve) => setTimeout(resolve, ms));
@@ -95,6 +95,36 @@ describe("withFileMutationQueue", () => {
 		]);
 
 		expect(order).toEqual(["target:start", "target:end", "alias:start", "alias:end"]);
+	});
+
+	describe("on Windows", () => {
+		const originalPlatform = process.platform;
+		const setPlatform = (platform: NodeJS.Platform) =>
+			Object.defineProperty(process, "platform", { value: platform, configurable: true });
+
+		afterEach(() => {
+			setPlatform(originalPlatform);
+		});
+
+		it("uses the same queue for a missing file named in different casing", async () => {
+			const dir = await createTempDir();
+			setPlatform("win32");
+
+			const order: string[] = [];
+			await Promise.all([
+				withFileMutationQueue(join(dir, "new.txt"), async () => {
+					order.push("lower:start");
+					await delay(30);
+					order.push("lower:end");
+				}),
+				withFileMutationQueue(join(dir, "NEW.txt"), async () => {
+					order.push("upper:start");
+					order.push("upper:end");
+				}),
+			]);
+
+			expect(order).toEqual(["lower:start", "lower:end", "upper:start", "upper:end"]);
+		});
 	});
 });
 

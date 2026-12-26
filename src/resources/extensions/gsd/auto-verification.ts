@@ -27,6 +27,7 @@ import {
 } from "./gsd-db.js";
 import type { TaskRow } from "./db-task-slice-rows.js";
 import { formatEscalationForDisplay, readTaskEscalation } from "./escalation.js";
+import { blockerStopReason } from "./out-of-surface-blocker.js";
 import { loadEffectiveGSDPreferences } from "./preferences.js";
 import type { GSDPreferences } from "./preferences-types.js";
 import { readMilestoneSlices, readSliceTasks } from "./db/lifecycle-read.js";
@@ -70,7 +71,13 @@ import {
   readLatestTaskAttempt,
   type TaskExecutionAttemptSnapshot,
 } from "./task-execution-domain-operation.js";
-import { recordFailureAndSelectRecovery, type TaskRecoveryReceipt } from "./task-recovery-domain-operation.js";
+import {
+  routeAutoTaskFailure,
+  TASK_RECOVERY_STOP_PAUSE,
+  TaskRouteConflictError,
+  type FailedTaskVerdict,
+} from "./auto-task-failure-route.js";
+import { readTaskRecoveryRoute, recordFailureAndSelectRecovery, type TaskRecoveryReceipt } from "./task-recovery-domain-operation.js";
 import {
   invalidateTaskTechnicalPass,
   readTaskTechnicalVerdict,
@@ -187,7 +194,11 @@ function recordDurableVerificationRetry(
   if (!unit) throw new Error("Task verification retry requires a current unit");
   if (session.pendingVerificationRetry?.unitId === unit.id) return "retry";
   const attempt = spendUnitBudget(session.unclaimedUnitBudgets, verificationBudget(unit.type, unit.id));
-  setVerificationRetry(session, unit.type, { unitId: unit.id, failureContext, attempt });
+  setVerificationRetry(session, unit.type, {
+    unitId: unit.id,
+    failureContext,
+    attempt,
+  });
   return "retry";
 }
 
@@ -254,13 +265,6 @@ function recordHostTechnicalVerdict(input: {
   });
 }
 
-interface FailedVerdictIdentity {
-  verdictId: string;
-  evidenceId: string;
-  verdict: "fail" | "inconclusive";
-  rationale?: string;
-}
-
 function resolveVerificationTimeoutMs(prefs: GSDPreferences | undefined): number {
   const raw = prefs?.verification_timeout_ms;
   if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) return Math.floor(raw);
@@ -269,24 +273,10 @@ function resolveVerificationTimeoutMs(prefs: GSDPreferences | undefined): number
 
 export const _resolveVerificationTimeoutMsForTest = resolveVerificationTimeoutMs;
 
-function hostRecoveryRationale(
-  verdict: FailedVerdictIdentity,
-  extras?: { checkName?: string; observed?: string; expected?: string; nextAction?: string },
-): string {
-  return verdict.rationale ?? describeHostVerificationRationale({
-    verdict: verdict.verdict,
-    checkName: extras?.checkName ?? "host-verification",
-    observed: extras?.observed ?? verdict.verdict,
-    expected: extras?.expected ?? "pass",
-    evidenceRef: `${verdict.evidenceId} (verdict ${verdict.verdictId})`,
-    ...(extras?.nextAction ? { nextAction: extras.nextAction } : {}),
-  });
-}
-
 function routeHostTechnicalFailure(
   authority: TaskVerificationAuthority,
   attempt: VerificationAttemptSnapshot,
-  verdict: FailedVerdictIdentity,
+  verdict: FailedTaskVerdict,
   failureKind: "verification-failed" | "verification-drift" = "verification-failed",
   // A terminal abort is resumable by design via `gsd_task_recovery_resume`, but that
   // tool needs the exact recoveryActionId. Hand it back so the caller can surface it
@@ -298,31 +288,20 @@ function routeHostTechnicalFailure(
   onRouted?: (recoveryActionId: string, action: TaskRecoveryReceipt["action"]) => void,
 ): "retry" | "abort" {
   if (!attempt.resultId) throw new Error("Host verification Attempt Result is missing");
-  const routeInput = {
-    invocation: internalExecutionInvocation(`internal:auto:attempt.route:${attempt.resultId}`),
-    attemptId: attempt.attemptId,
-    resultId: attempt.resultId,
-    owner: "agent",
-    classification: { failureKind },
-    summary: failureKind === "verification-drift"
-      ? "Stored host verification pass no longer matches the current source"
-      : `Host verification ${verdict.verdict} for ${verdict.verdictId}`,
-    evidence: {
-      verdictId: verdict.verdictId,
-      evidenceId: verdict.evidenceId,
-      verdict: verdict.verdict,
-    },
-    rationale: hostRecoveryRationale(verdict),
-  } as const;
+  const failure = { attemptId: attempt.attemptId, resultId: attempt.resultId, verdict, failureKind };
+  const deps = {
+    readTaskRecoveryRoute: (attemptId: string) => isDbAvailable() ? readTaskRecoveryRoute(attemptId) : null,
+    routeTaskFailure: authority.routeTaskFailure,
+  };
   // A response can be lost after its Domain Operation already committed (a
-  // dropped connection, a fault injected between commit and return). Retrying
-  // the identical idempotency key is safe: it either replays the committed
-  // receipt or reproduces the same deterministic error.
+  // dropped connection, a fault injected between commit and return). A second
+  // call is safe: it either uses the committed route or reproduces the same
+  // deterministic error.
   let recovery;
   try {
-    recovery = authority.routeTaskFailure(routeInput);
+    recovery = routeAutoTaskFailure(failure, deps);
   } catch {
-    recovery = authority.routeTaskFailure(routeInput);
+    recovery = routeAutoTaskFailure(failure, deps);
   }
   onRouted?.(recovery.recoveryActionId, recovery.action);
   switch (recovery.action) {
@@ -728,11 +707,11 @@ function isBlockerDiscoveredAttempt(
 }
 
 /**
- * Pause message for a staged blocker (#2148): surface the blocker description
- * and, when the Task has an unresolved ADR-011 escalation in the database, its
- * question/options/recommendation. The escalation is opt-in
- * (phases.mid_execution_escalation), so the attempt's staged summary is the
- * always-available fallback.
+ * Pause message for a staged blocker (#2148): the blocker description, why it
+ * needs a person, and the commands that continue the Task. The reason and the
+ * commands come from the Attempt's stored recovery route, the same route that
+ * the next `/gsd auto` obeys. An unresolved ADR-011 escalation adds its
+ * question, options and recommendation.
  */
 function describeBlockerPause(
   milestoneId: string,
@@ -740,19 +719,33 @@ function describeBlockerPause(
   taskId: string,
   attempt: VerificationAttemptSnapshot,
 ): string {
-  const lines = [
-    `Task ${milestoneId}/${sliceId}/${taskId} reported a discovered blocker; host verification cannot run without a succeeded canonical Attempt (attempt ${attempt.attemptId}).`,
-  ];
-  if (attempt.resultSummary) {
-    lines.push(`Blocker: ${attempt.resultSummary}`);
+  const route = isDbAvailable() ? readTaskRecoveryRoute(attempt.attemptId) : null;
+  const escalation = isDbAvailable() ? readTaskEscalation(milestoneId, sliceId, taskId) : null;
+  const openEscalation = escalation && !escalation.respondedAt ? escalation : null;
+  const aborted = route?.action === "abort";
+
+  const lines = [`Task ${milestoneId}/${sliceId}/${taskId} reported a discovered blocker.`];
+  if (attempt.resultSummary) lines.push(`Blocker: ${attempt.resultSummary}`);
+  if (aborted) {
+    lines.push(blockerStopReason(route));
   }
-  if (isDbAvailable()) {
-    const artifact = readTaskEscalation(milestoneId, sliceId, taskId);
-    if (artifact && !artifact.respondedAt) {
-      lines.push("", formatEscalationForDisplay(artifact));
-    }
+  if (openEscalation) lines.push("", formatEscalationForDisplay(openEscalation), "");
+
+  const steps: string[] = [];
+  if (openEscalation) steps.push("Answer the question with the /gsd escalate resolve command above.");
+  else if (route) steps.push("Resolve the blocker.");
+  if (aborted && !route.resumeAuthorized) {
+    // The abort refuses a new Attempt until it is resumed, and the resume is
+    // refused while this pause is open. The next /gsd auto closes the pause.
+    steps.push(
+      "Run /gsd auto. It closes this pause and stops again.",
+      `Run /gsd recover ${route.recoveryActionId} and describe what you repaired.`,
+    );
   }
-  lines.push("Auto-mode is paused. Resolve the blocker (see /gsd escalate list), then resume with /gsd auto.");
+  steps.push(route
+    ? "Run /gsd auto to continue."
+    : "Run /gsd auto. It replans the task once, or it stops again and gives the reason and the next command.");
+  lines.push("What to do:", ...steps.map((step, index) => `${index + 1}. ${step}`));
   return lines.join("\n");
 }
 
@@ -765,6 +758,27 @@ function describeBlockerPause(
  * - "abort" — durable agent recovery is exhausted
  */
 export async function runPostUnitVerification(
+  vctx: VerificationContext,
+  pauseAuto: PauseAutoFn,
+): Promise<VerificationResult> {
+  try {
+    return await verifyCurrentUnit(vctx, pauseAuto);
+  } catch (err) {
+    if (!(err instanceof TaskRouteConflictError)) throw err;
+    // The verdict is stored; only its route is refused, on every retry.
+    logWarning("engine", `verification-gate error: ${err.message}`);
+    await pauseAuto(
+      vctx.ctx,
+      vctx.pi,
+      "machine_fixable",
+      { message: err.message, category: "unknown" },
+      TASK_RECOVERY_STOP_PAUSE,
+    );
+    return "pause";
+  }
+}
+
+async function verifyCurrentUnit(
   vctx: VerificationContext,
   pauseAuto: PauseAutoFn,
 ): Promise<VerificationResult> {
@@ -827,16 +841,6 @@ export async function runPostUnitVerification(
         verdictId: replayedVerdict.verdictId,
         evidenceId: replayedVerdict.evidenceId,
         verdict: replayedVerdict.verdict,
-        rationale: describeHostVerificationRationale({
-          verdict: replayedVerdict.verdict,
-          checkName: "stored-host-verdict",
-          observed: replayedVerdict.verdict,
-          expected: "pass",
-          evidenceRef: `${replayedVerdict.evidenceId} (verdict ${replayedVerdict.verdictId})`,
-          nextAction: replayedVerdict.verdict === "inconclusive"
-            ? "To become conclusive, inspect that evidence and resume with matching verification."
-            : undefined,
-        }),
       }, replayedVerdict.supersedesVerdictId ? "verification-drift" : "verification-failed", recordAbort)
       : null;
     if (!replayedRecovery && !isTaskAttemptAwaitingVerification(latestAttempt)) {
@@ -1466,12 +1470,21 @@ export async function runPostUnitVerification(
       const nextAttempt = attempt + 1;
       const failureContext = postExecFailureSummary || verdict.failureContext || formatFailureContext(result);
       const failureSignature = formatFailureSignature(result);
+      const verifyContract = result.discoverySource === "task-plan"
+        && result.checks.some((check) => check.exitCode !== 0)
+        && !sourceError
+        && !postExecBlockingFailure
+        && !postExecInfrastructureError
+        && !result.runtimeErrors?.some((error) => error.blocking)
+        ? taskPlanVerify
+        : undefined;
       spendUnitBudget(s.unclaimedUnitBudgets, hostVerificationBudget);
       setVerificationRetry(s, s.currentUnit.type, {
         unitId: s.currentUnit.id,
         failureContext,
         ...(failureSignature ? { signature: failureSignature } : {}),
         attempt: nextAttempt,
+        ...(verifyContract ? { verifyContract } : {}),
       });
       const failedCmds = result.checks
         .filter((c) => c.exitCode !== 0)
@@ -1486,6 +1499,7 @@ export async function runPostUnitVerification(
     }
     throw new Error("Failed host verification is missing its durable recovery action");
   } catch (err) {
+    if (err instanceof TaskRouteConflictError) throw err;
     const message = (err as Error).message;
     logWarning("engine", `verification-gate error: ${message}`);
     ctx.ui.notify(

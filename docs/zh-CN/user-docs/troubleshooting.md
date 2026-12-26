@@ -4,7 +4,7 @@
 
 内置诊断工具会校验 `.gsd/` 的完整性：
 
-```
+```text
 /gsd doctor
 ```
 
@@ -333,13 +333,13 @@ rm .gsd/completed-units.json
 
 如果自适应模型路由给出了糟糕的结果，可以清空路由历史：
 
-```
+```text
 /gsd rate reset
 ```
 
 ### 完整重建状态
 
-```
+```text
 /gsd doctor
 ```
 
@@ -408,7 +408,7 @@ GSD 会根据项目文件自动检测 language servers（例如 `package.json` �
 
 **查看状态：**
 
-```
+```bash
 lsp status
 ```
 

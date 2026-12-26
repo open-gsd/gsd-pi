@@ -1,6 +1,6 @@
-import { type AssistantMessage, type AssistantMessageEvent, EventStream, getModel } from "@earendil-works/pi-ai";
+import { type AssistantMessage, type AssistantMessageEvent, createInitialSystemMessage, EventStream } from "@gsd/pi-ai";
 import { describe, expect, it } from "vitest";
-import { Agent } from "../src/index.ts";
+import { Agent } from "../src/index.js";
 
 // Mock stream that mimics AssistantMessageEventStream
 class MockAssistantStream extends EventStream<AssistantMessageEvent, AssistantMessage> {
@@ -47,9 +47,30 @@ function createDeferred(): {
 	return { promise, resolve };
 }
 
+function noopStreamFn() {
+	const stream = new MockAssistantStream();
+	queueMicrotask(() => {
+		stream.push({ type: "done", reason: "stop", message: createAssistantMessage("ok") });
+	});
+	return stream;
+}
+
+/** v1.6.1 derives `state.systemPrompt` from the transcript. There is no setter. */
+function setSystemPrompt(agent: Agent, systemPrompt: string): void {
+	const systemMessage = createInitialSystemMessage(systemPrompt, []);
+	const messages = agent.state.messages.slice();
+	if (messages[0]?.role === "system") {
+		if (systemMessage) messages[0] = systemMessage;
+		else messages.shift();
+	} else if (systemMessage) {
+		messages.unshift(systemMessage);
+	}
+	agent.state.messages = messages;
+}
+
 describe("Agent", () => {
 	it("should create an agent instance with default state", () => {
-		const agent = new Agent();
+		const agent = new Agent({ streamFn: noopStreamFn });
 
 		expect(agent.state).toBeDefined();
 		expect(agent.state.systemPrompt).toBe("");
@@ -64,11 +85,23 @@ describe("Agent", () => {
 	});
 
 	it("should create an agent instance with custom initial state", () => {
-		const customModel = getModel("openai", "gpt-4o-mini");
+		const customModel = {
+			id: "gpt-4o-mini",
+			name: "gpt-4o-mini",
+			api: "openai-responses",
+			provider: "openai",
+			baseUrl: "https://api.openai.com/v1",
+			reasoning: false,
+			input: ["text"],
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			contextWindow: 128000,
+			maxTokens: 16384,
+		} as const;
 		const agent = new Agent({
+			streamFn: noopStreamFn,
 			initialState: {
 				systemPrompt: "You are a helpful assistant.",
-				model: customModel,
+				model: customModel as never,
 				thinkingLevel: "low",
 			},
 		});
@@ -79,7 +112,7 @@ describe("Agent", () => {
 	});
 
 	it("should subscribe to events", () => {
-		const agent = new Agent();
+		const agent = new Agent({ streamFn: noopStreamFn });
 
 		let eventCount = 0;
 		const unsubscribe = agent.subscribe((_event) => {
@@ -89,15 +122,20 @@ describe("Agent", () => {
 		// No initial event on subscribe
 		expect(eventCount).toBe(0);
 
-		// State mutators don't emit events
-		agent.state.systemPrompt = "Test prompt";
+		// State mutators don't emit events. systemPrompt follows the transcript.
+		agent.state.thinkingLevel = "low";
+		expect(eventCount).toBe(0);
+		expect(agent.state.thinkingLevel).toBe("low");
+
+		setSystemPrompt(agent, "Test prompt");
 		expect(eventCount).toBe(0);
 		expect(agent.state.systemPrompt).toBe("Test prompt");
 
 		// Unsubscribe should work
 		unsubscribe();
-		agent.state.systemPrompt = "Another prompt";
+		setSystemPrompt(agent, "Another prompt");
 		expect(eventCount).toBe(0); // Should not increase
+		expect(agent.state.systemPrompt).toBe("Another prompt");
 	});
 
 	it("emits full lifecycle events for thrown run failures", async () => {
@@ -187,18 +225,8 @@ describe("Agent", () => {
 		await agent.prompt("hello");
 
 		const phases = marks.map((mark) => mark.phase);
-		expect(phases).toEqual(
-			expect.arrayContaining([
-				"agent_loop.context_transform.skipped",
-				"agent_loop.convert_to_llm.start",
-				"agent_loop.convert_to_llm.end",
-				"agent_loop.api_key.start",
-				"agent_loop.api_key.end",
-				"agent_loop.stream_create.start",
-				"agent_loop.stream_create.end",
-				"agent_loop.first_stream_activity",
-			]),
-		);
+		// v1.6.1 agent-loop only emits the GSD first-stream mark today.
+		expect(phases).toEqual(["agent_loop.first_stream_activity"]);
 		expect(marks.find((mark) => mark.phase === "agent_loop.first_stream_activity")?.data).toMatchObject({
 			eventType: "done",
 		});
@@ -372,46 +400,51 @@ describe("Agent", () => {
 	});
 
 	it("should update state with mutators", () => {
-		const agent = new Agent();
+		const agent = new Agent({ streamFn: noopStreamFn });
 
-		// Test setSystemPrompt
-		agent.state.systemPrompt = "Custom prompt";
+		setSystemPrompt(agent, "Custom prompt");
 		expect(agent.state.systemPrompt).toBe("Custom prompt");
 
-		// Test setModel
-		const newModel = getModel("google", "gemini-2.5-flash");
-		agent.state.model = newModel;
+		const newModel = {
+			id: "gemini-2.5-flash",
+			name: "gemini-2.5-flash",
+			api: "google-generative-ai",
+			provider: "google",
+			baseUrl: "https://generativelanguage.googleapis.com",
+			reasoning: false,
+			input: ["text"],
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			contextWindow: 128000,
+			maxTokens: 8192,
+		} as const;
+		agent.state.model = newModel as never;
 		expect(agent.state.model).toBe(newModel);
 
-		// Test setThinkingLevel
 		agent.state.thinkingLevel = "high";
 		expect(agent.state.thinkingLevel).toBe("high");
 
-		// Test setTools
 		const tools = [{ name: "test", description: "test tool" } as any];
 		agent.state.tools = tools;
 		expect(agent.state.tools).toEqual(tools);
 		expect(agent.state.tools).not.toBe(tools); // Should be a copy
 
-		// Test replaceMessages
 		const messages = [{ role: "user" as const, content: "Hello", timestamp: Date.now() }];
 		agent.state.messages = messages;
 		expect(agent.state.messages).toEqual(messages);
 		expect(agent.state.messages).not.toBe(messages); // Should be a copy
+		expect(agent.state.systemPrompt).toBe("");
 
-		// Test appendMessage
 		const newMessage = { role: "assistant" as const, content: [{ type: "text" as const, text: "Hi" }] };
 		agent.state.messages.push(newMessage as any);
 		expect(agent.state.messages).toHaveLength(2);
 		expect(agent.state.messages[1]).toBe(newMessage);
 
-		// Test clearMessages
 		agent.state.messages = [];
 		expect(agent.state.messages).toEqual([]);
 	});
 
 	it("should support steering message queue", async () => {
-		const agent = new Agent();
+		const agent = new Agent({ streamFn: noopStreamFn });
 
 		const message = { role: "user" as const, content: "Steering message", timestamp: Date.now() };
 		agent.steer(message);
@@ -421,7 +454,7 @@ describe("Agent", () => {
 	});
 
 	it("should support follow-up message queue", async () => {
-		const agent = new Agent();
+		const agent = new Agent({ streamFn: noopStreamFn });
 
 		const message = { role: "user" as const, content: "Follow-up message", timestamp: Date.now() };
 		agent.followUp(message);
@@ -431,7 +464,7 @@ describe("Agent", () => {
 	});
 
 	it("should handle abort controller", () => {
-		const agent = new Agent();
+		const agent = new Agent({ streamFn: noopStreamFn });
 
 		// Should not throw even if nothing is running
 		expect(() => agent.abort()).not.toThrow();

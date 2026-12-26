@@ -30,7 +30,7 @@ Work happens in the project root on a `milestone/<MID>` branch. No worktree dire
 
 ## Branching Model
 
-```
+```text
 main ────────────────────────────────────────────
   │                                          ↑
   └── milestone/M001 (worktree) ─────────────┘
@@ -156,7 +156,7 @@ ln -sf "$SOURCE_DIR/assets" "$WORKTREE_DIR/assets"
 
 Commits use conventional commit format with GSD metadata:
 
-```
+```text
 feat: core type definitions
 
 GSD-Task: M001/S01/T01
@@ -166,7 +166,7 @@ GSD-Task: M001/S01/T01
 
 Use `/worktree` (or `/wt`) for standalone manual worktree operations:
 
-```
+```text
 /worktree create
 /worktree switch
 /worktree merge
@@ -175,7 +175,7 @@ Use `/worktree` (or `/wt`) for standalone manual worktree operations:
 
 Inside an active GSD TUI session, use `/gsd worktree` (or `/gsd wt`) for worktree commands that report through the session UI:
 
-```
+```text
 /gsd worktree list
 /gsd worktree merge [name]
 /gsd worktree clean

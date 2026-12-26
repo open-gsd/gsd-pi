@@ -110,7 +110,9 @@ Thumbs.db
 preflight-script.ts
 RELEASE-GUIDE.md
 TODOS.md
-AGENTS.md
+
+# A person's own local agent rules (AGENTS.md itself is tracked)
+AGENTS.override.md
 
 # opencode local config
 .opencode/
@@ -135,3 +137,6 @@ com[1-9].*
 lpt[1-9]
 lpt[1-9].*
 dist/
+
+# ── GSD baseline (auto-generated) ──
+.claude/settings.local.json

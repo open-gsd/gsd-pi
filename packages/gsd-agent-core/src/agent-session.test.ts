@@ -49,7 +49,7 @@ describe("AgentSessionExtensionsModule", () => {
       _sessionStartEvent: { type: "session_start", reason: "startup" },
       repairPlaceholderModel: async () => {},
       agent: {
-        streamFn: (_model: unknown, _context: unknown, options?: Record<string, unknown>) => {
+        streamFunction: (_model: unknown, _context: unknown, options?: Record<string, unknown>) => {
           received = options;
           return { type: "stream" } as any;
         },
@@ -59,7 +59,7 @@ describe("AgentSessionExtensionsModule", () => {
     const mod = new AgentSessionExtensionsModule(host as any);
     await mod.bindExtensions({ uiContext: uiContext as any, localInteractiveDesktop: true });
 
-    host.agent.streamFn({}, {}, { maxTokens: 1 });
+    host.agent.streamFunction({}, {}, { maxTokens: 1 });
     assert.equal(received?.extensionUIContext, uiContext);
     assert.equal(localInteractiveDesktop, true);
 
@@ -160,6 +160,29 @@ describe("AgentSessionExtensionsModule", () => {
     assert.doesNotMatch(prompt, /<name>Review-Skill<\/name>/);
     assert.doesNotMatch(prompt, /<name>other-skill<\/name>/);
     assert.doesNotMatch(prompt, /<available_skills>/);
+  });
+
+  test("extension usage reaches session history and listeners exactly once", () => {
+    const sessionManager = SessionManager.inMemory();
+    const events: unknown[] = [];
+    const host = {
+      sessionManager,
+      emit: (event: unknown) => events.push(event),
+      promptTemplates: [],
+      resourceLoader: { getSkills: () => ({ skills: [] }) },
+    };
+    const record = {
+      kind: "subagent", provider: "test", model: "local", note: "review",
+      usage: { input: 3, output: 2, cacheRead: 0, cacheWrite: 0, totalTokens: 5,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+    };
+    new AgentSessionExtensionsModule(host as any).bindExtensionCore({
+      bindCore: (actions: { appendUsage: (value: typeof record) => void }) => actions.appendUsage(record),
+    } as any);
+    const entries = sessionManager.getEntries();
+    assert.equal(entries.length, 1);
+    assert.deepEqual(entries[0], { ...entries[0], type: "usage", ...record });
+    assert.deepEqual(events, [{ type: "entry_appended", entry: entries[0] }]);
   });
 
   test("forwards setModel persistence options to the session", async () => {
@@ -321,8 +344,17 @@ describe("AgentSessionModelModule — repairPlaceholderModel (#2782)", () => {
           configuredModel && configuredModel.provider === provider && configuredModel.id === id
             ? configuredModel
             : undefined,
+        getProviderAuthMode: () => "none",
         getAvailable: () => (configuredModel ? [configuredModel] : []),
         hasConfiguredAuth: () => true,
+        getModelRuntime: () => ({
+          getModel: (provider: string, id: string) =>
+            configuredModel && configuredModel.provider === provider && configuredModel.id === id
+              ? configuredModel
+              : undefined,
+          hasConfiguredAuth: () => Boolean(configuredModel),
+          getAvailableSnapshot: () => (configuredModel ? [configuredModel] : []),
+        }),
       },
       sessionManager: {
         buildSessionContext: () => ({ model: undefined as { provider: string; modelId: string } | undefined }),
@@ -424,13 +456,17 @@ describe("AgentSessionModelModule — repairPlaceholderModel (#2782)", () => {
     const userPick = { provider: "anthropic", id: "user-pick" };
     const ollamaModel = { provider: "ollama", id: "llama3" };
     const { host, events } = makeRepairHost(ollamaModel);
-    // The settings default is not registered yet; while getAvailable is
-    // awaited, the user selects a different model.
+    // The settings default is not registered yet; while the runtime lookup
+    // awaits, the user selects a different model.
     host.modelRegistry.find = () => undefined;
-    host.modelRegistry.getAvailable = () => {
-      host.model = userPick;
-      return [ollamaModel];
-    };
+    host.modelRegistry.getModelRuntime = () => ({
+      getModel: () => undefined,
+      hasConfiguredAuth: () => false,
+      getAvailableSnapshot: () => {
+        host.model = userPick;
+        return [ollamaModel];
+      },
+    });
 
     await new AgentSessionModelModule(host as any).repairPlaceholderModel();
 

@@ -20,7 +20,7 @@ import * as path from "node:path";
 import type { AgentToolResult } from "@gsd/pi-agent-core";
 import type { Message } from "@gsd/pi-ai";
 import { StringEnum, Type } from "@gsd/pi-ai";
-import { type ExtensionAPI, getMarkdownTheme } from "@gsd/pi-coding-agent";
+import { type ExtensionAPI, getMarkdownTheme, terminateProcessTree } from "@gsd/pi-coding-agent";
 import { Container, Markdown, Spacer, Text } from "@gsd/pi-tui";
 import { formatTokenCount } from "../shared/mod.js";
 import { getCurrentPhase } from "../shared/gsd-phase-state.js";
@@ -100,7 +100,7 @@ async function stopLiveSubagents(): Promise<void> {
 
 	for (const proc of active) {
 		try {
-			proc.kill("SIGTERM");
+			terminateProcessTree(proc, "SIGTERM");
 		} catch {
 			/* ignore */
 		}
@@ -123,7 +123,7 @@ async function stopLiveSubagents(): Promise<void> {
 	for (const proc of active) {
 		if (proc.exitCode === null) {
 			try {
-				proc.kill("SIGKILL");
+				terminateProcessTree(proc, "SIGKILL");
 			} catch {
 				/* ignore */
 			}
@@ -904,6 +904,13 @@ function formatRunRecord(record: ReturnType<SubagentRunStore["get"]>): string {
  * Raw sources — errorMessage and stderr — stay plain text, never reinterpreted
  * as Markdown.
  */
+/**
+ * Readable measure (display cells) for authored report prose in the background
+ * status view (#2931). A proposal value chosen against representative widths;
+ * not an accepted standard and not a user setting.
+ */
+const AUTHORED_PROSE_MEASURE = 88;
+
 function renderRunRecordReport(
 	record: NonNullable<ReturnType<SubagentRunStore["get"]>>,
 	theme: { fg: (color: any, text: string) => string },
@@ -922,7 +929,13 @@ function renderRunRecordReport(
 			// The authored source goes to the renderer unchanged (trim is only the
 			// emptiness check): leading indentation is meaningful markdown and must
 			// survive verbatim (#2928).
-			container.addChild(new Markdown(child.output, 0, 0, getMarkdownTheme()));
+			const authored = new Markdown(child.output, 0, 0, getMarkdownTheme());
+			// Readable measure for authored prose only (#2931). Code, tables and
+			// lists keep host width inside the component; the measure is a
+			// proposal value (88) chosen against representative widths, not a
+			// settled standard. Raw stderr/error paths never reach this branch.
+			authored.proseMeasure = AUTHORED_PROSE_MEASURE;
+			container.addChild(authored);
 		} else if (child.stderr) {
 			// Raw logs stay plain text — source, never reinterpreted as report
 			// markdown (#2928).
@@ -1186,9 +1199,9 @@ async function runSingleAgent(
 			if (signal) {
 				const killProc = () => {
 					wasAborted = true;
-					proc.kill("SIGTERM");
+					terminateProcessTree(proc, "SIGTERM");
 					setTimeout(() => {
-						if (!proc.killed) proc.kill("SIGKILL");
+						if (!proc.killed) terminateProcessTree(proc, "SIGKILL");
 					}, 5000);
 				};
 				if (signal.aborted) killProc();
@@ -1383,7 +1396,11 @@ export async function runSingleAgentInCmuxSplit(
 			`printf '%s' "$status" > ${bashPath(exitPath)}`,
 		].join("; ");
 
-		const sent = await cmuxClient.sendSurface(cmuxSurfaceId, `bash -lc ${shellEscape(innerScript)}`);
+		// Keep the terminal input bounded: tasks and launch env can exceed its
+		// line limit even when sendSurface acknowledges the transport write.
+		const launchScriptPath = path.join(tmpOutputDir, "launch.sh");
+		fs.writeFileSync(launchScriptPath, innerScript, { mode: 0o600 });
+		const sent = await cmuxClient.sendSurface(cmuxSurfaceId, `bash -l ${bashPath(launchScriptPath)}`);
 		if (!sent) {
 			return runSingleAgent(defaultCwd, agents, agentName, task, cwd, step, signal, onUpdate, makeDetails, options);
 		}

@@ -5,6 +5,7 @@ import { mergeMilestoneToMain } from "./auto-worktree-merge.js";
 
 export interface MilestoneMergeTransactionResult {
   pushed: boolean;
+  pushError?: string;
   codeFilesChanged: boolean;
   commitMessage?: string;
   prCreated?: boolean;

@@ -488,11 +488,11 @@ export function validatePreferences(preferences: GSDPreferences): {
 
   // ─── Search Provider ─────────────────────────────────────────────
   if (preferences.search_provider !== undefined) {
-    const validSearchProviders = new Set(["brave", "tavily", "ollama", "firecrawl", "native", "auto"]);
+    const validSearchProviders = new Set(["brave", "tavily", "ollama", "firecrawl", "specstream", "native", "auto"]);
     if (typeof preferences.search_provider === "string" && validSearchProviders.has(preferences.search_provider)) {
       validated.search_provider = preferences.search_provider as GSDPreferences["search_provider"];
     } else {
-      errors.push(`search_provider must be one of: brave, tavily, ollama, firecrawl, native, auto`);
+      errors.push(`search_provider must be one of: brave, tavily, ollama, firecrawl, specstream, native, auto`);
     }
   }
 
@@ -1109,6 +1109,10 @@ export function validatePreferences(preferences: GSDPreferences): {
         if (typeof chars === "number" && chars >= 200 && chars <= 10000) validCm.tool_result_max_chars = chars;
         else errors.push("context_management.tool_result_max_chars must be a number between 200 and 10000");
       }
+      if (cm.superseded_injections !== undefined) {
+        if (cm.superseded_injections === "keep" || cm.superseded_injections === "drop") validCm.superseded_injections = cm.superseded_injections;
+        else errors.push("context_management.superseded_injections must be 'keep' or 'drop'");
+      }
 
       if (Object.keys(validCm).length > 0) {
         validated.context_management = validCm as any;
@@ -1555,6 +1559,10 @@ export function validatePreferences(preferences: GSDPreferences): {
       if (typeof g.snapshots === "boolean") git.snapshots = g.snapshots;
       else errors.push("git.snapshots must be a boolean");
     }
+    if (g.absorb_snapshot_commits !== undefined) {
+      if (typeof g.absorb_snapshot_commits === "boolean") git.absorb_snapshot_commits = g.absorb_snapshot_commits;
+      else errors.push("git.absorb_snapshot_commits must be a boolean");
+    }
     if (g.pre_merge_check !== undefined) {
       if (typeof g.pre_merge_check === "boolean") {
         git.pre_merge_check = g.pre_merge_check;
@@ -1814,7 +1822,15 @@ export function validatePreferences(preferences: GSDPreferences): {
         }
       }
 
-      const knownCbKeys = new Set(["exclude_patterns", "max_files", "collapse_threshold"]);
+      if (cb.inject !== undefined) {
+        if (cb.inject === "inline" || cb.inject === "lazy") {
+          validCb.inject = cb.inject;
+        } else {
+          errors.push("codebase.inject must be \"inline\" or \"lazy\"");
+        }
+      }
+
+      const knownCbKeys = new Set(["exclude_patterns", "max_files", "collapse_threshold", "inject"]);
       for (const key of Object.keys(cb)) {
         if (!knownCbKeys.has(key)) {
           warnings.push(`unknown codebase key "${key}" — ignored`);

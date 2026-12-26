@@ -4,7 +4,7 @@
 import { readdirSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
 
-import { getArtifact, getMilestone, getMilestoneSlices, getSliceRunUatAssessment } from "./gsd-db.js";
+import { getArtifact, getMilestone, getMilestoneSlices, getSliceRunUatAssessment, isUatSignOffRemoved } from "./gsd-db.js";
 import { loadFile } from "./files.js";
 import { resolveGsdPathContract, resolveSliceFile } from "./paths.js";
 import {
@@ -123,9 +123,10 @@ async function loadSliceEvidencePairs(
     const runUatAssessment = getSliceRunUatAssessment(params.milestoneId, slice.id);
     if (runUatAssessment?.fullContent) chunks.push(runUatAssessment.fullContent);
     const artifactPath = `milestones/${params.milestoneId}/slices/${slice.id}/${slice.id}-ASSESSMENT.md`;
-    const artifact = getArtifact(artifactPath);
+    const removed = isUatSignOffRemoved(params.milestoneId, slice.id);
+    const artifact = removed ? null : getArtifact(artifactPath);
     if (artifact?.full_content) chunks.push(artifact.full_content);
-    const assessmentPath = resolveSliceFile(basePath, params.milestoneId, slice.id, "ASSESSMENT");
+    const assessmentPath = removed ? null : resolveSliceFile(basePath, params.milestoneId, slice.id, "ASSESSMENT");
     const assessmentContent = assessmentPath ? await loadFile(assessmentPath) : null;
     if (assessmentContent) chunks.push(assessmentContent);
     sliceEvidencePairs.push({

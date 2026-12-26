@@ -4,7 +4,7 @@ GSD preferences live in YAML frontmatter markdown files. You can configure them 
 
 ## Managing Preferences
 
-```
+```text
 /gsd prefs              # open the global preferences wizard
 /gsd prefs project      # open the project preferences wizard
 /gsd prefs status       # show current values and where they come from

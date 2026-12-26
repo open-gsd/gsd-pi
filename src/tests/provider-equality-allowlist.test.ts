@@ -70,28 +70,24 @@ const PROVIDER_EQ_RE = new RegExp(
 // path plus a one-line justification. Update ADR-012's "When `provider`
 // comparison is still correct" section when adding to this list.
 const ALLOWED_FILES: Record<string, string> = {
-  // Claude-Code-specific SDK hooks (OAuth prep, streaming buffer sizing).
-  "packages/gsd-agent-core/src/sdk.ts":
-    "claude-code-specific SDK behavior",
   "packages/gsd-agent-modes/src/modes/interactive/controllers/chat-handoff-filter.ts":
     "claude-code-specific streaming UI (provisional pre-tool prose pruning)",
   "packages/gsd-agent-modes/src/modes/interactive/components/assistant-message.ts":
     "claude-code-specific message rendering",
 
-  // GitHub Copilot transport-specific request/auth transforms.
-  "packages/pi-ai/src/models.ts":
-    "github-copilot-only suppression of ignored Completions effort controls; other transports retain their existing controls",
-  "packages/pi-ai/src/utils/oauth/github-copilot.ts":
-    "github-copilot OAuth-specific model shaping",
-  "packages/pi-ai/src/providers/anthropic.ts":
-    "github-copilot-specific header injection on Anthropic transport",
-  "packages/pi-ai/src/providers/openai-responses.ts":
+  // Transport-specific request/auth transforms and catalog shaping.
+  "packages/pi-ai/src/api/openai-responses.ts":
     "github-copilot-specific header injection",
-
-  // Transport-specific model-ID quirks (OpenRouter Anthropic IDs, OpenAI
-  // custom-model-ID length cap, Copilot-specific headers).
-  "packages/pi-ai/src/providers/openai-completions.ts":
+  "packages/pi-ai/src/api/openai-completions.ts":
     "transport-specific model-ID and header handling",
+  "packages/pi-ai/src/api/anthropic-messages.ts":
+    "openrouter/github-copilot transport-specific Anthropic request shaping",
+  "packages/pi-ai/src/utils/identity.ts":
+    "transport/host identity helpers for openrouter, nvidia, and opencode",
+  "packages/pi-ai/src/utils/openrouter-cost.ts":
+    "openrouter-only cost accounting gate",
+  "packages/pi-ai/catalog/families/deepseek.ts":
+    "DeepSeek catalog family branches on serving transport (openrouter/azure/native)",
 
   // Model-registry canonical-provider tiebreakers (prefer plain `anthropic` /
   // `claude-code` when multiple transports serve the same model).

@@ -89,8 +89,9 @@ export function buildGsdHomeModel(
   const canAdvance = hasActiveWork && !blocked && !complete;
   const unmappedActive = complete ? countUnmappedActiveRequirements() : 0;
 
+  // Another session may still run the quick task: preselect what changes nothing.
   const recommended: GsdHomeActionId = strandedQuick
-    ? "finish_quick"
+    ? "review_status"
     : unmergedMilestone
       ? "finish_milestone"
       : blocked
@@ -110,7 +111,7 @@ export function buildGsdHomeModel(
     : [workLabel];
 
   const primarySummary = strandedQuick
-    ? [`Quick task Q${strandedQuick.taskNum} finished on ${strandedQuick.quickBranch} but is not merged to ${strandedQuick.originalBranch}.`]
+    ? [`Quick task Q${strandedQuick.taskNum} on ${strandedQuick.quickBranch} is not merged to ${strandedQuick.originalBranch}. Another session may still run it.`]
     : unmergedMilestone
       ? [`${unmergedMilestone.milestoneId} is complete but not merged into ${unmergedMilestone.integrationBranch}.`]
       : idleResidueHint
@@ -131,10 +132,9 @@ export function buildGsdHomeModel(
         id: "finish_quick",
         label: "Merge quick task",
         description: strandedQuick
-          ? `Squash-merge ${strandedQuick.quickBranch} into ${strandedQuick.originalBranch}, then return to the integration branch.`
+          ? `Only when no session runs it any more: squash-merge ${strandedQuick.quickBranch} into ${strandedQuick.originalBranch}, then return to the integration branch.`
           : disabled("Use this when a quick-task branch still has unmerged product changes.", "no stranded quick branch"),
         enabled: Boolean(strandedQuick),
-        recommended: recommended === "finish_quick",
         disabledReason: strandedQuick ? undefined : "no stranded quick branch",
       },
       {
@@ -172,7 +172,7 @@ export function buildGsdHomeModel(
         label: "Review status",
         description: "Open the live run dashboard. For shipped work, use /gsd visualize.",
         enabled: true,
-        recommended: false,
+        recommended: recommended === "review_status",
       },
       {
         id: "review_requirements_backlog",
