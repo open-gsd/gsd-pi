@@ -10,6 +10,7 @@
  */
 
 import { getPiDefaultModelAndProvider } from './pi-migration.js'
+import { bedrockProfile } from '@gsd/agent-core/bedrock-profile.js'
 
 interface MinimalModel {
   provider: string
@@ -36,12 +37,14 @@ interface MinimalSettingsManager {
  * Outcome of validating the configured default model.
  * `action` reports whether the persisted default was rewritten:
  *   - "preserved": the configured model (if any) was left untouched.
+ *   - "profile": the same Bedrock model was saved under its inference
+ *     profile ID. The shared resolver already announced the choice.
  *   - "fell-back": the configured model was unavailable and settings were
  *     rewritten to a fallback. `from`/`to` carry the previous and new
  *     `provider/id` defaults (null when unset).
  */
 export interface ModelValidationResult {
-	action: 'preserved' | 'fell-back'
+	action: 'preserved' | 'fell-back' | 'profile'
 	from: string | null
 	to: string | null
 }
@@ -82,6 +85,16 @@ export function validateConfiguredModel(
     availableModels.some((m) => m.provider === configuredProvider && m.id === configuredModel)
   const configuredInCatalog = configuredProvider && configuredModel &&
     catalogModels.some((m) => m.provider === configuredProvider && m.id === configuredModel)
+
+  if (configuredProvider && configuredModel && !configuredInCatalog && !configuredExists) {
+    const profile = bedrockProfile(configuredProvider, configuredModel, catalogModels)
+    if (profile) {
+      const selected = profile.model
+      if (!selected || !availableModels.some(m => m.provider === selected.provider && m.id === selected.id)) return preserved
+      settingsManager.setDefaultModelAndProvider(selected.provider, selected.id)
+      return { action: 'profile', from, to: `${selected.provider}/${selected.id}` }
+    }
+  }
 
   // Preserve explicit settings when the model is still in the catalog but
   // temporarily absent from getAvailable() (#2077). Only rewrite when the
