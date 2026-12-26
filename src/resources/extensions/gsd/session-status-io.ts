@@ -82,9 +82,9 @@ function parallelDir(basePath: string): string {
 
 function checkedParallelDir(basePath: string): string | null {
   const dir = parallelDir(basePath);
-  let dangling = false;
-  try { dangling = lstatSync(dir).isSymbolicLink() && !existsSync(dir); } catch { /* absent */ }
-  if (isStrictlyBelow(gsdRoot(basePath), dir) && !dangling) return dir;
+  let linked = false;
+  try { linked = lstatSync(dir).isSymbolicLink(); } catch { /* absent */ }
+  if (isStrictlyBelow(gsdRoot(basePath), dir) && !linked) return dir;
   tellOnce(basePath, PARALLEL_DIR);
   return null;
 }

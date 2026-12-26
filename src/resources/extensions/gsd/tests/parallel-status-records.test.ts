@@ -237,6 +237,51 @@ test("a linked .gsd folder still keeps status files", (t) => {
   assert.equal(existsSync(join(state, "parallel", "M001.status.json")), false);
 });
 
+test("status files stay when the parallel folder points at another state folder", (t) => {
+  const fixture = makeFixture(t);
+  const other = join(fixture.base, ".gsd", "elsewhere");
+  mkdirSync(other, { recursive: true });
+  writeFileSync(join(other, "keep.txt"), "keep\n");
+  writeFileSync(join(other, "M001.status.json"), JSON.stringify(status("M001")));
+  writeFileSync(join(other, "M001.signal.json"), JSON.stringify({ signal: "stop", sentAt: 1, from: "coordinator" }));
+  linkFolder(fixture, other, join(fixture.base, ".gsd", "parallel"));
+
+  const writeTarget = resolvedOrSelf(join(fixture.base, ".gsd", "parallel", "M002.status.json"));
+  assertInCage(fixture.cage, writeTarget);
+  const before = snapshot(other);
+
+  writeSessionStatus(fixture.base, liveStatus("M002"));
+  openDatabase(join(fixture.base, ".gsd", "gsd.db"));
+  assert.equal(consumeSignal("M001", fixture.base), null);
+  removeSessionStatus(fixture.base, "M001");
+
+  assert.equal(existsSync(join(other, "M002.status.json")), false);
+  assert.equal(existsSync(join(other, "M001.status.json")), true);
+  assert.equal(existsSync(join(other, "M001.signal.json")), true);
+  assert.equal(readFileSync(join(other, "keep.txt"), "utf-8"), "keep\n");
+  assert.deepEqual(snapshot(other), before);
+});
+
+test("a linked state folder still writes, takes a signal and removes the record", (t) => {
+  const fixture = makeFixture(t);
+  const { base, beside } = fixture;
+  rmSync(join(base, ".gsd"), { recursive: true, force: true });
+  const state = join(beside, "state");
+  mkdirSync(state, { recursive: true });
+  linkFolder(fixture, state, join(base, ".gsd"));
+
+  openDatabase(join(base, ".gsd", "gsd.db"));
+  writeSessionStatus(base, liveStatus("M001"));
+  const written = resolvedOrSelf(join(base, ".gsd", "parallel", "M001.status.json"));
+  assertInCage(fixture.cage, written);
+  assert.equal(existsSync(join(state, "parallel", "M001.status.json")), true);
+  writeFileSync(join(state, "parallel", "M001.signal.json"), JSON.stringify({ signal: "stop", sentAt: 1, from: "coordinator" }));
+  assert.equal(consumeSignal("M001", base)?.signal, "stop");
+  assert.equal(existsSync(join(state, "parallel", "M001.signal.json")), false);
+  removeSessionStatus(base, "M001");
+  assert.equal(existsSync(join(state, "parallel", "M001.status.json")), false);
+});
+
 test("slice worker ids with two parts still write in the existing layout", (t) => {
   const fixture = makeFixture(t);
   writeSessionStatus(fixture.base, liveStatus("M001/S01"));
