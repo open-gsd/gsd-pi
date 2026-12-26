@@ -3394,7 +3394,7 @@ test("legacy projection cleanup rejects a symlinked orphan", () => {
   try {
     mkdirSync(join(base, ".gsd", "milestones"), { recursive: true });
     write(join(outside, "accepted.md"), "accepted\n");
-    symlinkSync(outside, join(base, ".gsd", "milestones", "M003"), "dir");
+    symlinkSync(outside, join(base, ".gsd", "milestones", "M003"), process.platform === "win32" ? "junction" : "dir");
 
     assert.throws(
       () => removeLegacyProjectionTreeSync(base, join(base, ".gsd", "milestones", "M003")),
@@ -4920,8 +4920,8 @@ async function holdPublicationPath(folder: string, file: boolean, name = "file")
 }
 
 for (const action of ["preserve", "restore"] as const) {
-  for (const hold of ["folder", "file", "none"]) {
-    test(`folder publication resumes ${action} with ${hold} held`, {
+  for (const hold of ["folder", "file", "none", "occupied", "renamed", "edited"]) {
+    test(`folder publication resumes ${action} (${hold})`, {
       skip: hold !== "none" && process.platform !== "win32",
     }, async (t) => {
       const base = makeBase("gsd-folder-publish-");
@@ -4950,7 +4950,24 @@ for (const action of ["preserve", "restore"] as const) {
       const staging = join(root, stagingPath);
       const destination = join(root, preview.destinationPath!);
       assert.deepEqual(readFileSync(join(staging, "file")), bytes);
-      if (hold !== "none") {
+      if (hold === "occupied" || hold === "renamed") {
+        // Even identical bytes at the destination are not proof of our rename.
+        const saved = staging + ".saved";
+        if (hold === "renamed") renameSync(staging, saved);
+        mkdirSync(destination);
+        writeFileSync(join(destination, "file"), bytes);
+        assert.throws(() => loadUnboundProjectionEvidence(base), /identity changed|already occupied/i);
+        assert.deepEqual(readFileSync(join(destination, "file")), bytes);
+        assert.deepEqual(readFileSync(join(root, guardPath, "file")), bytes);
+        renameSync(destination, destination + ".other");
+        if (hold === "renamed") renameSync(saved, destination);
+      } else if (hold === "edited") {
+        writeFileSync(join(staging, "file"), "edited");
+        assert.throws(() => loadUnboundProjectionEvidence(base), /staging verification failed/);
+        assert.equal(readFileSync(join(staging, "file"), "utf8"), "edited");
+        assert.deepEqual(readFileSync(join(root, guardPath, "file")), bytes);
+        writeFileSync(join(staging, "file"), bytes);
+      } else if (hold !== "none") {
         release = await holdPublicationPath(staging, hold === "file");
         assert.throws(() => loadUnboundProjectionEvidence(base), /another program/i);
         assert.ok(isProjectionRootIdentityLockAvailable());
@@ -4969,7 +4986,7 @@ for (const action of ["preserve", "restore"] as const) {
 }
 
 for (const hold of ["folder", "file", "none", "database"]) {
-  test(`legacy folder publication resumes with ${hold} held`, {
+  test(`legacy folder publication resumes (${hold})`, {
     skip: (hold === "folder" || hold === "file") && process.platform !== "win32",
   }, async (t) => {
     const base = makeBase("gsd-folder-legacy-");

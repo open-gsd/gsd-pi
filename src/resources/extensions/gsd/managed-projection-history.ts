@@ -2940,7 +2940,9 @@ function publishEvidenceDestination(
     if (projectionContentDigest(handle, staging, "tree") !== resolution.contentDigest) {
       throw new Error("unbound projection evidence staging verification failed");
     }
-    if (!handle.pathExists(destination)) {
+    // A Windows publication preserves identity. Even a matching destination
+    // digest alone cannot prove that the rename landed.
+    if (process.platform === "win32" || !handle.pathExists(destination)) {
       try {
         handle.restoreQuarantinedTreeExact(
           staging,

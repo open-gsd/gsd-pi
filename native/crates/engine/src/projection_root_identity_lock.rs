@@ -1595,7 +1595,7 @@ impl ProjectionRootIdentityLock {
                 &identity,
                 &content_digest,
             )?;
-            return clean_windows_publication_claims(&quarantine, &target, from);
+            return clean_windows_publication_claims(&quarantine, &identity, from);
         }
         #[allow(unreachable_code)]
         Err(projection_error(
@@ -2340,7 +2340,11 @@ fn move_windows_tree(
         require_windows_identity(
             directory,
             identity,
-            "projection tree identity changed during publication",
+            &format!(
+                "projection tree identity changed during publication of {} to {}",
+                source.display(),
+                target.display()
+            ),
         )?;
         if windows_projection_content_digest_open(path, directory, true)? != digest {
             return Err(projection_error(format!(
@@ -2397,7 +2401,7 @@ fn move_windows_tree(
 }
 
 #[cfg(windows)]
-fn clean_windows_publication_claims(source: &Path, target: &Path, parent: &File) -> Result<()> {
+fn clean_windows_publication_claims(source: &Path, published: &str, parent: &File) -> Result<()> {
     for (name, id, attributes) in enumerate_windows_children(parent)? {
         let Some(token) = name.strip_prefix(".gsd-publication-claim-") else {
             continue;
@@ -2410,12 +2414,13 @@ fn clean_windows_publication_claims(source: &Path, target: &Path, parent: &File)
             continue;
         }
         let path = source.with_file_name(name);
-        if path == target {
-            continue;
-        }
         if let Ok(claim) = open_windows_exclusive_delete_node(&path) {
-            // The kernel checks emptiness on the held directory at removal.
-            if windows_file_identity(&claim)?.1 == id && delete_windows_handle(claim, true).is_ok()
+            // Exclude the published folder even through a case alias. The
+            // kernel checks emptiness on the held directory at removal.
+            let (volume, file_id) = windows_file_identity(&claim)?;
+            if file_id == id
+                && format!("{volume}:{file_id}") != published
+                && delete_windows_handle(claim, true).is_ok()
             {
                 parent.sync_all().map_err(projection_error)?;
             }
@@ -6933,6 +6938,15 @@ mod tests {
         ] {
             assert_eq!(projection_parts(path).is_ok(), cfg!(unix), "{path}");
         }
+        #[cfg(windows)]
+        assert!(validate_windows_native_evidence_paths(
+            "token",
+            "dir/.gsd-projection-remove-token",
+            "dir/name:stream",
+            "dir/name:stream",
+            "later-control-target",
+        )
+        .is_err());
         #[cfg(unix)]
         {
             let root = TestRoot::new("colon");
