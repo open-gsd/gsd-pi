@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import {
-  chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync,
+  chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
@@ -933,6 +933,38 @@ test("milestones without a plan have no plan files and do not stop the rescue", 
   assert.equal(result.ok, true, result.text);
   await assertWorks(base);
 });
+
+for (const late of ["file", "link to a folder in .gsd"]) {
+  test(`a ${late} that appears as .gsd/phases during the rescue stops it, also with an empty plan`, async (t) => {
+    const base = makeStuck(t, { bound: false });
+    closeDatabase();
+    for (const name of readdirSync(join(base, ".gsd")).filter((name) => name.startsWith("gsd.db"))) rmSync(join(base, ".gsd", name));
+    openDatabase(join(base, ".gsd", "gsd.db"));
+    insertMilestone({ id: "M001", title: "Foundation", status: "queued" });
+    closeDatabase();
+    const phases = join(base, ".gsd/phases");
+    _setRescueHooksForTest({
+      at: (point) => {
+        if (point !== "moved" || existsSync(phases)) return;
+        if (late === "file") writeFileSync(phases, "mine");
+        else symlinkSync(join(base, ".gsd/notes"), phases, windows ? "junction" : "dir");
+      },
+    });
+
+    const result = await rescueWithConsent(base);
+
+    assert.equal(result.ok, false, result.text);
+    assert.match(result.text, /^The rescue stopped: .*Run \/gsd doctor rescue again to continue/su);
+    assert.ok(existsSync(join(base, ".gsd/rescue-receipt.json")));
+    if (late === "file") assert.equal(readFileSync(phases, "utf8"), "mine");
+    else unlinkSync(phases);
+    assert.deepEqual(readdirSync(join(base, ".gsd/notes")), ["mine.md"]);
+    _setRescueHooksForTest({});
+    const next = await rescueWithConsent(base);
+    assert.equal(next.ok, true, next.text);
+    assert.ok(lstatSync(phases).isDirectory());
+  });
+}
 
 test("/gsd doctor rescue reaches the command with its option", async (t) => {
   const base = makeStuck(t);

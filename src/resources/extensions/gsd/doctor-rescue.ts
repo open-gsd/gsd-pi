@@ -389,6 +389,8 @@ export async function handleDoctorRescue(
         if (!openExistingDatabase(database)) throw new Error("the project database does not open again");
         clearPathCache();
         createProjectionDirectorySync(join(root, "phases"));
+        // On Windows the helper also accepts a file, and a link to a folder in .gsd.
+        if (!lstatSync(join(root, "phases")).isDirectory()) throw new Error(".gsd/phases is not a plain folder; another program may have made it");
         const { rebuildMarkdownProjectionsFromDb } = await import("./projection-worker.js");
         const rendered = await rebuildMarkdownProjectionsFromDb(base);
         if (rendered.errors.length > 0) throw new Error(rendered.errors.slice(0, 3).join("; "));
