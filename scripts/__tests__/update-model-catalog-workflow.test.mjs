@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
@@ -380,11 +380,27 @@ test("refresh workflow ignores fork PRs and manages its own bot PR without JSON 
 	git(repo, "config", "user.name", "Test User");
 	git(repo, "config", "user.email", "test@example.com");
 
-	const catalogDir = join(repo, "packages/pi-ai/src");
-	mkdirSync(catalogDir, { recursive: true });
-	const typescriptCatalog = join(catalogDir, "models.generated.ts");
-	writeFileSync(typescriptCatalog, "version one\n");
-	git(repo, "add", typescriptCatalog, repoScripts);
+	const src = "packages/pi-ai/src";
+	const overlay = "scripts/pi-overlay";
+	const catalog = [
+		"models.generated.ts",
+		"providers/github-copilot.models.ts",
+		"providers/data/github-copilot.json",
+		"providers/data/.manifest.json",
+	];
+	const retired = "providers/retired.models.ts";
+	for (const base of [repo, join(repo, overlay)]) {
+		mkdirSync(join(base, src, "providers/data"), { recursive: true });
+		for (const file of catalog) writeFileSync(join(base, src, file), "version one\n");
+		writeFileSync(join(base, src, retired), "retired\n");
+	}
+	const typescriptCatalog = join(repo, src, "models.generated.ts");
+	copyFileSync(join(root, "scripts/check-pi-overlay-snapshot.cjs"), join(repo, "scripts/check-pi-overlay-snapshot.cjs"));
+	writeFileSync(join(repo, "scripts/pi-seam.json"), "{}");
+	writeFileSync(join(repo, "scripts/pi-upstream.json"), JSON.stringify({
+		patchAllowlist: [`${src}/models.generated.ts`, `${src}/providers/*.models.ts`, `${src}/providers/data/**`],
+	}));
+	git(repo, "add", ".");
 	git(repo, "commit", "-m", "initial catalog");
 	git(repo, "remote", "add", "origin", remote);
 	git(repo, "push", "-u", "origin", "main");
@@ -433,28 +449,38 @@ test("refresh workflow ignores fork PRs and manages its own bot PR without JSON 
 		GH_LOG: ghLog,
 		GH_REMOTE: remote,
 		GH_STATE: ghState,
-		PATH: `${binDir}:${process.env.PATH}`,
+		PATH: `${binDir}${delimiter}${process.env.PATH}`,
 		SHRUNK_PROVIDERS: "",
 		SUSPICIOUS_SHRINKAGE: "false",
 		TMPDIR: tempRoot,
 	};
 
-	writeFileSync(typescriptCatalog, "version two\n");
-	const firstRun = run("bash", ["-c", commitStep.run], { cwd: repo, env });
+	const overlayStep = steps.find((step) => step.name === "Refresh Pi catalog overlay");
+	function commitRefresh(overrides = {}) {
+		run("bash", ["-c", overlayStep.run], { cwd: repo });
+		return run("bash", ["-c", commitStep.run], { cwd: repo, env: { ...env, ...overrides } });
+	}
+
+	for (const file of catalog) writeFileSync(join(repo, src, file), "version two\n");
+	rmSync(join(repo, src, retired));
+	writeFileSync(join(repo, src, "providers/unrelated.ts"), "unrelated\n");
+	const firstRun = commitRefresh();
 	assert.match(firstRun.stdout, /Opened PR: https:\/\/example\.test\/pr\/1/);
 	assert.equal(existsSync(ghAutoMergeState), true);
-	assert.equal(git(remote, "show", "bot/model-catalog-refresh:packages/pi-ai/src/models.generated.ts"), "version two");
+	const excluded = [`${src}/${retired}`, `${overlay}/${src}/${retired}`, `${src}/providers/unrelated.ts`];
+	assert.equal(git(remote, "ls-tree", "-r", "bot/model-catalog-refresh", ...excluded), "");
+	rmSync(join(repo, src, "providers/unrelated.ts"));
+	for (const file of catalog) {
+		assert.equal(git(remote, "show", `bot/model-catalog-refresh:${src}/${file}`), "version two");
+		assert.equal(git(remote, "show", `bot/model-catalog-refresh:${overlay}/${src}/${file}`), "version two");
+	}
 
 	git(repo, "checkout", "main");
 	writeFileSync(typescriptCatalog, "version three\n");
-	const secondRun = run("bash", ["-c", commitStep.run], {
-		cwd: repo,
-		env: {
-			...env,
-			GITHUB_RUN_NUMBER: "2",
-			SHRUNK_PROVIDERS: "openrouter (10 to 4)",
-			SUSPICIOUS_SHRINKAGE: "true",
-		},
+	const secondRun = commitRefresh({
+		GITHUB_RUN_NUMBER: "2",
+		SHRUNK_PROVIDERS: "openrouter (10 to 4)",
+		SUSPICIOUS_SHRINKAGE: "true",
 	});
 	assert.match(secondRun.stdout, /Updated PR: https:\/\/example\.test\/pr\/1/);
 	assert.match(secondRun.stdout, /auto-merge disabled and human review required/);
@@ -466,19 +492,13 @@ test("refresh workflow ignores fork PRs and manages its own bot PR without JSON 
 
 	git(repo, "checkout", "main");
 	writeFileSync(typescriptCatalog, "version four\n");
-	const thirdRun = run("bash", ["-c", commitStep.run], {
-		cwd: repo,
-		env: { ...env, GH_AUTO_FAIL: "1", GITHUB_RUN_NUMBER: "3" },
-	});
+	const thirdRun = commitRefresh({ GH_AUTO_FAIL: "1", GITHUB_RUN_NUMBER: "3" });
 	assert.match(thirdRun.stdout, /auto-merge unavailable; leaving PR for manual review/);
 	assert.doesNotMatch(readFileSync(ghBodyLog, "utf8"), /> \[!WARNING\]/);
 	assert.equal(git(remote, "show", "bot/model-catalog-refresh:packages/pi-ai/src/models.generated.ts"), "version four");
 
 	git(repo, "checkout", "main");
-	const cleanRun = run("bash", ["-c", commitStep.run], {
-		cwd: repo,
-		env: { ...env, GITHUB_RUN_NUMBER: "4" },
-	});
+	const cleanRun = commitRefresh({ GITHUB_RUN_NUMBER: "4" });
 	assert.match(cleanRun.stdout, /Closed stale refresh PR: https:\/\/example\.test\/pr\/1/);
 	assert.equal(existsSync(ghState), false);
 

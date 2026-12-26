@@ -78,6 +78,9 @@ jobs:
       - name: Regenerate model catalog
         run: pnpm --filter @gsd/pi-ai run generate-models
 
+      - name: Refresh Pi catalog overlay
+        run: node scripts/check-pi-overlay-snapshot.cjs --refresh-catalog
+
       - name: Snapshot catalog counts (after)
         id: after
         shell: bash
@@ -137,10 +140,9 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git checkout -B "$BRANCH"
-          git add packages/pi-ai/src/models.generated.ts
-          if [ -d packages/pi-ai/src/providers ]; then
-            git add packages/pi-ai/src/providers
-          fi
+          for src in packages/pi-ai/src scripts/pi-overlay/packages/pi-ai/src; do
+            git add -- "$src/models.generated.ts" "$src/providers/*.models.ts" "$src/providers/data/*.json"
+          done
           git commit -m "chore(models): refresh generated model catalog"
           if [ -n "$REMOTE_BRANCH_SHA" ]; then
             git push --force-with-lease="refs/heads/${BRANCH}:${REMOTE_BRANCH_SHA}" origin "$BRANCH"

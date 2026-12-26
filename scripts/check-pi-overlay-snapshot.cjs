@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 'use strict'
 
-const { existsSync, readFileSync, readdirSync, statSync } = require('fs')
+const { copyFileSync, existsSync, readFileSync, readdirSync, statSync, unlinkSync } = require('fs')
 const { join, relative, dirname } = require('path')
 
 const ROOT = join(__dirname, '..')
@@ -91,6 +91,19 @@ function compareSnapshots(root, files, overlayDir) {
 
 function main() {
   const { files, errors, overlayDir } = loadOverlayFiles(ROOT)
+  if (process.argv.includes('--refresh-catalog') && !errors.length) {
+    const overlay = join(ROOT, overlayDir)
+    for (const path of ['models.generated.ts', 'providers/*.models.ts', 'providers/data/*.json']) {
+      const pattern = `packages/pi-ai/src/${path}`
+      for (const file of expandPattern(ROOT, pattern)) {
+        if (files.includes(file)) copyFileSync(join(ROOT, file), join(overlay, file))
+      }
+      // The generator removes shards and data for retired providers.
+      for (const file of expandPattern(overlay, pattern)) {
+        if (!existsSync(join(ROOT, file))) unlinkSync(join(overlay, file))
+      }
+    }
+  }
   const compared = compareSnapshots(ROOT, files, overlayDir)
   const all = [...errors, ...compared]
   if (all.length) {
