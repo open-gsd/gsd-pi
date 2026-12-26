@@ -2,8 +2,9 @@
 // File Purpose: One-time migration from legacy nested .gsd/milestones/ to
 // flat-phase .gsd/phases/. Used by startup and pre-reconciliation layout settlement.
 
-import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { isProjectionRootIdentityLockAvailable } from "@gsd/native/file-identity";
 
 import { renderAllFromDb, renderRoadmapFromDb } from "./markdown-renderer.js";
 import { isDiscardedMilestoneStatus } from "./status-guards.js";
@@ -140,6 +141,21 @@ function existingMigrateBackup(basePath: string): string | null {
   } catch {
     return null;
   }
+}
+
+// Re-fired migrations can add files (#1292). An interrupted copy must
+// match the whole snapshot before we can reuse it.
+function canReuseBackup(source: string, backup: string, exact: boolean): boolean {
+  const saved = lstatSync(backup, { throwIfNoEntry: false });
+  if (!saved) return !exact;
+  const current = lstatSync(source);
+  if (current.isFile()) {
+    return saved.isFile() && current.size === saved.size && readFileSync(source).equals(readFileSync(backup));
+  }
+  if (!current.isDirectory() || !saved.isDirectory()) return false;
+  const names = readdirSync(source);
+  return (!exact || names.length === readdirSync(backup).length)
+    && names.every(name => canReuseBackup(join(source, name), join(backup, name), exact));
 }
 
 function hasLegacyMilestoneSubdirs(dirPath: string): boolean {
@@ -438,10 +454,6 @@ export async function migrateToFlatPhase(basePath: string): Promise<void> {
         // while this process was waiting, which makes the loser a clean no-op
         // rather than a second destructive pass.
         if (!needsFlatPhaseMigration(basePath)) return;
-        // Replay can retire milestones/ and leave milestones.migrating/ as
-        // the only source. Settle pending operations before choosing either.
-        loadUnboundProjectionEvidence(basePath);
-        if (!needsFlatPhaseMigration(basePath)) return;
         await migrateToFlatPhaseLocked(basePath);
       },
       // Migration is mostly synchronous fs work, so it blocks the event loop and
@@ -486,12 +498,13 @@ async function migrateToFlatPhaseLocked(basePath: string): Promise<void> {
     return;
   }
 
-  const priorBackup = existingMigrateBackup(basePath);
+  let priorBackup = existingMigrateBackup(basePath);
+  if (priorBackup && !canReuseBackup(legacySource, priorBackup, resumingInterrupted)) priorBackup = null;
   const backupDir = priorBackup ?? join(basePath, ".gsd-backups", `migrate-${Date.now()}`);
-  const backupCreatedThisRun = !priorBackup;
   try {
     mkdirSync(join(basePath, ".gsd-backups"), { recursive: true });
-    cpSync(legacySource, backupDir, { recursive: true, force: true });
+    if (!priorBackup) mkdirSync(backupDir);
+    cpSync(legacySource, backupDir, { recursive: true, force: false });
   } catch (err) {
     logWarning("migration", `flat-phase migration backup failed: ${(err as Error).message}`);
     throw err;
@@ -499,11 +512,16 @@ async function migrateToFlatPhaseLocked(basePath: string): Promise<void> {
   if (priorBackup) {
     logWarning(
       "migration",
-      `flat-phase migration re-fired; refreshed existing backup ${priorBackup} instead of creating another (issue #1292)`,
+      `flat-phase migration re-fired; reused existing backup ${priorBackup} instead of creating another (issue #1292)`,
     );
   }
 
-  if (!resumingInterrupted) {
+  // Replay may retire either legacy folder. Back up first and keep that
+  // copy through rollback if replay consumed the original milestones.
+  if (isProjectionRootIdentityLockAvailable()) loadUnboundProjectionEvidence(basePath);
+  const nestedRemains = hasLegacyMilestoneSubdirs(milestonesPath);
+  const backupCreatedThisRun = !priorBackup && (resumingInterrupted || nestedRemains);
+  if (nestedRemains) {
     if (existsSync(migratingPath)) {
       removeManagedPath(migratingPath);
     }

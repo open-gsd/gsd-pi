@@ -17,6 +17,7 @@ import {
 import { openDatabase, closeDatabase, insertArtifact, insertMilestone, insertSlice, insertTask, getAllMilestones, getMilestoneSlices, getSliceTasks, _getAdapter } from "../gsd-db.ts";
 import { writeCompatMarker } from "../compat/compat-marker.ts";
 import { resolveMilestonePath } from "../paths.ts";
+import { _latchProjectionRootIdentityLockForTest, _resetProjectionRootIdentityLockHealthForTest } from "@gsd/native/file-identity";
 import { beginManagedProjectionMutation, loadUnboundProjectionEvidence } from "../managed-projection-history.ts";
 
 const tmpDirs: string[] = [];
@@ -766,35 +767,95 @@ test("migrateToFlatPhase rejects ambiguous bare milestone aliases", async () => 
   assert.equal(existsSync(join(base, ".gsd", "phases")), false);
 });
 
-for (const stage of ["placeholder created", "guard recorded"]) {
-  test(`flat migration resumes with the legacy ${stage} before exchange`, async () => {
+for (const [stage, damage, prior] of [
+  ["placeholder created", "none", true],
+  ["guard recorded", "none", true],
+  ["placeholder created", "empty note", true],
+  ["guard recorded", "empty note", true],
+  ["guard recorded", "missing copy", true],
+  ["placeholder created", "empty note", false],
+  ["guard recorded", "empty note", false],
+  ["guard recorded", "missing copy", false],
+  ["guard recorded", "missing note", false],
+  ["final removal", "missing phases", true],
+  ["final removal", "missing phases", false],
+  ["guard recorded", "rollback", false],
+] as const) {
+  test(`flat migration resumes after ${stage} with ${damage} and ${prior ? "a" : "no"} backup`, async () => {
     const base = makeTmp();
     const root = join(base, ".gsd");
     const legacy = join(root, "milestones");
-    const roadmap = join("M001", "M001-ROADMAP.md");
-    const original = Buffer.from("# M001: Foundation\n");
-    writeFileSync(join(legacy, roadmap), original);
-    const backup = join(base, ".gsd-backups", "migrate-1700000000000");
-    cpSync(legacy, backup, { recursive: true });
-    cpSync(legacy, join(root, "milestones.migrating"), { recursive: true });
-    const mutation = beginManagedProjectionMutation(legacy, "remove-tree", null, null)!;
+    const migrating = join(root, "milestones.migrating");
+    const note = join("M001", "note.txt");
+    const original = Buffer.from([1, 0, 255, 7]);
+    writeFileSync(join(legacy, note), original);
+    const backupRoot = join(base, ".gsd-backups");
+    const backup = join(backupRoot, "migrate-1700000000000");
+    if (prior) cpSync(legacy, backup, { recursive: true });
+    if (stage === "final removal") renameSync(legacy, migrating);
+    else cpSync(legacy, migrating, { recursive: true });
+
+    const target = stage === "final removal" ? migrating : legacy;
+    const mutation = beginManagedProjectionMutation(target, "remove-tree", null, null)!;
     const placeholder = mutation.handle.prepareDirectoryPlaceholder(mutation.quarantinePath!);
-    if (stage === "guard recorded") {
+    if (stage !== "placeholder created") {
       const journal = JSON.parse(readFileSync(mutation.journalPath, "utf8"));
       journal.placeholderIdentity = placeholder;
       journal.exchangeGuardIdentity = mutation.handle.prepareDirectoryPlaceholder(mutation.exchangeGuardPath);
       writeFileSync(mutation.journalPath, JSON.stringify(journal));
     }
     mutation.handle.close();
+    if (damage === "missing copy") rmSync(migrating, { recursive: true });
+    if (damage === "missing note") rmSync(join(migrating, note));
+    if (damage === "empty note" || damage === "rollback") writeFileSync(join(migrating, note), "");
+    if (damage === "rollback") {
+      _setFlatPhaseMigrationBoundaryForTest((step, path) => {
+        if (step === "before-remove" && path === join(root, "phases")) throw new Error("paused render");
+      });
+      await assert.rejects(migrateToFlatPhase(base), /paused render/);
+      const saved = join(backupRoot, readdirSync(backupRoot)[0]!);
+      assert.deepEqual(readFileSync(join(saved, note)), original);
+      return;
+    }
 
     for (let pass = 0; pass < 2; pass++) {
       await migrateToFlatPhase(base);
       assert.equal(needsFlatPhaseMigration(base), false);
       assert.ok(existsSync(join(root, "phases", "01-foundation")));
-      assert.deepEqual(readFileSync(join(backup, roadmap)), original);
+      const saved: string = prior ? backup : join(backupRoot, readdirSync(backupRoot)[0]!);
+      assert.deepEqual(readFileSync(join(saved, note)), original);
       assert.ok(!existsSync(mutation.journalPath));
       const records = loadUnboundProjectionEvidence(base);
       assert.deepEqual(records.map(row => row.evidencePath), stage === "placeholder created" ? [mutation.quarantinePath] : []);
     }
   });
 }
+
+test("flat migration keeps both versions when the interrupted copy differs from its backup", async () => {
+  const base = makeTmp();
+  const root = join(base, ".gsd");
+  const migrating = join(root, "milestones.migrating");
+  renameSync(join(root, "milestones"), migrating);
+  const note = join("M001", "note.txt");
+  writeFileSync(join(migrating, note), "original");
+  const backupRoot = join(base, ".gsd-backups");
+  const prior = join(backupRoot, "migrate-1700000000000");
+  cpSync(migrating, prior, { recursive: true });
+  writeFileSync(join(migrating, note), "");
+  await migrateToFlatPhase(base);
+  assert.equal(readFileSync(join(prior, note), "utf8"), "original");
+  const copies = readdirSync(backupRoot).map(name => readFileSync(join(backupRoot, name, note), "utf8"));
+  assert.deepEqual(copies.sort(), ["", "original"]);
+  assert.ok(existsSync(join(root, "phases", "01-foundation")));
+});
+
+test("flat migration skips a damaged evidence index when the native lock is off", async (t) => {
+  const base = makeTmp();
+  const root = join(base, ".gsd");
+  mkdirSync(join(root, "migration"), { recursive: true });
+  writeFileSync(join(root, "migration", "unbound-projection-evidence.json"), "{");
+  t.after(_resetProjectionRootIdentityLockHealthForTest);
+  _latchProjectionRootIdentityLockForTest();
+  await migrateToFlatPhase(base);
+  assert.ok(existsSync(join(root, "phases", "01-foundation")));
+});
