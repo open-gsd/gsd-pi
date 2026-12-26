@@ -13,6 +13,7 @@ import { join } from "node:path";
 import type { ExtensionCommandContext } from "@gsd/pi-coding-agent";
 import { syncDirectoryEntry } from "@gsd/native/directory-sync";
 
+import { createProjectionDirectorySync } from "./atomic-write.js";
 import { getActiveAutoWorkers } from "./db/auto-workers.js";
 import type { DbAdapter } from "./db-adapter.js";
 import { withFileLock } from "./file-lock.js";
@@ -387,7 +388,7 @@ export async function handleDoctorRescue(
       await asLayoutOwner(base, async () => {
         if (!openExistingDatabase(database)) throw new Error("the project database does not open again");
         clearPathCache();
-        mkdirSync(join(root, "phases"), { recursive: true });
+        createProjectionDirectorySync(join(root, "phases"));
         const { rebuildMarkdownProjectionsFromDb } = await import("./projection-worker.js");
         const rendered = await rebuildMarkdownProjectionsFromDb(base);
         if (rendered.errors.length > 0) throw new Error(rendered.errors.slice(0, 3).join("; "));
