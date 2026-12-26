@@ -8,6 +8,7 @@ Overlay inventory for Pi v1.10.0. The v1.6.1 labels identify the migration that 
 | `packages/pi-agent-core/src/agent.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
 | `packages/pi-agent-core/src/types.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
 | `packages/pi-agent-core/test/agent.test.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
+| `packages/pi-ai/catalog/providers/kimi-coding.ts` | keep-overlay | Estimate Kimi Coding K3.2 Flash usage at public API rates until upstream includes the estimate | no |
 | `packages/pi-ai/catalog/providers/github-copilot.ts` | keep-overlay | Copilot Terra serving limits and reasoning effort correction from #3198 | no |
 | `packages/pi-ai/src/api/anthropic-messages.ts` | keep-overlay | GSD compatibility and SSE idle deadline (#2644) | no |
 | `packages/pi-ai/src/api/bedrock-converse-stream.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
