@@ -19,6 +19,7 @@ import { gsdProjectionRoot, gsdRoot, resolveGsdPathContract } from "./paths.js";
 import { withProjectionMutationSync } from "./database-maintenance-fence.js";
 import { recordManagedProjectionFile } from "./managed-projection-history.js";
 import { removeProjectionFileSync } from "./atomic-write.js";
+import { isInKnownProjectionFolder, preserveManagedProjectionBeforeMutation } from "./projection-mutation-guard.js";
 
 export interface OperationFencedProjectionCleanupInput {
   artifactPath: string;
@@ -33,16 +34,51 @@ export function _setProjectionCleanupInterleaveForTest(hook: (() => void) | null
 }
 
 function restoreTombstone(tombstonePath: string, artifactPath: string): void {
+  if (!lstatSync(tombstonePath).isFile()) {
+    // A link or a folder goes back as it is; when its place is taken it stays pending.
+    if (!lstatSync(artifactPath, { throwIfNoEntry: false })) renameSync(tombstonePath, artifactPath);
+    return;
+  }
   try {
     copyFileSync(tombstonePath, artifactPath, constants.COPYFILE_EXCL);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    // A newer file took the place, so the pending bytes have no other home.
+    if (!isInKnownProjectionFolder(artifactPath)) return;
+    preserveManagedProjectionBeforeMutation(artifactPath, null, tombstonePath);
   }
   try {
     unlinkSync(tombstonePath);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
+}
+
+/**
+ * Remove the pending file of a cleanup. Nothing writes to its private name, so
+ * the bytes checked here are the bytes removed: known as generated, or copied
+ * to quarantine first. Otherwise the file goes back in place.
+ */
+function removeTombstoneIfCurrent(
+  tombstonePath: string,
+  { artifactPath, isCurrent }: OperationFencedProjectionCleanupInput,
+): boolean {
+  if (!lstatSync(tombstonePath).isFile()) {
+    restoreTombstone(tombstonePath, artifactPath);
+    throw new Error(`reopen projection cleanup path is not a regular file: ${artifactPath}`);
+  }
+  if (!isCurrent()) {
+    restoreTombstone(tombstonePath, artifactPath);
+    return false;
+  }
+  try {
+    preserveManagedProjectionBeforeMutation(artifactPath, null, tombstonePath);
+  } catch (error) {
+    restoreTombstone(tombstonePath, artifactPath);
+    throw error;
+  }
+  unlinkSync(tombstonePath);
+  return true;
 }
 
 /**
@@ -59,18 +95,20 @@ export function removeProjectionIfCurrent(input: OperationFencedProjectionCleanu
   const { artifactPath, operationId, isCurrent } = input;
   return withProjectionMutationSync(artifactPath, () => {
     const tombstonePath = `${artifactPath}.reopen-${operationId}.pending`;
-    if (existsSync(tombstonePath)) {
+    const pending = lstatSync(tombstonePath, { throwIfNoEntry: false });
+    if (!isInKnownProjectionFolder(artifactPath)) {
+      if (pending) restoreTombstone(tombstonePath, artifactPath);
+      if (!lstatSync(artifactPath, { throwIfNoEntry: false })) return isCurrent();
+      throw new Error(`${artifactPath} was left in place because its folder does not belong to a known project.`);
+    }
+    if (pending) {
       recordManagedProjectionFile(artifactPath);
-      if (!isCurrent()) {
-        restoreTombstone(tombstonePath, artifactPath);
-        return false;
-      }
-      unlinkSync(tombstonePath);
+      if (!removeTombstoneIfCurrent(tombstonePath, input)) return false;
     }
     if (!isCurrent()) return false;
     if (!existsSync(artifactPath)) return true;
-    if (lstatSync(artifactPath).isDirectory()) {
-      throw new Error(`reopen projection cleanup path is a directory: ${artifactPath}`);
+    if (!lstatSync(artifactPath).isFile()) {
+      throw new Error(`reopen projection cleanup path is not a regular file: ${artifactPath}`);
     }
     cleanupInterleaveForTest?.();
     recordManagedProjectionFile(artifactPath);
@@ -80,12 +118,7 @@ export function removeProjectionIfCurrent(input: OperationFencedProjectionCleanu
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return isCurrent();
       throw error;
     }
-    if (!isCurrent()) {
-      restoreTombstone(tombstonePath, artifactPath);
-      return false;
-    }
-    unlinkSync(tombstonePath);
-    return true;
+    return removeTombstoneIfCurrent(tombstonePath, input);
   });
 }
 

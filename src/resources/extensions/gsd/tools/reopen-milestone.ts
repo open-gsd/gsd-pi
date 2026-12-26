@@ -27,7 +27,6 @@ import { releaseExhaustedUnits } from "../db/unit-dispatch-budgets.js";
 import { flushWorkflowProjections } from "../projection-flush.js";
 import { writeManifestAndFlush } from "../workflow-manifest.js";
 import { logWarning } from "../workflow-logger.js";
-import { debugLog } from "../debug-logger.js";
 import { join } from "node:path";
 import {
   buildFlatTaskFileName,
@@ -251,7 +250,7 @@ export async function handleReopenMilestone(
       }
     } catch (err) {
       projectionStale = true;
-      debugLog("reopen-milestone-cleanup-failed", { milestoneId: params.milestoneId, error: String(err) });
+      logWarning("tool", `reopen-milestone artifact cleanup warning: ${(err as Error).message}`);
     }
   }
   clearPathCache();
