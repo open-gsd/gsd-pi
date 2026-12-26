@@ -872,11 +872,12 @@ impl ProjectionRootIdentityLock {
             )?;
             let deleting = directory && deleting == Some(true);
             if deleting {
-                reject_uncommitted_windows_tree_deletion_manifest(
-                    &guard,
-                    &identity,
-                    &content_digest,
-                )?;
+                recover_windows_tree_deletion_temporary(&guard, &file, &identity, &content_digest)?;
+                // The final manifest may already have been removed before the stop.
+                if enumerate_windows_children(&file)?.is_empty() {
+                    delete_windows_handle(file, true)?;
+                    return sync_windows_parent(&guards, self.file.as_ref());
+                }
             }
             let deletion_replay = deleting && windows_tree_deletion_manifest_exists(&guard);
             if !deletion_replay
@@ -2903,17 +2904,27 @@ fn windows_tree_deletion_manifest_exists(root: &Path) -> bool {
 }
 
 #[cfg(windows)]
-fn reject_uncommitted_windows_tree_deletion_manifest(
+fn recover_windows_tree_deletion_temporary(
     root: &Path,
+    root_handle: &File,
     root_identity: &str,
     content_digest: &str,
 ) -> Result<()> {
     let temporary =
         windows_tree_deletion_manifest_temporary_path(root, root_identity, content_digest);
-    if open_windows_exclusive_delete_node_if_exists(&temporary)?.is_some() {
-        return Err(projection_error(
-            "unrecognized deletion manifest temporary was retained",
-        ));
+    if let Some(mut file) = open_windows_exclusive_delete_node_if_exists(&temporary)? {
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).map_err(projection_error)?;
+        if bytes.is_empty() {
+            delete_windows_handle(file, false)?;
+        } else {
+            decode_windows_tree_deletion_manifest(&bytes, root_identity, content_digest).map_err(
+                |_| projection_error("unrecognized deletion manifest temporary was retained"),
+            )?;
+            let (_, prepared) = windows_tree_deletion_manifest_paths(root);
+            rename_windows_tree_deletion_manifest(&file, &prepared)?;
+        }
+        root_handle.sync_all().map_err(projection_error)?;
     }
     Ok(())
 }
@@ -6999,6 +7010,108 @@ mod tests {
                 open_lock(&root).path_identity("notes:one".into()).unwrap(),
                 identity
             );
+        }
+    }
+
+    #[cfg(windows)]
+    fn check_windows_removal_replay(state: &str, accepted: bool) {
+        let root = TestRoot::new("removal");
+        let guard = root.path().join("guard");
+        fs::create_dir(&guard).unwrap();
+        let reviewed = guard.join("note");
+        fs::write(&reviewed, b"reviewed").unwrap();
+        let identity = node_identity(&guard);
+        let directory = open_windows_node(&guard, false).unwrap();
+        let digest = windows_projection_content_digest_open(&guard, &directory, true).unwrap();
+        let mut entries = Vec::new();
+        collect_windows_tree_deletion_entries(&guard, &guard, &directory, &mut entries).unwrap();
+        drop(directory);
+        let temporary = windows_tree_deletion_manifest_temporary_path(&guard, &identity, &digest);
+        let other = node_identity(root.path());
+        let wrong_digest = control_content_digest(b"other");
+        let mut bytes = encode_windows_tree_deletion_manifest(
+            if state == "foreign" {
+                &other
+            } else {
+                &identity
+            },
+            if state == "digest" {
+                &wrong_digest
+            } else {
+                &digest
+            },
+            &entries,
+        )
+        .unwrap();
+        match state {
+            "cut" => bytes.truncate(8),
+            "zero" => bytes.clear(),
+            "checksum" => {
+                let mut value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                value["checksum"] = serde_json::json!("changed");
+                bytes = serde_json::to_vec(&value).unwrap();
+            }
+            _ => {}
+        }
+        if state == "empty" {
+            fs::remove_file(&reviewed).unwrap();
+        } else {
+            fs::write(&temporary, &bytes).unwrap();
+        }
+        let remove = |id: &str, deleting| {
+            open_lock(&root).remove_file_via_guard_exact(
+                "guard".into(),
+                id.into(),
+                "guard".into(),
+                true,
+                digest.clone(),
+                Some(deleting),
+            )
+        };
+        assert!(remove(&other, true).is_err());
+        assert!(remove(&identity, false).is_err());
+        assert!(guard.exists());
+        if state != "empty" {
+            assert_eq!(fs::read(&temporary).unwrap(), bytes);
+        }
+        if accepted {
+            remove(&identity, true).unwrap();
+            assert!(!guard.exists());
+        } else {
+            for _ in 0..2 {
+                let error = remove(&identity, true).unwrap_err();
+                assert!(error
+                    .reason
+                    .contains("unrecognized deletion manifest temporary"));
+                assert_eq!(fs::read(&temporary).unwrap(), bytes);
+                assert_eq!(fs::read(&reviewed).unwrap(), b"reviewed");
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_removal_resumes_complete_manifest() {
+        check_windows_removal_replay("complete", true);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_removal_resumes_zero_byte_manifest() {
+        check_windows_removal_replay("zero", true);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_removal_finishes_empty_guard() {
+        check_windows_removal_replay("empty", true);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_removal_retains_unrecognized_manifests() {
+        for state in ["cut", "foreign", "digest", "checksum"] {
+            check_windows_removal_replay(state, false);
         }
     }
 
