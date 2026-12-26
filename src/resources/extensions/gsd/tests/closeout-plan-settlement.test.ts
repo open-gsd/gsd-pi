@@ -56,6 +56,7 @@ import { hasPendingCloseoutEffect } from "../milestone-closeout-effects.ts";
 import { runMilestoneCloseoutGitHub } from "../milestone-closeout.ts";
 import { grantMilestoneValidationWaiver } from "../milestone-validation-waiver-domain-operation.ts";
 import { evaluateAllCompleteSettlement } from "../milestone-settlement.ts";
+import { _resetHasChangesCache } from "../native-git-bridge.ts";
 import { _clearGsdRootCache, clearPathCache } from "../paths.ts";
 import { publishMilestone } from "../publication.ts";
 import { deriveState, invalidateStateCache } from "../state.ts";
@@ -1454,6 +1455,7 @@ test("a replayed completion receipt of a reopened Milestone commits nothing and 
   writeFileSync(join(basePath, "source.ts"), "export const source = 2;\n");
   const before = repositoryState(basePath);
 
+  _resetHasChangesCache(); // the first closeout cached a clean tree
   const replay = await completeInSession(basePath, "tool/first-completion");
   assert.match(replay.content[0]!.text, /superseded/);
   assert.deepEqual(repositoryState(basePath), before);
@@ -2192,5 +2194,29 @@ test("interactive closeout never solo-pushes a surviving milestone worktree bran
   const heads = git(["ls-remote", "--heads", remote], worktree);
   assert.doesNotMatch(heads, /refs\/heads\/milestone\//, "no solo push of the milestone branch");
   assert.equal(git(["rev-parse", "main"], remote), remoteMainBefore);
+  assert.equal(queryJournal(worktree, { eventType: "milestone-pushed" }).length, 0);
+});
+
+test("interactive closeout of a completed Milestone does not push from its surviving worktree (#2874)", async () => {
+  const { repo, remote, worktree } = await milestoneInWorktree({ autoPush: true });
+  const head = git(["rev-parse", "main"], repo);
+  recordSettlementReceipt({
+    milestoneId: "M001", effectKind: "milestone-merge", outcome: "performed", externalRef: head,
+    proof: {
+      commitSha: head, integrationBranch: "main",
+      milestoneBranchSha: git(["rev-parse", "milestone/M001"], repo), codeFilesChanged: true,
+    },
+  });
+  settleCloseout("M001");
+  assert.equal(readMilestoneLifecycleStatus("M001"), "completed");
+  git(["branch", "--set-upstream-to", "origin/main"], worktree); // so the branch counts as ahead
+  const remoteRefs = git(["ls-remote", "--heads", remote], worktree);
+
+  const closeout = runInteractiveUnitCloseout({
+    basePath: worktree, canonicalToolName: "gsd_complete_milestone", input: { milestoneId: "M001" },
+  });
+
+  assert.equal(closeout?.gitVerdict, "nothing-to-commit");
+  assert.equal(git(["ls-remote", "--heads", remote], worktree), remoteRefs);
   assert.equal(queryJournal(worktree, { eventType: "milestone-pushed" }).length, 0);
 });
