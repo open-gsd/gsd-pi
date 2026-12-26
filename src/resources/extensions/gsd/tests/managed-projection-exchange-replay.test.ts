@@ -5,18 +5,21 @@
 // wedging the journal (#2193, #2108).
 
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
+import { createHash } from "node:crypto";
 import {
   existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 
 import {
@@ -28,6 +31,7 @@ import {
 import {
   _recoverManagedProjectionMutationsForTest,
   beginManagedProjectionMutation,
+  scanProjectionRootStructure,
   loadManagedProjectionPaths,
   loadUnboundProjectionEvidence,
 } from "../managed-projection-history.ts";
@@ -122,6 +126,7 @@ function writeExchangeJournal(
     temporaryIdentity,
     replacementPath: `${fixture.temporaryPath}.replaced`,
     replacementIdentity: fixture.replacementIdentity,
+    originalDigest: `sha256:${createHash("sha256").update("reviewed\n").digest("hex")}`,
     quarantinePath: null,
     quarantineIdentity: null,
     placeholderIdentity: fixture.placeholderIdentity,
@@ -157,6 +162,118 @@ function handleFailingExchangePaths(
   });
 }
 
+for (const slot of ["guardPath", "logicalPath"] as const) {
+  test(`write replay retains bytes added to the ${slot} before publication`, (t) => {
+    const fixture = prepareExchangeFixture("gsd-write-retain-");
+    t.after(() => cleanupFixture(fixture.base));
+    writeExchangeJournal(fixture);
+    const bytes = Buffer.from([0, 255, 65]);
+    writeFileSync(join(fixture.rootPath, fixture[slot]), bytes);
+
+    for (let pass = 0; pass < 2; pass++) {
+      assert.ok(loadManagedProjectionPaths(fixture.base).includes(fixture.logicalPath));
+      assert.equal(readFileSync(join(fixture.rootPath, fixture.logicalPath), "utf8"), "replacement\n");
+      const entries = loadUnboundProjectionEvidence(fixture.base);
+      assert.equal(entries.length, 1);
+      assert.equal(entries[0]!.logicalPath, fixture.logicalPath);
+      assert.deepEqual(readFileSync(join(fixture.rootPath, entries[0]!.evidencePath)), bytes);
+      assert.equal(existsSync(fixture.journalPath), false);
+    }
+  });
+}
+
+for (const boundary of ["guard recorded", "placeholder moved"]) {
+  test(`write replay survives another crash after ${boundary}`, (t) => {
+    const f = prepareExchangeFixture("gsd-retain-crash-");
+    t.after(() => cleanupFixture(f.base));
+    writeExchangeJournal(f);
+    writeFileSync(join(f.rootPath, boundary === "guard recorded" ? f.guardPath : f.logicalPath), "mine");
+    const stat = lstatSync(f.rootPath, { bigint: true });
+    const real = acquireProjectionRootIdentityLock(f.rootPath, String(stat.dev), String(stat.ino));
+    const interrupted = new Proxy(real, {
+      get(target, property) {
+        if (boundary === "placeholder moved" && property === "quarantineFile") {
+          return (source: string, destination: string) => {
+            target.quarantineFile(source, destination);
+            throw new Error("second crash");
+          };
+        }
+        if (boundary === "guard recorded" && property === "writeFile") {
+          return (path: string, content: Buffer) => {
+            target.writeFile(path, content);
+            if (path.endsWith("unbound-projection-evidence.json")) throw new Error("second crash");
+          };
+        }
+        const value = Reflect.get(target, property);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    assert.throws(() => _recoverManagedProjectionMutationsForTest(() => interrupted, f.base), /second crash/);
+    for (let pass = 0; pass < 2; pass++) {
+      assert.ok(loadManagedProjectionPaths(f.base).includes(f.logicalPath));
+      const entries = loadUnboundProjectionEvidence(f.base);
+      assert.equal(entries.length, 1);
+      assert.equal(readFileSync(join(f.rootPath, entries[0]!.evidencePath), "utf8"), "mine");
+      assert.equal(readFileSync(join(f.rootPath, f.logicalPath), "utf8"), "replacement\n");
+      assert.equal(existsSync(f.journalPath), false);
+    }
+  });
+}
+
+for (const step of [1, 2, 3]) {
+  test(`write replay finishes rotation step ${step}`, (t) => {
+    const f = prepareExchangeFixture("gsd-rotation-");
+    t.after(() => cleanupFixture(f.base));
+    writeExchangeJournal(f);
+    const left = join(f.rootPath, f.logicalPath);
+    const right = join(f.rootPath, f.temporaryPath);
+    const guard = join(f.rootPath, f.guardPath);
+    if (process.platform === "win32") {
+      rmSync(guard);
+      if (step >= 2) renameSync(right, guard);
+      if (step >= 3) renameSync(left, right);
+    } else {
+      const swap = (a: string, b: string) => {
+        renameSync(a, a + ".swap");
+        renameSync(b, a);
+        renameSync(a + ".swap", b);
+      };
+      swap(right, guard);
+      if (step >= 2) swap(left, guard);
+      if (step >= 3) swap(right, guard);
+    }
+    for (let pass = 0; pass < 2; pass++) {
+      assert.ok(loadManagedProjectionPaths(f.base).includes(f.logicalPath));
+      assert.equal(readFileSync(left, "utf8"), "replacement\n");
+      assert.deepEqual(loadUnboundProjectionEvidence(f.base), []);
+      for (const path of [guard, right, f.journalPath, join(f.rootPath, f.replacementPath)]) {
+        assert.equal(existsSync(path), false);
+      }
+    }
+  });
+}
+
+test("write replay protects a populated guard rotated into the right slot", {
+  skip: process.platform === "win32",
+}, (t) => {
+  const f = prepareExchangeFixture("gsd-rotated-guard-");
+  t.after(() => cleanupFixture(f.base));
+  writeExchangeJournal(f);
+  const right = join(f.rootPath, f.temporaryPath);
+  const guard = join(f.rootPath, f.guardPath);
+  renameSync(right, right + ".swap");
+  renameSync(guard, right);
+  renameSync(right + ".swap", guard);
+  writeFileSync(right, "mine");
+  for (let pass = 0; pass < 2; pass++) {
+    assert.ok(loadManagedProjectionPaths(f.base).includes(f.logicalPath));
+    const entries = loadUnboundProjectionEvidence(f.base);
+    assert.equal(entries.length, 1);
+    assert.equal(readFileSync(join(f.rootPath, entries[0]!.evidencePath), "utf8"), "mine");
+    assert.equal(readFileSync(join(f.rootPath, f.logicalPath), "utf8"), "replacement\n");
+  }
+});
+
 test("converged journaled exchange replay retires the entry without re-exchanging", (t) => {
   const fixture = prepareExchangeFixture("gsd-exchange-replay-converged-");
   t.after(() => cleanupFixture(fixture.base));
@@ -166,6 +283,7 @@ test("converged journaled exchange replay retires the entry without re-exchangin
   // path, so a blind replay would fail on the guard identity.
   const stat = lstatSync(fixture.rootPath, { bigint: true });
   const handle = acquireProjectionRootIdentityLock(fixture.rootPath, stat.dev.toString(), stat.ino.toString());
+  let reusedGuardIdentity: boolean;
   try {
     handle.exchangePaths(
       fixture.logicalPath,
@@ -175,16 +293,27 @@ test("converged journaled exchange replay retires the entry without re-exchangin
       fixture.guardPath,
       fixture.guardIdentity,
     );
+    writeFileSync(join(fixture.rootPath, fixture.guardPath), "racing occupant\n");
+    reusedGuardIdentity = handle.pathIdentity(fixture.guardPath) === fixture.guardIdentity;
   } finally {
     handle.close();
   }
-  writeFileSync(join(fixture.rootPath, fixture.guardPath), "racing occupant\n");
   writeExchangeJournal(fixture);
 
   assert.ok(loadManagedProjectionPaths(fixture.base).includes(fixture.logicalPath));
   assert.equal(readFileSync(join(fixture.rootPath, fixture.logicalPath), "utf8"), "replacement\n");
   assert.equal(existsSync(fixture.journalPath), false);
-  assert.deepEqual(loadUnboundProjectionEvidence(fixture.base), []);
+  // An immediately reused inode looks like the original guard with new
+  // content. Replay records it. A distinct occupant stays at the guard path.
+  const records = loadUnboundProjectionEvidence(fixture.base);
+  if (reusedGuardIdentity) {
+    assert.equal(records.length, 1);
+    assert.equal(records[0]!.kind, "quarantine");
+    assert.equal(records[0]!.logicalPath, fixture.logicalPath);
+  } else {
+    assert.deepEqual(records, []);
+  }
+  assert.equal(readFileSync(join(fixture.rootPath, records[0]?.evidencePath ?? fixture.guardPath), "utf8"), "racing occupant\n");
 });
 
 test("journaled exchange replay re-binds drifted staging identity when content matches", (t) => {
@@ -469,4 +598,300 @@ test("a transient error quoting the retirement phrase in a path is not a retirem
     1,
   );
   assert.deepEqual(loadUnboundProjectionEvidence(fixture.base), []);
+});
+
+function journalFixture(t: TestContext, operation: "write" | "remove" | "remove-tree", fresh = false) {
+  const base = mkdtempSync(join(tmpdir(), "gsd-journal-"));
+  t.after(() => cleanupFixture(base));
+  const root = join(base, ".gsd");
+  const tree = operation === "remove-tree";
+  const path = join(root, tree ? "milestones/M001" : "notes/result.md");
+  mkdirSync(tree ? path : join(root, "notes"), { recursive: true });
+  assert.ok(openDatabase(join(root, "gsd.db")));
+  if (!fresh) writeFileSync(tree ? join(path, "old.md") : path, "original");
+  const writing = operation === "write";
+  const mutation = beginManagedProjectionMutation(path, operation, writing ? "new" : null, writing ? "utf8" : null)!;
+  mutation.handle.close();
+  const right = join(root, (mutation.replacementPath ?? mutation.quarantinePath)!);
+  const guard = join(root, mutation.exchangeGuardPath);
+  const interrupt = (before: (method: string, args: string[], handle: ProjectionRootIdentityLock) => void) => {
+    const stat = lstatSync(root, { bigint: true });
+    const real = acquireProjectionRootIdentityLock(root, String(stat.dev), String(stat.ino));
+    _recoverManagedProjectionMutationsForTest(() => new Proxy(real, {
+      get(target, property) {
+        const value = Reflect.get(target, property);
+        if (typeof value !== "function") return value;
+        return (...args: string[]) => {
+          before(String(property), args, target);
+          return value.apply(target, args);
+        };
+      },
+    }), base);
+  };
+  return { base, root, path, right, guard, mutation, interrupt };
+}
+
+const userBytes = Buffer.from([0, 127, 255, 61]);
+
+for (const operation of ["remove-tree", "remove", "write"] as const) {
+  for (const step of ["before", "unbound", "first", "second", "third", "completed", "old journal"] as const) {
+    for (const edited of [true, false]) {
+      test(`original content: ${operation} ${step} ${edited ? "edited" : "unchanged"}`, (t) => {
+        const { base, root, path, right, guard, mutation, interrupt } = journalFixture(t, operation);
+        let original = path;
+        if (step === "old journal") {
+          const journal = JSON.parse(readFileSync(mutation.journalPath, "utf8"));
+          delete journal.originalDigest;
+          journal.operation = operation;
+          writeFileSync(mutation.journalPath, JSON.stringify(journal));
+        } else if (step !== "before") {
+          assert.throws(() => interrupt((method, args, handle) => {
+            if (step === "unbound") {
+              if (method === "writeFile" && existsSync(guard)) throw new Error("crash");
+              return;
+            }
+            if (method !== "exchangePaths") return;
+            if (step === "completed") {
+              handle.exchangePaths(args[0]!, args[1]!, args[2]!, args[3]!, args[4]!, args[5]!);
+              original = right;
+            } else if (process.platform === "win32") {
+              rmSync(guard, { recursive: true });
+              if (step !== "first") renameSync(right, guard);
+              if (step === "third") {
+                renameSync(path, right);
+                original = right;
+              }
+            } else {
+              const swap = (a: string, b: string) => {
+                renameSync(a, a + ".swap");
+                renameSync(b, a);
+                renameSync(a + ".swap", b);
+              };
+              swap(right, guard);
+              if (step !== "first") {
+                swap(path, guard);
+                original = guard;
+              }
+              if (step === "third") {
+                swap(right, guard);
+                original = right;
+              }
+            }
+            throw new Error("crash");
+          }), /crash/);
+        }
+        const tree = operation === "remove-tree";
+        if (edited) writeFileSync(tree ? join(original, "user.bin") : original, userBytes);
+        for (let pass = 0; pass < 2; pass++) {
+          loadManagedProjectionPaths(base);
+          const records = loadUnboundProjectionEvidence(base).filter(row => join(root, row.evidencePath) !== guard);
+          if (edited) {
+            assert.ok(records.some(row => {
+              const kept = join(root, row.evidencePath);
+              const file = tree ? join(kept, "user.bin") : kept;
+              return existsSync(file) && readFileSync(file).equals(userBytes);
+            }), "edited bytes must have a record");
+          }
+          assert.equal(records.length, edited || step === "old journal" ? 1 : 0);
+          if (records.length) {
+            const kept = join(root, records[0]!.evidencePath);
+            const file = tree ? join(kept, edited ? "user.bin" : "old.md") : kept;
+            assert.deepEqual(readFileSync(file), edited ? userBytes : Buffer.from("original"));
+            if (tree) assert.equal(readFileSync(join(kept, "old.md"), "utf8"), "original");
+          }
+          assert.equal(existsSync(mutation.journalPath), false);
+          if (operation === "write") assert.equal(readFileSync(path, "utf8"), "new");
+          else assert.equal(existsSync(path), false);
+        }
+      });
+    }
+  }
+}
+
+
+for (const fresh of [true, false]) {
+  test(`publication cleanup retains edits in a ${fresh ? "new" : "replacement"} write placeholder`, (t) => {
+    const { base, path, root, interrupt, mutation } = journalFixture(t, "write", fresh);
+    assert.throws(() => interrupt((method, args) => {
+      if (fresh ? method === "prepareFileTemporary" && args[0] === mutation.exchangeGuardPath
+        : method === "writeFile" && existsSync(path) && readFileSync(path).length === 0) {
+        throw new Error("publication crash");
+      }
+    }), /publication crash/);
+    writeFileSync(path, userBytes);
+    for (let i = 0; i < 2; i++) {
+      loadManagedProjectionPaths(base);
+      assert.equal(readFileSync(path, "utf8"), "new");
+      const rows = loadUnboundProjectionEvidence(base);
+      assert.equal(rows.length, 1);
+      assert.deepEqual(readFileSync(join(root, rows[0]!.evidencePath)), userBytes);
+    }
+  });
+}
+
+test("publication cleanup retains edited staging if the target becomes a directory", (t) => {
+  const { base, root, path, mutation, interrupt } = journalFixture(t, "write", true);
+  assert.throws(() => interrupt((method) => {
+    if (method === "pathExists" && existsSync(join(root, mutation.temporaryPath!))) throw new Error("staged");
+  }), /staged/);
+  mkdirSync(path);
+  writeFileSync(join(root, mutation.temporaryPath!), userBytes);
+  for (let i = 0; i < 2; i++) {
+    loadManagedProjectionPaths(base);
+    const rows = loadUnboundProjectionEvidence(base);
+    const kept = rows.find(row => row.kind === "temporary");
+    assert.ok(kept);
+    assert.deepEqual(readFileSync(join(root, kept.evidencePath)), userBytes);
+  }
+});
+
+for (const mode of ["legacy", "remove", "recreated", "junction", "late file"]) {
+  test(`folder placeholder cleanup survives ${mode}`, (t) => {
+    const { base, root, path, mutation, interrupt } = journalFixture(t, "remove-tree", mode === "legacy");
+    if (mode === "legacy") {
+      closeDatabase();
+      rmSync(join(root, "gsd.db"));
+      const entry = JSON.parse(readFileSync(mutation.journalPath, "utf8"));
+      entry.legacyCleanup = true;
+      writeFileSync(mutation.journalPath, JSON.stringify(entry));
+    }
+    const file = join(path, "user.bin");
+    assert.throws(() => interrupt((method, args, handle) => {
+      if (method !== "exchangePaths") return;
+      handle.exchangePaths(args[0]!, args[1]!, args[2]!, args[3]!, args[4]!, args[5]!);
+
+      throw new Error("swap finished");
+    }), /swap finished/);
+    if (mode === "late file") {
+      assert.throws(() => interrupt((method, args) => {
+        if ((method === "removeDirectory" || method === "removeFileViaGuardExact") && args[0] === mutation.logicalPath) {
+          writeFileSync(file, userBytes);
+          assert.equal(method, "removeDirectory");
+        }
+      }), /not empty|os error 145/i);
+    } else {
+      writeFileSync(file, userBytes);
+      if (mode === "junction") {
+        const outside = join(base, "outside");
+        mkdirSync(outside);
+        symlinkSync(outside, join(path, "link"), process.platform === "win32" ? "junction" : "dir");
+        assert.throws(() => loadManagedProjectionPaths(base));
+        assert.ok(scanProjectionRootStructure(base).some(item => item.logicalPath === mutation.logicalPath + "/link"));
+        rmSync(join(path, "link"));
+      } else {
+        assert.throws(() => interrupt((method, args, handle) => {
+          if (method !== "quarantineTree") return;
+          handle.quarantineTree(args[0]!, args[1]!);
+          throw new Error("moved");
+        }), /moved/);
+        if (mode === "recreated") mkdirSync(path);
+      }
+    }
+    for (let i = 0; i < 2; i++) {
+      loadManagedProjectionPaths(base);
+      const rows = loadUnboundProjectionEvidence(base);
+      const kept = rows.filter(row => existsSync(join(root, row.evidencePath, "user.bin")));
+      assert.equal(kept.length, 1);
+      assert.deepEqual(readFileSync(join(root, kept[0]!.evidencePath, "user.bin")), userBytes);
+      assert.equal(existsSync(mutation.journalPath), false);
+    }
+  });
+}
+
+test("write guard restaging survives a crash before the new guard is created", (t) => {
+  const { base, root, path, guard, mutation, interrupt } = journalFixture(t, "write", true);
+  assert.throws(() => interrupt(method => {
+    if (method === "exchangePaths") throw new Error("exchange stopped");
+  }), /exchange stopped/);
+  writeFileSync(guard, userBytes);
+  assert.throws(() => interrupt((method, args, handle) => {
+    if (method !== "writeFile" || !args[0]!.endsWith(".json")) return;
+    const journal = JSON.parse(String(args[1]));
+    if (!journal.exchangeGuardPath || journal.exchangeGuardPath === mutation.exchangeGuardPath) return;
+    handle.writeFile(args[0]!, Buffer.from(args[1]!));
+    throw new Error("restage stopped");
+  }), /restage stopped/);
+  const journal = JSON.parse(readFileSync(mutation.journalPath, "utf8"));
+  assert.equal(journal.exchangeGuardIdentity, null);
+  assert.equal(journal.exchangeState, null);
+  assert.equal(existsSync(join(root, journal.exchangeGuardPath)), false);
+  for (let pass = 0; pass < 2; pass++) {
+    loadManagedProjectionPaths(base);
+    assert.equal(readFileSync(path, "utf8"), "new");
+    assert.deepEqual(loadUnboundProjectionEvidence(base).map(row => row.evidencePath), [mutation.exchangeGuardPath]);
+    assert.deepEqual(readFileSync(guard), userBytes);
+  }
+});
+
+test("write guard refuses to move a replacement occupant of the placeholder", (t) => {
+  const { base, root, path, mutation, interrupt } = journalFixture(t, "write", true);
+  const slot = join(root, mutation.temporaryPath!);
+  assert.throws(() => interrupt((method, args, handle) => {
+    if (method !== "exchangePaths") return;
+    handle.exchangePaths(args[0]!, args[1]!, args[2]!, args[3]!, args[4]!, args[5]!);
+    throw new Error("swap stopped");
+  }), /swap stopped/);
+  renameSync(slot, slot + ".saved");
+  writeFileSync(slot, userBytes);
+  assert.throws(() => loadManagedProjectionPaths(base), /placeholder identity changed/);
+  assert.deepEqual(readFileSync(slot), userBytes);
+  assert.equal(readFileSync(path, "utf8"), "new");
+  assert.ok(existsSync(mutation.journalPath));
+});
+
+test("write guard retains bytes added to the initial publication placeholder", (t) => {
+  const { base, root, path, mutation, interrupt } = journalFixture(t, "write", true);
+  interrupt(method => {
+    if (method === "exchangePaths") writeFileSync(path, userBytes);
+  });
+  assert.equal(existsSync(mutation.journalPath), false);
+  assert.equal(existsSync(join(root, mutation.temporaryPath!)), false);
+  for (let pass = 0; pass < 2; pass++) {
+    loadManagedProjectionPaths(base);
+    assert.equal(readFileSync(path, "utf8"), "new");
+    const rows = loadUnboundProjectionEvidence(base);
+    assert.equal(rows.length, 1);
+    assert.deepEqual(readFileSync(join(root, rows[0]!.evidencePath)), userBytes);
+  }
+});
+
+test("write replay lists a moved exchange placeholder after its name is reused", (t) => {
+  const f = prepareExchangeFixture("gsd-moved-guard-");
+  t.after(() => {
+    assert.equal(dirname(realpathSync(f.base)), realpathSync(tmpdir()));
+    cleanupFixture(f.base);
+  });
+  writeExchangeJournal(f);
+  const guard = join(f.rootPath, f.guardPath);
+  const target = join(f.rootPath, f.logicalPath);
+  const staging = join(f.rootPath, f.temporaryPath);
+  const scratch = join(f.rootPath, "notes", "scratch");
+  renameSync(target, scratch);
+  renameSync(staging, target);
+  renameSync(scratch, staging);
+  const hex = createHash("sha256").update(`placeholder\0${f.guardPath}\0${f.guardIdentity}`).digest("hex");
+  const token = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+  const moved = `notes/.gsd-projection-remove-${token}`;
+  writeFileSync(guard, "saved");
+  renameSync(guard, join(f.rootPath, moved));
+  writeFileSync(guard, "new");
+  for (let pass = 0; pass < 2; pass++) {
+    assert.ok(loadManagedProjectionPaths(f.base).includes(f.logicalPath));
+    assert.deepEqual(loadUnboundProjectionEvidence(f.base).map(e => e.evidencePath), [moved]);
+    assert.equal(readFileSync(join(f.rootPath, moved), "utf8"), "saved");
+    assert.equal(readFileSync(guard, "utf8"), "new");
+  }
+});
+
+test("journal replay checks saved exchange paths before resuming", (t) => {
+  const f = prepareExchangeFixture("gsd-journal-path-");
+  t.after(() => cleanupFixture(f.base));
+  writeExchangeJournal(f);
+  const journal = JSON.parse(readFileSync(f.journalPath, "utf8"));
+  journal.temporaryPath = journal.temporaryPath.replace("/", "\\");
+  journal.replacementPath = `${journal.temporaryPath}.replaced`;
+  journal.exchangeState.rightPath = journal.temporaryPath;
+  writeFileSync(f.journalPath, JSON.stringify(journal));
+  assert.throws(() => loadManagedProjectionPaths(f.base), /managed projection mutation is invalid/);
+  assert.equal(readFileSync(join(f.rootPath, f.temporaryPath), "utf8"), "replacement\n");
 });

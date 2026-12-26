@@ -139,6 +139,7 @@ interface PersistedManagedProjectionMutation {
   replacementIdentity: string | null;
   quarantinePath: string | null;
   quarantineIdentity: string | null;
+  originalDigest: string | null;
   placeholderIdentity: string | null;
   exchangeGuardPath: string;
   exchangeGuardIdentity: string | null;
@@ -206,7 +207,7 @@ interface UnboundProjectionEvidenceResolution {
   exchangePath: string | null;
   exchangeIdentity: string | null;
   resolvedViaCopyFallback?: boolean;
-  phase: "prepared" | "guarded" | "published" | "deleting";
+  phase: "prepared" | "copying" | "guarded" | "published" | "deleting";
 }
 
 function logicalProjectionPath(targetRoot: string, filePath: string): string {
@@ -244,6 +245,7 @@ function openManagedProjectionRoot(targetRoot: string): ProjectionRootIdentityLo
     realpathSync(projectionRoot),
     stat.dev.toString(),
     stat.ino.toString(),
+    waitForProjectionRoot,
   );
 }
 
@@ -398,16 +400,22 @@ function openManagedProjectionRootWithRetry<T>(
   wait: (delayMs: number) => void = (delayMs) => {
     Atomics.wait(projectionRootLockRetrySleep, 0, 0, delayMs);
   },
+  delays: readonly number[] = PROJECTION_ROOT_LOCK_RETRY_DELAYS_MS,
 ): T {
   for (let attempt = 0; ; attempt++) {
     try {
       return open();
     } catch (error) {
-      const delay = PROJECTION_ROOT_LOCK_RETRY_DELAYS_MS[attempt];
+      const delay = delays[attempt];
       if (delay === undefined || !isTransientProjectionRootLockError(error)) throw error;
       wait(delay);
     }
   }
+}
+
+function waitForProjectionRoot(open: () => ProjectionRootIdentityLock): ProjectionRootIdentityLock {
+  const delays = process.platform === "win32" ? [5, 10, 20, 40, 80, 160, 320, 640, 850] : undefined;
+  return openManagedProjectionRootWithRetry(open, undefined, delays);
 }
 
 export function _openManagedProjectionRootWithRetryForTest<T>(
@@ -420,13 +428,13 @@ export function _openManagedProjectionRootWithRetryForTest<T>(
 function withManagedProjectionRoot<T>(
   targetRoot: string,
   operation: (handle: ProjectionRootIdentityLock) => T,
-  open: (root: string) => ProjectionRootIdentityLock = openManagedProjectionRoot,
+  open?: (root: string) => ProjectionRootIdentityLock,
 ): T {
   // The native control-publication replay can throw during the open itself
   // or during the first journal-directory access inside the operation, so
   // both are covered by the supervised retry (#2154).
   const run = (): T => {
-    const handle = openManagedProjectionRootWithRetry(() => open(targetRoot));
+    const handle = open ? openManagedProjectionRootWithRetry(() => open(targetRoot)) : openManagedProjectionRoot(targetRoot);
     try {
       managedProjectionRootBoundaryForTest?.("operation");
       return operation(handle);
@@ -567,8 +575,15 @@ export function _recoverManagedProjectionMutationsForTest(
   }, open);
 }
 
+function isProjectRelativePath(value: unknown): value is string {
+  if (typeof value !== "string" || value.includes("\\") || value.includes("\0")) return false;
+  // Unix allows colons in names. Never interpret a leading drive prefix as a project path.
+  if (process.platform === "win32" ? value.includes(":") : /^[a-z]:/iu.test(value)) return false;
+  return value.split("/").every(part => part !== "" && part !== "." && part !== "..");
+}
+
 function parseManagedProjectionPaths(value: unknown): string[] {
-  if (!Array.isArray(value) || value.some((entry) => typeof entry !== "string")) {
+  if (!Array.isArray(value) || !value.every(isProjectRelativePath)) {
     throw new Error("managed projection history is invalid");
   }
   return [...new Set(value)].sort();
@@ -673,6 +688,27 @@ function fallbackProjectionContentDigest(path: string, scope: "file" | "tree"): 
   return `sha256:${hash.digest("hex")}`;
 }
 
+// A companion of control evidence has no descriptor authorizing a write
+// to the control file. Review it in place under its own protocol name.
+function isControlCompanion(path: string): boolean {
+  return (dirname(path) === "." || classifyGsdLogicalPath(path) === "control")
+    && /^\.gsd-projection-(?:remove|exchange)-[0-9a-f-]{36}$/u.test(basename(path));
+}
+
+function checkEvidencePaths(value: unknown): asserts value is unknown[] {
+  if (!Array.isArray(value)) throw new Error("unbound projection evidence is invalid");
+  for (const entry of value) {
+    const r = entry?.resolution;
+    if (!isProjectRelativePath(entry?.evidencePath) || !isProjectRelativePath(entry.logicalPath)
+      || (entry.origin === "native-control" && (entry.scope !== "file" || entry.kind !== "quarantine"))
+      || (r !== undefined && (r === null || typeof r !== "object"
+        || [r.guardPath, r.exchangePath, r.stagingPath, r.destinationPath]
+          .some(path => path != null && !isProjectRelativePath(path))))) {
+      throw new Error("unbound projection evidence is invalid");
+    }
+  }
+}
+
 function readFallbackUnboundProjectionEvidence(targetRoot: string): UnboundProjectionEvidence[] {
   const path = join(gsdProjectionRoot(targetRoot), UNBOUND_EVIDENCE_LOGICAL_PATH);
   if (!existsSync(path)) return [];
@@ -684,7 +720,7 @@ function readFallbackUnboundProjectionEvidence(targetRoot: string): UnboundProje
     );
   }
   const value = JSON.parse(readFileSync(path, "utf8")) as unknown;
-  if (!Array.isArray(value)) throw new Error("unbound projection evidence is invalid");
+  checkEvidencePaths(value);
   return value.map((entry): UnboundProjectionEvidence => {
     if (entry === null || typeof entry !== "object") throw new Error("unbound projection evidence is invalid");
     const evidence = entry as Record<string, unknown>;
@@ -703,10 +739,18 @@ function readFallbackUnboundProjectionEvidence(targetRoot: string): UnboundProje
       // poison the degraded read: it stays enumerated and resolvable, and the
       // resolution consent still pins the live reviewed bytes.
       || (evidence.transition !== "retained" && evidence.transition !== "resolving")
-      || classifyGsdLogicalPath(logicalPath) !== "managed"
+      || (classifyGsdLogicalPath(logicalPath) !== "managed"
+        && !(kind === "canonical" && scope === "file" && isControlCompanion(logicalPath)))
       || (kind === "canonical" && evidencePath !== logicalPath)
       || evidence.evidenceId !== evidenceId(evidencePath, kind, logicalPath, scope)) {
       throw new Error("unbound projection evidence is invalid");
+    }
+    if (evidence.resolution !== undefined) {
+      const r = evidence.resolution as Record<string, unknown>;
+      const defaults = evidenceResolutionPaths(evidence.evidenceId, evidencePath, null);
+      r.guardPath ??= defaults.guardPath;
+      r.exchangePath ??= defaults.exchangePath;
+      if (!validResolutionArtifacts(r, evidencePath)) throw new Error("unbound projection evidence is invalid");
     }
     fallbackProjectionPath(targetRoot, evidencePath);
     return evidence as unknown as UnboundProjectionEvidence;
@@ -984,7 +1028,9 @@ function parseNativeEvidenceDescriptor(name: string, value: unknown): NativeProj
   if (name !== `${token}.json` || descriptor.token !== token || descriptor.checksum !== checksum) {
     throw new Error("native projection evidence is invalid");
   }
-  if (basename(base.evidencePath as string) !== `.gsd-projection-remove-${token}`
+  if (![base.evidencePath, base.sourcePath, base.logicalPath].every(isProjectRelativePath)
+    || !["control", "managed"].includes(classifyGsdLogicalPath(base.logicalPath))
+    || basename(base.evidencePath as string) !== `.gsd-projection-remove-${token}`
     || evidenceDirectory !== sourceDirectory
     || evidenceDirectory !== logicalDirectory
     || nativeControlLogicalPath(base.sourcePath as string, base.reason as string) !== base.logicalPath) {
@@ -1069,8 +1115,8 @@ function readUnboundProjectionEvidence(handle: ProjectionRootIdentityLock): Unbo
   const value = handle.pathExists(UNBOUND_EVIDENCE_LOGICAL_PATH)
     ? JSON.parse(readProjectionControlFile(handle, UNBOUND_EVIDENCE_LOGICAL_PATH).toString("utf8")) as unknown
     : [];
-  if (!Array.isArray(value)) throw new Error("unbound projection evidence is invalid");
-  const nativeEvidencePaths = new Set<string>();
+  checkEvidencePaths(value);
+  const nativeEvidencePaths = new Map<string, string>();
   if (handle.pathExists(NATIVE_EVIDENCE_LOGICAL_ROOT)) {
     for (const name of handle.listDirectory(NATIVE_EVIDENCE_LOGICAL_ROOT)) {
       if (!/^[0-9a-f-]{36}\.json$/u.test(name)) throw new Error("native projection evidence is invalid");
@@ -1114,7 +1160,7 @@ function readUnboundProjectionEvidence(handle: ProjectionRootIdentityLock): Unbo
           transition: "retained",
         });
       }
-      nativeEvidencePaths.add(descriptor.evidencePath);
+      nativeEvidencePaths.set(descriptor.evidencePath, descriptor.logicalPath);
     }
   }
   const parseEntries = (): UnboundProjectionEvidence[] => value.map((entry): UnboundProjectionEvidence => {
@@ -1165,8 +1211,10 @@ function readUnboundProjectionEvidence(handle: ProjectionRootIdentityLock): Unbo
       || typeof logicalPath !== "string"
       || (evidenceIdentity !== null && typeof evidenceIdentity !== "string")
       || (kind !== "temporary" && kind !== "quarantine" && kind !== "canonical")
-      || (classifyGsdLogicalPath(logicalPath) !== "managed"
-        && (origin !== "native-control" || !nativeEvidencePaths.has(evidencePath)))
+      || (origin === "native-control"
+        ? nativeEvidencePaths.get(evidencePath) !== logicalPath
+        : classifyGsdLogicalPath(logicalPath) !== "managed"
+          && !(kind === "canonical" && scope === "file" && isControlCompanion(logicalPath)))
       || (origin !== undefined && origin !== "native-control")
       || (origin !== "native-control"
         && (kind === "canonical" ? evidencePath !== logicalPath : evidenceDirectory !== logicalDirectory))
@@ -1189,22 +1237,14 @@ function readUnboundProjectionEvidence(handle: ProjectionRootIdentityLock): Unbo
         || typeof parsedResolution.currentIdentity !== "string"
         || typeof parsedResolution.contentDigest !== "string"
         || (parsedResolution.destinationPath !== null && typeof parsedResolution.destinationPath !== "string")
-        || typeof parsedResolution.guardPath !== "string"
-        || !isEvidenceResolutionGuardPath(
-          parsedResolution.guardPath,
-          defaultResolutionPaths!.guardPath,
-        )
+        || !validResolutionArtifacts(parsedResolution, evidencePath)
         || (parsedResolution.guardIdentity !== null && typeof parsedResolution.guardIdentity !== "string")
         || (parsedResolution.stagingPath !== null && typeof parsedResolution.stagingPath !== "string")
         || parsedResolution.stagingPath !== defaultResolutionPaths?.stagingPath
         || (parsedResolution.stagingIdentity !== null && typeof parsedResolution.stagingIdentity !== "string")
-        || typeof parsedResolution.exchangePath !== "string"
-        || !isEvidenceResolutionExchangePath(
-          parsedResolution.exchangePath,
-          defaultResolutionPaths!.exchangePath,
-        )
         || (parsedResolution.exchangeIdentity !== null && typeof parsedResolution.exchangeIdentity !== "string")
         || (parsedResolution.phase !== "prepared"
+          && parsedResolution.phase !== "copying"
           && parsedResolution.phase !== "guarded"
           && parsedResolution.phase !== "published"
           && parsedResolution.phase !== "deleting")))) {
@@ -1316,6 +1356,10 @@ function recordUnboundProjectionEvidence(
     readonly evidenceIdentity?: string | null;
   },
 ): void {
+  if (evidence.scope === "file" && isControlCompanion(evidence.evidencePath)
+    && (classifyGsdLogicalPath(evidence.logicalPath) === "control" || isControlCompanion(evidence.logicalPath))) {
+    evidence = { ...evidence, kind: "canonical", logicalPath: evidence.evidencePath };
+  }
   const entries = readUnboundProjectionEvidence(handle);
   if (entries.some(entry => entry.evidencePath === evidence.evidencePath
     && entry.kind === evidence.kind
@@ -1342,7 +1386,7 @@ function removeNativeEvidenceDescriptor(
   for (const name of handle.listDirectory(NATIVE_EVIDENCE_LOGICAL_ROOT)) {
     if (!name.endsWith(".json")) continue;
     const path = `${NATIVE_EVIDENCE_LOGICAL_ROOT}/${name}`;
-    const descriptor = JSON.parse(readProjectionControlFile(handle, path).toString("utf8")) as Record<string, unknown>;
+    const descriptor = parseNativeEvidenceDescriptor(name, JSON.parse(readProjectionControlFile(handle, path).toString("utf8")));
     if (descriptor.evidencePath === evidencePath) {
       handle.removeFileViaGuardExact(
         path,
@@ -1392,7 +1436,9 @@ function validateMutation(value: unknown, targetRoot: string, path: string): Per
   if (value === null || typeof value !== "object") throw new Error("managed projection mutation is invalid");
   const mutation = value as Record<string, unknown>;
   const logicalPath = mutation["logicalPath"];
-  const operation = mutation["operation"];
+  const stored = mutation["operation"];
+  const operation = typeof stored === "string" ? stored.replace(/^v2-/u, "") : stored;
+  const originalDigest = mutation["originalDigest"];
   const legacyCleanup = mutation["legacyCleanup"] ?? false;
   const content = mutation["content"];
   const encoding = mutation["encoding"];
@@ -1442,11 +1488,10 @@ function validateMutation(value: unknown, targetRoot: string, path: string): Per
   const quarantineDirectory = typeof quarantinePath === "string"
     ? dirname(quarantinePath).replaceAll("\\", "/")
     : "";
-  if (typeof logicalPath !== "string"
-    || logicalPath.length === 0
-    || logicalPath.startsWith("../")
-    || logicalPath.includes("\0")
-    || logicalPath.split("/").some((part) => part.length === 0 || part === "." || part === "..")
+  if (!isProjectRelativePath(logicalPath)
+    || [temporaryPath, replacementPath, quarantinePath, exchangeGuardPath,
+      parsedExchange?.leftPath, parsedExchange?.rightPath, parsedExchange?.guardPath]
+      .some(saved => saved != null && !isProjectRelativePath(saved))
     || classifyGsdLogicalPath(logicalPath) !== "managed"
     || (operation !== "write" && operation !== "remove" && operation !== "remove-tree")
     || typeof legacyCleanup !== "boolean"
@@ -1505,6 +1550,7 @@ function validateMutation(value: unknown, targetRoot: string, path: string): Per
     replacementIdentity: replacementIdentity as string | null,
     quarantinePath: quarantinePath as string | null,
     quarantineIdentity: quarantineIdentity as string | null,
+    originalDigest: typeof originalDigest === "string" ? originalDigest : null,
     placeholderIdentity: placeholderIdentity as string | null,
     exchangeGuardPath: exchangeGuardPath as string,
     exchangeGuardIdentity: exchangeGuardIdentity as string | null,
@@ -1516,23 +1562,81 @@ function validateMutation(value: unknown, targetRoot: string, path: string): Per
 function persistMutation(handle: ProjectionRootIdentityLock, mutation: PersistedManagedProjectionMutation): void {
   const path = `${JOURNAL_LOGICAL_ROOT}/${basename(mutation.journalPath)}`;
   const { journalPath: _journalPath, targetRoot: _targetRoot, ...persisted } = mutation;
-  handle.writeFile(path, Buffer.from(`${JSON.stringify(persisted)}\n`));
+  // Older readers must reject this operation before replay. They would
+  // otherwise ignore the digest and authorize deletion of later edits.
+  const journal = { ...persisted, operation: `v2-${mutation.operation}` };
+  handle.writeFile(path, Buffer.from(`${JSON.stringify(journal)}\n`));
 }
 
+function placeholderEvidencePath(path: string, identity: string): string {
+  const parent = dirname(path).replaceAll("\\", "/");
+  const token = pathToken(`${path}\0${identity}`, "placeholder");
+  return `${parent === "." ? "" : `${parent}/`}.gsd-projection-remove-${token}`;
+}
+
+// The name must be reproducible if the process stops after the rename but
+// before the evidence index is written. Both inputs survive in the journal.
 function removePlaceholder(
   handle: ProjectionRootIdentityLock,
   path: string,
   identity: string,
+  logicalPath: string,
   directory: boolean,
 ): void {
-  if (!handle.pathExists(path)) return;
-  handle.removeFileViaGuardExact(
-    path,
-    identity,
-    path,
-    directory,
-    projectionContentDigest(handle, path, directory ? "tree" : "file"),
-  );
+  const observed = preparedArtifactStateUnderLock(handle, path);
+  if (observed.state === "empty") {
+    if (directory) {
+      if (handle.pathIdentity(path) !== identity) throw new Error("managed projection placeholder identity changed");
+      handle.removeDirectory(path);
+    } else handle.removeFileViaGuardExact(path, identity, path, false, observed.emptyDigest!);
+    return;
+  }
+  const evidencePath = placeholderEvidencePath(path, identity);
+  if (observed.state === "holds-content") {
+    if (handle.pathIdentity(path) !== identity) throw new Error("managed projection placeholder identity changed");
+    // Reject links while the journal still names the tree for doctor.
+    if (directory) projectionContentDigest(handle, path, "tree");
+    if (directory) handle.quarantineTree(path, evidencePath);
+    else handle.quarantineFile(path, evidencePath);
+  } else if (projectedIdentity(handle, evidencePath) !== identity) {
+    return;
+  }
+  recordUnboundProjectionEvidence(handle, {
+    evidencePath,
+    kind: "quarantine",
+    logicalPath,
+    scope: directory ? "tree" : "file",
+  });
+}
+
+function populatedGuard(handle: ProjectionRootIdentityLock, path: string, identity: string | null): boolean {
+  return identity !== null && projectedIdentity(handle, path) === identity
+    && preparedArtifactStateUnderLock(handle, path).state === "holds-content";
+}
+
+// During either intermediate Unix swap the disposable guard is at the
+// right path. Never let the last swap unlink bytes written there. The
+// displaced identity also identifies a restart during this repair.
+function rotatedGuardIdentity(
+  handle: ProjectionRootIdentityLock,
+  rightPath: string,
+  identity: string,
+  logicalPath: string,
+  directory: boolean,
+): string | null {
+  const actual = projectedIdentity(handle, rightPath);
+  if (actual === identity) {
+    if (!populatedGuard(handle, rightPath, identity)) return identity;
+  } else if (projectedIdentity(handle, placeholderEvidencePath(rightPath, identity)) !== identity) {
+    return null;
+  } else if (actual !== ABSENT_PROJECTION_IDENTITY) {
+    retainMovedPlaceholder(handle, rightPath, identity, logicalPath);
+    return preparedArtifactStateUnderLock(handle, rightPath).state === "empty" ? actual : null;
+  }
+  removePlaceholder(handle, rightPath, identity, logicalPath, directory);
+  return directory
+    ? handle.prepareDirectoryPlaceholder(rightPath)
+    : handle.prepareFileTemporary(rightPath, Buffer.alloc(0));
 }
 
 function exchangeMutationPaths(
@@ -1544,7 +1648,8 @@ function exchangeMutationPaths(
   rightIdentity: string,
   directory: boolean,
 ): void {
-  if (handle.pathExists(mutation.exchangeGuardPath) && mutation.exchangeGuardIdentity === null) {
+  if (handle.pathExists(mutation.exchangeGuardPath) && (mutation.exchangeGuardIdentity === null
+    || populatedGuard(handle, mutation.exchangeGuardPath, mutation.exchangeGuardIdentity))) {
     recordUnboundProjectionEvidence(handle, {
       evidencePath: mutation.exchangeGuardPath,
       kind: "quarantine",
@@ -1553,6 +1658,8 @@ function exchangeMutationPaths(
     });
     const parent = dirname(mutation.exchangeGuardPath).replaceAll("\\", "/");
     mutation.exchangeGuardPath = `${parent === "." ? "" : `${parent}/`}.gsd-projection-exchange-${randomUUID()}`;
+    mutation.exchangeGuardIdentity = null;
+    mutation.exchangeState = null;
     persistMutation(handle, mutation);
   }
   if (mutation.exchangeGuardIdentity === null) {
@@ -1594,6 +1701,19 @@ function projectedIdentity(handle: ProjectionRootIdentityLock, path: string): st
   return handle.pathExists(path) ? handle.pathIdentity(path) : ABSENT_PROJECTION_IDENTITY;
 }
 
+// A writer can recreate the original name between the move and the
+// index write. Look up the displaced identity before retiring the journal.
+function retainMovedPlaceholder(
+  handle: ProjectionRootIdentityLock, path: string, identity: string | null, logicalPath: string,
+): boolean {
+  if (identity === null) return false;
+  const evidencePath = placeholderEvidencePath(path, identity);
+  if (projectedIdentity(handle, evidencePath) !== identity) return false;
+  const scope = handle.pathKind(evidencePath) === "directory" ? "tree" : "file";
+  recordUnboundProjectionEvidence(handle, { evidencePath, kind: "quarantine", logicalPath, scope });
+  return true;
+}
+
 function retainExchangeParticipants(
   handle: ProjectionRootIdentityLock,
   mutation: PersistedManagedProjectionMutation,
@@ -1609,6 +1729,7 @@ function retainExchangeParticipants(
       scope,
     });
   };
+  retainMovedPlaceholder(handle, mutation.temporaryPath ?? mutation.logicalPath, mutation.placeholderIdentity, mutation.logicalPath);
   retain(mutation.logicalPath, "canonical");
   retain(mutation.temporaryPath, "temporary");
   retain(mutation.replacementPath, "quarantine");
@@ -1634,22 +1755,44 @@ function reconcileProjectionExchange(
 ): PersistedProjectionExchange | null {
   const exchange = mutation.exchangeState;
   if (exchange === null) return null;
-  // The swap landed before the clearing persist ran: only the journal needs
-  // to converge. Retire the entry instead of re-issuing the exchange.
-  if (exchange.rightIdentity !== ABSENT_PROJECTION_IDENTITY
-    && projectedIdentity(handle, exchange.leftPath) === exchange.rightIdentity) {
+  const left = projectedIdentity(handle, exchange.leftPath);
+  const right = projectedIdentity(handle, exchange.rightPath);
+  const guard = projectedIdentity(handle, exchange.guardPath);
+  const originalLeft = left === exchange.leftIdentity;
+  const originalRight = right === exchange.rightIdentity;
+  const swappedLeft = left === exchange.rightIdentity;
+  const swappedRight = right === exchange.leftIdentity;
+  // Windows unlinks the guard, then rotates through a vacant slot. Unix
+  // swaps pairs instead, so the guard identity occupies the right slot.
+  if (process.platform === "win32") {
+    if ((originalLeft && originalRight && guard === ABSENT_PROJECTION_IDENTITY)
+      || (originalLeft && right === ABSENT_PROJECTION_IDENTITY && guard === exchange.rightIdentity)
+      || (left === ABSENT_PROJECTION_IDENTITY && swappedRight && guard === exchange.rightIdentity)) {
+      return exchange;
+    }
+  } else if ((originalLeft && guard === exchange.rightIdentity)
+    || (swappedLeft && guard === exchange.leftIdentity)) {
+    const guardIdentity = rotatedGuardIdentity(
+      handle, exchange.rightPath, exchange.guardIdentity, mutation.logicalPath, mutation.operation === "remove-tree",
+    );
+    if (guardIdentity === null) retireExchangeWithRetainedEvidence(handle, mutation);
+    mutation.exchangeGuardIdentity = guardIdentity;
+    return { ...exchange, guardIdentity };
+  }
+  if (exchange.rightIdentity !== ABSENT_PROJECTION_IDENTITY && swappedLeft) {
+    // Unix can stop after the final swap and before guard cleanup.
+    if (swappedRight && (guard === exchange.guardIdentity || guard === ABSENT_PROJECTION_IDENTITY)) {
+      removePlaceholder(handle, exchange.guardPath, exchange.guardIdentity, mutation.logicalPath, mutation.operation === "remove-tree");
+    }
     mutation.exchangeState = null;
     mutation.exchangeGuardIdentity = null;
     persistMutation(handle, mutation);
     return null;
   }
-  // Anything other than a converged or staging-only drift is a contradiction
-  // between the persisted exchange and disk that replay cannot resolve.
-  if (projectedIdentity(handle, exchange.leftPath) !== exchange.leftIdentity
-    || projectedIdentity(handle, exchange.guardPath) !== exchange.guardIdentity) {
+  if (!originalLeft || guard !== exchange.guardIdentity) {
     retireExchangeWithRetainedEvidence(handle, mutation);
   }
-  if (projectedIdentity(handle, exchange.rightPath) === exchange.rightIdentity) return exchange;
+  if (originalRight) return exchange;
   return restageProjectionExchangeRight(handle, mutation, exchange);
 }
 
@@ -1740,22 +1883,10 @@ function resumeProjectionExchange(
 ): void {
   const exchange = reconcileProjectionExchange(handle, mutation);
   if (exchange === null) return;
-  try {
-    handle.exchangePaths(
-      exchange.leftPath,
-      exchange.rightPath,
-      exchange.leftIdentity,
-      exchange.rightIdentity,
-      exchange.guardPath,
-      exchange.guardIdentity,
-    );
-  } catch (error) {
-    retainFailedExchangeEvidence(handle, mutation, error, mutation.operation === "remove-tree");
-    throw error;
-  }
-  mutation.exchangeState = null;
-  mutation.exchangeGuardIdentity = null;
-  persistMutation(handle, mutation);
+  exchangeMutationPaths(
+    handle, mutation, exchange.leftPath, exchange.rightPath,
+    exchange.leftIdentity, exchange.rightIdentity, mutation.operation === "remove-tree",
+  );
 }
 
 function retainFailedExchangeEvidence(
@@ -1771,6 +1902,24 @@ function retainFailedExchangeEvidence(
   retireExchangeWithRetainedEvidence(handle, mutation);
 }
 
+// The displaced original is already in a private slot. A legacy journal
+// without a digest supplies no authority to delete its contents.
+function removeMutationContent(
+  handle: ProjectionRootIdentityLock, mutation: PersistedManagedProjectionMutation,
+  path: string, identity: string, digest = mutation.originalDigest,
+): void {
+  if (!handle.pathExists(path)) return;
+  const scope = mutation.operation === "remove-tree" ? "tree" : "file";
+  if (digest === null || handle.pathIdentity(path) !== identity || projectionContentDigest(handle, path, scope) !== digest) {
+    recordUnboundProjectionEvidence(handle, {
+      evidencePath: path, kind: path === mutation.temporaryPath ? "temporary" : "quarantine",
+      logicalPath: mutation.logicalPath, scope,
+    });
+    return;
+  }
+  handle.removeFileViaGuardExact(path, identity, path, scope === "tree", digest);
+}
+
 function applyWriteMutation(
   handle: ProjectionRootIdentityLock,
   mutation: PersistedManagedProjectionMutation,
@@ -1783,10 +1932,10 @@ function applyWriteMutation(
     && handle.pathIdentity(mutation.logicalPath) === mutation.temporaryIdentity
     && handle.readFile(mutation.logicalPath).equals(expected)) {
     if (mutation.placeholderIdentity !== null) {
-      removePlaceholder(handle, mutation.temporaryPath!, mutation.placeholderIdentity, false);
+      removePlaceholder(handle, mutation.temporaryPath!, mutation.placeholderIdentity, mutation.logicalPath, false);
     }
     if (mutation.replacementIdentity !== null) {
-      removePlaceholder(handle, mutation.replacementPath!, mutation.replacementIdentity, false);
+      removeMutationContent(handle, mutation, mutation.replacementPath!, mutation.replacementIdentity);
     }
     return;
   }
@@ -1814,7 +1963,8 @@ function applyWriteMutation(
       logicalPath: mutation.logicalPath,
       scope: "tree",
     });
-    removePlaceholder(handle, mutation.temporaryPath!, mutation.temporaryIdentity!, false);
+    removeMutationContent(handle, mutation, mutation.temporaryPath!, mutation.temporaryIdentity!,
+      `sha256:${createHash("sha256").update(expected).digest("hex")}`);
     handle.removeFile(`${JOURNAL_LOGICAL_ROOT}/${basename(mutation.journalPath)}`);
     throw new Error("managed projection target kind changed; recovery evidence retained");
   }
@@ -1851,7 +2001,7 @@ function applyWriteMutation(
       mutation.temporaryIdentity!,
       false,
     );
-    removePlaceholder(handle, mutation.temporaryPath!, mutation.placeholderIdentity, false);
+    removePlaceholder(handle, mutation.temporaryPath!, mutation.placeholderIdentity, mutation.logicalPath, false);
     return;
   }
   if (!handle.pathExists(mutation.logicalPath)) {
@@ -1870,7 +2020,7 @@ function applyWriteMutation(
       false,
     );
     if (handle.pathExists(mutation.temporaryPath!)) {
-      removePlaceholder(handle, mutation.temporaryPath!, mutation.placeholderIdentity, false);
+      removePlaceholder(handle, mutation.temporaryPath!, mutation.placeholderIdentity, mutation.logicalPath, false);
     }
     return;
   }
@@ -1932,8 +2082,8 @@ function applyWriteMutation(
     mutation.temporaryIdentity!,
     false,
   );
-  removePlaceholder(handle, mutation.temporaryPath!, mutation.placeholderIdentity!, false);
-  removePlaceholder(handle, mutation.replacementPath!, mutation.replacementIdentity!, false);
+  removePlaceholder(handle, mutation.temporaryPath!, mutation.placeholderIdentity!, mutation.logicalPath, false);
+  removeMutationContent(handle, mutation, mutation.replacementPath!, mutation.replacementIdentity!);
 }
 
 function applyRemoveMutation(
@@ -1942,7 +2092,9 @@ function applyRemoveMutation(
 ): void {
   resumeProjectionExchange(handle, mutation);
   const directory = mutation.operation === "remove-tree";
-  if (handle.pathExists(mutation.exchangeGuardPath)) {
+  if (handle.pathExists(mutation.exchangeGuardPath)
+    && !(mutation.quarantineIdentity === projectedIdentity(handle, mutation.logicalPath)
+      && mutation.placeholderIdentity === projectedIdentity(handle, mutation.quarantinePath!))) {
     const guardIdentity = handle.pathIdentity(mutation.exchangeGuardPath);
     if (mutation.placeholderIdentity === null || guardIdentity !== mutation.placeholderIdentity) {
       recordUnboundProjectionEvidence(handle, {
@@ -1963,15 +2115,12 @@ function applyRemoveMutation(
       }
       return;
     }
-    handle.removeFileViaGuardExact(
-      mutation.logicalPath,
-      mutation.placeholderIdentity,
-      mutation.logicalPath,
-      directory,
-      projectionContentDigest(handle, mutation.logicalPath, directory ? "tree" : "file"),
-    );
+    removePlaceholder(handle, mutation.logicalPath, mutation.placeholderIdentity, mutation.logicalPath, directory);
   }
   if (!handle.pathExists(mutation.logicalPath)) {
+    if (mutation.placeholderIdentity !== null) {
+      removePlaceholder(handle, mutation.logicalPath, mutation.placeholderIdentity, mutation.logicalPath, directory);
+    }
     if (!handle.pathExists(mutation.quarantinePath!)) return;
     if (mutation.quarantineIdentity === null
       || handle.pathIdentity(mutation.quarantinePath!) !== mutation.quarantineIdentity) {
@@ -1984,7 +2133,7 @@ function applyRemoveMutation(
       });
       return;
     }
-    removePlaceholder(handle, mutation.quarantinePath!, mutation.quarantineIdentity, directory);
+    removeMutationContent(handle, mutation, mutation.quarantinePath!, mutation.quarantineIdentity);
     return;
   }
   if (mutation.quarantineIdentity === null) {
@@ -2044,15 +2193,9 @@ function applyRemoveMutation(
     handle.removeFile(`${JOURNAL_LOGICAL_ROOT}/${basename(mutation.journalPath)}`);
     throw new Error("managed projection target identity changed; recovery evidence retained");
   }
-  handle.removeFileViaGuardExact(
-    mutation.logicalPath,
-    mutation.placeholderIdentity!,
-    mutation.logicalPath,
-    directory,
-    projectionContentDigest(handle, mutation.logicalPath, directory ? "tree" : "file"),
-  );
+  removePlaceholder(handle, mutation.logicalPath, mutation.placeholderIdentity!, mutation.logicalPath, directory);
   managedProjectionApplyFaultForTest?.();
-  removePlaceholder(handle, mutation.quarantinePath!, mutation.quarantineIdentity!, directory);
+  removeMutationContent(handle, mutation, mutation.quarantinePath!, mutation.quarantineIdentity!);
 }
 
 function containsProjectionFile(handle: ProjectionRootIdentityLock, path: string): boolean {
@@ -2129,14 +2272,8 @@ function applyLegacyCleanupMutation(
     }
   }
   legacyProjectionCleanupExchangeFaultForTest?.();
-  if (handle.pathExists(mutation.logicalPath)) {
-    handle.removeFileViaGuardExact(
-      mutation.logicalPath,
-      mutation.placeholderIdentity!,
-      mutation.logicalPath,
-      true,
-      projectionContentDigest(handle, mutation.logicalPath, "tree"),
-    );
+  if (mutation.placeholderIdentity !== null) {
+    removePlaceholder(handle, mutation.logicalPath, mutation.placeholderIdentity, mutation.logicalPath, true);
   }
   legacyProjectionCleanupBoundaryForTest?.();
   const milestone = basename(mutation.logicalPath);
@@ -2154,13 +2291,7 @@ function applyLegacyCleanupMutation(
     handle.removeFile(`${JOURNAL_LOGICAL_ROOT}/${basename(mutation.journalPath)}`);
     throw new Error("later authority appeared during orphan cleanup");
   }
-  handle.removeFileViaGuardExact(
-    activeQuarantinePath,
-    mutation.quarantineIdentity!,
-    activeQuarantinePath,
-    true,
-    projectionContentDigest(handle, activeQuarantinePath, "tree"),
-  );
+  removeMutationContent(handle, mutation, activeQuarantinePath, mutation.quarantineIdentity!);
 }
 
 function recoverManagedProjectionMutations(
@@ -2184,6 +2315,9 @@ function recoverManagedProjectionMutations(
       join(journalRoot(targetRoot), name),
     );
     try {
+      retainMovedPlaceholder(handle, mutation.exchangeGuardPath, mutation.exchangeGuardIdentity, mutation.logicalPath);
+      const slot = mutation.temporaryPath ?? mutation.logicalPath;
+      if (handle.pathExists(slot)) retainMovedPlaceholder(handle, slot, mutation.placeholderIdentity, mutation.logicalPath);
       if (mutation.legacyCleanup) applyLegacyCleanupMutation(handle, mutation);
       else if (mutation.operation === "write") applyWriteMutation(handle, mutation);
       else applyRemoveMutation(handle, mutation);
@@ -2316,8 +2450,7 @@ export function scanProjectionRootStructure(targetRoot: string): ProjectionRootS
   // Paths recorded in journal entries and the evidence index are data: only
   // a well-formed path below the root is followed.
   const inspectReferenced = (value: unknown): void => {
-    if (typeof value !== "string"
-      || value.split("/").some((part) => part.length === 0 || part === "." || part === "..")
+    if (!isProjectRelativePath(value)
       || relative(root, resolve(root, value)).replaceAll("\\", "/") !== value) return;
     if (inspect(value, null) === "directory") walk(value);
   };
@@ -2434,20 +2567,17 @@ function evidenceResolutionPaths(
   };
 }
 
-function isRandomizedEvidenceGuardPath(path: string): boolean {
-  return /^\.gsd-projection-remove-[0-9a-f-]{36}$/u.test(basename(path));
-}
-
-function isRandomizedEvidenceExchangePath(path: string): boolean {
-  return /^\.gsd-projection-exchange-[0-9a-f-]{36}$/u.test(basename(path));
-}
-
-function isEvidenceResolutionGuardPath(guardPath: string, expectedDefault: string): boolean {
-  return guardPath === expectedDefault || isRandomizedEvidenceGuardPath(guardPath);
-}
-
-function isEvidenceResolutionExchangePath(exchangePath: string, expectedDefault: string): boolean {
-  return exchangePath === expectedDefault || isRandomizedEvidenceExchangePath(exchangePath);
+function validResolutionArtifacts(resolution: unknown, evidencePath: string): boolean {
+  if (resolution === null || typeof resolution !== "object") return false;
+  const { guardPath, exchangePath, guardIdentity, phase } = resolution as Record<string, unknown>;
+  // Restaging changes the token, but never the directory or the name format.
+  const parent = dirname(evidencePath).replaceAll("\\", "/");
+  const prefix = parent === "." ? "" : `${parent}/`;
+  const matches = (path: unknown, name: RegExp): boolean =>
+    typeof path === "string" && path.startsWith(prefix) && name.test(path.slice(prefix.length));
+  return matches(guardPath, /^\.gsd-projection-remove-[0-9a-f-]{36}$/u)
+    && (exchangePath == null || matches(exchangePath, /^\.gsd-projection-exchange-[0-9a-f-]{36}$/u))
+    && (phase !== "copying" || (typeof guardIdentity === "string" && guardIdentity.length > 0));
 }
 
 function resolveEvidenceResolutionPaths(
@@ -2475,7 +2605,8 @@ function restageEvidenceResolutionExchange(
   const evidenceParent = dirname(evidence.evidencePath).replaceAll("\\", "/");
   const prefix = evidenceParent === "." ? "" : `${evidenceParent}/`;
 
-  if (handle.pathExists(paths.exchangePath) && resolution.exchangeIdentity === null) {
+  if (handle.pathExists(paths.exchangePath) && (resolution.exchangeIdentity === null
+    || populatedGuard(handle, paths.exchangePath, resolution.exchangeIdentity))) {
     recordUnboundProjectionEvidence(handle, {
       evidencePath: paths.exchangePath,
       kind: "quarantine",
@@ -2499,19 +2630,37 @@ function restageEvidenceResolutionExchange(
   }
 }
 
-function finalizeEvidenceGuardFromCopy(
-  handle: ProjectionRootIdentityLock,
-  evidence: UnboundProjectionEvidence,
-  paths: { exchangePath: string },
-): string {
+function finishEvidenceCopy(handle: ProjectionRootIdentityLock, evidence: UnboundProjectionEvidence): string {
   const resolution = evidence.resolution!;
-  if (resolution.exchangeIdentity !== null && handle.pathExists(paths.exchangePath)) {
-    removeResolutionPath(
-      handle,
-      paths.exchangePath,
-      resolution.exchangeIdentity,
-      false,
-    );
+  const paths = resolveEvidenceResolutionPaths(evidence);
+  const tree = evidence.scope === "tree";
+  const source = evidence.evidencePath;
+  const guard = resolution.guardPath;
+  // A completed copy can outlive a failed source removal. Reuse it on
+  // every retry. Never overwrite an interrupted or edited copy.
+  if (handle.pathExists(source)) {
+    if (!handle.pathExists(guard)) returnDriftedResolutionToReview(handle, evidence);
+    if (projectionContentDigest(handle, guard, evidence.scope) !== resolution.contentDigest) {
+      if (handle.pathIdentity(guard) !== resolution.guardIdentity
+        || preparedArtifactStateUnderLock(handle, guard).state !== "empty"
+        || handle.pathIdentity(source) !== resolution.currentIdentity
+        || projectionContentDigest(handle, source, evidence.scope) !== resolution.contentDigest) {
+        returnDriftedResolutionToReview(handle, evidence);
+      }
+      copyEvidence(handle, source, guard, evidence.scope);
+    }
+    if (projectionContentDigest(handle, guard, evidence.scope) !== resolution.contentDigest) {
+      returnDriftedResolutionToReview(handle, evidence);
+    }
+    if (handle.pathIdentity(source) !== resolution.currentIdentity
+      || projectionContentDigest(handle, source, evidence.scope) !== resolution.contentDigest) {
+      // The source may be only partially removed. Retain both versions.
+      returnDriftedResolutionToReview(handle, evidence);
+    }
+    handle.removeFileViaGuardExact(source, resolution.currentIdentity, source, tree, resolution.contentDigest);
+  }
+  if (resolution.exchangeIdentity !== null) {
+    removePlaceholder(handle, paths.exchangePath, resolution.exchangeIdentity, evidence.logicalPath, evidence.scope === "tree");
   }
   resolution.exchangeIdentity = null;
   resolution.guardIdentity = handle.pathIdentity(resolution.guardPath);
@@ -2584,8 +2733,10 @@ function copyEvidence(
       const childSource = `${source}/${name}`;
       const childDestination = `${destination}/${name}`;
       if (handle.pathKind(childSource) === "file") {
-        handle.writeFile(childDestination, handle.readFile(childSource));
+        if (!handle.pathExists(childDestination)) handle.writeFile(childDestination, handle.readFile(childSource));
       } else {
+        // Leave a conflicting file intact for the caller's digest check.
+        if (handle.pathExists(childDestination) && handle.pathKind(childDestination) !== "directory") continue;
         handle.createDirectory(childDestination);
         copyTree(childSource, childDestination);
       }
@@ -2603,28 +2754,12 @@ function persistResolvingEvidence(handle: ProjectionRootIdentityLock, evidence: 
   );
 }
 
-function removeResolutionPath(
-  handle: ProjectionRootIdentityLock,
-  path: string,
-  identity: string,
-  tree: boolean,
-): void {
-  if (handle.pathExists(path)) {
-    handle.removeFileViaGuardExact(
-      path,
-      identity,
-      path,
-      tree,
-      projectionContentDigest(handle, path, tree ? "tree" : "file"),
-    );
-  }
-}
-
 function moveEvidenceIntoGuard(
   handle: ProjectionRootIdentityLock,
   evidence: UnboundProjectionEvidence,
 ): string {
   const resolution = evidence.resolution!;
+  if (resolution.phase === "copying") return finishEvidenceCopy(handle, evidence);
   if (resolution.phase !== "prepared") return resolution.guardPath;
   // A persisted identity whose artifact was later removed (external cleanup of
   // .gsd-projection-* files, #2815) describes an exchange that can only fail on
@@ -2653,6 +2788,18 @@ function moveEvidenceIntoGuard(
   // identity means a prior crash already persisted the guard reset, so there
   // is no journaled exchange left to resume — the exchange reset must fire.
   const journaledGuardIdentity = resolution.guardIdentity;
+  if (process.platform !== "win32" && resolution.exchangeIdentity !== null && journaledGuardIdentity !== null
+    && ((evidenceIntact && pivotIdentity === journaledGuardIdentity)
+      || (projectedIdentity(handle, evidence.evidencePath) === journaledGuardIdentity
+        && pivotIdentity === resolution.currentIdentity))) {
+    const identity = rotatedGuardIdentity(
+      handle, resolution.guardPath, resolution.exchangeIdentity, evidence.logicalPath, evidence.scope === "tree",
+    );
+    if (identity !== null && identity !== resolution.exchangeIdentity) {
+      resolution.exchangeIdentity = identity;
+      persistResolvingEvidence(handle, evidence);
+    }
+  }
   if (resolution.guardIdentity !== null
     && evidenceIntact
     && guardIdentityNow === null
@@ -2669,15 +2816,26 @@ function moveEvidenceIntoGuard(
   }
   restageEvidenceResolutionExchange(handle, evidence);
   let paths = resolveEvidenceResolutionPaths(evidence);
-  if (!handle.pathExists(evidence.evidencePath)) {
-    if (!handle.pathExists(resolution.guardPath)
-      || handle.pathIdentity(resolution.guardPath) !== resolution.currentIdentity) {
-      throw new Error("unbound projection evidence is unavailable");
+  // The reviewed node has reached the guard. On Windows the last
+  // rename can still be pending while the pivot holds the placeholder.
+  const sourceIdentity = projectedIdentity(handle, evidence.evidencePath);
+  if (guardIdentityNow === resolution.currentIdentity && resolution.guardIdentity !== null
+    && (sourceIdentity === resolution.guardIdentity
+      || (sourceIdentity === ABSENT_PROJECTION_IDENTITY && pivotIdentity !== resolution.guardIdentity))) {
+    if (resolution.exchangeIdentity !== null && (pivotIdentity === resolution.exchangeIdentity || pivotIdentity === null)) {
+      removePlaceholder(handle, paths.exchangePath, resolution.exchangeIdentity, evidence.logicalPath, evidence.scope === "tree");
     }
+    removePlaceholder(
+      handle, evidence.evidencePath, resolution.guardIdentity, evidence.logicalPath, evidence.scope === "tree",
+    );
+    resolution.exchangeIdentity = null;
     resolution.guardIdentity = resolution.currentIdentity;
     resolution.phase = "guarded";
     persistResolvingEvidence(handle, evidence);
     return resolution.guardPath;
+  }
+  if (sourceIdentity === ABSENT_PROJECTION_IDENTITY && guardIdentityNow !== resolution.currentIdentity) {
+    throw new Error("unbound projection evidence is unavailable");
   }
   if (resolution.guardIdentity === null) {
     if (handle.pathExists(resolution.guardPath)) {
@@ -2728,22 +2886,23 @@ function moveEvidenceIntoGuard(
       restageEvidenceResolutionExchange(handle, evidence);
       throw error;
     }
-    copyEvidence(handle, evidence.evidencePath, resolution.guardPath, evidence.scope);
-    removeResolutionPath(
-      handle,
-      evidence.evidencePath,
-      resolution.currentIdentity,
-      evidence.scope === "tree",
-    );
-    return finalizeEvidenceGuardFromCopy(handle, evidence, paths);
+    if (projectedIdentity(handle, evidence.evidencePath) !== resolution.currentIdentity
+      || projectedIdentity(handle, resolution.guardPath) !== resolution.guardIdentity) throw error;
+    if (populatedGuard(handle, resolution.guardPath, resolution.guardIdentity)) {
+      resolution.guardIdentity = null;
+      restageEvidenceResolutionExchange(handle, evidence);
+      resolution.guardIdentity = evidence.scope === "tree"
+        ? handle.prepareDirectoryPlaceholder(resolution.guardPath)
+        : handle.prepareFileTemporary(resolution.guardPath, Buffer.alloc(0));
+    }
+    resolution.phase = "copying";
+    persistResolvingEvidence(handle, evidence);
+    return finishEvidenceCopy(handle, evidence);
   }
   resolution.exchangeIdentity = null;
   persistResolvingEvidence(handle, evidence);
-  removeResolutionPath(
-    handle,
-    evidence.evidencePath,
-    resolution.guardIdentity!,
-    evidence.scope === "tree",
+  removePlaceholder(
+    handle, evidence.evidencePath, resolution.guardIdentity!, evidence.logicalPath, evidence.scope === "tree",
   );
   resolution.guardIdentity = resolution.currentIdentity;
   resolution.phase = "guarded";
@@ -2763,22 +2922,53 @@ function publishEvidenceDestination(
     if (!handle.pathExists(destination)) copyEvidence(handle, sourcePath, destination, "file");
   } else {
     const staging = resolution.stagingPath!;
-    if (handle.pathExists(staging)) {
-      if (resolution.stagingIdentity === null
-        || handle.pathIdentity(staging) !== resolution.stagingIdentity) {
-        throw new Error("unbound projection evidence staging identity changed");
-      }
-      removeResolutionPath(handle, staging, resolution.stagingIdentity, true);
+    // A stop between moving a changed copy and recording it must leave
+    // enough information to find it again, even when preserving elsewhere.
+    if (retainMovedPlaceholder(handle, evidence.logicalPath, resolution.stagingIdentity, evidence.logicalPath)) {
       resolution.stagingIdentity = null;
       persistResolvingEvidence(handle, evidence);
     }
-    resolution.stagingIdentity = handle.prepareDirectoryPlaceholder(staging);
-    persistResolvingEvidence(handle, evidence);
+    if (handle.pathExists(staging)) {
+      const identity = handle.pathIdentity(staging);
+      if (resolution.stagingIdentity === null && handle.pathKind(staging) === "directory"
+        && handle.listDirectory(staging).length === 0) {
+        resolution.stagingIdentity = identity;
+        persistResolvingEvidence(handle, evidence);
+      }
+      if (identity !== resolution.stagingIdentity) {
+        throw new Error("unbound projection evidence staging identity changed");
+      }
+    } else if (resolution.stagingIdentity !== null && process.platform === "win32" && handle.pathExists(destination)) {
+      // The rename landed before the phase update. Recheck the published identity.
+      handle.restoreQuarantinedTreeExact(staging, destination, resolution.stagingIdentity, resolution.contentDigest);
+      resolution.stagingIdentity = null;
+      resolution.phase = "published";
+      persistResolvingEvidence(handle, evidence);
+      return;
+    } else {
+      resolution.stagingIdentity = handle.prepareDirectoryPlaceholder(staging);
+      persistResolvingEvidence(handle, evidence);
+    }
+    // Resume an interrupted copy without replacing files already in staging.
     copyEvidence(handle, sourcePath, staging, "tree");
     if (projectionContentDigest(handle, staging, "tree") !== resolution.contentDigest) {
-      throw new Error("unbound projection evidence staging verification failed");
+      const evidencePath = placeholderEvidencePath(evidence.logicalPath, resolution.stagingIdentity);
+      const evidenceIdentity = handle.quarantineTree(staging, evidencePath);
+      recordUnboundProjectionEvidence(handle, {
+        evidencePath, evidenceIdentity, kind: "quarantine", logicalPath: evidence.logicalPath, scope: "tree",
+      });
+      resolution.stagingIdentity = null;
+      persistResolvingEvidence(handle, evidence);
+      resolution.stagingIdentity = handle.prepareDirectoryPlaceholder(staging);
+      persistResolvingEvidence(handle, evidence);
+      copyEvidence(handle, sourcePath, staging, "tree");
+      if (projectionContentDigest(handle, staging, "tree") !== resolution.contentDigest) {
+        throw new Error("unbound projection evidence staging verification failed");
+      }
     }
-    if (!handle.pathExists(destination)) {
+    // A Windows publication preserves identity. Even a matching destination
+    // digest alone cannot prove that the rename landed.
+    if (process.platform === "win32" || !handle.pathExists(destination)) {
       try {
         handle.restoreQuarantinedTreeExact(
           staging,
@@ -2787,6 +2977,7 @@ function publishEvidenceDestination(
           resolution.contentDigest,
         );
       } catch (error) {
+        if (projectionErrorMessage(error)?.includes("folder retained at ")) throw error;
         const destinationPublished = handle.pathExists(destination)
           && projectionContentDigest(handle, destination, "tree") === resolution.contentDigest;
         if (handle.pathExists(destination) && !destinationPublished) {
@@ -2817,7 +3008,7 @@ function publishEvidenceDestination(
     } else if (projectionContentDigest(handle, destination, "tree") !== resolution.contentDigest) {
       throw new Error("unbound projection evidence destination already contains different content");
     } else {
-      removeResolutionPath(handle, staging, resolution.stagingIdentity, true);
+      handle.removeFileViaGuardExact(staging, resolution.stagingIdentity, staging, true, resolution.contentDigest, true);
     }
     resolution.stagingIdentity = null;
   }
@@ -2913,7 +3104,9 @@ function reconcilePreparedArtifacts(handle: ProjectionRootIdentityLock, evidence
     if (observed.state === "absent") continue;
     const isTree = handle.pathKind(artifactPath) === "directory";
     const artifactScope = isTree ? "tree" as const : "file" as const;
-    if (observed.state === "holds-content" || handle.pathIdentity(artifactPath) !== artifactIdentity) {
+    // An empty file or tree can itself be the complete reviewed copy.
+    if (observed.state === "holds-content" || handle.pathIdentity(artifactPath) !== artifactIdentity
+      || (resolution.phase === "copying" && artifactPath === resolution.guardPath && observed.emptyDigest === resolution.contentDigest)) {
       // An artifact holding bytes, or one whose identity no longer matches
       // the journaled slot (an exchange that rotated further than the
       // journal recorded): never removed — it becomes its own reviewed
@@ -2934,13 +3127,7 @@ function reconcilePreparedArtifacts(handle: ProjectionRootIdentityLock, evidence
       // identity- and digest-bound removal refuse instead of supplying
       // fresh deletion authorization (#2856 codex).
       if (handle.pathExists(artifactPath)) {
-        handle.removeFileViaGuardExact(
-          artifactPath,
-          artifactIdentity,
-          artifactPath,
-          isTree,
-          observed.emptyDigest!,
-        );
+        removePlaceholder(handle, artifactPath, artifactIdentity, evidence.logicalPath, isTree);
       }
     }
   }
@@ -2950,6 +3137,7 @@ function returnDriftedResolutionToReview(
   handle: ProjectionRootIdentityLock,
   evidence: UnboundProjectionEvidence,
 ): never {
+  retainMovedPlaceholder(handle, evidence.evidencePath, evidence.resolution!.guardIdentity, evidence.logicalPath);
   reconcilePreparedArtifacts(handle, evidence);
   const entries = readUnboundProjectionEvidence(handle);
   const currentIdentity = handle.pathIdentity(evidence.evidencePath);
@@ -2976,6 +3164,9 @@ function applyEvidenceResolution(
   evidence: UnboundProjectionEvidence,
 ): void {
   const resolution = evidence.resolution!;
+  if (resolution.exchangePath !== null) {
+    retainMovedPlaceholder(handle, resolution.exchangePath, resolution.exchangeIdentity, evidence.logicalPath);
+  }
   if (evidence.origin === "native-control") {
     markNativeEvidenceDescriptorResolving(handle, evidence.evidencePath);
   }
@@ -3278,6 +3469,7 @@ function removePlainFsNativeEvidenceDescriptors(targetRoot: string, evidencePath
       throw error;
     }
     if (descriptor?.evidencePath !== evidencePath) continue;
+    parseNativeEvidenceDescriptor(name, descriptor);
     unlinkSync(descriptorPath);
   }
 }
@@ -3643,7 +3835,7 @@ export function beginManagedProjectionMutation(
     return null;
   }
   const root = journalRoot(target.targetRoot);
-  const handle = openManagedProjectionRootWithRetry(() => openManagedProjectionRoot(target.targetRoot));
+  const handle = openManagedProjectionRoot(target.targetRoot);
   try {
     recoverManagedProjectionMutations(target.targetRoot, handle);
     recoverEvidenceResolutions(handle);
@@ -3697,6 +3889,8 @@ export function beginManagedProjectionMutation(
       replacementIdentity: operation === "write" ? reviewedIdentity : null,
       quarantinePath,
       quarantineIdentity: operation === "write" ? null : reviewedIdentity,
+      originalDigest: reviewedIdentity === "-" ? null
+        : projectionContentDigest(handle, target.logicalPath, operation === "remove-tree" ? "tree" : "file"),
       placeholderIdentity: null,
       exchangeGuardPath: `${targetDirectory.length === 0 ? "" : `${targetDirectory}/`}.gsd-projection-exchange-${basename(name, ".json")}`,
       exchangeGuardIdentity: null,
@@ -3764,13 +3958,14 @@ function openInitialProjectionRoot(projectionRoot: string): ProjectionRootIdenti
     realpathSync(projectionRoot),
     projectionStat.dev.toString(),
     projectionStat.ino.toString(),
+    waitForProjectionRoot,
   );
 }
 
 function createInitialProjectionDirectory(
   directoryPath: string,
   nativeLockAvailable: () => boolean = isProjectionRootIdentityLockAvailable,
-  openProjectionRoot: (projectionRoot: string) => InitialProjectionRootHandle = openInitialProjectionRoot,
+  openProjectionRoot?: (projectionRoot: string) => InitialProjectionRootHandle,
 ): boolean {
   let projectionRoot = resolve(directoryPath);
   while (projectionRoot !== dirname(projectionRoot)
@@ -3814,7 +4009,9 @@ function createInitialProjectionDirectory(
   // own current-directory handle. Once .gsd exists, pinning it gives the same
   // fail-closed descendant creation without locking the parent worktree.
   mkdirSync(projectionRoot, { recursive: true });
-  const handle = openManagedProjectionRootWithRetry(() => openProjectionRoot(projectionRoot));
+  const handle = openProjectionRoot
+    ? openManagedProjectionRootWithRetry(() => openProjectionRoot(projectionRoot))
+    : openInitialProjectionRoot(projectionRoot);
   try {
     const logicalPath = relative(projectionRoot, resolve(directoryPath)).replaceAll("\\", "/");
     if (logicalPath.length > 0) handle.createDirectory(logicalPath);
@@ -3959,7 +4156,8 @@ export function removeLegacyProjectionTreeSync(targetRoot: string, directoryPath
       replacementPath: null,
       replacementIdentity: null,
       quarantinePath: `${parent === "." ? "" : `${parent}/`}.gsd-projection-remove-${id}`,
-      quarantineIdentity: null,
+      quarantineIdentity: handle.pathIdentity(logicalPath),
+      originalDigest: projectionContentDigest(handle, logicalPath, "tree"),
       placeholderIdentity: null,
       exchangeGuardPath: `${parent === "." ? "" : `${parent}/`}.gsd-projection-exchange-${id}`,
       exchangeGuardIdentity: null,
