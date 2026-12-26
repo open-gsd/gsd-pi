@@ -146,6 +146,16 @@ Stop the process through its terminal or service manager when possible. Use `kil
 
 **Fix:** Apply the sanctioned recovery printed in the wedge notice. For an `already-active` claim, resolve the underlying active-claim or worker state, usually with `/gsd doctor` or `/gsd doctor fix`. Then run the exact `/gsd auto --resume-wedge <id>` command from the notice; the ID must name the currently open wedge. GSD rechecks the originating guard and resumes only after its blocker clears. If the recovery is incomplete, the wedge and counter are preserved and auto mode remains stopped; if the re-entry probe still reads the unchanged blocker, the same wedge reopens immediately.
 
+### Auto mode reports an idempotency conflict for `attempt.route`
+
+**Symptoms:** Auto mode stops with `domain operation idempotency conflict for key internal:auto:attempt.route:<id>`, and each new `/gsd auto` ends in the same liveness wedge. The task does not start.
+
+**Cause:** Version 1.23.0 and earlier versions could request a second recovery decision for a failed task instead of the stored one. The database refused the second request.
+
+**Fix:** Update GSD, then run the `/gsd auto --resume-wedge <id>` command from the wedge notice. Auto mode uses the stored decision. If that decision is a retry, the task starts again. You do not need to edit the database.
+
+If auto mode then stops with `Task recovery stopped for Attempt <id>`, a different operation holds the key and there is no stored decision that auto mode can use. The message shows the key, and the ID, type and time of that operation. Auto mode did not run the task again. If you start auto mode again, also with `--resume-wedge`, it stops at the same place. Do not reset or undo the task to get past this stop. Open a GSD issue and include the details from the message.
+
 ### Auto mode pauses after a timeout or finalize failure
 
 **Symptoms:** Auto mode reports a unit hard timeout, a finalize timeout, or a post-unit closeout failure. For `failed finalize twice with identical inputs`, follow [Repeated Finalize Failures](auto-mode.md#repeated-finalize-failures).
@@ -438,6 +448,34 @@ In these states GSD does not auto-stash and does not auto-fix; it stops so you c
 
 **Fix:** Re-run the workflow that authors the missing file in that milestone or slice. Use `/gsd discuss` for missing `CONTEXT` artifacts and `/gsd auto` for missing `RESEARCH` artifacts, then rerun `/gsd doctor`.
 
+### GSD says that it moved slice artifacts after an update
+
+**Symptoms:** The first start after an update shows `Moved 3 slice artifact(s) that an older release stored under a milestone file name: 02-RESEARCH.md → 02-02-RESEARCH.md, ... Backup: gsd.db.backup-v51.`
+
+**What it means:** An older release saved a slice under the file name of its milestone when both had the same number (`S02` of `M002`). GSD now stores the text under the name of the slice. This happens once for each database. If the milestone had its own file of that type, the older release overwrote it. GSD cannot bring that text back.
+
+A file such as `02-02-RESEARCH-PRE3237-1A2B3C4D.md` appears when the slice had two different texts of one type. The file with the normal name, if there is one, is the current one. The `PRE3237` file is an older text. GSD keeps it, does not use it, and never removes it. If you delete the file, the next render writes it again from the database.
+
+**When a UAT check runs again:** the update keeps the UAT verdict of such a slice when it is clear: the slice has one verdict, with its own `ASSESSMENT` text, and one UAT text. In every other case the update removes the verdict and the check runs again. You see one line for each slice:
+
+`M002/S02 had more than one UAT text or verdict from an older release. Its UAT check runs again. The old texts are kept as *-PRE3237-*.md.`
+
+This can also happen when the check was correct, for example when the two UAT texts differ only in the header that GSD writes at slice completion. No text is lost, and the new check replaces the old verdict. The `ASSESSMENT` file of the removed verdict can stay on disk until then. GSD does not count it as evidence. If `uat_dispatch` is off, GSD starts only the UAT checks that it always starts. Set it to `true` when you want the other checks to run again too.
+
+`/worktree import-db` follows the same rule. Its preview shows this line before you confirm the import.
+
+**Before you import or render:** update GSD everywhere, for the main project and for all worktrees. An older version that imports the database of an updated worktree can write slice text under the name of the milestone again, and its next render can then lose text.
+
+**Fix:** Run `/gsd rebuild markdown` to write the files now. If the milestone had its own text, restore it from Git history and save it again for the milestone. It is not enough to put the file back, because the database is the authority.
+
+### `/gsd doctor` reports `slice_copy_under_milestone_name`
+
+**Symptoms:** `/gsd doctor` says that a milestone file, such as `phases/02-m002/02-RESEARCH.md`, is a copy of a slice artifact.
+
+**What it means:** This is the old file of the move above. The database has the same text under the name of the slice and has no text of that type for the milestone. The report stops when the file is gone or when the milestone has its own text in the database.
+
+**Fix:** Run `/gsd doctor fix`. It moves the copy to `.gsd/quarantine/artifacts`. If the milestone had its own text, restore it from Git history and save it again for the milestone.
+
 ### Startup warns that memory consolidation is incomplete
 
 **Symptoms:** On startup, GSD shows a warning like `Memory consolidation: ... not yet in memories table. Run /doctor for details.`
@@ -718,7 +756,7 @@ For non-TTY environments (CI, cron, scripted automation), `gsd headless recover`
 
 **Cause:** GSD only accepts mechanically executable verification commands. Single shell pipelines with `|` are supported, but logical OR fallbacks (`||`), redirects (`>` or `<`), semicolons, backticks, and command substitution (`$(...)`) are rejected so verification cannot hide failures or run arbitrary shell programs.
 
-**Fix:** Put a direct check or single pipeline in the verify field or `verification_commands`. For example, `python3 -m pytest tests -q --tb=short | tail -5` is valid, but `python3 -m pytest tests -q --tb=short 2>&1 | tail -5` is rejected because it uses a redirect.
+**Fix:** Put a direct check or single pipeline in the verify field or `verification_commands`. For example, `python3 -m pytest tests -q --tb=short | tail -5` is valid, but `python3 -m pytest tests -q --tb=short 2>&1 | tail -5` is rejected because it uses a redirect. For when planning tools reject a task Verify field and how to repair an old one, see [Configuration — Verification](./configuration.md#verification).
 
 ## LSP (Language Server Protocol)
 

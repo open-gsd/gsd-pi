@@ -74,7 +74,7 @@ async function registerSearchTools(pi: ExtensionAPI): Promise<void> {
 }
 
 export default function (pi: ExtensionAPI) {
-  registerSearchProviderCommand(pi);
+  registerSearchProviderCommand(pi, () => registerProviderSearchTools(pi));
   registerNativeSearchHooks(pi);
 
   pi.on("session_start", async (_event, ctx) => {

@@ -41,6 +41,7 @@ import {
   isToolSchemaValidationError,
   isToolInvocationError,
   isToolUnavailableError,
+  noteCompletedTool,
 } from "../auto-tool-tracking.js";
 import { TurnStatusTracker, type TurnStatusUi } from "../turn-status.js";
 import { applyProviderPayloadPolicy } from "../provider-payload-policy.js";
@@ -1277,8 +1278,21 @@ export function registerHooks(
 
   registerPlanMilestoneSchemaRecovery(pi);
 
+  const refreshQuickOwner = async (ctx: ExtensionContext, basePath: string, afterReentry = false) => {
+    const sessionId = ctx.sessionManager?.getSessionId?.();
+    if (!sessionId) return;
+    try {
+      const path = afterReentry ? process.cwd() : basePath;
+      if (afterReentry && path === basePath) return;
+      (await import("../quick.js")).refreshQuickOwner(path, sessionId);
+    } catch (error) {
+      ctx.ui.notify(`Cannot refresh quick task ownership: ${String(error)}. Do not retry while this session runs.`, "warning");
+    }
+  };
+
   pi.on("session_start", async (_event, ctx) => {
     const basePath = contextBasePath(ctx);
+    await refreshQuickOwner(ctx, basePath);
     const preserveCloseoutSurface = isAutoCompletionStopInProgress();
     initSessionNotifications(ctx);
     if (!isAutoActive() && !preserveCloseoutSurface) {
@@ -1371,6 +1385,8 @@ export function registerHooks(
         await reenterActiveWorktreeIfNeeded(basePath);
       } catch { /* non-fatal */ }
     }
+    // A worktree has its own Git directory for non-isolated claims.
+    await refreshQuickOwner(ctx, basePath, true);
   });
 
   pi.on("session_switch", async (event, ctx) => {
@@ -1607,12 +1623,20 @@ export function registerHooks(
   // branch mid-task for providers that execute tools in the agent loop
   // (e.g. openai-codex). agent_end brackets the whole run for every
   // provider; headless quick tasks already resolve on the same signal.
-  pi.on("agent_end", async () => {
+  // Only the session that owns the task closes it out; every other session only
+  // tells the user (#3307). The same message is shown once, not on every turn.
+  let lastQuickCloseoutError = "";
+  pi.on("agent_end", async (_event, ctx: ExtensionContext) => {
     try {
+      const sessionId = ctx?.sessionManager?.getSessionId?.();
       const { cleanupQuickBranch } = await import("../quick.js");
-      cleanupQuickBranch();
-    } catch {
+      cleanupQuickBranch(process.cwd(), { sessionId });
+      lastQuickCloseoutError = "";
+    } catch (err) {
       // Best-effort: don't break the turn lifecycle if cleanup fails.
+      const message = err instanceof Error ? err.message : String(err);
+      if (message !== lastQuickCloseoutError) ctx?.ui?.notify?.(message, "warning");
+      lastQuickCloseoutError = message;
     }
   });
 
@@ -2129,7 +2153,8 @@ export function registerHooks(
   // engines do reach.
   pi.on("tool_result", async (event, ctx) => {
     if (isAutoActive() && typeof event.toolCallId === "string") {
-      markToolEnd(event.toolCallId);
+      const wasInFlight = markToolEnd(event.toolCallId);
+      if (wasInFlight && autoSession.currentUnit) noteCompletedTool(autoSession.currentUnit, { name: event.toolName, arguments: event.input });
     }
     const toolName = canonicalToolName(event.toolName);
     if (isAutoActive() && toolName === "read" && !event.isError) {

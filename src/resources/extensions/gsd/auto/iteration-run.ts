@@ -20,7 +20,7 @@ export interface SettleIterationRunDeps {
   markCompleted: (dispatchId: number) => boolean;
   logWriteFailure: (err: unknown) => void;
   completeActiveUnit?: (unit: UnitRef) => Promise<void>;
-  retryActiveUnit?: (unit: UnitRef) => Promise<void>;
+  retryActiveUnit?: (unit: UnitRef, reason?: string) => Promise<void>;
   abandonActiveUnit?: (unit: UnitRef, reason: string) => Promise<void>;
 }
 
@@ -57,7 +57,7 @@ export async function settleIterationRun(
       await deps.completeActiveUnit?.(unit);
       break;
     case "retry":
-      await deps.retryActiveUnit?.(unit);
+      await deps.retryActiveUnit?.(unit, reason);
       break;
     case "failed":
       await deps.abandonActiveUnit?.(unit, reason);

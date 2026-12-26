@@ -488,11 +488,11 @@ export function validatePreferences(preferences: GSDPreferences): {
 
   // ─── Search Provider ─────────────────────────────────────────────
   if (preferences.search_provider !== undefined) {
-    const validSearchProviders = new Set(["brave", "tavily", "ollama", "firecrawl", "native", "auto"]);
+    const validSearchProviders = new Set(["brave", "tavily", "ollama", "firecrawl", "specstream", "native", "auto"]);
     if (typeof preferences.search_provider === "string" && validSearchProviders.has(preferences.search_provider)) {
       validated.search_provider = preferences.search_provider as GSDPreferences["search_provider"];
     } else {
-      errors.push(`search_provider must be one of: brave, tavily, ollama, firecrawl, native, auto`);
+      errors.push(`search_provider must be one of: brave, tavily, ollama, firecrawl, specstream, native, auto`);
     }
   }
 
@@ -1558,6 +1558,10 @@ export function validatePreferences(preferences: GSDPreferences): {
     if (g.snapshots !== undefined) {
       if (typeof g.snapshots === "boolean") git.snapshots = g.snapshots;
       else errors.push("git.snapshots must be a boolean");
+    }
+    if (g.absorb_snapshot_commits !== undefined) {
+      if (typeof g.absorb_snapshot_commits === "boolean") git.absorb_snapshot_commits = g.absorb_snapshot_commits;
+      else errors.push("git.absorb_snapshot_commits must be a boolean");
     }
     if (g.pre_merge_check !== undefined) {
       if (typeof g.pre_merge_check === "boolean") {

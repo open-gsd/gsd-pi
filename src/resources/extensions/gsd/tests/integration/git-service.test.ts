@@ -2238,6 +2238,34 @@ process.exit(result.status ?? 0);
     rmSync(repo, { recursive: true, force: true });
   });
 
+  for (const extraLocalSnapshot of [false, true]) {
+    test(`#3110: autoCommit preserves a snapshot pushed to github${extraLocalSnapshot ? " before a local snapshot" : ""}`, (t) => {
+      const repo = initTempRepo();
+      const remote = mkdtempSync(join(tmpdir(), "gsd-snapshot-remote-"));
+      t.after(() => {
+        rmSync(repo, { recursive: true, force: true });
+        rmSync(remote, { recursive: true, force: true });
+      });
+      runGit(remote, ["init", "--bare", "-b", "main"]);
+      runGit(repo, ["remote", "add", "github", remote]);
+      createFile(repo, "file.ts", "published");
+      runGit(repo, ["add", "file.ts"]);
+      runGit(repo, ["commit", "-m", "gsd snapshot: published"]);
+      runGit(repo, ["push", "github", "main"]);
+      if (extraLocalSnapshot) {
+        createFile(repo, "file.ts", "local");
+        runGit(repo, ["commit", "-am", "gsd snapshot: local"]);
+      }
+
+      createFile(repo, "file.ts", "real work");
+      const svc = new GitServiceImpl(repo, { remote: "github" });
+      assert.ok(svc.autoCommit("execute-task", "S01/T01"));
+      assert.equal(runGit(repo, ["rev-list", "--count", "HEAD..github/main"]), "0");
+      runGit(repo, ["push", "github", "main"]);
+      assert.equal(runGit(remote, ["show", "main:file.ts"]), "real work");
+    });
+  }
+
   test('autoCommit: resets nativeHasChanges cache after successful commit', () => {
     const repo = initTempRepo();
     createFile(repo, "cache-reset.ts", "before");

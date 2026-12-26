@@ -35,7 +35,7 @@
 | `/gsd usage` | Show current LLM context-window usage and session token totals |
 | `/gsd session-report` | Show session cost, tokens, and work summary (`--json`, `--save`) |
 | `/gsd forensics` | Full-access GSD debugger — structured anomaly detection, unit traces, and LLM-guided root-cause analysis for auto-mode failures |
-| `/gsd cleanup` | Clean up GSD state files and stale worktrees |
+| `/gsd cleanup` | Clean up GSD state files and stale worktrees; `/gsd cleanup quick` merges the quick task of a session that no longer runs |
 | `/gsd closeout` | Recover failed git closeout actions (`status`, `retry`, `resolve`) |
 | `/gsd worktree` (`/gsd wt`) | Manage GSD worktrees from the TUI |
 | `/gsd visualize` | Open workflow visualizer (progress, timeline, deps, metrics, health, agent, changes, knowledge, memories, captures, export) |
@@ -47,7 +47,7 @@
 | `/gsd upgrade` | Alias for `/gsd update` |
 | `/gsd knowledge` | Add persistent project knowledge. Rules, patterns and lessons are stored as memories with a K/P/L id; `KNOWLEDGE.md` is rendered from the database after each capture and on rebuild. |
 | `/gsd memory` | Query and forget project memories |
-| `/gsd eval-review <sliceId>` | Audit a slice's AI evaluation strategy and write a scored `<sliceId>-EVAL-REVIEW.md`. Flags: `--force` overwrites; `--show` prints the existing audit. See [eval-review](eval-review.md). |
+| `/gsd eval-review <sliceId>` | Audit a slice's AI evaluation strategy and write a scored `EVAL-REVIEW.md` for the slice. Flags: `--force` overwrites; `--show` prints the existing audit. See [eval-review](eval-review.md). |
 | `/gsd extract-learnings <MID>` | Extract structured Decisions, Lessons, Patterns, and Surprises from a completed milestone — writes `<MID>-LEARNINGS.md` audit trail, persists durable knowledge through the memory/decision stores, and renders each captured Pattern and Lesson into `.gsd/KNOWLEDGE.md`. Runs automatically at milestone completion. |
 | `/gsd fast` | Toggle service tier for supported models (prioritized API routing) |
 | `/gsd rate` | Rate last unit's model tier (over/ok/under) or reset the routing history — improves adaptive routing |
@@ -59,6 +59,16 @@
 `/gsd discuss` supports optional direct targets: `/gsd discuss M014`, `/gsd discuss M014/S03`, `/gsd discuss --milestone M014`, and `/gsd discuss --slice M014/S03`.
 
 Quick-task right-sizing flags are composable. Use `--discuss` to surface design choices before planning, `--research` to investigate approaches first, and `--validate` to add plan checking and independent post-execution verification. Passing all three is equivalent to `--full`; passing none preserves the lightweight quick-task flow.
+
+With `git.isolation` set to `branch` or `worktree`, a quick task runs on its own `gsd/quick/*` branch. Only the session that owns it merges that branch by itself, at the end of the turn, also after you reload or resume that session. Every other session changes nothing: it tells you once which quick task is open and what to do, and it cannot start a second one (`gsd headless quick` exits with code 10).
+
+After a crash gsd does not merge the task by itself. When its session no longer runs, you can do one of the following:
+
+- For an interrupted headless task with no commit or summary, [retry the task](#retry-an-interrupted-quick-task) in a new session.
+- Resume that session with the command that gsd shows: `gsd --session "<session file>"`. It merges at the end of its next turn. gsd shows this command only when the session was saved. `gsd headless --resume` does not find a session that was started by `gsd headless quick`.
+- Run `/gsd` and select **Merge quick task**. Without a screen, use `gsd headless cleanup quick` (exit code 10 when the merge is blocked). gsd then merges the committed work and leaves uncommitted changes in the checkout. Do this in the checkout of the task: for a quick task that was started in a GSD worktree, that is the worktree, and gsd names it when you are somewhere else. gsd cannot check that the session is really gone, so do not use this while the task still runs.
+
+If gsd cannot finish a merge, it says why and keeps the branch. After a merge conflict, solve the conflict, commit the result, and then delete the quick branch; until you do, no new quick task can start. You can also merge the quick branch yourself and then delete it. When the quick branch is gone, the task is closed and the next quick task can start. A task that was started by 1.23.0 or older also waits for you to merge it. Sessions that still run 1.23.0 or older do not know this rule and can merge an open quick task: update and restart all sessions of a project.
 
 ## Visual Briefs
 
@@ -782,7 +792,7 @@ There is no separate `autonomous` alias: `/gsd auto` is the autonomous entry poi
 | `gsd --session <path\|id>` | Resume a specific session file or session ID |
 | `gsd --session-dir <dir>` | Store and look up sessions in a custom directory |
 | `gsd --model <id>` | Override the default model for this session |
-| `gsd --thinking <level>` | Override the thinking level for this session. Valid levels: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. |
+| `gsd --thinking <level>` | Override the thinking level for this session. Valid levels: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. On the `claude-code` provider, Claude Opus 5.6 and Sonnet 5.6 always think, so `off` runs them at `low`. |
 | `gsd --print "msg"` (`-p`) | Single-shot prompt mode (no TUI) |
 | `gsd --mode <text\|json\|rpc\|mcp>` | Output mode for non-interactive use |
 | `gsd --list-models [search]` | List available models and exit |
@@ -804,6 +814,14 @@ There is no separate `autonomous` alias: `/gsd auto` is the autonomous entry poi
 | `gsd quick <task>` | Execute a quick task without a TUI (alias for `gsd headless quick <task>`) |
 | `gsd headless --json` | Structured JSONL event stream to stdout for scripting, CI, and troubleshooting (alias: `--output-format stream-json`) |
 | `gsd headless new-milestone` | Create a new milestone from a context file (headless — no TUI required) |
+
+### Retry an interrupted quick task
+
+If you reopen the original session and request a retry at the same time, the first to claim the task keeps it. Only the owner can close the quick branch automatically, but either session can still edit files in the same checkout. If GSD warns that it could save neither the reopened session's ownership nor a retry block, a retry can take over the live session, so wait for it to exit.
+
+Only a killed headless run can be retried. A run that ended with an error is ineligible. Pass the task number and repeat the original quick flags and description. For example, use `gsd headless quick --resume-task 3 --validate "fix login"`. Without `--resume-task`, repeating the same description requests a new number. An open isolated quick branch still blocks a new task (exit 10).
+
+GSD checks a local ownership record created by the original run. Use the same host, Git worktree, branch and commit. For an isolated task the original branch (for example, `main`) must still point at the same commit too. The old process must have exited. The task directory must still exist without a summary. Partial plans and research in that directory can stay. If startup leaves `.mcp.json` and `.claude/settings.local.json` untracked, review them and add their paths to the Git exclude file shown in the refusal if they should stay local, then repeat the retry command without moving HEAD. All worktrees of the repository share that file. Review and preserve any uncommitted changes elsewhere before retrying. An older task with no record cannot be resumed. A successful retry reuses the task directory and quality checks. The new session takes ownership of the quick branch and merges only committed work. A live process with a reused process ID also blocks retry. The separate `--resume` option restores a conversation.
 
 ## Headless Mode
 

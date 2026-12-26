@@ -7,6 +7,7 @@ import { AssistantMessageEventStream } from "../utils/event-stream.js";
 import { headersToRecord } from "../utils/headers.js";
 import { getIdentityHeaders } from "../utils/identity.js";
 import { retryProviderRequest } from "../utils/provider-retry.js";
+import { withResponsesIdleDeadline } from "../utils/responses-idle.js";
 import { getDeclaredTools, resolveTranscript } from "../utils/transcript.js";
 import { type AzureEndpointOptions, resolveAzureConfig, resolveDeploymentName } from "./azure-openai-config.js";
 import { createGrammarToolInputProperties } from "./constrained-sampling.js";
@@ -95,7 +96,8 @@ export const stream: StreamFunction<"azure-openai-responses", AzureOpenAIRespons
 			await options?.onResponse?.({ status: response.status, headers: headersToRecord(response.headers) }, model);
 			stream.push({ type: "start", partial: output });
 
-			await processResponsesStream(openaiStream, output, stream, model, {
+			const events = withResponsesIdleDeadline(openaiStream, "Azure OpenAI", options?.env);
+			await processResponsesStream(events, output, stream, model, {
 				onProviderStreamEvent: options?.onProviderStreamEvent,
 				grammarToolInputProperties,
 			});

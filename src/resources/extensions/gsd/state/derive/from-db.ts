@@ -594,7 +594,7 @@ export async function deriveStateFromDb(
     return buildDerivedState(
       activeTaskStateContext,
       'escalating-task',
-      `Run /gsd escalate show ${escalatingTaskId} to review, then /gsd escalate resolve ${escalatingTaskId} <choice> to proceed.`,
+      `Run /gsd escalate show ${activeSlice.id}/${escalatingTaskId} to review, then /gsd escalate resolve ${activeSlice.id}/${escalatingTaskId} <choice> to proceed.`,
       {
         blockers: [`Task ${escalatingTaskId} requires a user decision before the loop can proceed`],
         includeActiveWorkspace: true,

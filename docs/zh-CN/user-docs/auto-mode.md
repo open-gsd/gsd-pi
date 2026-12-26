@@ -10,7 +10,7 @@
 
 每个 slice 都会自动经历以下阶段：
 
-```
+```text
 Plan (with integrated research) → Execute (per task) → Complete → Reassess Roadmap → Next Slice
                                                                                       ↓ (all slices done)
                                                                       UAT PASS → Validate Milestone → Complete Milestone
@@ -129,7 +129,7 @@ GSD 会在 `memories` 表中维护项目持久记忆，并把其中一部分知�
 - **Doctor 集成**：把 `/gsd doctor` 中的结构性健康问题一起纳入
 - **LLM 引导调查**：启动一个拥有完整工具访问权限的 agent 会话来调查根因
 
-```
+```text
 /gsd forensics [optional problem description]
 ```
 
@@ -239,7 +239,7 @@ auto_report: true    # 默认开启
 
 ### 启动
 
-```
+```text
 /gsd auto
 ```
 
@@ -249,7 +249,7 @@ auto_report: true    # 默认开启
 
 ### 恢复
 
-```
+```text
 /gsd auto
 ```
 
@@ -257,7 +257,7 @@ auto_report: true    # 默认开启
 
 ### 停止
 
-```
+```text
 /gsd stop
 ```
 
@@ -265,7 +265,7 @@ auto_report: true    # 默认开启
 
 ### 引导
 
-```
+```text
 /gsd steer
 ```
 
@@ -273,7 +273,7 @@ auto_report: true    # 默认开启
 
 ### 捕获
 
-```
+```text
 /gsd capture "add rate limiting to API endpoints"
 ```
 
@@ -281,7 +281,7 @@ auto_report: true    # 默认开启
 
 ### 可视化
 
-```
+```text
 /gsd visualize
 ```
 

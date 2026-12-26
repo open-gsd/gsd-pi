@@ -19,7 +19,8 @@ import { LRUTTLCache } from "./cache.js";
 import { fetchWithRetryTimed, fetchWithRetry, classifyError, type RateLimitInfo } from "./http.js";
 import { normalizeQuery, toDedupeKey, detectFreshness } from "./url-utils.js";
 import { formatSearchResults, type SearchResultFormatted, type FormatSearchOptions } from "./format.js";
-import { getTavilyApiKey, getOllamaApiKey, getBraveApiKey, getFirecrawlApiKey, braveHeaders, resolveSearchProvider } from "./provider.js";
+import { getTavilyApiKey, getOllamaApiKey, getBraveApiKey, getFirecrawlApiKey, braveHeaders, resolveSearchProvider, SEARCH_KEY_HELP, type SearchProvider } from "./provider.js";
+import { searchSpecStream } from "./specstream.js";
 import { normalizeTavilyResult, mapFreshnessToTavily, type TavilySearchResponse } from "./tavily.js";
 import { normalizeFirecrawlResult, mapFreshnessToFirecrawl, type FirecrawlSearchResponse } from "./firecrawl.js";
 
@@ -93,7 +94,7 @@ interface SearchDetails {
   errorKind?: string;
   error?: string;
   retryAfterMs?: number;
-  provider?: 'tavily' | 'brave' | 'ollama' | 'firecrawl';
+  provider?: SearchProvider;
 }
 
 // =============================================================================
@@ -408,9 +409,9 @@ export function registerSearchTool(pi: ExtensionAPI) {
       const provider = resolveSearchProvider();
       if (!provider) {
         return {
-          content: [{ type: "text", text: "Web search unavailable: No search API key is set. Use secure_env_collect to set TAVILY_API_KEY, BRAVE_API_KEY, OLLAMA_API_KEY, or FIRECRAWL_API_KEY." }],
+          content: [{ type: "text", text: "Web search unavailable: " + SEARCH_KEY_HELP }],
           isError: true,
-          details: { errorKind: "auth_error", error: "No search API key set" } satisfies Partial<SearchDetails>,
+          details: { errorKind: "auth_error", error: "Missing search provider key" } satisfies Partial<SearchDetails>,
         };
       }
 
@@ -445,7 +446,7 @@ export function registerSearchTool(pi: ExtensionAPI) {
       // Handle domain filter (provider-specific)
       // ------------------------------------------------------------------
       let effectiveQuery = params.query;
-      if (provider === "brave" && params.domain) {
+      if ((provider === "brave" || provider === "specstream") && params.domain) {
         if (!effectiveQuery.toLowerCase().includes("site:")) {
           effectiveQuery = `site:${params.domain} ${effectiveQuery}`;
         }
@@ -561,6 +562,11 @@ export function registerSearchTool(pi: ExtensionAPI) {
           searchResult = ollamaResult.results;
           latencyMs = ollamaResult.latencyMs;
           rateLimit = ollamaResult.rateLimit;
+        } else if (provider === "specstream") {
+          const response = await searchSpecStream(effectiveQuery, 10, signal);
+          searchResult = { results: deduplicateResults(response.results) };
+          latencyMs = response.latencyMs;
+          rateLimit = response.rateLimit;
         } else if (provider === "firecrawl") {
           const firecrawlResult = await executeFirecrawlSearch(
             { query: params.query, freshness, domain: params.domain },

@@ -1,8 +1,14 @@
 // gsd-pi - Claude Code CLI extension wiring tests
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { getSupportedThinkingLevels } from "@gsd/pi-ai";
+import { ModelRegistry, SettingsManager, type ProviderConfig } from "@gsd/pi-coding-agent";
+import { AuthStorage } from "@gsd/pi-coding-agent/core/auth-storage.js";
+import { applyModelOverride } from "../../../../cli-model-override.ts";
+import { validateConfiguredModel } from "../../../../startup-model-validation.ts";
 import claudeCodeCli from "../index.ts";
-import { buildClaudeCodeModelList, CLAUDE_CODE_MODELS } from "../models.ts";
+import { buildClaudeCodeModelList, CLAUDE_CODE_MODELS, type ClaudeCodeModelMetadata } from "../models.ts";
+import { buildSdkOptions } from "../stream-adapter.ts";
 
 type Handler = (event: unknown, ctx: unknown) => unknown;
 
@@ -29,6 +35,55 @@ test("registers the claude-code provider with a streamSimple delegate", () => {
 	assert.equal(providers.length, 1);
 	assert.equal(providers[0].name, "claude-code");
 	assert.equal(typeof providers[0].config.streamSimple, "function");
+});
+
+async function registeredClaudeCodeModels() {
+	const { pi, providers } = makeMockPi();
+	claudeCodeCli(pi as never);
+	const [registration] = providers;
+	const registry = await ModelRegistry.inMemory(AuthStorage.inMemory());
+	registry.registerProvider(registration.name, {
+		...(registration.config as ProviderConfig),
+		// Treat the local CLI as authenticated without making a provider request.
+		isReady: () => true,
+	});
+	return registry;
+}
+
+for (const family of ["opus", "sonnet"]) {
+	const id = `claude-${family}-5-6`;
+	test(`claude-code/${id} is listed and resolves in the CLI and settings`, async (t) => {
+		const registry = await registeredClaudeCodeModels();
+		const model = registry.getAvailable().find((entry) => entry.provider === "claude-code" && entry.id === id);
+		assert.ok(model, `claude-code/${id} must be listed`);
+		assert.equal(model.contextWindow, 1_000_000);
+		assert.equal(model.maxTokens, 128_000);
+		assert.deepEqual(model.cost, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+		assert.deepEqual(getSupportedThinkingLevels(model), ["low", "medium", "high", "xhigh", "max"]);
+
+		const setModel = t.mock.fn((_model: { provider: string; id: string }) => {});
+		applyModelOverride({ setModel }, registry, `claude-code/${id}`);
+		assert.equal(setModel.mock.callCount(), 1);
+		assert.deepEqual(setModel.mock.calls[0]?.arguments[0], model);
+		const settings = SettingsManager.inMemory({ defaultProvider: "claude-code", defaultModel: id });
+		assert.equal(validateConfiguredModel(registry, settings).action, "preserved");
+		assert.equal(settings.getDefaultModel(), id);
+
+		for (const [reasoning, effort] of [[undefined, "low"], ["xhigh", "xhigh"], ["max", "max"]] as const) {
+			const options = buildSdkOptions(id, "test", undefined, { reasoning }, model as ClaudeCodeModelMetadata);
+			assert.equal(options.effort, effort);
+			assert.deepEqual(options.thinking, { type: "adaptive" });
+		}
+	});
+}
+
+test("claude-code refuses an unknown --model id with a clear message", async (t) => {
+	const registry = await registeredClaudeCodeModels();
+	const setModel = t.mock.fn();
+	const write = t.mock.method(process.stderr, "write", () => true);
+	applyModelOverride({ setModel }, registry, "claude-code/claude-sonnet-99");
+	assert.equal(setModel.mock.callCount(), 0);
+	assert.match(String(write.mock.calls[0]?.arguments[0]), /"claude-code\/claude-sonnet-99" not found/);
 });
 
 test("registers Claude Opus 5 as a Claude Code CLI model", () => {

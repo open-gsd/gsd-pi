@@ -110,7 +110,7 @@ export interface AutoOrchestrationModule {
     reason: string,
   ): Promise<void>;
   completeActiveUnit(unit: UnitRef): Promise<void>;
-  retryActiveUnit(unit: UnitRef): Promise<void>;
+  retryActiveUnit(unit: UnitRef, reason?: string): Promise<void>;
   abandonActiveUnit(unit: UnitRef, reason: string): Promise<void>;
   resume(): Promise<AutoAdvanceResult>;
   stop(reason: string): Promise<AutoAdvanceResult>;

@@ -36,7 +36,7 @@ test("execute-task fails closed when every task-plan Verify command was shell-un
   assert.equal(verdict.passed, false);
   assert.equal(verdict.reason, "no-host-checks");
   assert.equal(verdict.retryable, false);
-  assert.match(verdict.failureContext, /Rewrite the Verify field/);
+  assert.match(verdict.failureContext, /operator.*gsd_replan_task.*sh \.\/verify-task\.sh.*\/gsd next/i);
 });
 
 test("a prose task-plan Verify with no host-run check is not a pass", () => {

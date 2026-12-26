@@ -6,7 +6,7 @@ Captures 允许你在自动模式执行过程中随手记录想法，而不必�
 
 在自动模式运行期间（或任何时候）：
 
-```
+```text
 /gsd capture "add rate limiting to the API endpoints"
 /gsd capture "the auth flow should support OAuth, not just JWT"
 ```
@@ -17,7 +17,7 @@ Captures 允许你在自动模式执行过程中随手记录想法，而不必�
 
 ### 流程
 
-```
+```text
 capture → triage → confirm → resolve → resume
 ```
 
@@ -53,7 +53,7 @@ LLM 会对每条 capture 进行分类并给出建议处理方案。会修改计�
 
 你也可以随时手动触发 triage：
 
-```
+```text
 /gsd triage
 ```
 

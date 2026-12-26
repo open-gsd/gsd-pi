@@ -40,9 +40,13 @@ import {
   getPendingGatesForTurn,
   getRoadmapAssessmentForSlice,
   getScopedArtifact,
+  getSliceRunUatAssessment,
+  isUatSignOffRemoved,
   getSlice,
+  getTask,
   isDbAvailable,
 } from "./gsd-db.js";
+import { getSupersedingVerifyContract, readAttemptVerifyContract } from "./db/unit-dispatch-retries.js";
 import { readListedMilestoneIds, readMilestoneSlices, readSliceTasks, type TaskRead } from "./db/lifecycle-read.js";
 import {
   readMilestoneCloseoutAuthorization,
@@ -190,8 +194,10 @@ function renderBlockingReworkFindingsBlock(mid: string, sid: string, tid: string
 
 export function renderTaskRecoveryDispatchContext(
   recovery: PendingTaskRecoveryContext,
+  opts?: { storedVerifyContract?: string; currentVerify?: string | null },
 ): string {
   const isAuthorizedContinuation = recovery.resumeAuthorized === true;
+  const replacementVerify = getSupersedingVerifyContract(opts?.storedVerifyContract, opts?.currentVerify);
   let executionContract: string;
   switch (recovery.action) {
     case "retry":
@@ -201,7 +207,9 @@ export function renderTaskRecoveryDispatchContext(
       executionContract = "First repair the deterministic execution fault before continuing the Task.";
       break;
     case "remediate":
-      executionContract = "Fix the failed verification evidence and rerun verification before completing the Task.";
+      executionContract = replacementVerify
+        ? "Run the current Verify contract and use its result before completing the Task."
+        : "Fix the failed verification evidence and rerun verification before completing the Task.";
       break;
     case "replan":
       executionContract = recovery.replanCompleted
@@ -227,6 +235,14 @@ export function renderTaskRecoveryDispatchContext(
       : `**Confirmed context:** ${recovery.checkpoint.confirmedContext}`,
     `**Unresolved:** ${recovery.checkpoint.unresolvedSummary}`,
     `**Suggested next action:** ${recovery.checkpoint.suggestedNextAction}`,
+    ...(replacementVerify
+      ? [
+          "",
+          `**Verification contract status:** superseded. The Task Verify field changed after this failure. ` +
+            `The current Verify contract is \`${replacementVerify}\`. Treat the recorded check as historical evidence, ` +
+            "not as the current gate result, and do not report it as defective.",
+        ]
+      : []),
     "",
     "### Durable Evidence",
     "",
@@ -1135,10 +1151,7 @@ export async function buildSliceSummaryExcerpt(
   }
 }
 
-export async function buildSliceAssessmentExcerpt(
-  absPath: string | null, relPath: string, sid: string,
-): Promise<string | null> {
-  const content = absPath ? await loadFile(absPath) : null;
+export function buildSliceAssessmentExcerpt(content: string | null, relPath: string, sid: string): string | null {
   if (!content) return null;
 
   const verdict = extractVerdict(content);
@@ -3011,7 +3024,13 @@ export async function buildExecuteTaskPrompt(
     ? readPendingTaskRecoveryContext({ milestoneId: mid, sliceId: sid, taskId: tid })
     : null;
   if (recoveryContext) {
-    const recoveryBlock = renderTaskRecoveryDispatchContext(recoveryContext);
+    const storedVerifyContract = recoveryContext.failureKind === "verification-failed"
+      ? readAttemptVerifyContract(recoveryContext.attemptId)
+      : undefined;
+    const recoveryBlock = renderTaskRecoveryDispatchContext(recoveryContext, {
+      storedVerifyContract,
+      currentVerify: storedVerifyContract ? getTask(mid, sid, tid)?.verify : undefined,
+    });
     phaseAnchorSection = phaseAnchorSection
       ? `${recoveryBlock}\n\n---\n\n${phaseAnchorSection}`
       : recoveryBlock;
@@ -3600,16 +3619,18 @@ export async function buildValidateMilestonePrompt(
     onDemandValidationPaths.push(summaryRel);
     trackPromptContext(contextTelemetry, "slice-summary", "excerpt", summaryExcerpt);
 
-    const assessmentPath = resolveSliceFile(base, mid, sid, "ASSESSMENT");
+    const removed = isUatSignOffRemoved(mid, sid);
+    const assessmentPath = removed ? null : resolveSliceFile(base, mid, sid, "ASSESSMENT");
+    const assessment = getSliceRunUatAssessment(mid, sid)?.fullContent || (assessmentPath ? await loadFile(assessmentPath) : null);
     const assessmentRel = relSliceFile(base, mid, sid, "ASSESSMENT");
-    const assessmentExcerpt = await buildSliceAssessmentExcerpt(assessmentPath, assessmentRel, sid);
+    const assessmentExcerpt = buildSliceAssessmentExcerpt(assessment, assessmentRel, sid);
     if (assessmentExcerpt) {
       inlined.push(assessmentExcerpt);
       trackPromptContext(contextTelemetry, "slice-assessment", "excerpt", assessmentExcerpt);
     } else {
       trackPromptContext(contextTelemetry, "slice-assessment", "skipped", null, "missing");
     }
-    onDemandValidationPaths.push(assessmentRel);
+    if (assessmentExcerpt || !removed) onDemandValidationPaths.push(assessmentRel);
   }
   if (onDemandValidationPaths.length > 0) {
     const pathList = onDemandValidationPaths.map(p => `- \`${p}\``).join("\n");
@@ -4573,9 +4594,9 @@ export async function buildRewriteDocsPrompt(
   if (existsSync(requirementsPath)) docList.push(`- Requirements: \`${relGsdRootFile("REQUIREMENTS")}\``);
   const projectPath = resolveGsdRootFile(base, "PROJECT");
   if (existsSync(projectPath)) docList.push(`- Project: \`${relGsdRootFile("PROJECT")}\``);
-  const contextPath = resolveMilestoneFile(base, mid, "CONTEXT");
-  const contextRel = relMilestoneFile(base, mid, "CONTEXT");
-  if (contextPath) docList.push(`- Milestone context (reference only): \`${contextRel}\``);
+  // The saved row, not the file: a file with the milestone's name can be an old slice copy (#3237).
+  const context = milestoneNarrative(base, mid, "CONTEXT");
+  if (context.saved) docList.push(`- Milestone context (reference only): \`${context.relPath}\``);
   const roadmapPath = resolveMilestoneFile(base, mid, "ROADMAP");
   const roadmapRel = relMilestoneFile(base, mid, "ROADMAP");
   if (roadmapPath) docList.push(`- Roadmap: \`${roadmapRel}\``);

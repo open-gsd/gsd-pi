@@ -144,7 +144,7 @@ skill_rules:
 
 你可以通过新增一个包含 `SKILL.md` 的目录来创建自己的技能：
 
-```
+```text
 ~/.agents/skills/my-skill/
   SKILL.md           — 给 LLM 的指令
   references/        — 可选参考文件
@@ -159,7 +159,7 @@ description 值应加引号，较长的触发描述可以使用折叠块（`desc
 
 如果想为某个项目提供专用指导，可以把技能放在项目里：
 
-```
+```text
 .agents/skills/my-project-skill/
   SKILL.md
 ```
@@ -178,7 +178,7 @@ GSD 会跨自动模式会话跟踪技能表现，并提供健康度数据，帮�
 
 通过 `/gsd skill-health` 查看技能表现：
 
-```
+```text
 /gsd skill-health              # 总览表：名称、使用次数、成功率、token、趋势、最近使用时间
 /gsd skill-health rust-core    # 查看单个技能的详细信息
 /gsd skill-health --stale 30   # 查看 30+ 天未使用的技能

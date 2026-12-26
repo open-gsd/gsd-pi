@@ -2,14 +2,14 @@
 
 ### Single File (simplest)
 
-```
+```text
 ~/.gsd/agent/extensions/
 └── my-extension.ts
 ```
 
 ### Directory with index.ts (multi-file)
 
-```
+```text
 ~/.gsd/agent/extensions/
 └── my-extension/
     ├── index.ts        # Entry point (must export default function)
@@ -19,7 +19,7 @@
 
 ### Package with Dependencies (npm packages needed)
 
-```
+```text
 ~/.gsd/agent/extensions/
 └── my-extension/
     ├── package.json

@@ -96,8 +96,8 @@ export function markToolStart(toolCallId: string, toolName?: string): void {
   markTrackedToolStart(toolCallId, autoSession.active, toolName);
 }
 
-export function markToolEnd(toolCallId: string): void {
-  markTrackedToolEnd(toolCallId);
+export function markToolEnd(toolCallId: string): boolean {
+  return markTrackedToolEnd(toolCallId);
 }
 
 export function recordToolInvocationError(toolName: string, errorMsg: string): void {

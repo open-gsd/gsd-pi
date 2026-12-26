@@ -14,6 +14,7 @@ import { abortAndReset } from "./git-self-heal.js";
 import { RUNTIME_EXCLUSION_PATHS, resolveMilestoneIntegrationBranch, writeIntegrationBranch } from "./git-service.js";
 import { nativeIsRepo, nativeWorktreeList, nativeWorktreeRemove, nativeBranchList, nativeBranchDelete, nativeLsFiles, nativeRmCached, nativeHasChanges, nativeLastCommitEpoch, nativeGetCurrentBranch, nativeAddTracked, nativeCommit, nativeIsCurrentUnbornBranch } from "./native-git-bridge.js";
 import { getAllWorktreeHealth } from "./worktree-health.js";
+import { integrationBranchDistance } from "./publication.js";
 import { loadEffectiveGSDPreferences } from "./preferences.js";
 import { gitDiffCheckFailures, listUnmergedGitPaths, probeGitConflictState, reconcileGitConflictsOnSignal } from "./git-conflict-state.js";
 import { resolveWorktreeProjectRoot } from "./worktree-root.js";
@@ -137,6 +138,23 @@ export async function checkGitHealth(
   // Degrade gracefully if not a git repo
   if (!nativeIsRepo(basePath)) {
     return; // Not a git repo — skip all git health checks
+  }
+
+  const git = loadEffectiveGSDPreferences(basePath)?.preferences?.git;
+  if (git?.auto_push && !git.auto_pr) {
+    const branch = git.main_branch || nativeGetCurrentBranch(basePath);
+    const remote = git.remote ?? "origin";
+    const distance = branch && integrationBranchDistance(basePath, remote, branch);
+    if (distance && distance.ahead > 0 && distance.behind > 0) {
+      issues.push({
+        severity: "warning",
+        code: "integration_branch_diverged",
+        scope: "project",
+        unitId: "project",
+        message: `${branch} has diverged from ${remote}/${branch} (${distance.ahead} ahead, ${distance.behind} behind). Sync manually before retrying the push.`,
+        fixable: false,
+      });
+    }
   }
 
   const gitDir = resolveGitDir(basePath);

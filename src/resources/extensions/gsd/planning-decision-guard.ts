@@ -1,11 +1,11 @@
 // Project/App: gsd-pi
-// File Purpose: Enforce active decisions-register rules at gsd_plan_task / gsd_replan_task write time (#2248).
+// File Purpose: Validate task Verify commands and cite active decisions on failure (#2248).
 
 import { deriveSliceScope } from "./slice-scope.js";
 import { queryDecisionsFromMemories } from "./context-store.js";
 import { getSlice } from "./gsd-db.js";
 import type { Decision } from "./types.js";
-import { assertVerifyIsShellCheckable, validateVerificationCommand } from "./verification-gate.js";
+import { assertVerifyIsShellCheckable, taskPlanVerifyProblem, validateVerificationCommand, taskPlanVerifyCandidates } from "./verification-gate.js";
 
 const VERIFY_DECISION_SCOPE_RE = /verify/i;
 const VERIFY_DECISION_TEXT_RE = /\bverify\b/i;
@@ -38,7 +38,7 @@ export function activeVerifyFieldDecisions(
     .filter(isVerifyFieldDecision);
 }
 
-export function derivePlanningDecisionScope(
+function derivePlanningDecisionScope(
   milestoneId: string,
   sliceId: string,
 ): string | undefined {
@@ -48,34 +48,36 @@ export function derivePlanningDecisionScope(
   return deriveSliceScope(slice.title, sliceDescription || undefined);
 }
 
-function formatDecisionCitation(decisions: readonly Decision[]): string {
-  return decisions.map((decision) => `${decision.id} (${decision.scope})`).join(", ");
-}
-
-/**
- * When verify-field decisions are active for this milestone, re-validate the
- * planned verify command and cite the governing decision ids on failure.
- * Returns null when the verify field satisfies all active verify decisions.
- */
-export function validateVerifyAgainstActiveDecisions(
-  verify: string,
-  milestoneId: string,
-  sliceScope?: string,
-): string | null {
-  const decisions = activeVerifyFieldDecisions(milestoneId, sliceScope);
-  if (decisions.length === 0) return null;
-
+/** The individual task tools also accept commands supported by their original whole-field validator. */
+function individualTaskVerifyProblem(verify: string): string | null {
   try {
     assertVerifyIsShellCheckable(verify);
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    return `verify violates active decision(s) ${formatDecisionCitation(decisions)}: ${message}`;
+    return err instanceof Error ? err.message : String(err);
   }
 
-  const validation = validateVerificationCommand(verify);
-  if (!validation.ok) {
-    return `verify violates active decision(s) ${formatDecisionCitation(decisions)}: ${validation.reason}`;
+  if (validateVerificationCommand(verify).ok) return null;
+  const candidates = taskPlanVerifyCandidates(verify);
+  if (!candidates.length) return "does not look like a runnable command";
+  for (const command of candidates) {
+    const validation = validateVerificationCommand(command);
+    if (!validation.ok) return validation.reason;
   }
-
   return null;
+}
+
+/** Validate newly authored Verify commands before any part of the plan is saved. */
+export function assertPlanningTaskVerify(
+  verify: string,
+  { milestoneId, sliceId, taskId }: { milestoneId: string; sliceId: string; taskId: string },
+  scope: "task" | "slice" = "task",
+): void {
+  const problem = taskPlanVerifyProblem(verify, taskId) ?? (scope === "task" ? individualTaskVerifyProblem(verify) : null);
+  if (!problem) return;
+
+  const decisions = activeVerifyFieldDecisions(milestoneId, derivePlanningDecisionScope(milestoneId, sliceId));
+  const decisionContext = decisions.length > 0
+    ? ` violates active decision(s) ${decisions.map(({ id, scope }) => `${id} (${scope})`).join(", ")}`
+    : "";
+  throw new Error(`Task ${taskId} Verify${decisionContext}: ${problem}`);
 }

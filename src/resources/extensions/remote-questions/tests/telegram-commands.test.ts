@@ -286,3 +286,17 @@ test("/log 3 limits output to last 3 entries", async (t) => {
   const entryMatches = (reply.match(/#\d+/g) ?? []).length;
   assert.ok(entryMatches <= 3, `Expected at most 3 entries, found ${entryMatches}`);
 });
+
+test("/log shows new hook activity alongside older activity logs", async (t) => {
+  const dir = makeBasePath();
+  const { sender, messages } = makeCapturingSender();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const activityDir = join(dir, ".gsd", "activity");
+  writeFileSync(join(activityDir, "001-plan-slice-M001-S01.jsonl"), "{}\n");
+  writeFileSync(join(activityDir, "002-~hook%002fplan-review~%004d001%002f%005301.jsonl"), "{}\n");
+
+  await handleCommand("/log", sender, dir);
+
+  assert.match(messages[0], /#001 plan-slice \/ M001\/S01/);
+  assert.match(messages[0], /#002 hook\/plan-review \/ M001\/S01/);
+});

@@ -91,7 +91,7 @@ ADR-016's single-owner invariant: _"Single owner of `s.basePath` mutation across
 | `auto.ts:2164` | `s.basePath = _resolvePausedResumeBasePathForTest(base, resumeWorktreePath);` | **Resume-from-paused** — consult persisted worktree path |
 | `auto-start.ts:910` | `s.basePath = getAutoWorktreePath(base, orphan) ?? base;` | **Orphan adopt** — swap to known orphan worktree |
 | `auto-start.ts:913` | `s.basePath = base;` | **Orphan adopt** — revert on merge failure |
-| `auto-start.ts:923` | `s.basePath = priorBasePath || base;` | **Orphan adopt** — restore on merge success when session went inactive |
+| `auto-start.ts:923` | `s.basePath = priorBasePath \|\| base;` | **Orphan adopt** — restore on merge success when session went inactive |
 | `auto.ts:1024/1026`, `auto.ts:1275/1277` | `s.basePath = s.originalBasePath; chdir(s.basePath);` | **Restore** — maps to existing `restoreToProjectRoot()` (B5/#5623 parity check) |
 
 ### Why three verbs over one

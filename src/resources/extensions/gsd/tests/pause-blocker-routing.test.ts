@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { pauseAuto } from "../auto.ts";
+import { TASK_RECOVERY_STOP_PAUSE } from "../auto-task-failure-route.ts";
 import { autoSession } from "../auto-runtime-state.ts";
 import { classifyFailure } from "../recovery-classification.ts";
 import {
@@ -110,6 +111,22 @@ test("a machine_fixable pause records the Recovery Classifier's route on its pau
   );
   assert.ok(reason.includes(expected.remediation), "the classifier's remediation is on the pause row");
   assert.equal(blockerRows().length, 0, "a machine_fixable pause opens no human blocker row");
+});
+
+test("a task recovery stop keeps its recover instruction on the pause row and is not retryable (#3316)", async (t) => {
+  const base = makeProject(t);
+  activateSession(base);
+  const recoveryActionId = "0a500b1c-0000-4000-8000-00000000000a";
+  const message =
+    `task-recovery-abort (recoveryActionId: ${recoveryActionId}; resume with /gsd recover ${recoveryActionId} or gsd_task_recovery_resume)`;
+
+  await pauseAuto(undefined, undefined, "machine_fixable", { message, category: "unknown" }, TASK_RECOVERY_STOP_PAUSE);
+
+  const rows = openPauseRows();
+  assert.equal(rows.length, 1);
+  const reason = String(rows[0]["pause_reason"]);
+  assert.match(reason, /^recovery:runtime-unknown\/escalate \| /);
+  assert.ok(reason.includes(`/gsd recover ${recoveryActionId}`), reason);
 });
 
 test("a human pause opens a workflow_blockers row for the paused item and links it to the pause row", async (t) => {

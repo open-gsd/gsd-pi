@@ -95,7 +95,7 @@ The curated catalog is maintained in `src/resources/extensions/gsd/skill-catalog
 
 ### Maintaining the Catalog
 
-The skill catalog lives in [`src/resources/extensions/gsd/skill-catalog.ts`](../src/resources/extensions/gsd/skill-catalog.ts). To add or update a pack:
+The skill catalog lives in [`src/resources/extensions/gsd/skill-catalog.data.ts`](../../src/resources/extensions/gsd/skill-catalog.data.ts). To add or update a pack:
 
 1. Add a `SkillPack` entry to the `SKILL_CATALOG` array with `repo`, `skills`, and matching criteria
 2. For language-detection matching, use `matchLanguages` (values from `detection.ts` `LANGUAGE_MAP`)

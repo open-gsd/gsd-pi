@@ -16,6 +16,7 @@
 
 import { existsSync, readdirSync, statSync, readFileSync } from "node:fs";
 import { join, basename } from "node:path";
+import { parseActivityFileName } from "../gsd/unit-file-name.js";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -320,9 +321,9 @@ function buildLog(basePath: string, args: string): string {
   lines.push("");
 
   for (const file of recent) {
-    const match = file.match(/^(\d+)-([\w-]+?)-(M\d[\w-]*)\.jsonl$/);
-    if (!match) continue;
-    const [, seq, unitType, unitId] = match;
+    const unit = parseActivityFileName(file);
+    if (!unit) continue;
+    const seq = file.slice(0, file.indexOf("-"));
     const safePath = join(activityDir, file);
     let size = "?";
     try {
@@ -330,7 +331,7 @@ function buildLog(basePath: string, args: string): string {
       size = formatSize(st.size);
     } catch { /* non-fatal */ }
 
-    lines.push(`#${seq} ${unitType} / ${unitId.replace(/-/g, "/")}  (${size})`);
+    lines.push(`#${seq} ${unit.unitType} / ${unit.unitId}  (${size})`);
   }
 
   return lines.join("\n");

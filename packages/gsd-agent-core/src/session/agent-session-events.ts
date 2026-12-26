@@ -20,22 +20,22 @@ import type { AgentSessionHost } from "./agent-session-host.js";
 export class AgentSessionEventsModule {
 	constructor(readonly host: AgentSessionHost) {}
 
-	emit(event: AgentSessionEvent): void {
+	emit(event: AgentSessionEvent): void | Promise<void> {
+		let pending: Promise<void>[] | undefined;
 		// Owner-transition events are lifecycle pairs (starting/settled). A listener that
 		// throws must not stop delivery to the others, or a later settled never reaches
 		// the footer and its counter stays open. Isolate each listener.
 		const lifecycle = event.type === "owner_generation_transition";
 		for (const l of this.host._eventListeners) {
-			if (!lifecycle) {
-				l(event);
-				continue;
-			}
 			try {
-				l(event);
-			} catch {
+				const result = l(event);
+				if (result) (pending ??= []).push(lifecycle ? result.catch(() => {}) : result);
+			} catch (error) {
+				if (!lifecycle) throw error;
 				// Swallowed on purpose: one broken listener must not break the pair.
 			}
 		}
+		if (pending) return Promise.all(pending).then(() => {});
 	}
 
 	emitQueueUpdate(): void {
@@ -75,7 +75,7 @@ export class AgentSessionEventsModule {
 		await this.emitExtensionEvent(event, agentEndWillRetry);
 
 		// Notify all listeners
-		this.emit(event.type === "agent_end" ? { ...event, willRetry: agentEndWillRetry ?? false } : event);
+		await this.emit(event.type === "agent_end" ? { ...event, willRetry: agentEndWillRetry ?? false } : event);
 
 		// Handle session persistence
 		if (event.type === "message_end") {

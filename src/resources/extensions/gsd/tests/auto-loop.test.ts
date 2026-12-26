@@ -54,6 +54,8 @@ import {
   readLatestTaskAttempt,
 } from "../task-execution-domain-operation.js";
 import { stageTaskCompletion } from "../task-completion-compatibility-adapter.js";
+import { classifyFailure } from "../recovery-classification.js";
+import { GSDError, GSD_IDEMPOTENCY_CONFLICT } from "../errors.js";
 import {
   publishVerifiedTaskExecution,
   runWithTaskExecutionAttempt,
@@ -2363,6 +2365,7 @@ test("a custom workflow step that breaks or retries terminalizes its dispatch", 
 
   for (const { action, reason } of [
     { action: "break", reason: "unit-hard-timeout" },
+    { action: "break", reason: "task-recovery-conflict: Task recovery stopped for Attempt attempt-1" },
     { action: "retry", reason: "unit-retry" },
   ] as const) {
     _resetPendingResolve();
@@ -2390,8 +2393,13 @@ test("a custom workflow step that breaks or retries terminalizes its dispatch", 
         abandonActiveUnit: async () => { releaseCalls++; },
       };
       let dispatchAtUnit: ReturnType<typeof getLatestForUnit> | undefined;
+      const pauseReasons: Array<string | undefined> = [];
       const deps = makeMockDeps({
         isDbAvailable: () => true,
+        pauseAuto: async (_ctx, _pi, _kind, errorContext) => {
+          pauseReasons.push(errorContext?.message);
+          s.active = false;
+        },
         taskExecutionBoundary: async () => {
           dispatchAtUnit = getLatestForUnit(unitId);
           if (action === "retry") s.active = false;
@@ -2411,6 +2419,9 @@ test("a custom workflow step that breaks or retries terminalizes its dispatch", 
       );
       if (reason === "unit-hard-timeout") {
         assert.equal(getLatestForUnit(unitId)?.exit_reason, "timeout");
+      }
+      if (reason.startsWith("task-recovery-conflict")) {
+        assert.deepEqual(pauseReasons, [reason], "a route conflict must pause with its reason");
       }
       assert.equal(releaseCalls, 1);
       assert.equal(pi.calls.length, 0, `${action} must exit before invoking the agent`);
@@ -4408,6 +4419,72 @@ test("autoLoop pauses a predecessor task-recovery abort before any agent turn", 
   assert.equal(pauseReason, abortReason);
   assert.match(notifications.join("\n"), /recoveryActionId: recovery-action-1/);
   assert.match(notifications.join("\n"), /gsd_task_recovery_resume/);
+});
+
+test("autoLoop pauses once with the reason on an attempt.route conflict (#3316)", async () => {
+  _resetPendingResolve();
+  const attemptId = "0a500b1c-0000-4000-8000-00000000000a";
+
+  const ctx = makeMockCtx();
+  ctx.ui.setStatus = () => {};
+  const notifications: string[] = [];
+  ctx.ui.notify = (message: string) => notifications.push(message);
+  const pi = makeMockPi();
+  const s = makeLoopSession();
+  const pauses: Array<{ kind: string; message: string | undefined; action: string }> = [];
+  let dispatches = 0;
+
+  const deps = makeMockDeps({
+    taskExecutionBoundary: async (input, run, cutoverDeps) => {
+      dispatches += 1;
+      if (dispatches > 1) s.active = false;
+      return runWithTaskExecutionAttempt({
+        ...input,
+        dispatchId: 41,
+        workerId: "worker-1",
+        milestoneLeaseToken: 7,
+      }, run, {
+        ...cutoverDeps,
+        readLatestTaskAttempt: () => ({
+          attemptId,
+          resultId: "0b429c1d-0000-4000-8000-00000000000b",
+          attemptNumber: 1,
+          state: "settled",
+          outcome: "failed",
+          nextStage: "route",
+          coordinationDispatchId: 40,
+          workerId: "worker-1",
+          milestoneLeaseToken: 7,
+        }),
+        readTerminalTaskRecoveryAbort: () => null,
+        readTaskRecoveryRoute: () => null,
+        routeTaskFailure() {
+          throw new GSDError(GSD_IDEMPOTENCY_CONFLICT, "domain operation idempotency conflict");
+        },
+      });
+    },
+    // The real pauseAuto shows the message of its error context to the user.
+    pauseAuto: async (pauseCtx, _pi, kind, errorContext, options) => {
+      const { action } = classifyFailure({ error: options?.pauseReason ?? errorContext?.message });
+      pauses.push({ kind, message: errorContext?.message, action });
+      pauseCtx?.ui.notify(`Auto-mode paused: ${errorContext?.message}`, "info");
+      s.active = false;
+    },
+  });
+
+  await autoLoop(ctx, pi, s, deps);
+
+  assert.equal(dispatches, 1, "a conflict must not dispatch the Task again");
+  assert.equal(pi.calls.length, 0, "a conflict must stop before an agent turn");
+  assert.equal(pauses.length, 1);
+  assert.equal(pauses[0]?.kind, "machine_fixable");
+  assert.equal(pauses[0]?.action, "escalate", "digits in the ids must not make the conflict retryable");
+  assert.ok(pauses[0]?.message?.includes(`Task recovery stopped for Attempt ${attemptId}`));
+  assert.equal(
+    notifications.filter((message) => message.includes(`Task recovery stopped for Attempt ${attemptId}`)).length,
+    1,
+    "the user must see the reason exactly once",
+  );
 });
 
 test("autoLoop handles dispatch stop action", async (t) => {

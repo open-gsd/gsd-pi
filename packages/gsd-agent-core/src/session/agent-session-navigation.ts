@@ -169,7 +169,7 @@ export class AgentSessionNavigationModule {
 			const defaultThinkingLevel = this.host.settingsManager.getDefaultThinkingLevel() ?? DEFAULT_THINKING_LEVEL;
 
 			if (hasThinkingEntry) {
-				this.host.setThinkingLevel(sessionContext.thinkingLevel as ThinkingLevel);
+				this.host.setThinkingLevel(sessionContext.thinkingLevel as ThinkingLevel, { persist: false });
 			} else {
 				const availableLevels = this.host.getAvailableThinkingLevels();
 				const effectiveLevel = availableLevels.includes(defaultThinkingLevel)

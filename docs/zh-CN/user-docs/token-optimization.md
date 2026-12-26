@@ -108,25 +108,13 @@ phases:
 
 当启用 dynamic routing 时，GSD 会根据复杂度对每个 task 做分类，并将其路由到合适的 model tier。简单的文档修复会使用更便宜的模型，而复杂的架构工作会获得所需的推理能力。
 
-> **前提条件：** Dynamic routing 需要在偏好设置里显式配置 `models`。如果没有 `models` 段，routing 会被跳过，所有 phases 都会使用会话启动时的 model。Token profiles 会自动设置 `models`。
+> **前提条件：** 设置 `dynamic_routing.enabled: true`。不需要 `models` 段：routing 可以从 `tier_models` 或 token profile 获取 models。
 
 > **上限行为：** 当 dynamic routing 启用时，每个 phase 中配置的 model 充当的是**上限**，而不是固定绑定。Router 可以为更简单的工作降级到更便宜的 model，但绝不会超过你配置的 model。
 
 ### 分类如何工作
 
-Tasks 会通过分析 task plan 来分类：
-
-| 信号 | Simple | Standard | Complex |
-|------|--------|----------|---------|
-| Step 数量 | ≤ 3 | 4-7 | ≥ 8 |
-| 文件数 | ≤ 3 | 4-7 | ≥ 8 |
-| 描述长度 | < 500 chars | 500-2000 | > 2000 chars |
-| 代码块数 | — | — | ≥ 5 |
-| 信号词 | 无 | 任意出现 | — |
-
-**会阻止判定为 simple 的信号词：** `research`、`investigate`、`refactor`、`migrate`、`integrate`、`complex`、`architect`、`redesign`、`security`、`performance`、`concurrent`、`parallel`、`distributed`、`backward compat`、`migration`、`architecture`、`concurrency`、`compatibility`。
-
-空 plan 或格式错误的 plan 会默认归类到 `standard`（偏保守的选择）。
+Tasks 会根据保存在项目数据库中的 task 来分类。恰好列出一个文件，并且文本中没有复杂度词、也没有表示新文件的词时，基础 tier 是 light。列出 6 个或更多文件、文本中有两个或更多复杂度词组的词、预估 500 行或更多，或者有 5 个或更多代码块时，基础 tier 是 heavy。其他情况都是 standard；在没有 heavy 信号时，这包括没有列出文件，或者列出目录或 glob 的 task。之后 `budget_pressure` 设置仍可能降低 tier。详情见 [Task Plan 分析](./dynamic-model-routing.md#task-plan-分析)。
 
 ### Unit Type 默认值
 
@@ -181,7 +169,7 @@ GSD 会随着时间推移记录每个 tier 分配的成功 / 失败情况，并�
 
 你可以通过 `/gsd rate` 为最近完成的工作单元提交反馈：
 
-```
+```text
 /gsd rate over    # model 太强了，下次更倾向便宜一点
 /gsd rate ok      # model 选得合适，不调整
 /gsd rate under   # model 太弱了，下次更倾向强一点
@@ -193,7 +181,7 @@ GSD 会随着时间推移记录每个 tier 分配的成功 / 失败情况，并�
 
 Routing history 按项目存储在项目数据库（`.gsd/gsd.db`）中。旧版本留下的 `.gsd/routing-history.json` 文件不再被读取。
 
-```
+```text
 /gsd rate reset   # 清空历史以重置自适应学习
 ```
 
@@ -257,14 +245,14 @@ models:
 
 ## 这些机制如何协同
 
-```
+```text
 PREFERENCES.md
   └─ token_profile: balanced
        ├─ resolveProfileDefaults() → model 默认值 + phase 跳过默认值
        ├─ resolveInlineLevel() → standard
        │    └─ prompt builders 根据 level 决定纳入哪些上下文
        ├─ classifyUnitComplexity() → 路由到 execution / execution_simple model
-       │    ├─ task plan 分析（steps、files、signals）
+       │    ├─ 已保存 task 的分析（列出的文件、词、大小）
        │    ├─ unit type 默认值
        │    ├─ budget pressure 调整
        │    ├─ 从 routing history 做自适应学习

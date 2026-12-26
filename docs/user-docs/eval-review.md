@@ -1,6 +1,6 @@
 # `/gsd eval-review`
 
-Audit a slice's AI evaluation strategy after it ships. Scores the implemented eval coverage and infrastructure, identifies gaps with cited evidence, and writes a scored `<sliceId>-EVAL-REVIEW.md` next to the slice's other artefacts.
+Audit a slice's AI evaluation strategy after it ships. Scores the implemented eval coverage and infrastructure, identifies gaps with cited evidence, and writes a scored `EVAL-REVIEW.md` file (see [Output contract](#output-contract) for its name) next to the slice's other artefacts.
 
 The command is **audit-only** — it never modifies source code. Companion command `/gsd eval-fix` (issue #5115) is planned to address gaps once this audit lands.
 
@@ -18,8 +18,8 @@ The command is **audit-only** — it never modifies source code. Companion comma
 | Argument / Flag | Effect |
 |---|---|
 | `<sliceId>` | Required. Must match `/^S\d+$/` (e.g. `S07`). |
-| `--force` | Overwrite an existing `<sliceId>-EVAL-REVIEW.md`. Without this flag, a present file is preserved. |
-| `--show` | Print an existing `<sliceId>-EVAL-REVIEW.md` to the UI and exit; do not run a new audit. |
+| `--force` | Overwrite an existing `EVAL-REVIEW.md` of the slice. Without this flag, a present file is preserved. |
+| `--show` | Print an existing `EVAL-REVIEW.md` of the slice to the UI and exit; do not run a new audit. |
 
 Examples:
 
@@ -43,7 +43,9 @@ When `AI-SPEC.md` is present, the audit compares the implementation against the 
 
 ## Output contract
 
-The audit writes `<sliceId>-EVAL-REVIEW.md` whose machine-readable fields live in YAML frontmatter. The body after the closing `---` is human-only prose and is never parsed by `/gsd ship` or any future consumer.
+The audit writes one file with the full slice file name, for example `phases/02-name/02-02-EVAL-REVIEW.md` for `S02` of `M002`. When a slice has the number of its milestone, an older release wrote `02-EVAL-REVIEW.md`. GSD does not read that file for the slice, because it is also the milestone's file name. If it is the review of `S02`, rename it to `02-02-EVAL-REVIEW.md`.
+
+The machine-readable fields of the file live in YAML frontmatter. The body after the closing `---` is human-only prose and is never parsed by `/gsd ship` or any future consumer.
 
 ```yaml
 ---

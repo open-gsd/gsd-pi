@@ -51,7 +51,7 @@ Migration works best with a `ROADMAP.md` file for milestone structure. Without o
 
 After migrating, verify the output:
 
-```
+```text
 /gsd doctor
 ```
 

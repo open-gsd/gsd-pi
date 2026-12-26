@@ -2,7 +2,7 @@
 
 Pi has four layers of customization, each serving a different purpose:
 
-```
+```text
 ┌─────────────────────────────────────┐
 │           Extensions                │  ← TypeScript code. Full runtime access.
 │  Custom tools, events, UI,          │     Can do anything.
@@ -45,7 +45,7 @@ On-demand capability packages following the [Agent Skills standard](https://agen
 
 **Invocation:**
 
-```
+```text
 /skill:brave-search              # Explicit invocation
 /skill:pdf-tools extract file.pdf  # With arguments
 ```
@@ -73,7 +73,7 @@ from the installed `@opengsd/gsd-browser` package, not from Pi's bundled
 
 **Skill structure:**
 
-```
+```text
 my-skill/
 ├── SKILL.md              # Required: frontmatter + instructions
 ├── scripts/              # Helper scripts (optional)

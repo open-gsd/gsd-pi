@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Pack dist/ and packages/*/dist for CI artifact upload.
+# Pack dist/, pkg/dist and packages/*/dist for CI artifact upload.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -11,15 +11,16 @@ if [ ! -d dist ]; then
   exit 1
 fi
 
-paths=(dist)
+paths=(dist pkg/dist)
 for pkg_dist in packages/*/dist; do
   [ -d "$pkg_dist" ] && paths+=("$pkg_dist")
 done
 # Include the from-source native addon so downstream jobs (node22-smoke) can
 # load it via GSD_NATIVE_PREFER_LOCAL=1 instead of the stale published binary.
 [ -d native/addon ] && paths+=(native/addon)
-# Omit dist/web — Next.js standalone contains symlinks that break tar extract on
-# Windows runners. validate-pack runs in the build job before this pack step.
-
-tar chzf "$OUT" "${paths[@]}"
+# Keep Next.js links out of the portable archive. Linux needs the standalone
+# server for integration tests and package validation.
+test -f dist/web/standalone/server.js
+tar czf ci-web.tar.gz dist/web
+tar chzf "$OUT" --exclude=dist/web "${paths[@]}"
 echo "ci-pack-build-artifacts: packed ${#paths[@]} path(s) into ${OUT} ($(du -h "$OUT" | cut -f1))"

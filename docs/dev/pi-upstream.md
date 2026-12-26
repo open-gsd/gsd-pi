@@ -125,6 +125,7 @@ Every row must have a matching entry in `scripts/pi-upstream.json` → `patchAll
 | pi-ai shims | `ServerToolUse` / `WebSearchResult` types, `server_tool_use` event, `supportsXhigh()` | GSD content blocks + thinking level |
 | Host-compat barrels | `packages/pi-ai/src/host-compat.ts`, `packages/pi-coding-agent/src/host-compat.ts` | Re-export GSD surfaces trimmed from Pi package roots |
 | Models catalog helpers | `packages/pi-ai/src/gsd-models-catalog.ts` | Catalog overlay type guards for host registration |
+| Generated model catalog | `packages/pi-ai/src/models.generated.ts`, `packages/pi-ai/src/providers/*.models.ts` | Machine-refreshed by `update-model-catalog` / `catalog/generate.ts` (not upstream Pi vendor output) |
 | Moonshot tool schema | `packages/pi-ai/src/utils/moonshot-tool-schema.ts` | Sanitize tool schemas for Moonshot providers |
 | GitHub Copilot OAuth URL | `packages/pi-ai/src/auth/oauth/github-copilot.ts` | Host helper for Copilot base URL |
 | API-family predicates | `packages/pi-ai/src/providers/api-family.ts` | `isAnthropicApi` / `isOpenAIApi` / `isGeminiApi` / `isBedrockApi` (ADR-012) |
@@ -132,6 +133,7 @@ Every row must have a matching entry in `scripts/pi-upstream.json` → `patchAll
 | Config value helpers | `packages/pi-coding-agent/src/core/resolve-config-value.ts` | Allowed command prefix resolution |
 | Skills loader | `packages/pi-coding-agent/src/core/skills.ts` | Host skill discovery re-exports |
 | Shell helpers | `packages/pi-coding-agent/src/utils/shell.ts` | Process-tree kill + command sanitize |
+| Process tree termination | `packages/pi-coding-agent/src/utils/terminate-process-tree.ts` | Cross-platform `terminateProcessTree` (Windows descendant sweep via `@gsd/native`) |
 | Provider display names | `packages/pi-coding-agent/src/core/provider-display-names.ts` | Built-in provider label map for interactive auth selectors |
 | Slash commands list | `packages/pi-coding-agent/src/core/slash-commands.ts` | Browser-safe builtin list (no `config.ts` / Node fs import) |
 | Codex responses stream | `packages/pi-ai/src/api/openai-codex-responses.ts` | GSD-friendly nested Codex error formatting |
@@ -153,6 +155,7 @@ Every row must have a matching entry in `scripts/pi-upstream.json` → `patchAll
 | `cacheRetention` passthrough | `packages/pi-agent-core/src/agent.ts` (`AgentOptions.cacheRetention`, `Agent.cacheRetention`, `createLoopConfig`) | Threads a settable prompt-cache TTL preference into `AgentLoopConfig`/`StreamOptions` — previously the field existed on `StreamOptions` but nothing populated it for the `Agent` class (only the separate, unused `AgentHarness` had it) |
 | `cacheRetention` passthrough test | `packages/pi-agent-core/test/agent.test.ts` | Regression coverage for `cacheRetention` reaching `streamFn` options, pattern-matched off the existing `sessionId` passthrough test |
 | `cacheRetention` setting test | `packages/pi-coding-agent/test/settings-manager.test.ts` | Regression coverage for `getCacheRetention`/`setCacheRetention` persistence, pattern-matched off `httpIdleTimeoutMs` |
+| Pi install lock | `packages/pi-coding-agent/install-lock/package-lock.json` | Security update for `ws` only (8.21.0 to 8.23.4). GSD does not install from this file. Remove only when the upstream lock resolves `ws` 8.23.4 or a later patched version (Pi v1.11.0 locks 8.23.1). Otherwise regenerate the overlay against the new pin |
 | Theme path | `packages/pi-coding-agent/src/theme/` | Shared theme (not under `modes/`) |
 | Copy assets | `packages/pi-coding-agent/scripts/copy-assets.cjs` | Theme + LSP assets |
 | Root staging | `scripts/copy-themes.cjs`, `scripts/copy-export-html.cjs` | Bun binary / pkg layout |

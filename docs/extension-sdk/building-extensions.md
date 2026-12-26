@@ -271,7 +271,7 @@ The event system is your primary mechanism for interacting with the agent lifecy
 
 ### Event Flow
 
-```
+```text
 User types a prompt
   ├── input (can intercept/transform)
   ├── before_agent_start (inject message, modify system prompt)

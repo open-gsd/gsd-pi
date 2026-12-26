@@ -29,7 +29,7 @@ import { AssistantMessageEventStream } from "../utils/event-stream.js";
 import { headersToRecord, providerHeadersToRecord } from "../utils/headers.js";
 import { getIdentityHeaders } from "../utils/identity.js";
 import { getProviderEnvValue } from "../utils/provider-env.js";
-import { SseDecoder } from "../utils/sse.js";
+import { readSseWithIdleDeadline } from "../utils/raw-sse-idle.js";
 import { ToolCallArgumentsStream } from "../utils/streaming-json.js";
 import { ownedSlice } from "../utils/text.js";
 
@@ -292,32 +292,6 @@ function createEventConverter(model: Model<"pi-messages">) {
 	};
 }
 
-async function* readPiMessagesEvents(stream: ReadableStream<Uint8Array>): AsyncGenerator<PiMessagesEvent> {
-	const reader = stream.getReader();
-	const sse = new SseDecoder();
-
-	try {
-		while (true) {
-			const { done, value } = await reader.read();
-			const events = done ? sse.end() : sse.push(value);
-
-			for (const { data } of events) {
-				const text = data.trim();
-				const event = text && text !== "[DONE]" ? (JSON.parse(text) as PiMessagesEvent | null) : undefined;
-				if (event) {
-					yield event;
-				}
-			}
-
-			if (done) {
-				break;
-			}
-		}
-	} finally {
-		reader.releaseLock();
-	}
-}
-
 function createErrorEvent(model: Model<"pi-messages">, error: unknown, aborted: boolean): AssistantMessageEvent {
 	const reason = aborted ? "aborted" : "error";
 	const assistantMessage: AssistantMessage = {
@@ -412,7 +386,11 @@ export const stream: StreamFunction<"pi-messages", PiMessagesOptions> = (
 				throw new Error(`${model.provider} response has no body`);
 			}
 
-			for await (const piEvent of readPiMessagesEvents(response.body)) {
+			for await (const { data } of readSseWithIdleDeadline(response.body, "Pi Messages", options)) {
+				const text = data.trim();
+				if (!text || text === "[DONE]") continue;
+				const piEvent = JSON.parse(text) as PiMessagesEvent | null;
+				if (!piEvent) continue;
 				await options?.onProviderStreamEvent?.(piEvent, model);
 				const event = convertEvent(piEvent);
 				eventStream.push(event);

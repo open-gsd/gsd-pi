@@ -25,7 +25,7 @@ For a new project, GSD will ask you to describe what you want to build. Talk thr
 
 After discussion, GSD organizes your work into:
 
-```
+```text
 Milestone  →  a shippable version (4-10 slices)
   Slice    →  one demoable feature (1-7 tasks)
     Task   →  one context-window-sized unit of work
@@ -37,7 +37,7 @@ The key rule: **a task must fit in one AI context window.** If it can't, it beco
 
 Once you have a milestone and roadmap, let GSD take the wheel:
 
-```
+```text
 /gsd auto
 ```
 
@@ -101,7 +101,7 @@ Shows each session's date, message count, and preview so you can choose which to
 
 GSD keeps authoritative runtime state in the project-root SQLite database and renders markdown projections into `.gsd/` inside your project:
 
-```
+```text
 .gsd/
   gsd.db              — authoritative runtime database (local, gitignored)
   PROJECT.md          — what the project is

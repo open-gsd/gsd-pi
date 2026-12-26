@@ -1,12 +1,13 @@
 import { execSync } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
-import { basename, dirname, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   CURSOR_AGENT_PROVIDER_ID,
   CURSOR_BRIDGED_GSD_TOOL_NAMES,
   isCursorBridgedGsdTool,
 } from "../cursor-cli/bridged-tools.js";
+import { stableNodeExecPath } from "../shared/stable-node-exec-path.js";
 import { getRequiredWorkflowToolsForUnit } from "./unit-tool-contracts.js";
 import { mcpToolMatchesBaseName } from "./mcp-tool-name.js";
 import { resolveWorktreeProjectRoot } from "./worktree-root.js";
@@ -334,7 +335,7 @@ export function detectWorkflowMcpLaunchConfig(
   if (existsSync(distCli)) {
     return {
       name,
-      command: process.execPath,
+      command: stableNodeExecPath(),
       args: [distCli],
       cwd: resolvedWorkflowProjectRoot,
       env: buildWorkflowLaunchEnv(resolvedWorkflowProjectRoot, gsdCliPath, workerLocks, distCli),
@@ -345,7 +346,7 @@ export function detectWorkflowMcpLaunchConfig(
   if (bundledCli) {
     return {
       name,
-      command: process.execPath,
+      command: stableNodeExecPath(),
       args: [bundledCli],
       cwd: resolvedWorkflowProjectRoot,
       env: buildWorkflowLaunchEnv(resolvedWorkflowProjectRoot, gsdCliPath, workerLocks, bundledCli),

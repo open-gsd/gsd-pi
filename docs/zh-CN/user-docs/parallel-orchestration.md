@@ -18,7 +18,7 @@ parallel:
 
 2. 启动并行执行：
 
-```
+```text
 /gsd parallel start
 ```
 
@@ -26,13 +26,13 @@ GSD 会扫描所有 milestones，检查依赖与文件重叠，给出一份可�
 
 3. 监控进度：
 
-```
+```text
 /gsd parallel status
 ```
 
 4. 完成后停止：
 
-```
+```text
 /gsd parallel stop
 ```
 
@@ -40,7 +40,7 @@ GSD 会扫描所有 milestones，检查依赖与文件重叠，给出一份可�
 
 ### 架构
 
-```
+```text
 ┌─────────────────────────────────────────────────────────┐
 │  Coordinator（你的 GSD 会话）                           │
 │                                                         │
@@ -99,7 +99,7 @@ Workers 和 coordinator 通过 `.gsd/gsd.db` 中的数据库协调表通信：
 
 ### 示例报告
 
-```
+```text
 # Parallel Eligibility Report
 
 ## Eligible for Parallel Execution (2)
@@ -169,7 +169,7 @@ parallel:
 
 Coordinator 通过项目数据库中的 `command_queue` 行和 workers 通信。每一行都定向到 worker 的 milestone。外部编排器写入的信号文件（`.gsd/parallel/<MID>.signal.json`）仍为兼容而接受，但已弃用：worker 会把它转换为 `command_queue` 行并删除该文件：
 
-```
+```text
 Coordinator                    Worker
     │                            │
     ├── sendSignal("pause") ──→  │
@@ -206,7 +206,7 @@ Workers 会在单元之间检查信号（位于 `handleAgentEnd`）。在 stop �
 
 ### 示例
 
-```
+```text
 /gsd parallel merge
 
 # Merge Results
@@ -261,7 +261,7 @@ Coordinator 会在 `refreshWorkerStatuses()` 中执行 stale detection，并自�
 
 ## 文件布局
 
-```
+```text
 .gsd/
 ├── parallel/                    # Coordinator ↔ worker IPC
 │   ├── M002.status.json         # Worker heartbeat + progress

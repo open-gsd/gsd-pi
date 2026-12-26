@@ -31,18 +31,35 @@ const CI_PR_BLOCKING_MAP = [
   {
     ciJob: 'build',
     local: 'verify:merge',
+    steps: ['build:native:test', 'build:core', 'build:web-host'],
+    enforcement: 'block',
+  },
+  {
+    ciJob: 'unit',
+    local: 'verify:merge + test:unit:compiled:perf',
+    steps: ['test:compile', 'test:unit:compiled:perf (part 1)', 'test:unit:compiled (3 parts)'],
+    enforcement: 'block',
+  },
+  {
+    ciJob: 'integration',
+    local: 'verify:merge',
+    steps: ['playwright install chromium', 'test:integration'],
+    enforcement: 'block',
+  },
+  {
+    ciJob: 'package-e2e',
+    local: 'verify:merge + test:daemon + gate:g8-legacy-counters',
     steps: [
-      'build:core',
-      'web ci + build:web-host',
       'typecheck:extensions',
       'validate-pack',
       'verify:workspace-coverage',
+      'verify:extension-coverage',
       'test:compile',
-      'test:unit:compiled',
       'test:packages:compiled (native skipped unless portability-changed)',
-      'playwright install chromium',
-      'test:integration',
+      'pi-ai test',
+      'test:daemon',
       'test:e2e (GSD_SMOKE_BINARY=dist/loader.js)',
+      'gate:g8-legacy-counters',
     ],
     enforcement: 'block',
   },
@@ -59,7 +76,7 @@ const CI_AUXILIARY = [
 
 const CI_CONDITIONAL = [
   {
-    ciJob: 'build / docker e2e step',
+    ciJob: 'package-e2e / docker e2e step',
     local: 'test:e2e:docker',
     when: 'docker-changed=true',
     enforcement: 'block-when-triggered',
@@ -89,14 +106,14 @@ const LOCAL_TIERS = [
   {
     name: 'verify:pr',
     when: 'Fast iteration while editing',
-    matchesCi: ['build (partial: build:core + unit tests)'],
+    matchesCi: ['build (core only)', 'unit'],
     scriptKey: 'verify:pr',
     gapNote: 'Unit-only preflight; does not replace verify:merge before review.',
   },
   {
     name: 'verify:merge',
     when: 'Before requesting PR review (default merge confidence)',
-    matchesCi: ['build'],
+    matchesCi: ['build', 'unit (ordinary)', 'integration', 'package-e2e (except daemon and G8)'],
     scriptKey: 'verify:merge',
   },
   {

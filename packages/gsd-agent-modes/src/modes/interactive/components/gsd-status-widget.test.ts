@@ -5,6 +5,8 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import stripAnsi from "strip-ansi";
 
+import { visibleWidth } from "@gsd/pi-tui";
+import type { GsdProgressState } from "./gsd-progress-state.js";
 import { initTheme } from "@gsd/pi-coding-agent/theme/theme.js";
 import { GsdStatusWidget } from "./gsd-status-widget.js";
 
@@ -366,5 +368,71 @@ describe("GsdStatusWidget", () => {
 				assert.ok(line.length <= width, `line exceeds width ${width}: ${line.length} "${line}"`);
 			}
 		}
+	});
+});
+
+describe("AUTO progress with a long phase (#3080)", () => {
+	const progress = {
+		phase: "executing T01: Characterize facility sidebar, then extract it into a nested-tree builder + recursive partial (behaviour-preserving)",
+		modeTag: "AUTO",
+		sliceProgress: { done: 2, total: 5 },
+		taskProgress: { done: 1, total: 4 },
+		sliceLabel: "S03",
+		taskLabel: "T01",
+		unitLabel: "M045/S03/T01",
+		elapsed: "8h 22m",
+		eta: "~11h 23m left",
+		model: "claude-code/claude-sonnet-5-5",
+		widgetMode: "min",
+	} as const;
+
+	function render(width: number, changes: Partial<GsdProgressState> = {}, isStreaming = false) {
+		const widget = new GsdStatusWidget(() => ({
+			override: "auto",
+			activeToolCount: 1,
+			cwd: "/",
+			manuallyExpanded: undefined,
+			isStreaming,
+			gsdProgress: { ...progress, ...changes },
+		}));
+		const lines = widget.render(width);
+		assert.equal(lines.length, changes.widgetMode === "full" ? 3 : 1);
+		assert.equal(visibleWidth(lines[0]!), width);
+		return stripAnsi(lines[0]!);
+	}
+
+	test("reserves both counts before truncating the title and drops whole segments", () => {
+		const counts = "slices ●●○○○ 2/5 · tasks ●○○○ 1/4";
+		for (let width = 57; width <= 260; width++) {
+			const head = render(width);
+			assert.ok(head.includes(counts), `width ${width}: ${head}`);
+			assert.doesNotMatch(head, / · $/);
+			if (head.includes("…")) assert.match(head, /… \S/);
+		}
+		assert.ok(render(100).endsWith(`8h 22m · ${counts}`));
+		assert.ok(render(150).endsWith(`8h 22m · ~11h 23m left · ${counts} · M045/S03/T01`));
+		assert.ok(render(200).includes(`${progress.model} · 8h 22m · ~11h 23m left · ${counts}`));
+		assert.ok(render(260).endsWith(`${counts} · S03 · T01 · M045/S03/T01`));
+	});
+
+	test("keeps the task count when the slice segment cannot fit", () => {
+		assert.match(render(40), /tasks ●○○○ 1\/4$/);
+		assert.match(render(24), / 1\/4$/);
+		assert.match(render(40, { taskProgress: { done: 15, total: 120 } }), /15\/120$/);
+	});
+
+	test("accounts for NEXT, wide text, streaming and all three widget densities", () => {
+		for (const widgetMode of ["min", "small", "full"] as const) {
+			const options = { phase: "開発課題 ".repeat(30), modeTag: "NEXT", widgetMode } as const;
+			const idle = render(100, options);
+			assert.match(idle, /GSD AUTO NEXT 開発.*… +.*2\/5 · tasks ●○○○ 1\/4$/);
+			assert.equal(render(100, options, true).split("GSD AUTO")[1], idle.split("GSD AUTO")[1]);
+		}
+	});
+
+	test("without progress the title uses the spare space and metadata stays intact", () => {
+		const noTasks = { taskProgress: undefined, sliceProgress: undefined };
+		assert.match(render(100, noTasks), /… 8h 22m · ~11h 23m left$/);
+		assert.match(render(80, { ...noTasks, model: undefined, eta: undefined, elapsed: undefined }), /…$/);
 	});
 });

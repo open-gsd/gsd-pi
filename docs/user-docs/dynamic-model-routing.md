@@ -69,8 +69,8 @@ Keep `cross_provider: false` when routing inside a flat-rate subscription unless
 Override which model is used for each tier. When omitted, the router uses a built-in capability mapping that knows common model families:
 
 - **Light:** `claude-haiku-5-5`, `claude-haiku-4-5`, `gpt-4o-mini`, `gpt-4.1-mini`, `gpt-4.1-nano`, `gpt-5-mini`, `gpt-5-nano`, `gpt-5.1-codex-mini`, `gpt-5.3-codex-spark`, `gpt-5.4-mini`, `gemini-2.0-flash`
-- **Standard:** `claude-sonnet-4`, `claude-sonnet-4-5`, `claude-sonnet-4-6`, `gpt-4o`, `gpt-4.1`, `gpt-5.1-codex-max`, `gemini-2.5-pro`, `deepseek-chat`
-- **Heavy:** `claude-opus-4-5`, `claude-opus-4-6`, `claude-opus-4-7`, `claude-opus-4-8`, `gpt-5`, `gpt-5-pro`, `gpt-5.1`, `gpt-5.2`, `gpt-5.2-codex`, `gpt-5.3-codex`, `gpt-5.4`, `gpt-5.5`, `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna`, `o1`, `o3`, `o4-mini`
+- **Standard:** `claude-sonnet-4`, `claude-sonnet-4-5`, `claude-sonnet-4-6`, `claude-sonnet-5-6`, `gpt-4o`, `gpt-4.1`, `gpt-5.1-codex-max`, `gemini-2.5-pro`, `deepseek-chat`
+- **Heavy:** `claude-opus-4-5`, `claude-opus-4-6`, `claude-opus-4-7`, `claude-opus-4-8`, `claude-opus-5-6`, `gpt-5`, `gpt-5-pro`, `gpt-5.1`, `gpt-5.2`, `gpt-5.2-codex`, `gpt-5.3-codex`, `gpt-5.4`, `gpt-5.5`, `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna`, `o1`, `o3`, `o4-mini`
 
 Token profiles use the same tier mapping. `budget`, `balanced`, and `quality` declare per-phase tier intentions, then GSD resolves those tiers against the models currently available from your configured providers. This means a profile can resolve to OpenAI, Gemini, Anthropic, or another provider-specific model instead of hardcoding Claude-family defaults.
 
@@ -184,7 +184,7 @@ score = Σ(weight × capability) / Σ(weights)
 
 For `execute-task`, requirements are further refined by task metadata signals:
 
-- Tags like `docs`, `config`, `readme` → boost instruction weight
+- Light tasks about docs, config, or renames → boost instruction weight
 - Keywords like `concurrency`, `compatibility` → boost debugging and reasoning
 - Keywords like `migration`, `architecture` → boost reasoning and coding
 - Large file counts (≥6) or large estimated line counts (≥500) → boost coding and reasoning
@@ -289,17 +289,22 @@ Units are classified using pure heuristics — no LLM calls, sub-millisecond:
 
 ### Task Plan Analysis
 
-For `execute-task` units, the classifier analyzes the task plan:
+For `execute-task` units, the classifier reads the task saved in the project database:
 
-| Signal | Simple → Light | Complex → Heavy |
-|--------|---------------|----------------|
-| Step count | ≤ 3 | ≥ 8 |
-| File count | ≤ 3 | ≥ 8 |
-| Description length | < 500 chars | > 2000 chars |
-| Code blocks | — | ≥ 5 |
-| Complexity keywords | None | Present |
+| Signal | Light | Heavy |
+|--------|-------|-------|
+| Files in the task's saved lists (`files` and `expected_output`) | Exactly 1 | ≥ 6 |
+| Groups of complexity words in the text | None | ≥ 2 |
+| Estimated lines in the text | — | ≥ 500 |
+| Code blocks in the text (lines that start with three backticks, divided by two) | — | ≥ 5 |
 
-**Complexity keywords:** `research`, `investigate`, `refactor`, `migrate`, `integrate`, `complex`, `architect`, `redesign`, `security`, `performance`, `concurrent`, `parallel`, `distributed`, `backward compat`
+These signals give the base tier. It is light when both light signals are there and the text has no word for a new file (`create`, `new file`, `scaffold`, `bootstrap`). One heavy signal makes it heavy. Everything else is standard. Without a heavy signal, this includes a task that lists no file, a directory (`src/components/`), or a glob. A path with brackets, such as `app/[slug]/page.tsx`, counts as a glob.
+
+The tier can still change afterwards: [`budget_pressure`](#budget_pressure) can lower it, and the routing history can raise it.
+
+The text is the task's title, description, and full plan. The signals in it make a task heavier. It is read as it is, so a complexity word inside a code example also counts.
+
+**Complexity word groups:** migration (`migration`, `migrate`, `schema change`), architecture (`architect`, `design pattern`, `system design`), security (`security`, `auth`, `encrypt`, `credential`, `vulnerability`), performance (`performance`, `optimize`, `cache`, `index`), concurrency (`concurrent`, `parallel`, `race condition`, `mutex`, `lock`), and compatibility (`backward compat`, `breaking change`, `deprecat`).
 
 ### Adaptive Learning
 
@@ -323,7 +328,9 @@ The router includes a built-in cost table for common models, used for cross-prov
 | claude-haiku-5-5 | $0.10 | $0.50 |
 | claude-haiku-4-5 | $0.80 | $4.00 |
 | claude-sonnet-4-6 | $3.00 | $15.00 |
+| claude-sonnet-5-6 | $2.00 | $10.00 |
 | claude-opus-4-6 | $15.00 | $75.00 |
+| claude-opus-5-6 | $4.00 | $20.00 |
 | gpt-4o-mini | $0.15 | $0.60 |
 | gpt-4o | $2.50 | $10.00 |
 | gemini-2.0-flash | $0.10 | $0.40 |

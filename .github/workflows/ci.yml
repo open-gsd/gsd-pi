@@ -153,9 +153,21 @@ jobs:
           node-version: '24'
           cache: 'pnpm'
 
-      - uses: ./.github/actions/setup-linux-native-build-deps
-
       - name: Install dependencies
+        id: install
+        continue-on-error: true
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+          GSD_SKIP_RTK_INSTALL: '1'
+          GSD_SKIP_DEP_REPAIR: '1'
+        run: pnpm install --frozen-lockfile
+
+      - uses: ./.github/actions/setup-linux-native-build-deps
+        if: steps.install.outcome == 'failure'
+
+      - name: Install dependencies with native headers
+        if: steps.install.outcome == 'failure'
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
@@ -201,7 +213,138 @@ jobs:
         with:
           name: ci-build-artifacts
           path: ci-build-artifacts.tar.gz
-          retention-days: 1
+          retention-days: 3
+
+      - name: Upload Linux web host
+        uses: actions/upload-artifact@v7
+        with:
+          name: ci-web
+          path: ci-web.tar.gz
+          if-no-files-found: error
+          retention-days: 3
+
+  unit:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
+    # Unique keys let the gate verify each matrix leg even if one was skipped.
+    outputs:
+      part1: ${{ steps.tests.outputs.part1 }}
+      part2: ${{ steps.tests.outputs.part2 }}
+      part3: ${{ steps.tests.outputs.part3 }}
+    timeout-minutes: 45
+    needs: [fast-gates, build]
+    if: needs.fast-gates.outputs.heavy-code-changed == 'true'
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    env:
+      RUSTFLAGS: '-C target-cpu=x86-64'
+    steps:
+      - name: Checkout repository without GITHUB_TOKEN
+        shell: bash
+        env:
+          FETCH_DEPTH: '1'
+        run: |
+          set -euo pipefail
+          git init "$GITHUB_WORKSPACE"
+          cd "$GITHUB_WORKSPACE"
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+          git -c protocol.version=2 fetch --no-tags --prune --depth="$FETCH_DEPTH" origin \
+            "+${GITHUB_SHA}:refs/checkout-ref"
+          git checkout --force --detach "$GITHUB_SHA"
+
+      - uses: ./.github/actions/restore-ci-build-artifacts
+        with:
+          linux-tests: 'true'
+
+      - name: Compile test artifacts
+        run: pnpm run test:compile
+
+      # The compiled-test native loader (dist-test/packages/native/dist/native.js)
+      # resolves its addon dir relative to its own location, i.e. dist-test/native/addon.
+      # Mirror the from-source addon there so GSD_NATIVE_PREFER_LOCAL=1 finds it for
+      # the compiled unit/package suites (build:native only writes repo-root native/addon).
+      - name: Mirror native addon into dist-test (compiled-test loader path)
+        run: |
+          mkdir -p dist-test/native/addon
+          cp native/addon/*.node dist-test/native/addon/
+          ls -la dist-test/native/addon/
+
+      - name: Run performance baseline gate
+        if: matrix.part == 1
+        env:
+          GSD_NATIVE_PREFER_LOCAL: '1'
+        run: pnpm run test:unit:compiled:perf
+
+      - name: Run unit tests
+        id: tests
+        env:
+          GSD_NATIVE_PREFER_LOCAL: '1'
+        run: node scripts/run-unit-shard.mjs ${{ matrix.part }} 3
+
+  integration:
+    timeout-minutes: 45
+    needs: [fast-gates, build]
+    if: needs.fast-gates.outputs.heavy-code-changed == 'true'
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    env:
+      RUSTFLAGS: '-C target-cpu=x86-64'
+    steps:
+      - name: Checkout repository without GITHUB_TOKEN
+        shell: bash
+        env:
+          FETCH_DEPTH: '1'
+        run: |
+          set -euo pipefail
+          git init "$GITHUB_WORKSPACE"
+          cd "$GITHUB_WORKSPACE"
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+          git -c protocol.version=2 fetch --no-tags --prune --depth="$FETCH_DEPTH" origin \
+            "+${GITHUB_SHA}:refs/checkout-ref"
+          git checkout --force --detach "$GITHUB_SHA"
+
+      - uses: ./.github/actions/restore-ci-build-artifacts
+        with:
+          linux-tests: 'true'
+
+      - name: Install Playwright Chromium
+        run: pnpm exec playwright install chromium
+
+      - name: Run integration tests
+        env:
+          GSD_NATIVE_PREFER_LOCAL: '1'
+        run: pnpm run test:integration
+
+  package-e2e:
+    timeout-minutes: 45
+    needs: [fast-gates, build]
+    if: needs.fast-gates.outputs.heavy-code-changed == 'true'
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    env:
+      RUSTFLAGS: '-C target-cpu=x86-64'
+    steps:
+      - name: Checkout repository without GITHUB_TOKEN
+        shell: bash
+        env:
+          FETCH_DEPTH: '1'
+        run: |
+          set -euo pipefail
+          git init "$GITHUB_WORKSPACE"
+          cd "$GITHUB_WORKSPACE"
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+          git -c protocol.version=2 fetch --no-tags --prune --depth="$FETCH_DEPTH" origin \
+            "+${GITHUB_SHA}:refs/checkout-ref"
+          git checkout --force --detach "$GITHUB_SHA"
+
+      - uses: ./.github/actions/restore-ci-build-artifacts
+        with:
+          linux-tests: 'true'
 
       - name: Typecheck extensions
         run: pnpm run typecheck:extensions
@@ -228,15 +371,16 @@ jobs:
           cp native/addon/*.node dist-test/native/addon/
           ls -la dist-test/native/addon/
 
-      - name: Run performance baseline gate
-        env:
-          GSD_NATIVE_PREFER_LOCAL: '1'
-        run: pnpm run test:unit:compiled:perf
+      - name: Setup Rust toolchain (native addon for tests)
+        if: needs.fast-gates.outputs.portability-changed == 'true'
+        uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
 
-      - name: Run unit tests
-        env:
-          GSD_NATIVE_PREFER_LOCAL: '1'
-        run: pnpm run test:unit:compiled
+      - name: Cache Rust build (native addon)
+        if: needs.fast-gates.outputs.portability-changed == 'true'
+        uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
+        with:
+          shared-key: native-linux-x64-gnu
+          workspaces: native -> target
 
       - name: Run package tests
         env:
@@ -249,14 +393,6 @@ jobs:
 
       - name: Run daemon package tests
         run: pnpm run test:daemon
-
-      - name: Install Playwright Chromium
-        run: pnpm exec playwright install chromium
-
-      - name: Run integration tests
-        env:
-          GSD_NATIVE_PREFER_LOCAL: '1'
-        run: pnpm run test:integration
 
       - name: Run e2e suite (against built binary)
         env:
@@ -403,7 +539,10 @@ jobs:
           node --import ./src/resources/extensions/gsd/tests/resolve-ts.mjs
           --experimental-strip-types --test
           src/tests/windows-portability.test.ts
+          src/tests/rtk-archive.test.ts
           src/resources/extensions/gsd/tests/validate-directory.test.ts
+          src/resources/extensions/gsd/tests/dispatch-during-migration.test.ts
+          src/resources/extensions/gsd/tests/flat-phase-migration.test.ts
           src/tests/integration/web-mode-windows-hide.test.ts
 
       - name: Run Windows e2e smoke suite (non-blocking)
@@ -545,44 +684,87 @@ jobs:
   ci-gate:
     name: ci-gate
     if: always()
-    needs: [fast-gates, build, windows-portability, node22-smoke, workflow-lint, native-attended]
+    needs: [fast-gates, build, unit, integration, package-e2e, windows-portability, node22-smoke, workflow-lint, native-attended]
     runs-on: ubuntu-latest
     steps:
       - name: Assert no upstream job failed or was cancelled
         env:
           FAST_GATES: ${{ needs.fast-gates.result }}
           BUILD: ${{ needs.build.result }}
+          UNIT: ${{ needs.unit.result }}
+          PART1: ${{ needs.unit.outputs.part1 }}
+          PART2: ${{ needs.unit.outputs.part2 }}
+          PART3: ${{ needs.unit.outputs.part3 }}
+          INTEGRATION: ${{ needs.integration.result }}
+          PACKAGE_E2E: ${{ needs.package-e2e.result }}
           WINDOWS: ${{ needs.windows-portability.result }}
           NODE22: ${{ needs.node22-smoke.result }}
           WORKFLOW_LINT: ${{ needs.workflow-lint.result }}
           NATIVE_ATTENDED: ${{ needs.native-attended.result }}
           NATIVE_RELEVANT: ${{ needs.fast-gates.outputs.native-attended-changed }}
+          HEAVY: ${{ needs.fast-gates.outputs.heavy-code-changed }}
+          WEB: ${{ needs.fast-gates.outputs.web-changed }}
+          PORTABILITY: ${{ needs.fast-gates.outputs.portability-changed }}
+          WINDOWS_E2E: ${{ needs.fast-gates.outputs.windows-e2e-changed }}
+          DOCKER: ${{ needs.fast-gates.outputs.docker-changed }}
         shell: bash
         run: |
           set -euo pipefail
-          echo "fast-gates=$FAST_GATES build=$BUILD windows-portability=$WINDOWS node22-smoke=$NODE22 workflow-lint=$WORKFLOW_LINT native-attended=$NATIVE_ATTENDED native-relevant=$NATIVE_RELEVANT"
-          # 'skipped' is an acceptable result (job legitimately not needed).
-          # Only 'failure' / 'cancelled' must block the merge.
           status=0
-          for result in "$FAST_GATES" "$BUILD" "$WINDOWS" "$NODE22" "$WORKFLOW_LINT"; do
-            case "$result" in
-              success|skipped) ;;
-              *) status=1 ;;
+          for flag in HEAVY WEB PORTABILITY WINDOWS_E2E DOCKER NATIVE_RELEVANT; do
+            case "${!flag}" in
+              true)
+                if [[ "$HEAVY" != true ]]; then
+                  echo "::error::$flag requires heavy-code-changed=true"
+                  status=1
+                fi ;;
+              false) ;;
+              *) echo "::error::Missing or invalid classifier $flag"; status=1 ;;
             esac
           done
-          # Native attended is fail-closed. A skip is acceptable ONLY when the
-          # classifier explicitly said the change is not native-relevant. Any other
-          # classifier value (including empty or unknown) must have a real success.
-          case "$NATIVE_RELEVANT" in
-            true)
-              [ "$NATIVE_ATTENDED" = "success" ] || status=1 ;;
-            false)
-              case "$NATIVE_ATTENDED" in success|skipped) ;; *) status=1 ;; esac ;;
-            *)
-              status=1 ;;
-          esac
-          if [ "$status" -ne 0 ]; then
-            echo "::error title=CI gate failed::One or more required CI jobs failed or were cancelled, or native-attended result was not acceptable (relevant=$NATIVE_RELEVANT result=$NATIVE_ATTENDED)."
-            exit 1
+
+          check_job() {
+            local job=$1 result=$2 required=$3
+            echo "$job=$result required=$required"
+            if [[ "$result" == success || ( "$result" == skipped && "$required" == false ) ]]; then
+              return 0
+            fi
+            echo "::error title=CI gate failed::Unexpected result for $job ($result)"
+            status=1
+          }
+
+          windows_required=false
+          if [[ "$HEAVY" == true && ( "$PORTABILITY" == true || "$WINDOWS_E2E" == true ) ]]; then
+            windows_required=true
           fi
-          echo "All required CI jobs passed (or were legitimately skipped)."
+          check_job fast-gates "$FAST_GATES" true
+          check_job workflow-lint "$WORKFLOW_LINT" true
+          check_job build "$BUILD" "$HEAVY"
+          check_job unit "$UNIT" "$HEAVY"
+          check_job integration "$INTEGRATION" "$HEAVY"
+          check_job package-e2e "$PACKAGE_E2E" "$HEAVY"
+          check_job node22-smoke "$NODE22" "$HEAVY"
+          check_job windows-portability "$WINDOWS" "$windows_required"
+          check_job native-attended "$NATIVE_ATTENDED" "$NATIVE_RELEVANT"
+          if [[ "$HEAVY" == true ]]; then
+            echo "Reference skips at 4f90df457 for comparison with suite logs:"
+            echo "Performance 0, integration 6, e2e 3, pi-ai 906 + 0, daemon 0, macOS 0 + 0"
+          fi
+          if [[ "$UNIT" == success ]]; then
+            passed=0
+            skipped=0
+            for part in PART1 PART2 PART3; do
+              if [[ "${!part}" =~ ^([1-9][0-9]*),(0|[1-9][0-9]*)$ ]]; then
+                passed=$((passed + BASH_REMATCH[1]))
+                skipped=$((skipped + BASH_REMATCH[2]))
+              else
+                echo "::error::Missing or invalid unit counts for $part"
+                status=1
+              fi
+            done
+            echo "Unit total: $passed passed, $skipped skipped (4f90df457: 18918 passed, 76 skipped)"
+            if (( skipped > 76 )); then
+              echo "::warning::Unit skips increased from 76 to $skipped. Check restored files."
+            fi
+          fi
+          exit "$status"

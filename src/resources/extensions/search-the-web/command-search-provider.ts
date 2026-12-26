@@ -1,14 +1,14 @@
 /**
  * /search-provider slash command.
  *
- * Lets users switch between tavily, brave, and auto search backends.
+ * Lets users switch between available search backends.
  * Supports direct arg (`/search-provider tavily`) or interactive select UI.
- * Tab completion provides the three valid options with key status.
+ * Tab completion provides the valid options with key status.
  *
  * All provider logic lives in provider.ts (S01) — this is pure UI wiring.
  */
 
-import { supportsNativeWebSearch } from './native-search.js'
+import { BRAVE_TOOL_NAMES, preferBraveSearch, supportsNativeWebSearch } from './native-search.js'
 import type { ExtensionAPI } from '@gsd/pi-coding-agent'
 import type { AutocompleteItem } from '@gsd/pi-tui'
 import {
@@ -16,46 +16,30 @@ import {
   getBraveApiKey,
   getOllamaApiKey,
   getFirecrawlApiKey,
+  getSpecStreamApiKey,
+  SEARCH_PREFERENCES,
+  type SearchProvider,
   getSearchProviderPreference,
   setSearchProviderPreference,
   resolveSearchProvider,
   type SearchProviderPreference,
 } from './provider.js'
 
-const VALID_PREFERENCES: SearchProviderPreference[] = ['tavily', 'brave', 'ollama', 'firecrawl', 'auto']
-
-function keyStatus(provider: 'tavily' | 'brave' | 'ollama' | 'firecrawl'): string {
+function keyStatus(provider: SearchProvider): string {
+  if (provider === 'specstream') return getSpecStreamApiKey() ? '✓' : '✗'
   if (provider === 'tavily') return getTavilyApiKey() ? '✓' : '✗'
   if (provider === 'ollama') return getOllamaApiKey() ? '✓' : '✗'
   if (provider === 'firecrawl') return getFirecrawlApiKey() ? '✓' : '✗'
   return getBraveApiKey() ? '✓' : '✗'
 }
 
-function buildSelectOptions(): string[] {
-  return [
-    `tavily (key: ${keyStatus('tavily')})`,
-    `brave (key: ${keyStatus('brave')})`,
-    `ollama (key: ${keyStatus('ollama')})`,
-    `firecrawl (key: ${keyStatus('firecrawl')})`,
-    `auto`,
-  ]
-}
-
-function parseSelectChoice(choice: string): SearchProviderPreference {
-  if (choice.startsWith('tavily')) return 'tavily'
-  if (choice.startsWith('brave')) return 'brave'
-  if (choice.startsWith('ollama')) return 'ollama'
-  if (choice.startsWith('firecrawl')) return 'firecrawl'
-  return 'auto'
-}
-
-export function registerSearchProviderCommand(pi: ExtensionAPI): void {
+export function registerSearchProviderCommand(pi: ExtensionAPI, registerTools?: () => Promise<void>): void {
   pi.registerCommand('search-provider', {
-    description: 'Switch search provider (tavily, brave, ollama, firecrawl, auto)',
+    description: 'Switch search provider (tavily, brave, ollama, firecrawl, specstream, auto)',
 
     getArgumentCompletions(prefix: string): AutocompleteItem[] | null {
       const trimmed = prefix.trim().toLowerCase()
-      return VALID_PREFERENCES
+      return SEARCH_PREFERENCES
         .filter((p) => p.startsWith(trimmed))
         .map((p) => {
           let description: string
@@ -73,13 +57,13 @@ export function registerSearchProviderCommand(pi: ExtensionAPI): void {
 
       let chosen: SearchProviderPreference
 
-      if (trimmed && (VALID_PREFERENCES as string[]).includes(trimmed)) {
+      if (trimmed && (SEARCH_PREFERENCES as string[]).includes(trimmed)) {
         // Direct arg — apply immediately, no select UI
         chosen = trimmed as SearchProviderPreference
       } else {
         // No arg or invalid arg — show interactive select
         const current = getSearchProviderPreference()
-        const options = buildSelectOptions()
+        const options = SEARCH_PREFERENCES.map(p => p === 'auto' ? p : `${p} (key: ${keyStatus(p)})`)
         const result = await ctx.ui.select(
           `Search provider (current: ${current})`,
           options,
@@ -90,18 +74,23 @@ export function registerSearchProviderCommand(pi: ExtensionAPI): void {
           return
         }
 
-        chosen = parseSelectChoice(Array.isArray(result) ? result[0] : result)
+        const selected = options.indexOf(Array.isArray(result) ? result[0] : result)
+        if (selected < 0) return
+        chosen = SEARCH_PREFERENCES[selected]
       }
 
       setSearchProviderPreference(chosen)
       const effective = resolveSearchProvider()
-      // Gate on api shape + provider allowlist: the info note must match the
-      // actual runtime behavior in native-search.ts. Claude served via copilot
-      // / minimax / kimi is anthropic-shaped but does NOT run native search.
-      const isAnthropic = supportsNativeWebSearch(ctx.model)
-      const nativeNote = isAnthropic ? '\nNote: Native Anthropic web search is also active (automatic, no API key needed).' : ''
+      const nativeActive = supportsNativeWebSearch(ctx.model) && !preferBraveSearch()
+      if (effective === 'specstream' && registerTools && !nativeActive) {
+        await registerTools()
+        const active = pi.getActiveTools()
+        pi.setActiveTools([...new Set([...active, ...BRAVE_TOOL_NAMES])])
+      }
+      const nativeNote = nativeActive ? '\nNote: Native Anthropic web search is also active (automatic, no API key needed).' : ''
+      const unavailable = chosen === 'specstream' ? 'none (set SPECSTREAM_API_KEY)' : 'none (no API keys)'
       ctx.ui.notify(
-        `Search provider set to ${chosen}. Effective provider: ${effective ?? 'none (no API keys)'}${nativeNote}`,
+        `Search provider set to ${chosen}. Effective provider: ${effective ?? unavailable}${nativeNote}`,
         'info',
       )
     },

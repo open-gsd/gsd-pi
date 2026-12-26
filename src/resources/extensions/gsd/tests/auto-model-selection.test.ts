@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
 import { ModelPolicyDispatchBlockedError, resolvePreferredModelConfig, resolveModelId, selectAndApplyModel, floorThinkingLevelForUnit } from "../auto-model-selection.js";
+import { closeDatabase, insertMilestone, insertSlice, insertTask, openDatabase, type TaskPlanningRecord } from "../gsd-db.js";
 import { blockModelUntil, clearTemporaryModelBlocksForTest } from "../blocked-models.ts";
 
 function makeTempDir(prefix: string): string {
@@ -713,6 +714,85 @@ test("selectAndApplyModel escalates dynamic routing tier when retry metadata is 
     notifications.some(n => n.message.includes("Tier escalation: light") && n.message.includes("standard")),
     "retry metadata should produce a visible tier escalation notification",
   );
+});
+
+test("selectAndApplyModel sizes execute-task from the task's saved file lists (#3310)", async (t) => {
+  const originalCwd = process.cwd();
+  const originalGsdHome = process.env.GSD_HOME;
+  const tempProject = makeTempDir("gsd-routing-task-project-");
+  const tempGsdHome = makeTempDir("gsd-routing-task-home-");
+  t.after(() => {
+    closeDatabase();
+    process.chdir(originalCwd);
+    if (originalGsdHome === undefined) delete process.env.GSD_HOME;
+    else process.env.GSD_HOME = originalGsdHome;
+    rmSync(tempProject, { recursive: true, force: true });
+    rmSync(tempGsdHome, { recursive: true, force: true });
+  });
+
+  const [light, standard, heavy] = ["claude-haiku-4-5", "claude-sonnet-4-6", "claude-opus-4-6"];
+  mkdirSync(join(tempProject, ".gsd"), { recursive: true });
+  writeFileSync(join(tempProject, ".gsd", "PREFERENCES.md"), [
+    "---",
+    "token_profile: burn-max",
+    "dynamic_routing:",
+    "  enabled: true",
+    "  hooks: false",
+    "  budget_pressure: false",
+    `  tier_models: { light: ${light}, standard: ${standard}, heavy: ${heavy} }`,
+    "---",
+  ].join("\n"), "utf-8");
+  process.env.GSD_HOME = tempGsdHome;
+  process.chdir(tempProject);
+  openDatabase(":memory:");
+  insertMilestone({ id: "M001", title: "Milestone", status: "active" });
+  insertSlice({ milestoneId: "M001", id: "S01", title: "Slice", status: "active" });
+
+  const example = (text: string) => `Fix the typo.\n\`\`\`\`md\n${text}\n\`\`\`\``;
+  const cases: Array<[name: string, title: string, planning: Partial<TaskPlanningRecord>, model: string]> = [
+    ["one listed file", "Fix README typo", { description: "Fix the typo.", files: ["README.md"] }, light],
+    ["six outputs, five with spaces", "Implement handler", {
+      files: [], expectedOutput: ["README.md", ...["a", "b", "c", "d", "e"].map((name) => `src/My App/${name}`)],
+    }, heavy],
+    ["no list, a file only in the text", "Update docs", { description: "Files: README.md", files: [], expectedOutput: [] }, standard],
+    ["file names in an example", "Fix README typo", {
+      description: example("Files: a.ts, b.ts, c.ts, d.ts, e.ts, f.ts"), files: ["README.md"],
+    }, light],
+    // Accepted cost: text is read as it is, so heavy words in an example count.
+    ["heavy words in an example", "Fix README typo", {
+      description: example("Migration with concurrency, in parallel"), files: ["README.md"],
+    }, heavy],
+    ["a directory", "Adjust layout", { description: "Adjust it.", files: ["src/components/"] }, standard],
+    ["heavy words only in the full plan", "Adjust handler", {
+      description: "Adjust it.", files: ["src/a.ts"], fullPlanMd: "Migration of the store behind a mutex.",
+    }, heavy],
+    ["a small estimate before a large one", "Adjust handler", {
+      description: "About 20 lines of glue.", files: ["src/a.ts"], fullPlanMd: "The handler has 600 lines.",
+    }, heavy],
+  ];
+  const availableModels = [light, standard, heavy].map((id) => ({ id, provider: "anthropic", api: "anthropic-messages" }));
+  for (const [index, [name, title, planning, model]] of cases.entries()) {
+    const id = `T0${index + 1}`;
+    insertTask({ milestoneId: "M001", sliceId: "S01", id, title, status: "pending", planning });
+    const result = await selectAndApplyModel(
+      {
+        modelRegistry: { getAvailable: () => availableModels },
+        sessionManager: { getSessionId: () => "test-session" },
+        ui: { notify: () => {} },
+        model: availableModels[2],
+      } as any,
+      {
+        setModel: async () => true,
+        emitBeforeModelSelect: async () => undefined,
+        getActiveTools: () => [],
+        emitAdjustToolSet: async () => undefined,
+        setActiveTools: () => {},
+      } as any,
+      "execute-task", `M001/S01/${id}`, tempProject, undefined, false,
+      { provider: "anthropic", id: heavy }, undefined, true,
+    );
+    assert.equal(result.appliedModel?.id, model, name);
+  }
 });
 
 // ─── resolveModelId tests ─────────────────────────────────────────────────

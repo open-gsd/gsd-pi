@@ -404,10 +404,12 @@ export const BUNDLED_COST_TABLE: ModelCostEntry[] = [
   { id: "claude-opus-4-8", inputPer1k: 0.005, outputPer1k: 0.025, updatedAt: "2026-05-28" },
   { id: "claude-opus-5", inputPer1k: 0.005, outputPer1k: 0.025, updatedAt: "2026-08-12" },
   { id: "claude-opus-5-5", inputPer1k: 0.004, outputPer1k: 0.020, updatedAt: "2026-09-22" },
+  { id: "claude-opus-5-6", inputPer1k: 0.004, outputPer1k: 0.020, updatedAt: "2026-12-21" },
   { id: "claude-fable-5", inputPer1k: 0.010, outputPer1k: 0.050, updatedAt: "2026-06-09" },
   { id: "claude-sonnet-4-6", inputPer1k: 0.003, outputPer1k: 0.015, updatedAt: "2025-03-15" },
   { id: "claude-sonnet-5", inputPer1k: 0.002, outputPer1k: 0.010, updatedAt: "2026-10-01" },
   { id: "claude-sonnet-5-5", inputPer1k: 0.002, outputPer1k: 0.010, updatedAt: "2026-10-01" },
+  { id: "claude-sonnet-5-6", inputPer1k: 0.002, outputPer1k: 0.010, updatedAt: "2026-12-21" },
   { id: "claude-haiku-5-5", inputPer1k: 0.0001, outputPer1k: 0.0005, updatedAt: "2026-10-08" },
   { id: "claude-haiku-4-5", inputPer1k: 0.001, outputPer1k: 0.005, updatedAt: "2026-10-01" },
   { id: "claude-sonnet-4-5-20250514", inputPer1k: 0.003, outputPer1k: 0.015, updatedAt: "2025-03-15" },
@@ -451,6 +453,7 @@ export const BUNDLED_COST_TABLE: ModelCostEntry[] = [
 
   // GitHub Copilot
   { id: "mai-code-1.1-flash", inputPer1k: 0.0002, outputPer1k: 0.0012, updatedAt: "2026-08-14" },
+  { id: "mai-code-2-flash", inputPer1k: 0.0001, outputPer1k: 0.0005, updatedAt: "2026-12-19" },
 
   // Google
   { id: "gemini-2.0-flash", inputPer1k: 0.0001, outputPer1k: 0.0004, updatedAt: "2025-03-15" },
