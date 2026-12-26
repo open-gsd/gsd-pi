@@ -4,6 +4,7 @@
 // reconciliation, integration-branch merge, stash/shelter recovery, publication,
 // and safe teardown.
 
+import { assertMergeStateReady } from "./auto-worktree-cleanup.js";
 import { atomicWriteSync } from "./atomic-write.js";
 import { debugLog } from "./debug-logger.js";
 import { GSDError, GSD_GIT_ERROR } from "./errors.js";
@@ -122,6 +123,7 @@ export function mergeMilestoneToMain(
   roadmapContent: string,
 ): { commitMessage: string; pushed: boolean; pushError?: string; prCreated: boolean; codeFilesChanged: boolean } {
   const worktreeCwd = process.cwd();
+  assertMergeStateReady(originalBasePath_, milestoneId);
   const milestoneBranch = autoWorktreeBranch(milestoneId);
 
   // 1. Protect dirty state while proving closeout, then auto-commit it before
