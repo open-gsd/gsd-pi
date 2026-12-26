@@ -612,6 +612,18 @@ test("a link in place of a slice worktree is refused and kept", (t) => {
   assertRefused(fixture, "M001-S01", () => _createSliceWorktreeForTest(fixture.base, "M001", "S01"));
 });
 
+test("an unavailable Git record does not turn a slice worktree into a leftover", (t) => {
+  const { base } = makeFixture(t);
+  const path = _createSliceWorktreeForTest(base, "M001", "S01");
+  const record = join(base, ".git", "worktrees", "offline");
+  symlinkSync(join(base, "unavailable"), record, "junction");
+  writePointer(path, record);
+  writeFileSync(join(path, "work.txt"), "keep\n");
+
+  assert.equal(_createSliceWorktreeForTest(base, "M001", "S01"), path);
+  assert.equal(readFileSync(join(path, "work.txt"), "utf8"), "keep\n");
+});
+
 test("a damaged slice worktree is replaced and the others are kept", (t) => {
   const { base, container } = makeFixture(t);
   const wtPath = _createSliceWorktreeForTest(base, "M001", "S01");

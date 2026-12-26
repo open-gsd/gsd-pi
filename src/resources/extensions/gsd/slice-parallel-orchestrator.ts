@@ -125,7 +125,8 @@ function isValidSliceWorktreePath(basePath: string, wtPath: string): boolean {
     const rawGitdir = content.slice("gitdir: ".length).trim();
     if (!rawGitdir) return false;
     const resolvedGitdir = isAbsolute(rawGitdir) ? rawGitdir : resolve(wtPath, rawGitdir);
-    return isStrictlyBelow(join(basePath, ".git", "worktrees"), resolvedGitdir);
+    // A failed lookup here marks the checkout for deletion. Keep it when its record is unavailable.
+    return isStrictlyBelow(join(basePath, ".git", "worktrees"), resolvedGitdir, "read");
   } catch {
     return false;
   }
