@@ -1,0 +1,56 @@
+// gsd-pi — Checks for a name and a path before a file operation uses them.
+//
+// Imports nothing from other GSD files, so any module can use it.
+
+import { realpathSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+
+/** Names Windows reserves for devices, also with an extension: `NUL`, `com1.txt`. */
+const WINDOWS_DEVICE_NAME_RE = /^(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[1-9¹²³]) *(?:\.|$)/i;
+
+/**
+ * True when `name` is the name of one file or folder: not empty, not `.` or
+ * `..`, without `/`, `\` or a control character. On Windows it must also be a
+ * name that Windows keeps as written.
+ */
+export function isSafePathSegment(name: string, platform: NodeJS.Platform = process.platform): boolean {
+  // eslint-disable-next-line no-control-regex
+  if (name === "" || name === "." || name === ".." || /[\\/\x00-\x1f\x7f]/.test(name)) return false;
+  return platform !== "win32" || !(/[<>:"|?*]|[. ]$/.test(name) || WINDOWS_DEVICE_NAME_RE.test(name));
+}
+
+/**
+ * The real path of `path`: links are followed and Windows short names are
+ * written out. The part that does not exist yet is kept as given. Compare two
+ * results with `relative`, which ignores case on Windows.
+ */
+export function canonicalPath(path: string): string {
+  const absolute = resolve(path);
+  try {
+    return realpathSync.native(absolute);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    const parent = dirname(absolute);
+    if (code !== "ENOENT" && code !== "ENOTDIR") throw error;
+    return parent === absolute ? absolute : join(canonicalPath(parent), basename(absolute));
+  }
+}
+
+/** True when both paths lead to the same place, however they are spelled. */
+export function isSamePath(a: string, b: string): boolean {
+  try {
+    return relative(canonicalPath(a), canonicalPath(b)) === "";
+  } catch {
+    return false;
+  }
+}
+
+/** True when `path` lies below `root`. The root itself does not, nor does a path that cannot be resolved. */
+export function isStrictlyBelow(root: string, path: string): boolean {
+  try {
+    const rest = relative(canonicalPath(root), canonicalPath(path));
+    return rest !== "" && !isAbsolute(rest) && rest.split(sep)[0] !== "..";
+  } catch {
+    return false;
+  }
+}
