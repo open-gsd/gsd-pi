@@ -14,7 +14,15 @@ import { setVerificationRetry } from "../auto/verification-retry-state.ts";
 import { readUnitRuntimeRecord, writeUnitRuntimeRecord } from "../unit-runtime.ts";
 import { captureRootDirtySnapshot } from "../root-write-leak-guard.ts";
 import { emitJournalEvent as emitJournalEventFn, type JournalEntry } from "../journal.ts";
-import { closeDatabase, insertMilestone, insertSlice, openDatabase } from "../gsd-db.ts";
+import { closeDatabase, insertAssessment, insertMilestone, insertSlice, openDatabase } from "../gsd-db.ts";
+import { postUnitPreVerification } from "../auto-post-unit.ts";
+import { runPostUnitVerification } from "../auto-verification.ts";
+import { createAutoOrchestrator } from "../auto/orchestrator.ts";
+import { decideFinalizeResult } from "../auto/workflow-kernel.ts";
+import type { PauseAutoFn } from "../auto/loop-deps.ts";
+import { isHumanPauseBlockerKind } from "../pause-blocker-inspection.ts";
+import { getLatestForUnit } from "../db/unit-dispatches.ts";
+import { readSourceRevisionForRecord } from "../verification-source-integrity.ts";
 import { readStoredUnitRetry, storeUnitRetry } from "../db/unit-dispatch-retries.ts";
 import { claimTestDispatch } from "./helpers/unit-dispatch.ts";
 
@@ -156,6 +164,82 @@ async function runFinalizeWithDeps(
     },
   );
 }
+
+test("#3243: finalize pauses on the second needs-attention after new work", async (t) => {
+  const base = mkdtempSync(join(tmpdir(), "gsd-finalize-validation-"));
+  t.after(() => {
+    closeDatabase();
+    rmSync(base, { recursive: true, force: true });
+  });
+  initRepo(base);
+  mkdirSync(join(base, ".gsd"));
+  openDatabase(join(base, ".gsd", "gsd.db"));
+  insertMilestone({ id: "M001" });
+  insertSlice({ id: "S01", milestoneId: "M001", title: "First", status: "complete" });
+  const unit = { unitType: "validate-milestone", unitId: "M001" };
+  const dispatch = claimTestDispatch(base, { milestoneId: "M001", ...unit });
+  const pauses: Parameters<PauseAutoFn>[] = [];
+  const notices: string[] = [];
+  const ctx = { ui: { notify(message: string) { notices.push(message); } } };
+  const s = new AutoSession();
+  s.basePath = base;
+  s.active = true;
+  const orchestrator = createAutoOrchestrator({
+    ctx: ctx as never, pi: {} as never, session: s, dispatchBasePath: base, runtimeBasePath: base,
+  });
+
+  async function validate() {
+    s.currentUnit = { type: unit.unitType, id: unit.unitId, startedAt: Date.now() };
+    insertAssessment({
+      path: join(base, ".gsd", "milestones", "M001", "M001-VALIDATION.md"),
+      milestoneId: "M001", sliceId: null, taskId: null, status: "needs-attention",
+      scope: "milestone-validation", fullContent: "Review the requirement text.",
+    });
+    const result = await runFinalizeWithDeps(s, {
+      postUnitPreVerification, runPostUnitVerification,
+      recordVerificationPause() {}, emitJournalEvent() {},
+      pauseAuto: async (...args: Parameters<PauseAutoFn>) => { pauses.push(args); },
+    }, ctx);
+    if (result.action !== "continue") return result;
+    const decision = decideFinalizeResult({ action: "continue", failureDetail: s.pendingVerificationRetry?.failureContext });
+    if (decision.action === "retry") {
+      await orchestrator.settle(getLatestForUnit("M001")!.id, "retry", decision.ledgerErrorSummary);
+    }
+    return result;
+  }
+
+  assert.equal((await validate()).action, "continue");
+  assert.equal(s.pendingVerificationRetry?.attempt, 1);
+  const before = readSourceRevisionForRecord(base, undefined);
+  assert.ok(before);
+  insertSlice({ id: "S02", milestoneId: "M001", title: "New work", status: "complete" });
+  writeFileSync(join(base, "index.html"), "<h1>New work</h1>\n");
+  runGit(base, ["commit", "-am", "Complete S02"]);
+  dispatch.claimNext();
+  const after = readSourceRevisionForRecord(base, undefined);
+  assert.ok(after);
+  assert.notEqual(after, before);
+  const second = await validate();
+  assert.doesNotMatch(notices.join("\n"), /failed finalize twice with identical inputs/);
+  assert.deepEqual(second, { action: "break", reason: "verification-pause" });
+  assert.equal(pauses.length, 1);
+  const [, , kind, error] = pauses[0];
+  assert.ok(isHumanPauseBlockerKind(kind));
+  assert.match(error?.message ?? "", /needs-attention.*M001-VALIDATION\.md.*\/gsd status.*human review/);
+  assert.doesNotMatch(error?.message ?? "", /fresh objective evidence/);
+
+  // After review the next cycle gets one retry. Repeating that exact retry
+  // closeout without another verdict must still trip the backstop.
+  dispatch.claimNext();
+  assert.equal((await validate()).action, "continue");
+  assert.notEqual(orchestrator.getStatus().phase, "stopped");
+  const failure = getLatestForUnit("M001")!.error_summary;
+  assert.ok(failure);
+  dispatch.claimNext();
+  await orchestrator.settle(getLatestForUnit("M001")!.id, "retry", failure);
+  assert.equal(orchestrator.getStatus().phase, "stopped");
+  assert.match(notices.join("\n"), /failed finalize twice with identical inputs/);
+});
 
 test("runFinalize clears currentUnit after successful finalize", async () => {
   const base = mkdtempSync(join(tmpdir(), "gsd-finalize-current-unit-"));
