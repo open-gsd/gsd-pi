@@ -47,9 +47,15 @@ export function bedrockProfile<T extends { provider: string; id: string }>(
 	const allowGlobal = local && !local.includes("us-gov");
 	const model = prefix ? candidates.get(prefix) : allowGlobal ? candidates.get("global") : undefined;
 	if (notify) {
-		const message = model
-			? `[gsd] Bedrock profile for ${id} in ${region}: ${model.id}.`
-			: `[gsd] Bedrock: cannot choose a profile for ${id}. Set AWS_REGION or choose one of: ${[...candidates.values()].map(m => m.id).join(", ")}.`;
+		let message: string;
+		if (model) {
+			message = `[gsd] Bedrock profile for ${id} in ${region}: ${model.id}.`;
+			if (!prefix) message += " Requests may be processed in any region. Use /model to choose another listed profile.";
+		} else if (local?.includes("us-gov")) {
+			message = `[gsd] Bedrock: no GovCloud profile is listed for ${id}.`;
+		} else {
+			message = `[gsd] Bedrock: cannot choose a profile for ${id}. Set AWS_REGION or choose one of: ${[...candidates.values()].map(m => m.id).join(", ")}.`;
+		}
 		// Startup and workflow routing can resolve the same setting repeatedly.
 		if (!reported.has(message)) {
 			reported.add(message);

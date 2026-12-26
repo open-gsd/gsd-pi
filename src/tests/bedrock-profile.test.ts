@@ -34,8 +34,32 @@ test("startup selects the matching Bedrock profile and keeps saved thinking", t 
   validateConfiguredModel({ getAvailable: () => profiles }, settings);
   assert.equal(settings.getDefaultModel(), "eu." + id);
   assert.equal(warnings.mock.callCount(), 1);
-  assert.ok(String(warnings.mock.calls[0].arguments[0]).includes("eu." + id));
+  assert.equal(warnings.mock.calls[0].arguments[0], `[gsd] Bedrock profile for ${id} in eu-west-1: eu.${id}.`);
   assert.equal(settings.getDefaultThinkingLevel(), "high");
+});
+
+test("global profile notice explains processing geography and how to choose another profile", t => {
+  configure(t, "ca-central-1");
+  const warnings = t.mock.method(console, "warn", () => {});
+  assert.equal(findModelOverride(profiles, id), profiles[1]);
+  assert.equal(warnings.mock.callCount(), 1);
+  const message = String(warnings.mock.calls[0].arguments[0]);
+  assert.ok(message.includes("global." + id));
+  assert.match(message, /requests may be processed in any region/i);
+  assert.match(message, /choose another listed profile/i);
+  assert.doesNotMatch(message, /[\r\n]/);
+});
+
+test("GovCloud without a matching profile never suggests commercial profiles", t => {
+  configure(t, "us-gov-west-1");
+  const warnings = t.mock.method(console, "warn", () => {});
+  const commercial = profiles.slice(0, 3);
+  assert.equal(findModelOverride(commercial, id), undefined);
+  assert.equal(warnings.mock.callCount(), 1);
+  const message = String(warnings.mock.calls[0].arguments[0]);
+  assert.match(message, /no GovCloud profile/i);
+  assert.ok(message.includes(id));
+  for (const model of commercial) assert.ok(!message.includes(model.id));
 });
 
 test("missing, unknown or unmatched region preserves the setting and lists exact profiles", t => {
