@@ -3,9 +3,10 @@
 // All git/preference/notification effects go through the injected deps seam —
 // no real repos, no notification store state.
 
-import test from "node:test";
+import test, { afterEach, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 
+import { closeDatabase, insertMilestone, openDatabase } from "../gsd-db.ts";
 import {
   closeUnit,
   isUnitCloseoutTool,
@@ -46,7 +47,17 @@ function makeDeps(overrides: {
 
 const BASE = "/tmp/closeout-test-project";
 
+// Closeout of a Milestone needs a database that says it is complete.
+beforeEach(() => {
+  assert.equal(openDatabase(":memory:"), true);
+  insertMilestone({ id: "M001", title: "Closed", status: "complete" });
+  insertMilestone({ id: "M007", title: "Closed too", status: "complete" });
+});
+
+afterEach(() => closeDatabase());
+
 test("task boundary commits and stays quiet", () => {
+  closeDatabase(); // only a Milestone boundary asks the database
   const { deps, log } = makeDeps({ isolation: "worktree" });
   const result = closeUnit(
     { basePath: BASE, unitType: "execute-task", unitId: "M001/S01/T01", boundary: "task", outcome: "complete" },
@@ -265,10 +276,36 @@ test("interactive adapter accepts snake_case ids and milestone-only input", () =
   assert.deepEqual(log.commits, [{ unitType: "complete-milestone", unitId: "M007" }]);
 });
 
+test("interactive adapter reads a Milestone id without the spaces around it", () => {
+  const { deps, log } = makeDeps();
+  const result = runInteractiveUnitCloseout(
+    { basePath: BASE, canonicalToolName: "gsd_complete_milestone", input: { milestoneId: " M007 " } },
+    deps,
+  );
+  assert.equal(result?.gitVerdict, "committed");
+  assert.deepEqual(log.commits, [{ unitType: "complete-milestone", unitId: "M007" }]);
+  assert.deepEqual(log.pushes, [{ basePath: BASE, milestoneId: "M007" }]);
+});
+
+test("a cancelled Milestone is not complete, so its closeout commits nothing", () => {
+  insertMilestone({ id: "M008", title: "Cancelled", status: "cancelled" });
+  const { deps, log } = makeDeps();
+  const result = runInteractiveUnitCloseout(
+    { basePath: BASE, canonicalToolName: "gsd_complete_milestone", input: { milestoneId: "M008" } },
+    deps,
+  );
+  assert.equal(result?.gitVerdict, "pending");
+  assert.deepEqual([log.commits, log.pushes], [[], []]);
+});
+
 test("interactive adapter declines unidentifiable input instead of guessing", () => {
   const { deps, log } = makeDeps();
   assert.equal(
     runInteractiveUnitCloseout({ basePath: BASE, canonicalToolName: "gsd_complete_milestone", input: {} }, deps),
+    null,
+  );
+  assert.equal(
+    runInteractiveUnitCloseout({ basePath: BASE, canonicalToolName: "gsd_complete_milestone", input: { milestoneId: "  " } }, deps),
     null,
   );
   assert.equal(

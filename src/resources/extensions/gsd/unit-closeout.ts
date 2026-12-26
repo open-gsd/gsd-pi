@@ -26,6 +26,7 @@
 import { appendNotification, type NotifySeverity } from "./notification-store.js";
 import { isInAutoWorktree } from "./auto-worktree-entry.js";
 import { readStringField } from "./auto-unit-tool-scope.js";
+import { toStr } from "./bootstrap/sanitize-complete-milestone.js";
 import { MILESTONE_BRANCH_PREFIX } from "./branch-patterns.js";
 import { readMilestone } from "./db/lifecycle-read.js";
 import { hasPendingCloseoutEffect, readSettledMilestoneMerge } from "./milestone-closeout-effects.js";
@@ -53,8 +54,8 @@ export type CloseoutOutcome = "complete" | "failed" | "skipped";
  *                           completing silently.
  * - `commit-failed`       — the commit attempt threw; surfaced, never thrown.
  * - `pending`             — the completion tool answered without an error, but
- *                           the milestone is still open: nothing is committed
- *                           or pushed.
+ *                           the database does not say that the milestone is
+ *                           complete: nothing is committed or pushed.
  */
 export type CloseoutGitVerdict =
   | "committed"
@@ -147,8 +148,8 @@ export function closeUnit(request: UnitCloseoutRequest, deps: UnitCloseoutDeps =
 
   // The database decides, not the plan: a milestone can be open while its merge
   // receipt already exists, or after an old completion receipt was replayed.
-  // Only a milestone boundary has a milestone as its unit.
-  if (readMilestone(request.unitId)?.closed === false) {
+  // An unknown milestone and a closed database confirm nothing either.
+  if (request.boundary === "milestone" && !readMilestone(request.unitId)?.done) {
     const branch = deps.currentBranch(request.basePath);
     if (branch?.startsWith(MILESTONE_BRANCH_PREFIX) && hasPendingCloseoutEffect(request.unitId)) {
       // The milestone stays open until the system merge records its receipt; a
@@ -230,8 +231,8 @@ export function isUnitCloseoutTool(canonicalToolName: string): boolean {
 }
 
 function readId(input: unknown, camel: string, snake: string): string | undefined {
-  const value = readStringField(input, camel, snake);
-  return value && value.length > 0 ? value : undefined;
+  // The same form as in the completion tool, so both name the same unit.
+  return toStr(readStringField(input, camel, snake)) || undefined;
 }
 
 /**

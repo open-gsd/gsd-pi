@@ -17,7 +17,7 @@ import type { CompleteMilestoneParams } from "../tools/complete-milestone.js";
  * Coerce an unknown value to a trimmed string.
  * Returns "" for null / undefined.
  */
-function toStr(v: unknown): string {
+export function toStr(v: unknown): string {
   if (v == null) return "";
   return String(v).trim();
 }

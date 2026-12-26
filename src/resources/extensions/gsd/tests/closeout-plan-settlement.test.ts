@@ -1382,8 +1382,8 @@ test("interactive closeout does not warn of bypassed isolation before or after a
 });
 
 /** One interactive turn: the real tool answers, then the real `tool_result` hook of the host sees that answer. */
-async function completeInSession(cwd: string, key: string) {
-  const result = await executeCompleteMilestone(completionParams, cwd, invocation(key));
+async function completeInSession(cwd: string, key: string, milestoneId = "M001") {
+  const result = await executeCompleteMilestone({ ...completionParams, milestoneId }, cwd, invocation(key));
   const hooks: Array<(event: unknown, ctx: unknown) => unknown> = [];
   registerHooks({
     on(event: string, hook: (event: unknown, ctx: unknown) => unknown) {
@@ -1392,7 +1392,7 @@ async function completeInSession(cwd: string, key: string) {
   } as never, []);
   for (const hook of hooks) {
     await hook(
-      { toolCallId: key, toolName: "gsd_complete_milestone", input: { milestoneId: "M001" }, isError: false, ...result },
+      { toolCallId: key, toolName: "gsd_complete_milestone", input: { milestoneId }, isError: false, ...result },
       { cwd, ui: { notify: () => undefined } },
     );
   }
@@ -1424,6 +1424,43 @@ test("a pending completion commits nothing in the project root, also when it is 
   await completeInSession(repo, "tool/finished-session");
   assert.equal(readMilestoneLifecycleStatus("M001"), "completed");
   assert.equal(git(["rev-parse", "HEAD"], repo), head);
+});
+
+test("a Milestone id with spaces around it names the same Milestone for the tool and for the closeout", async () => {
+  const { repo } = await mergedOutsideGsd();
+  writeFileSync(join(repo, "feature.txt"), "uncommitted user work\n");
+  writeFileSync(join(repo, "notes.txt"), "untracked user notes\n");
+  await recordValidation(repo, "waived");
+  const before = repositoryState(repo);
+
+  for (const milestoneId of ["M001 ", " M001", "\tM001\n"]) {
+    const result = await completeInSession(repo, `tool/spaces/${JSON.stringify(milestoneId)}`, milestoneId);
+    assert.match(result.content[0]!.text, /^Milestone M001 closeout is prepared.*not complete/);
+    assert.deepEqual(repositoryState(repo), before);
+  }
+});
+
+test("interactive closeout commits and pushes nothing for a Milestone it cannot confirm as complete", async () => {
+  const { basePath } = await validatedMilestone();
+  writeFileSync(join(basePath, "source.ts"), "export const source = 2;\n");
+  const before = repositoryState(basePath);
+  const pushes: string[] = [];
+  const verdict = (milestoneId: string) => closeUnit(
+    { basePath, unitType: "complete-milestone", unitId: milestoneId, boundary: "milestone", outcome: "complete" },
+    {
+      isolationMode: () => "none",
+      currentBranch: () => "milestone/M001",
+      commit: (cwd) => git(["commit", "-am", "closeout"], cwd),
+      notify: () => undefined,
+      pushIfAhead: (_cwd, id) => { pushes.push(id); },
+    },
+  ).gitVerdict;
+
+  assert.equal(verdict("M999"), "pending");
+  closeDatabase();
+  assert.equal(verdict("M001"), "pending");
+  assert.deepEqual(repositoryState(basePath), before);
+  assert.deepEqual(pushes, []);
 });
 
 test("a completion that stopped after the merge receipt still commits nothing while it is pending", async () => {
