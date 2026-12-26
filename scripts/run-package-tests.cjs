@@ -8,6 +8,10 @@ const { getLinkablePackages, REPO_ROOT } = require('./lib/workspace-manifest.cjs
 
 const DEFAULT_PACKAGE_TEST_TIMEOUT_MS = parsePositiveInt(process.env.PACKAGE_TEST_TIMEOUT_MS, 180_000)
 const NATIVE_PACKAGE_TEST_TIMEOUT_MS = parsePositiveInt(process.env.NATIVE_PACKAGE_TEST_TIMEOUT_MS, 600_000)
+const PACKAGE_TEST_CONCURRENCY = parsePositiveInt(process.env.PACKAGE_TEST_CONCURRENCY, 0) || true
+const ALLOWED_PACKAGES_WITHOUT_COMPILED_TESTS = new Set([
+	'@gsd/pi-agent-core', '@gsd/pi-codemode', '@gsd/pi-mcp', '@gsd/pi-schema', '@gsd/pi-telemetry', '@gsd/pi-tui',
+])
 
 function parsePositiveInt(value, fallback) {
 	const parsed = Number.parseInt(value ?? '', 10)
@@ -59,54 +63,11 @@ function hasNativeAddon() {
 	)
 }
 
-function looksLikePassingTestRun(output) {
-	if (!output) return false
-	if (/(✖ failing tests:|^not ok\b|ℹ fail\s+[1-9]\d*|# fail\s+[1-9]\d*)/m.test(output)) {
-		return false
-	}
-	return /(ℹ pass\s+\d+|# pass\s+\d+)/m.test(output) && /(ℹ fail\s+0|# fail\s+0)/m.test(output)
+function findNativeTestFiles(pkgDir) {
+	return findTestFiles(join(pkgDir, 'src', '__tests__')).sort()
 }
 
-function runCommand(command, args, cwd = REPO_ROOT, label = command, timeoutMs = DEFAULT_PACKAGE_TEST_TIMEOUT_MS) {
-	const result = spawnSync(command, args, {
-		cwd,
-		encoding: 'utf8',
-		maxBuffer: 50 * 1024 * 1024,
-		timeout: timeoutMs,
-	})
-	if (result.stdout) {
-		process.stdout.write(result.stdout)
-	}
-	if (result.stderr) {
-		process.stderr.write(result.stderr)
-	}
-
-	if ((result.status ?? 1) !== 0 && !result.signal && !result.error) {
-		const combinedOutput = `${result.stdout ?? ''}\n${result.stderr ?? ''}`
-		if (looksLikePassingTestRun(combinedOutput)) {
-			process.stderr.write(
-				`Warning: ${label} exited non-zero despite reporting zero test failures; treating as pass.\n`
-			)
-			return 0
-		}
-	}
-
-	if (result.error) {
-		process.stderr.write(`Failed to run ${label}: ${result.error.message}\n`)
-	}
-	if (result.signal) {
-		process.stderr.write(`${label} terminated by signal ${result.signal}.\n`)
-	}
-	if (result.error?.code === 'ETIMEDOUT') {
-		process.stderr.write(`${label} timed out after ${timeoutMs}ms.\n`)
-	}
-	if (result.error || result.signal) {
-		return 1
-	}
-	return result.status ?? 1
-}
-
-function runPackageScript(command, args, cwd = REPO_ROOT, label = command, timeoutMs = DEFAULT_PACKAGE_TEST_TIMEOUT_MS) {
+function runBuildStep(command, args, cwd = REPO_ROOT, label = command, timeoutMs = NATIVE_PACKAGE_TEST_TIMEOUT_MS, io = process) {
 	const result = spawnSync(command, args, {
 		cwd,
 		encoding: 'utf8',
@@ -114,44 +75,71 @@ function runPackageScript(command, args, cwd = REPO_ROOT, label = command, timeo
 		shell: process.platform === 'win32',
 		timeout: timeoutMs,
 	})
-	if (result.stdout) {
-		process.stdout.write(result.stdout)
-	}
-	if (result.stderr) {
-		process.stderr.write(result.stderr)
-	}
-	if ((result.status ?? 1) !== 0 && !result.signal && !result.error) {
-		const combinedOutput = `${result.stdout ?? ''}\n${result.stderr ?? ''}`
-		if (looksLikePassingTestRun(combinedOutput)) {
-			process.stderr.write(
-				`Warning: ${label} exited non-zero despite reporting zero test failures; treating as pass.\n`
-			)
-			return 0
-		}
-	}
-	if ((result.status ?? 1) !== 0 || result.error || result.signal) {
-		if (result.error) {
-			process.stderr.write(`Failed to run ${label}: ${result.error.message}\n`)
-		}
-		if (result.signal) {
-			process.stderr.write(`${label} terminated by signal ${result.signal}.\n`)
-		}
-		if (result.error?.code === 'ETIMEDOUT') {
-			process.stderr.write(`${label} timed out after ${timeoutMs}ms.\n`)
-		}
-	}
-	if (result.error || result.signal) {
-		return 1
-	}
+	if (result.stdout) io.stdout.write(result.stdout)
+	if (result.stderr) io.stderr.write(result.stderr)
+	if (result.error) io.stderr.write(`Failed to run ${label}: ${result.error.message}\n`)
+	if (result.signal) io.stderr.write(`${label} terminated by signal ${result.signal}.\n`)
+	if (result.error?.code === 'ETIMEDOUT') io.stderr.write(`${label} timed out after ${timeoutMs}ms.\n`)
+	if (result.error || result.signal) return 1
 	return result.status ?? 1
 }
 
-function buildNodeTestArgs(files) {
-	return ['--test-force-exit', '--test', ...files]
+async function runPackageTestFiles(files, label, options = {}) {
+	const out = options.output ?? process.stdout
+	const errOut = options.errorOutput ?? process.stderr
+	if (!files.length) {
+		errOut.write(`${label}: No test files to run.\n`)
+		return 1
+	}
+	const { runTestFiles } = await import('./run-unit-shard.mjs')
+	try {
+		const { ok, summary } = await runTestFiles(files, {
+			cwd: options.cwd ?? REPO_ROOT,
+			label,
+			timeout: options.timeoutMs ?? DEFAULT_PACKAGE_TEST_TIMEOUT_MS,
+			concurrency: options.concurrency ?? PACKAGE_TEST_CONCURRENCY,
+			output: out,
+			Reporter: options.Reporter,
+		})
+		const c = summary.counts
+		out.write(`${label}: ${c.tests} tests, ${c.suites} suites, ${c.passed} passed, ${c.failed} failed, ${c.cancelled} cancelled, ${c.skipped} skipped (${Math.round(summary.duration_ms)} ms)\n`)
+		return ok ? 0 : 1
+	} catch (err) {
+		errOut.write(`${err.message}\n`)
+		return 1
+	}
 }
 
-function main() {
-	const packages = getLinkablePackages()
+async function runNativePackageTests(pkg, options = {}) {
+	const build = options.runBuildStep ?? runBuildStep
+	const runFiles = options.runPackageTestFiles ?? runPackageTestFiles
+	const findFiles = options.findNativeTestFiles ?? findNativeTestFiles
+	const pnpm = getPnpmCommand()
+	const buildSteps = [['--filter', pkg.packageName, 'run', 'build']]
+	if ((options.hasCargo ?? commandExists('cargo')) || !(options.hasAddon ?? hasNativeAddon())) {
+		buildSteps.push(['--filter', pkg.packageName, 'run', 'build:native:dev'])
+	}
+	for (const args of buildSteps) {
+		if (build(pnpm, args, REPO_ROOT, `${pkg.packageName} ${args.at(-1)}`, NATIVE_PACKAGE_TEST_TIMEOUT_MS) !== 0) return 1
+	}
+	return runFiles(findFiles(pkg.path), pkg.packageName, { timeoutMs: NATIVE_PACKAGE_TEST_TIMEOUT_MS, ...options })
+}
+
+async function main(argv = process.argv.slice(2), options = {}) {
+	const findFiles = options.findDistTestFiles ?? findDistTestFiles
+	const runFiles = options.runPackageTestFiles ?? runPackageTestFiles
+	const runNative = options.runNativePackageTests ?? runNativePackageTests
+	let packages = options.packages ?? getLinkablePackages()
+	if (argv.length > 0) {
+		const wanted = new Set(argv)
+		packages = packages.filter((pkg) => wanted.has(pkg.packageName) || wanted.has(pkg.name) || wanted.has(pkg.dir))
+		const found = new Set(packages.flatMap((pkg) => [pkg.packageName, pkg.name, pkg.dir]))
+		const unknown = argv.filter((name) => !found.has(name))
+		if (unknown.length > 0) {
+			process.stderr.write(`Unknown package filter: ${unknown.join(', ')}\n`)
+			return 1
+		}
+	}
 	const summary = []
 	for (const pkg of packages) {
 		if (pkg.packageName === '@gsd/native') {
@@ -167,12 +155,12 @@ function main() {
 			summary.push({
 				pkg: pkg.packageName,
 				dir: pkg.dir,
-				count: canRunNative ? 'package-script' : 'skipped',
+				count: canRunNative ? findNativeTestFiles(pkg.path).length : 'skipped',
 			})
 			continue
 		}
 
-		const files = findDistTestFiles(pkg.path)
+		const files = findFiles(pkg.path)
 		summary.push({ pkg: pkg.packageName, dir: pkg.dir, count: files.length })
 	}
 
@@ -199,29 +187,26 @@ function main() {
 				)
 				continue
 			}
-			process.stderr.write(`\nRunning ${pkg.packageName} package tests via workspace script...\n`)
-			if (
-				runPackageScript(
-					getPnpmCommand(),
-					['--filter', pkg.packageName, 'run', 'test'],
-					REPO_ROOT,
-					pkg.packageName,
-					NATIVE_PACKAGE_TEST_TIMEOUT_MS
-				) !== 0
-			) {
+			process.stderr.write(`\nRunning ${pkg.packageName} package tests...\n`)
+			if ((await runNative(pkg)) !== 0) {
 				failureCount += 1
 			}
 			continue
 		}
 
-		const files = findDistTestFiles(pkg.path)
+		const files = findFiles(pkg.path)
 		if (files.length === 0) {
-			process.stderr.write(`Skipping ${pkg.packageName}: no compiled test files found.\n`)
+			if (ALLOWED_PACKAGES_WITHOUT_COMPILED_TESTS.has(pkg.packageName)) {
+				process.stderr.write(`Skipping ${pkg.packageName}: no compiled test files expected.\n`)
+				continue
+			}
+			process.stderr.write(`${pkg.packageName}: no compiled test files found.\n`)
+			failureCount += 1
 			continue
 		}
 
 		process.stderr.write(`\nRunning ${pkg.packageName} package tests...\n`)
-		if (runCommand(process.execPath, buildNodeTestArgs(files), REPO_ROOT, pkg.packageName) !== 0) {
+		if ((await runFiles(files, pkg.packageName)) !== 0) {
 			failureCount += 1
 		}
 	}
@@ -230,12 +215,20 @@ function main() {
 }
 
 if (require.main === module) {
-	process.exit(main())
+	main().then(
+		(code) => { process.exitCode = code },
+		(err) => { process.stderr.write(`${err?.stack ?? err}\n`); process.exitCode = 1 }
+	)
 }
 
 module.exports = {
+	ALLOWED_PACKAGES_WITHOUT_COMPILED_TESTS,
 	findTestFiles,
 	selectPackageTestFiles,
 	findDistTestFiles,
-	buildNodeTestArgs,
+	findNativeTestFiles,
+	runBuildStep,
+	runPackageTestFiles,
+	runNativePackageTests,
+	main,
 }

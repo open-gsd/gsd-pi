@@ -50,6 +50,23 @@ export function parseCommand(script) {
   return { args, patterns: match[2].trim().split(' ').map(value => JSON.parse(value)) };
 }
 
+export async function runTestFiles(files, options = {}) {
+  const { cwd = process.cwd(), label = 'Unit', part, execArgv = [], concurrency = true, timeout, output = process.stdout, Reporter } = options;
+  const ReporterClass = Reporter ?? (await import(new URL('./test-reporter-compact.mjs', import.meta.url))).default;
+  const hook = new URL('./unit-test-summary.mjs', import.meta.url).href;
+  const resolved = files.map(file => resolve(cwd, file));
+  const stream = run({
+    files: resolved, isolation: 'process', concurrency,
+    ...(timeout !== undefined ? { timeout, signal: AbortSignal.timeout(timeout) } : {}),
+    execArgv: ['--import', hook, ...execArgv],
+  });
+  let summary = null;
+  stream.on('test:summary', data => { if (!data.file) summary = data; });
+  await pipeline(stream, new ReporterClass({ files: resolved, part, label, cwd }), output, { end: false });
+  if (!summary) throw new Error(`${label}: Missing final test summary`);
+  return { ok: Boolean(summary.success), summary };
+}
+
 if (import.meta.main) {
   const { scripts } = JSON.parse(readFileSync('package.json', 'utf8'));
   const { args, patterns } = parseCommand(scripts['test:unit:compiled']);
@@ -57,7 +74,7 @@ if (import.meta.main) {
   const files = shardFiles(patterns, part, total);
   console.log('Unit shard %d/%d: %d files', part, total, files.length);
   // The CLI re-sorts explicit filenames. run() honors the supplied order.
-  const execArgv = ['--import', new URL('./unit-test-summary.mjs', import.meta.url).href];
+  const execArgv = [];
   let concurrency = true; // Node's default parallelism for isolated test files.
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
@@ -69,11 +86,6 @@ if (import.meta.main) {
     }
   }
   const { default: Reporter } = await import(pathToFileURL(resolve('scripts/test-reporter-compact.mjs')));
-  const stream = run({ files: files.map(file => resolve(file)), isolation: 'process', concurrency, execArgv });
-  let success = false;
-  stream.on('test:summary', summary => {
-    if (!summary.file) success = summary.success;
-  });
-  await pipeline(stream, new Reporter({ files, part }), process.stdout, { end: false });
-  process.exitCode = success ? 0 : 1;
+  const { ok } = await runTestFiles(files, { part, execArgv, concurrency, Reporter });
+  process.exitCode = ok ? 0 : 1;
 }

@@ -10,7 +10,7 @@ import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 const { getLinkablePackages } = require('./lib/workspace-manifest.cjs');
-const { buildNodeTestArgs, findDistTestFiles } = require('./run-package-tests.cjs');
+const { findDistTestFiles } = require('./run-package-tests.cjs');
 
 const __dirname = fileURLToPath(new URL('.', import.meta.url));
 const ROOT = join(__dirname, '..');
@@ -50,12 +50,12 @@ function main() {
       '--all',
       '--',
       process.execPath,
-      ...buildNodeTestArgs(testFiles),
+      join(__dirname, 'run-package-tests.cjs'),
     ],
-    { cwd: ROOT, stdio: 'inherit' },
+    { cwd: ROOT, stdio: 'inherit', env: { ...process.env, GSD_SKIP_NATIVE_PACKAGE_TESTS: '1' } },
   );
 
-  process.exit(result.status ?? 1);
+  process.exitCode = result.status ?? 1;
 }
 
 main();
