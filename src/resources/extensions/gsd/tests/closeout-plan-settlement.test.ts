@@ -21,6 +21,7 @@ import {
   recordSettlementReceipt,
   settleCloseout,
 } from "../closeout-domain-operation.ts";
+import { registerHooks } from "../bootstrap/register-hooks.ts";
 import { withCommandCwd } from "../commands/context.ts";
 import { handleOpsCommand } from "../commands/handlers/ops.ts";
 import type { DomainOperationContext } from "../db/domain-operation.ts";
@@ -51,9 +52,11 @@ import {
   completeMilestone,
   reopenMilestone,
 } from "../milestone-lifecycle-domain-operation.ts";
+import { hasPendingCloseoutEffect } from "../milestone-closeout-effects.ts";
 import { runMilestoneCloseoutGitHub } from "../milestone-closeout.ts";
 import { grantMilestoneValidationWaiver } from "../milestone-validation-waiver-domain-operation.ts";
 import { evaluateAllCompleteSettlement } from "../milestone-settlement.ts";
+import { _resetHasChangesCache } from "../native-git-bridge.ts";
 import { _clearGsdRootCache, clearPathCache } from "../paths.ts";
 import { publishMilestone } from "../publication.ts";
 import { deriveState, invalidateStateCache } from "../state.ts";
@@ -1378,6 +1381,145 @@ test("interactive closeout does not warn of bypassed isolation before or after a
   assert.equal(completed.notice, undefined);
 });
 
+/** One interactive turn: the real tool answers, then the real `tool_result` hook of the host sees that answer. */
+async function completeInSession(cwd: string, key: string, milestoneId = "M001") {
+  const result = await executeCompleteMilestone({ ...completionParams, milestoneId }, cwd, invocation(key));
+  const hooks: Array<(event: unknown, ctx: unknown) => unknown> = [];
+  registerHooks({
+    on(event: string, hook: (event: unknown, ctx: unknown) => unknown) {
+      if (event === "tool_result") hooks.push(hook);
+    },
+  } as never, []);
+  for (const hook of hooks) {
+    await hook(
+      { toolCallId: key, toolName: "gsd_complete_milestone", input: { milestoneId }, isError: false, ...result },
+      { cwd, ui: { notify: () => undefined } },
+    );
+  }
+  return result;
+}
+
+function repositoryState(cwd: string) {
+  return { head: git(["rev-parse", "HEAD"], cwd), status: git(["status", "--porcelain"], cwd) };
+}
+
+test("a pending completion commits nothing in the project root, also when it is repeated", async () => {
+  const { repo } = await mergedOutsideGsd();
+  writeFileSync(join(repo, "feature.txt"), "uncommitted user work\n");
+  writeFileSync(join(repo, "notes.txt"), "untracked user notes\n");
+  await recordValidation(repo, "waived");
+  const before = repositoryState(repo);
+
+  for (const key of ["tool/pending-session", "tool/pending-session", "tool/pending-session-new-key"]) {
+    const result = await completeInSession(repo, key);
+    assert.match(result.content[0]!.text, /not complete.*project root has uncommitted changes/);
+    assert.deepEqual(repositoryState(repo), before);
+    assert.equal(readMilestoneLifecycleStatus("M001"), "ready");
+  }
+
+  // The user commits the work; the same session can then finish.
+  git(["add", "."], repo);
+  git(["commit", "-m", "keep the change"], repo);
+  const head = git(["rev-parse", "HEAD"], repo);
+  await completeInSession(repo, "tool/finished-session");
+  assert.equal(readMilestoneLifecycleStatus("M001"), "completed");
+  assert.equal(git(["rev-parse", "HEAD"], repo), head);
+});
+
+test("a Milestone id with spaces around it names the same Milestone for the tool and for the closeout", async () => {
+  const { repo } = await mergedOutsideGsd();
+  writeFileSync(join(repo, "feature.txt"), "uncommitted user work\n");
+  writeFileSync(join(repo, "notes.txt"), "untracked user notes\n");
+  await recordValidation(repo, "waived");
+  const before = repositoryState(repo);
+
+  for (const milestoneId of ["M001 ", " M001", "\tM001\n"]) {
+    const result = await completeInSession(repo, `tool/spaces/${JSON.stringify(milestoneId)}`, milestoneId);
+    assert.match(result.content[0]!.text, /^Milestone M001 closeout is prepared.*not complete/);
+    assert.deepEqual(repositoryState(repo), before);
+  }
+});
+
+test("interactive closeout commits and pushes nothing for a Milestone it cannot confirm as complete", async () => {
+  const { basePath } = await validatedMilestone();
+  writeFileSync(join(basePath, "source.ts"), "export const source = 2;\n");
+  const before = repositoryState(basePath);
+  const pushes: string[] = [];
+  const verdict = (milestoneId: string) => closeUnit(
+    { basePath, unitType: "complete-milestone", unitId: milestoneId, boundary: "milestone", outcome: "complete" },
+    {
+      isolationMode: () => "none",
+      currentBranch: () => "milestone/M001",
+      commit: (cwd) => git(["commit", "-am", "closeout"], cwd),
+      notify: () => undefined,
+      pushIfAhead: (_cwd, id) => { pushes.push(id); },
+    },
+  ).gitVerdict;
+
+  assert.equal(verdict("M999"), "pending");
+  closeDatabase();
+  assert.equal(verdict("M001"), "pending");
+  assert.deepEqual(repositoryState(basePath), before);
+  assert.deepEqual(pushes, []);
+});
+
+test("a completion that stopped after the merge receipt still commits nothing while it is pending", async () => {
+  const { repo } = await mergedOutsideGsd();
+  const head = git(["rev-parse", "main"], repo);
+  await recordValidation(repo, "waived");
+  prepare(sourceRevision(repo), "tool/stopped/closeout.prepare", [MERGE_EFFECT]);
+  recordSettlementReceipt({
+    milestoneId: "M001", effectKind: "milestone-merge", outcome: "recognized", externalRef: head,
+    proof: { commitSha: head, integrationBranch: "main", milestoneBranchSha: head, codeFilesChanged: true },
+  });
+  assert.equal(hasPendingCloseoutEffect("M001"), false);
+  writeFileSync(join(repo, "feature.txt"), "uncommitted user work\n");
+  const before = repositoryState(repo);
+
+  const closeout = runInteractiveUnitCloseout({
+    basePath: repo, canonicalToolName: "gsd_complete_milestone", input: { milestoneId: "M001" },
+  });
+
+  assert.equal(closeout?.gitVerdict, "pending");
+  assert.deepEqual(repositoryState(repo), before);
+});
+
+test("a replayed completion receipt of a reopened Milestone commits nothing and announces nothing", async () => {
+  const { basePath } = await validatedMilestone();
+  await completeInSession(basePath, "tool/first-completion");
+  assert.equal(readMilestoneLifecycleStatus("M001"), "completed");
+  reopenMilestone({ invocation: invocation("fixture/reopen"), milestoneId: "M001", reason: "more work" });
+  writeFileSync(join(basePath, "source.ts"), "export const source = 2;\n");
+  const before = repositoryState(basePath);
+
+  _resetHasChangesCache(); // the first closeout cached a clean tree
+  const replay = await completeInSession(basePath, "tool/first-completion");
+  assert.match(replay.content[0]!.text, /superseded/);
+  assert.deepEqual(repositoryState(basePath), before);
+
+  git(["checkout", "-b", "milestone/M001"], basePath);
+  const closeout = runInteractiveUnitCloseout({
+    basePath, canonicalToolName: "gsd_complete_milestone", input: { milestoneId: "M001" },
+  });
+  assert.equal(closeout?.gitVerdict, "pending");
+  assert.equal(closeout.notice, undefined);
+});
+
+test("uncommitted work that was validated in the worktree stays uncommitted while pending and lands with the merge", async () => {
+  const { repo, worktree } = await milestoneInWorktree({ skipPrepare: true });
+  writeFileSync(join(worktree, "late.txt"), "validated late work\n");
+  await recordValidation(worktree, "waived");
+  const before = repositoryState(worktree);
+
+  const result = await completeInSession(worktree, "tool/pending-dirty-worktree");
+  assert.match(result.content[0]!.text, /not complete/);
+  assert.deepEqual(repositoryState(worktree), before);
+
+  mergeMilestoneToMain(repo, "M001", ROADMAP);
+  assert.equal(git(["show", "main:late.txt"], repo), "validated late work");
+  assert.equal(readMilestoneLifecycleStatus("M001"), "completed");
+});
+
 test("interactive closeout after a recognized merge does not warn that isolation was bypassed", async () => {
   const { repo } = await mergedOutsideGsd();
   await assertCompletes(repo, "tool/direct-interactive");
@@ -1854,7 +1996,7 @@ test("the interactive closeout notice says a prepared Milestone is not complete 
     },
   );
 
-  assert.equal(result.gitVerdict, "milestone-branch");
+  assert.equal(result.gitVerdict, "pending");
   assert.match(notices[0] ?? "", /closeout is prepared on milestone\/M001.*\/gsd dispatch complete-milestone M001/);
 });
 
@@ -2089,5 +2231,29 @@ test("interactive closeout never solo-pushes a surviving milestone worktree bran
   const heads = git(["ls-remote", "--heads", remote], worktree);
   assert.doesNotMatch(heads, /refs\/heads\/milestone\//, "no solo push of the milestone branch");
   assert.equal(git(["rev-parse", "main"], remote), remoteMainBefore);
+  assert.equal(queryJournal(worktree, { eventType: "milestone-pushed" }).length, 0);
+});
+
+test("interactive closeout of a completed Milestone does not push from its surviving worktree (#2874)", async () => {
+  const { repo, remote, worktree } = await milestoneInWorktree({ autoPush: true });
+  const head = git(["rev-parse", "main"], repo);
+  recordSettlementReceipt({
+    milestoneId: "M001", effectKind: "milestone-merge", outcome: "performed", externalRef: head,
+    proof: {
+      commitSha: head, integrationBranch: "main",
+      milestoneBranchSha: git(["rev-parse", "milestone/M001"], repo), codeFilesChanged: true,
+    },
+  });
+  settleCloseout("M001");
+  assert.equal(readMilestoneLifecycleStatus("M001"), "completed");
+  git(["branch", "--set-upstream-to", "origin/main"], worktree); // so the branch counts as ahead
+  const remoteRefs = git(["ls-remote", "--heads", remote], worktree);
+
+  const closeout = runInteractiveUnitCloseout({
+    basePath: worktree, canonicalToolName: "gsd_complete_milestone", input: { milestoneId: "M001" },
+  });
+
+  assert.equal(closeout?.gitVerdict, "nothing-to-commit");
+  assert.equal(git(["ls-remote", "--heads", remote], worktree), remoteRefs);
   assert.equal(queryJournal(worktree, { eventType: "milestone-pushed" }).length, 0);
 });

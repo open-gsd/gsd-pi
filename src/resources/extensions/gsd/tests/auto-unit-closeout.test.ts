@@ -8,6 +8,7 @@ import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 
+import { closeDatabase, insertMilestone, openDatabase } from "../gsd-db.ts";
 import {
   isSuspiciousGhostCompletion,
   snapshotUnitActivity,
@@ -29,7 +30,13 @@ function makeCtx(entries: unknown[]) {
 
 function createTempGitRepo(t: TestContext): string {
   const dir = mkdtempSync(join(tmpdir(), "closeout-test-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => {
+    closeDatabase();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  // Closeout of a Milestone needs a database that says it is complete.
+  assert.equal(openDatabase(":memory:"), true);
+  insertMilestone({ id: "M001", title: "Closed", status: "complete" });
   execSync("git init", { cwd: dir });
   execSync("git config user.email test@test.com", { cwd: dir });
   execSync("git config user.name Test", { cwd: dir });

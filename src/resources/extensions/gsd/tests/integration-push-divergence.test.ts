@@ -7,6 +7,7 @@ import test, { type TestContext } from "node:test";
 
 import { checkGitHealth } from "../doctor-git-checks.ts";
 import type { DoctorIssue } from "../doctor-types.ts";
+import { closeDatabase, insertMilestone, openDatabase } from "../gsd-db.ts";
 import { pushIntegrationBranchIfAhead } from "../publication.ts";
 import { closeUnit } from "../unit-closeout.ts";
 import { git, makeTempRepo } from "./test-utils.ts";
@@ -40,6 +41,9 @@ function fixture(t: TestContext) {
 
 test("closeout refreshes the destination, warns on divergence and retries after manual merge", (t) => {
   const { repo, bare, marker, push, remoteHead } = fixture(t);
+  assert.equal(openDatabase(":memory:"), true);
+  t.after(() => closeDatabase());
+  insertMilestone({ id: "M001", title: "Closed", status: "complete" });
   const notices: string[] = [];
   const result = closeUnit({
     basePath: repo, unitType: "complete-milestone", unitId: "M001", boundary: "milestone", outcome: "complete",
