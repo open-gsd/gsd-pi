@@ -91,6 +91,7 @@
     "packages/pi-ai/test/openai-completions-idle-deadline.test.ts",
     "packages/pi-ai/test/openai-completions-tool-choice.test.ts",
     "packages/pi-ai/test/openai-responses-compat.test.ts",
+    "packages/pi-ai/test/providers.test.ts",
     "packages/pi-ai/test/zai-coding-plan-models.test.ts",
     "packages/pi-coding-agent/install-lock/package-lock.json",
     "packages/pi-coding-agent/src/config.ts",
