@@ -15,6 +15,7 @@ import {
   pruneArtifactRows,
 } from "./gsd-db.js";
 import { withFileLock } from "./file-lock.js";
+import { loadUnboundProjectionEvidence } from "./managed-projection-history.js";
 import { countDbHierarchy, scanMarkdownHierarchy } from "./migration-auto-check.js";
 import { logWarning } from "./workflow-logger.js";
 import { LAYOUT_SEGMENTS } from "./layout-policy.js";
@@ -436,6 +437,10 @@ export async function migrateToFlatPhase(basePath: string): Promise<void> {
         // Re-check under the lock: the winner may have completed the migration
         // while this process was waiting, which makes the loser a clean no-op
         // rather than a second destructive pass.
+        if (!needsFlatPhaseMigration(basePath)) return;
+        // Replay can retire milestones/ and leave milestones.migrating/ as
+        // the only source. Settle pending operations before choosing either.
+        loadUnboundProjectionEvidence(basePath);
         if (!needsFlatPhaseMigration(basePath)) return;
         await migrateToFlatPhaseLocked(basePath);
       },

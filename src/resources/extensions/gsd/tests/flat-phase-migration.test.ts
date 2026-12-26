@@ -2,7 +2,7 @@
 // File Purpose: Tests the one-time migration from nested to flat-phase layout.
 import test, { afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync, existsSync, readdirSync, readFileSync } from "node:fs";
+import { cpSync, mkdtempSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync, existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
@@ -17,6 +17,7 @@ import {
 import { openDatabase, closeDatabase, insertArtifact, insertMilestone, insertSlice, insertTask, getAllMilestones, getMilestoneSlices, getSliceTasks, _getAdapter } from "../gsd-db.ts";
 import { writeCompatMarker } from "../compat/compat-marker.ts";
 import { resolveMilestonePath } from "../paths.ts";
+import { beginManagedProjectionMutation, loadUnboundProjectionEvidence } from "../managed-projection-history.ts";
 
 const tmpDirs: string[] = [];
 const DIRECTORY_SYMLINK_TYPE = process.platform === "win32" ? "junction" : "dir";
@@ -764,3 +765,36 @@ test("migrateToFlatPhase rejects ambiguous bare milestone aliases", async () => 
   assert.equal(existsSync(join(base, ".gsd", "milestones", "M001")), true);
   assert.equal(existsSync(join(base, ".gsd", "phases")), false);
 });
+
+for (const stage of ["placeholder created", "guard recorded"]) {
+  test(`flat migration resumes with the legacy ${stage} before exchange`, async () => {
+    const base = makeTmp();
+    const root = join(base, ".gsd");
+    const legacy = join(root, "milestones");
+    const roadmap = join("M001", "M001-ROADMAP.md");
+    const original = Buffer.from("# M001: Foundation\n");
+    writeFileSync(join(legacy, roadmap), original);
+    const backup = join(base, ".gsd-backups", "migrate-1700000000000");
+    cpSync(legacy, backup, { recursive: true });
+    cpSync(legacy, join(root, "milestones.migrating"), { recursive: true });
+    const mutation = beginManagedProjectionMutation(legacy, "remove-tree", null, null)!;
+    const placeholder = mutation.handle.prepareDirectoryPlaceholder(mutation.quarantinePath!);
+    if (stage === "guard recorded") {
+      const journal = JSON.parse(readFileSync(mutation.journalPath, "utf8"));
+      journal.placeholderIdentity = placeholder;
+      journal.exchangeGuardIdentity = mutation.handle.prepareDirectoryPlaceholder(mutation.exchangeGuardPath);
+      writeFileSync(mutation.journalPath, JSON.stringify(journal));
+    }
+    mutation.handle.close();
+
+    for (let pass = 0; pass < 2; pass++) {
+      await migrateToFlatPhase(base);
+      assert.equal(needsFlatPhaseMigration(base), false);
+      assert.ok(existsSync(join(root, "phases", "01-foundation")));
+      assert.deepEqual(readFileSync(join(backup, roadmap)), original);
+      assert.ok(!existsSync(mutation.journalPath));
+      const records = loadUnboundProjectionEvidence(base);
+      assert.deepEqual(records.map(row => row.evidencePath), stage === "placeholder created" ? [mutation.quarantinePath] : []);
+    }
+  });
+}

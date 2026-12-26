@@ -283,6 +283,7 @@ test("converged journaled exchange replay retires the entry without re-exchangin
   // path, so a blind replay would fail on the guard identity.
   const stat = lstatSync(fixture.rootPath, { bigint: true });
   const handle = acquireProjectionRootIdentityLock(fixture.rootPath, stat.dev.toString(), stat.ino.toString());
+  let reusedGuardIdentity: boolean;
   try {
     handle.exchangePaths(
       fixture.logicalPath,
@@ -292,16 +293,27 @@ test("converged journaled exchange replay retires the entry without re-exchangin
       fixture.guardPath,
       fixture.guardIdentity,
     );
+    writeFileSync(join(fixture.rootPath, fixture.guardPath), "racing occupant\n");
+    reusedGuardIdentity = handle.pathIdentity(fixture.guardPath) === fixture.guardIdentity;
   } finally {
     handle.close();
   }
-  writeFileSync(join(fixture.rootPath, fixture.guardPath), "racing occupant\n");
   writeExchangeJournal(fixture);
 
   assert.ok(loadManagedProjectionPaths(fixture.base).includes(fixture.logicalPath));
   assert.equal(readFileSync(join(fixture.rootPath, fixture.logicalPath), "utf8"), "replacement\n");
   assert.equal(existsSync(fixture.journalPath), false);
-  assert.deepEqual(loadUnboundProjectionEvidence(fixture.base), []);
+  // An immediately reused inode looks like the original guard with new
+  // content. Replay records it. A distinct occupant stays at the guard path.
+  const records = loadUnboundProjectionEvidence(fixture.base);
+  if (reusedGuardIdentity) {
+    assert.equal(records.length, 1);
+    assert.equal(records[0]!.kind, "quarantine");
+    assert.equal(records[0]!.logicalPath, fixture.logicalPath);
+  } else {
+    assert.deepEqual(records, []);
+  }
+  assert.equal(readFileSync(join(fixture.rootPath, records[0]?.evidencePath ?? fixture.guardPath), "utf8"), "racing occupant\n");
 });
 
 test("journaled exchange replay re-binds drifted staging identity when content matches", (t) => {
