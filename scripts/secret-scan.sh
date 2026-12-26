@@ -76,6 +76,20 @@ load_ignore_patterns() {
   done < "$IGNOREFILE"
 }
 
+# Exact name first. A single star stays in one path component, as in the Node scanner.
+file_matches_ignore() {
+  local file="$1" ignore_file="$2"
+  [[ "$file" == "$ignore_file" ]] && return 0
+  [[ "$ignore_file" == *[\*\?\[]* ]] || return 1
+  if [[ "$ignore_file" != *'**'* ]]; then
+    local file_slashes ignore_slashes
+    file_slashes="${file//[^\/]}"
+    ignore_slashes="${ignore_file//[^\/]}"
+    [[ "${#file_slashes}" -eq "${#ignore_slashes}" ]] || return 1
+  fi
+  [[ "$file" == $ignore_file ]]
+}
+
 is_ignored() {
   local file="$1" line_content="$2"
   local pattern ignore_file ignore_regex
@@ -84,7 +98,7 @@ is_ignored() {
     if [[ "$pattern" == *:* ]]; then
       ignore_file="${pattern%%:*}"
       ignore_regex="${pattern#*:}"
-      if [[ "$file" == $ignore_file ]] && echo "$line_content" | grep -qiE "$ignore_regex" 2>/dev/null; then
+      if file_matches_ignore "$file" "$ignore_file" && echo "$line_content" | grep -qiE "$ignore_regex" 2>/dev/null; then
         return 0
       fi
     else

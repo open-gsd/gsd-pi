@@ -3,9 +3,9 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 
 function hasCommand(command, args, input) {
@@ -28,6 +28,14 @@ const nodeScanner = join(repoRoot, "scripts", "secret-scan.mjs");
 const dummyDouble = 'password = "dummyDoubleQuoteValue01"';
 const dummySingle = "password = 'dummySingleQuoteValue01'";
 const dummyToken = 'token: "dummySpaceTokenValue01"';
+const dummyNested = "token = 'dummyNestedToken1'";
+const rule122 =
+  "packages/pi-*/test/*:(access_token|refresh_token|apiKey|token|accessToken|ANTHROPIC_AUTH_TOKEN)[ \t]*[:=]\n";
+const rule122Tab =
+  "packages/pi-*/test/*:(access_token|refresh_token|apiKey|token|accessToken|ANTHROPIC_AUTH_TOKEN)[ \t]*[:=]\n".replace(
+    "[ \\t]",
+    "[ \t]",
+  );
 
 function withEol(text, eol) {
   const lf = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
@@ -54,7 +62,9 @@ function runCase(t, { ignore, eol = "lf", fileName, content }) {
   t.after(() => {
     rmSync(dir, { recursive: true, force: true });
   });
-  writeFileSync(join(dir, fileName), content.endsWith("\n") ? content : `${content}\n`);
+  const dest = join(dir, fileName);
+  mkdirSync(dirname(dest), { recursive: true });
+  writeFileSync(dest, content.endsWith("\n") ? content : `${content}\n`);
   if (ignore != null) {
     writeFileSync(join(dir, ".secretscanignore"), withEol(ignore, eol));
   }
@@ -130,6 +140,70 @@ const cases = [
     content: 'token: "dummyExactTokenValue01"',
     expectDetect: true,
   },
+  {
+    name: "a dummy on a nested path is found with LF rules",
+    ignore: rule122,
+    fileName: "packages/pi-agent-core/test/utils/calculate.ts",
+    content: dummyNested,
+    expectDetect: true,
+  },
+  {
+    name: "a dummy on a nested path is found with CRLF rules",
+    ignore: rule122,
+    eol: "crlf",
+    fileName: "packages/pi-agent-core/test/utils/calculate.ts",
+    content: dummyNested,
+    expectDetect: true,
+  },
+  {
+    name: "a single star covers one path component",
+    ignore: rule122,
+    fileName: "packages/pi-agent-core/test/calculate.ts",
+    content: dummyNested,
+    expectDetect: false,
+  },
+  {
+    name: "a rule whose last line has no line end still counts",
+    ignore: "sample.ts:dummyNestedToken1",
+    fileName: "sample.ts",
+    content: dummyNested,
+    expectDetect: false,
+  },
+  {
+    name: "skips an indented comment line",
+    ignore: "  # .*\n",
+    fileName: "sample.ts",
+    content: dummyNested,
+    expectDetect: true,
+  },
+  {
+    name: "trims space around a rule",
+    ignore: "  sample.ts:dummyNestedToken1  \n",
+    fileName: "sample.ts",
+    content: dummyNested,
+    expectDetect: false,
+  },
+  {
+    name: "an empty ignore list still reports a dummy",
+    ignore: "",
+    fileName: "sample.ts",
+    content: dummyNested,
+    expectDetect: true,
+  },
+  {
+    name: "a tab before the operator is covered by the same rule",
+    ignore: rule122Tab,
+    fileName: "packages/pi-agent-core/test/calculate.ts",
+    content: "token\t= 'dummyNestedToken1'",
+    expectDetect: false,
+  },
+  {
+    name: "an exact bracket filename matches that file",
+    ignore: "[ab].ts:dummyNestedToken1\n",
+    fileName: "[ab].ts",
+    content: dummyNested,
+    expectDetect: false,
+  },
 ];
 
 for (const row of cases) {
@@ -147,5 +221,7 @@ test("both scanners agree on the same table of cases", { skip: secretScanSkip },
       results.mjs.detected,
       `${row.name}: sh=${results.sh.detected} mjs=${results.mjs.detected}`,
     );
+    assert.equal(results.sh.detected, row.expectDetect, `${row.name}: shell scanner`);
+    assert.equal(results.mjs.detected, row.expectDetect, `${row.name}: node scanner`);
   }
 });
