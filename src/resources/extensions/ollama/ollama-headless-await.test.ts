@@ -59,6 +59,7 @@ let server: Server;
 let serverMode: "empty" | "loaded" = "empty";
 let savedHost: string | undefined;
 let savedHeadless: string | undefined;
+let savedProbeTimeout: string | undefined;
 
 before(async () => {
 	server = createServer((req, res) => {
@@ -123,7 +124,9 @@ before(async () => {
 	const { port } = server.address() as AddressInfo;
 	savedHost = process.env.OLLAMA_HOST;
 	savedHeadless = process.env.GSD_HEADLESS;
+	savedProbeTimeout = process.env.OLLAMA_PROBE_TIMEOUT_MS;
 	process.env.OLLAMA_HOST = `http://127.0.0.1:${port}`;
+	process.env.OLLAMA_PROBE_TIMEOUT_MS = "10000";
 });
 
 after(async () => {
@@ -132,6 +135,8 @@ after(async () => {
 	else process.env.OLLAMA_HOST = savedHost;
 	if (savedHeadless === undefined) delete process.env.GSD_HEADLESS;
 	else process.env.GSD_HEADLESS = savedHeadless;
+	if (savedProbeTimeout === undefined) delete process.env.OLLAMA_PROBE_TIMEOUT_MS;
+	else process.env.OLLAMA_PROBE_TIMEOUT_MS = savedProbeTimeout;
 });
 
 /** Reset the module-level registration flag between cases. */
