@@ -117,7 +117,7 @@ function openFileDescriptors(): ReadonlyMap<number, string> | null {
     }));
 }
 
-function openedSqliteFileIdentity(previous: ReadonlyMap<number, string>): SqliteFileIdentity | undefined {
+function openedSqliteFileIdentity(path: string, previous: ReadonlyMap<number, string>): SqliteFileIdentity | undefined {
   const header = Buffer.alloc(16);
   const sqliteCandidates = new Map<string, SqliteFileIdentity>();
   const emptyCandidates = new Map<string, SqliteFileIdentity>();
@@ -136,6 +136,14 @@ function openedSqliteFileIdentity(previous: ReadonlyMap<number, string>): Sqlite
       }
     } catch {
       continue;
+    }
+  }
+  // SQLite may reuse the main descriptor and open only a truncated WAL.
+  // Keep other empty files as candidates so a substituted database still fails.
+  if (sqliteCandidates.size === 0 && emptyCandidates.size > 0) {
+    for (const suffix of ["-wal", "-journal"]) {
+      const side = lstatSync(path + suffix, { bigint: true, throwIfNoEntry: false });
+      if (side) emptyCandidates.delete(`${side.dev}:${side.ino}`);
     }
   }
   const candidates = [...(sqliteCandidates.size > 0 ? sqliteCandidates : emptyCandidates).values()];
@@ -188,13 +196,14 @@ export function correlateSqliteOpenIdentity(
   const probe = createDbAdapter(raw);
   probe.prepare("PRAGMA schema_version").get();
   const main = probe.prepare("PRAGMA database_list").all().find((row) => row["seq"] === 0 && row["name"] === "main");
-  if (!main || typeof main["file"] !== "string" || realpathSync(main["file"]) !== realpathSync(path)) {
+  const canonicalPath = realpathSync(path);
+  if (!main || typeof main["file"] !== "string" || realpathSync(main["file"]) !== canonicalPath) {
     throw new Error("SQLite handle did not report the requested canonical database path");
   }
   const after = fileIdentity(path);
   const opened = capture.descriptors === null
     ? capture.before ?? (capture.exact ? undefined : after)
-    : openedSqliteFileIdentity(capture.descriptors) ?? after;
+    : openedSqliteFileIdentity(canonicalPath, capture.descriptors) ?? after;
   if (opened === undefined) throw new Error("SQLite handle identity was not captured");
   if ((capture.before && !sameIdentity(capture.before, after)) || !sameIdentity(opened, after)) {
     throw new Error("SQLite path changed while its handle opened");

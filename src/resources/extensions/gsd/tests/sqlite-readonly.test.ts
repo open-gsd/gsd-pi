@@ -2,13 +2,15 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, renameSync, rmSync } from "node:fs";
+import { mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import {
+  inspectSqliteReadOnlySnapshot,
   openSqliteReadOnly,
+  _setSqliteReadOnlyOpenBoundaryForTest,
   SqliteReadOnlyCapabilityUnavailableError,
   SqliteReadOnlyProviderUnavailableError,
   _setSqliteReadOnlyNodeSqliteLoaderForTest,
@@ -89,4 +91,35 @@ test("read-only staleness guard throws GSD_STALE_STATE when the path identity ch
       return true;
     },
   );
+});
+
+test("two isolated reads see the last write after a truncating WAL checkpoint", (t) => {
+  const { path } = makeDatabase(t);
+  const writer = new DatabaseSync(path);
+  t.after(() => writer.close());
+  writer.exec("PRAGMA journal_mode=WAL; INSERT INTO items (name) VALUES ('saved')");
+  assert.equal(writer.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get()?.busy, 0);
+
+  for (let i = 0; i < 2; i++) {
+    const row = inspectSqliteReadOnlySnapshot(path, (db) => db.prepare("SELECT name FROM items").get());
+    assert.equal(row?.["name"], "saved");
+  }
+});
+
+test("an empty database substituted during open is rejected even if the original path is restored", {
+  skip: process.platform === "win32", // Windows locks the file during open.
+}, (t) => {
+  const { path, dir } = makeDatabase(t);
+  const original = join(dir, "original.db");
+  _setSqliteReadOnlyOpenBoundaryForTest({
+    beforeRaw() {
+      renameSync(path, original);
+      writeFileSync(path, "");
+    },
+    afterRaw() {
+      renameSync(original, path);
+    },
+  });
+  t.after(() => _setSqliteReadOnlyOpenBoundaryForTest(null));
+  assert.throws(() => openSqliteReadOnly(path), /SQLite path changed while its handle opened/);
 });
