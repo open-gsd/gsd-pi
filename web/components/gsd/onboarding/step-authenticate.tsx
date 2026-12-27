@@ -64,7 +64,7 @@ function parseValidationError(raw: string | null | undefined): { title: string; 
 
 /** Only the device-code event has this instruction. Never match the paste prompt. */
 function extractDeviceCode(flow: WorkspaceOnboardingFlowState): string | null {
-  return flow.auth?.instructions?.match(/^Enter code: (\S+)$/)?.[1] ?? null
+  return flow.auth?.instructions?.match(/^Enter code: (.+)$/)?.[1] ?? null
 }
 
 // ─── Component ──────────────────────────────────────────────────────

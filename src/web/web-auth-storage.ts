@@ -53,6 +53,21 @@ function readCredentials(path: string): StoredCredentialData {
   throw new Error("Could not read auth.json. Check the file and try again.");
 }
 
+function acquireAuthLock(path: string): () => void {
+  // Match the terminal's retry window, including pending lock removal on Windows.
+  const wait = new Int32Array(new SharedArrayBuffer(4));
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return lockfile.lockSync(path, { stale: 30_000 });
+    } catch (error) {
+      const code = error instanceof Error && "code" in error ? error.code : undefined;
+      const retryable = code === "ELOCKED" || (process.platform === "win32" && code === "EPERM");
+      if (!retryable || attempt === 10) throw new Error("Could not lock auth.json. Try again.");
+      Atomics.wait(wait, 0, 0, 20);
+    }
+  }
+}
+
 class FileOnboardingAuthStorage implements OnboardingAuthStorage {
   private data: StoredCredentialData = {};
   private readonly authPath: string;
@@ -68,7 +83,7 @@ class FileOnboardingAuthStorage implements OnboardingAuthStorage {
   }
 
   private update(change: (data: StoredCredentialData) => void): void {
-    const release = lockfile.lockSync(this.authPath, { stale: 30_000 });
+    const release = acquireAuthLock(this.authPath);
     try {
       const data = readCredentials(this.authPath);
       change(data);

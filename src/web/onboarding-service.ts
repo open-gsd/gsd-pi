@@ -665,6 +665,7 @@ export class OnboardingService {
       throw new Error(`Onboarding flow ${flowId} is not waiting for input`);
     }
 
+    if (typeof input !== "string") throw new Error("Sign-in input must be text.");
     const resolveInput = runtime.awaitingInput;
     runtime.awaitingInput = null;
     runtime.state.prompt = null;
@@ -883,6 +884,15 @@ export class OnboardingService {
 
   private async cancelActiveFlow(): Promise<void> {
     const runtime = this.activeFlow;
+    if (runtime?.state.status === "failed") {
+      runtime.state.status = "cancelled";
+      runtime.state.error = null;
+      runtime.state.updatedAt = nowIso(this.deps.now ?? (() => new Date()));
+      if (this.lastValidation?.method === "oauth" && this.lastValidation.providerId === runtime.state.providerId) {
+        this.lastValidation = null;
+      }
+      return;
+    }
     if (!runtime?.finished) return;
     runtime.awaitingInput = null;
     runtime.abortController.abort();
@@ -916,6 +926,8 @@ export class OnboardingService {
       const lines = createInterface({ input: child.stdout });
       try {
         for await (const line of lines) {
+          // The helper sends done only after saving. A late cancel or exit cannot undo that write.
+          if (saved) continue;
           const event = JSON.parse(line);
           if (signal.aborted && event.type !== "done") continue;
           state.updatedAt = nowIso(this.deps.now ?? (() => new Date()));
@@ -973,8 +985,7 @@ export class OnboardingService {
       }
       if (await closed !== 0) throw new Error();
     } catch {
-      saved = false;
-      message = failure;
+      if (!saved) message = failure;
     }
     runtime.awaitingInput = null;
     state.auth = null;
