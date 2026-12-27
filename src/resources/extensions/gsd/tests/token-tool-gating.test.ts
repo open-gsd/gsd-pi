@@ -3,11 +3,21 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import { registerToolCompatibility } from "@gsd/pi-coding-agent";
 
+import { autoSession } from "../auto-runtime-state.ts";
+import { AUTO_UNIT_SCOPED_TOOLS } from "../auto-unit-tool-scope.ts";
+import { shouldBlockPlanningUnit } from "../bootstrap/write-gate.ts";
+import { clearGSDPreferencesCache, getProjectGSDPreferencesPath } from "../preferences.ts";
+import { resolveEffectivePlanningToolsPolicy } from "../planning-subagent-policy.ts";
+import { resolveManifest } from "../unit-context-manifest.ts";
+import { UNIT_REGISTRY } from "../unit-registry.ts";
 import { DISCUSS_TOOLS_ALLOWLIST } from "../constants.ts";
-import { buildMinimalAutoGsdToolSet, buildMinimalGsdToolSet, buildMinimalGsdWorkflowToolSet, buildRequestScopedGsdToolSet, MINIMAL_AUTO_BASE_TOOL_NAMES, MINIMAL_GSD_TOOL_NAMES, requestHasGsdCustomType, restoreGsdWorkflowTools, scopeGsdWorkflowToolsForDispatch } from "../bootstrap/register-hooks.ts";
+import { registerHooks, buildMinimalAutoGsdToolSet, buildMinimalGsdToolSet, buildMinimalGsdWorkflowToolSet, buildRequestScopedGsdToolSet, MINIMAL_AUTO_BASE_TOOL_NAMES, MINIMAL_GSD_TOOL_NAMES, requestHasGsdCustomType, restoreGsdWorkflowTools, scopeGsdWorkflowToolsForDispatch } from "../bootstrap/register-hooks.ts";
 import { filterToolsForProvider } from "../model-router.ts";
 import { applyUnitSkillVisibility } from "../skill-scope.ts";
 import { drainLogs } from "../workflow-logger.ts";
@@ -756,4 +766,76 @@ test("applyUnitSkillVisibility sets manifest or clears for wildcard", () => {
     },
   }, "execute-task");
   assert.equal(calls[1], undefined);
+});
+
+test("every offered tool can pass the call gate for its unit", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "gsd-offered-tools-"));
+  t.after(() => {
+    clearGSDPreferencesCache();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const available = [
+    ...MINIMAL_AUTO_BASE_TOOL_NAMES,
+    ...MINIMAL_GSD_TOOL_NAMES,
+    ...Object.values(AUTO_UNIT_SCOPED_TOOLS).flat(),
+  ];
+  const refused: string[] = [];
+  available.push(...available.filter((name) => name.startsWith("gsd_")).map((name) => `mcp__workflow__${name}`));
+  for (const unit of Object.keys(UNIT_REGISTRY)) {
+    const policy = resolveEffectivePlanningToolsPolicy(unit, resolveManifest(unit)?.tools, root);
+    const agent = policy && "allowedSubagents" in policy ? policy.allowedSubagents?.[0] : undefined;
+    for (const name of buildMinimalAutoGsdToolSet(available, unit, available, false, root)) {
+      const input = name === "bash" ? "cat README.md" : ".gsd/notes.md";
+      const verdict = shouldBlockPlanningUnit(name, input, root, unit, policy, [agent ?? "scout"]);
+      if (verdict.block) refused.push(`${unit}: ${name}`);
+    }
+  }
+  assert.deepEqual(refused, []);
+});
+
+test("plan-milestone keeps conditional tools and offers subagent only where configured", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "gsd-planning-tools-"));
+  const other = mkdtempSync(join(tmpdir(), "gsd-default-tools-"));
+  t.after(() => {
+    clearGSDPreferencesCache();
+    rmSync(other, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true });
+  });
+  mkdirSync(join(root, ".gsd"));
+  writeFileSync(getProjectGSDPreferencesPath(root), [
+    "---", "version: 1", "planning_subagents:", "  plan-milestone:", "    allowed: [security]", "---", "",
+  ].join("\n"));
+  const tools = ["subagent", "write", "edit", "bash"];
+  const unit = "plan-milestone";
+  const configured = buildRequestScopedGsdToolSet(tools, [{ customType: "gsd-run" }], tools, unit, false, root);
+  for (const name of tools) assert.ok(configured?.includes(name), name);
+  const policy = resolveEffectivePlanningToolsPolicy(unit, resolveManifest(unit)?.tools, root);
+  assert.equal(shouldBlockPlanningUnit("subagent", "", root, unit, policy, ["security"]).block, false);
+  assert.equal(shouldBlockPlanningUnit("subagent", "", root, unit, policy, ["worker"]).block, true);
+  assert.ok(!buildMinimalAutoGsdToolSet(tools, unit, tools, false, other).includes("subagent"));
+});
+
+test("a queued workflow message cannot widen the active auto unit's tool list", async (t) => {
+  autoSession.reset();
+  t.after(() => autoSession.reset());
+  autoSession.active = true;
+  autoSession.currentUnit = { type: "plan-milestone", id: "M001", startedAt: Date.now() };
+  const handlers = new Map();
+  registerHooks({ on: (event: string, handler: unknown) => handlers.set(event, handler) } as any, []);
+  const { toolNames } = await handlers.get("adjust_tool_set")({
+    activeToolNames: ["read", "subagent", "gsd_task_complete", "gsd_plan_milestone"],
+    filteredTools: [],
+    requestCustomMessages: [{ customType: "gsd-run" }],
+  });
+  assert.ok(toolNames.includes("gsd_plan_milestone"));
+  assert.ok(!toolNames.includes("gsd_task_complete"));
+  assert.ok(!toolNames.includes("subagent"));
+});
+
+test("execute-task recognizes the native capture tool without a missing-tool warning", () => {
+  const native = ["gsd_task_complete", "gsd_exec", "gsd_exec_search", "gsd_resume", "capture_thought"];
+  drainLogs();
+  const tools = buildMinimalAutoGsdToolSet([], "execute-task", native);
+  assert.ok(tools.includes("capture_thought"));
+  assert.deepEqual(drainLogs().filter((entry) => entry.message.includes("buildMinimalAutoGsdToolSet(execute-task)")), []);
 });

@@ -14,7 +14,7 @@ import type { GSDEcosystemBeforeAgentStartHandler } from "../ecosystem/gsd-exten
 import { updateSnapshot } from "../ecosystem/gsd-extension-api.js";
 
 import { canonicalPhaseDirName, clearPathCache, milestonesDir, legacyMilestonesDir, relMilestoneFile, resolveMilestoneFile, resolveMilestonePath } from "../paths.js";
-import { applyAskUserQuestionsGateResult, applyWriteGateSessionBoundary, formatPendingAskUserQuestionsGateMessage, formatTimedOutAskUserQuestionsGateMessage, hostWriteGateAdapter, isApprovalGateVerifiedInSnapshot, isDepthConfirmationAnswer, isMilestoneDepthVerifiedInSnapshot, isQueuePhaseActive, loadWriteGateSnapshot, shouldBlockContextWrite, shouldBlockPlanningUnit, shouldBlockQueueExecution, shouldBlockWorktreeBash, shouldBlockWorktreeWrite, isGateQuestionId, getPendingGate, shouldBlockPendingGate, shouldBlockPendingGateBash, extractDepthVerificationMilestoneId, type WriteGateSnapshot } from "./write-gate.js";
+import { applyAskUserQuestionsGateResult, applyWriteGateSessionBoundary, formatPendingAskUserQuestionsGateMessage, formatTimedOutAskUserQuestionsGateMessage, hostWriteGateAdapter, isApprovalGateVerifiedInSnapshot, isDepthConfirmationAnswer, isMilestoneDepthVerifiedInSnapshot, isQueuePhaseActive, loadWriteGateSnapshot, shouldBlockContextWrite, shouldBlockPlanningTool, shouldBlockPlanningUnit, shouldBlockQueueExecution, shouldBlockWorktreeBash, shouldBlockWorktreeWrite, isGateQuestionId, getPendingGate, shouldBlockPendingGate, shouldBlockPendingGateBash, extractDepthVerificationMilestoneId, type WriteGateSnapshot } from "./write-gate.js";
 import { canonicalToolName } from "../engine-hook-contract.js";
 import { resolveManifest } from "../unit-context-manifest.js";
 import { getIsolationMode, resolveEffectiveUnitIsolationMode } from "../preferences.js";
@@ -86,7 +86,7 @@ import { resolveSkillManifest } from "../skill-manifest.js";
 import { applyUnitSkillVisibility, unitHasSkillManifest } from "../skill-scope.js";
 import { getGuidedUnitContext } from "../guided-unit-context.js";
 import { registerPlanMilestoneSchemaRecovery } from "./plan-milestone-schema-recovery.js";
-import { AUTO_UNIT_SCOPED_TOOLS, RUN_UAT_BROWSER_TOOL_NAMES, canonicalWorkflowToolName, isWorkflowAliasTool } from "../auto-unit-tool-scope.js";
+import { AUTO_UNIT_SCOPED_TOOLS, RUN_UAT_BROWSER_TOOL_NAMES, canonicalWorkflowToolName, isWorkflowAliasTool, shouldBlockAutoUnitToolCall } from "../auto-unit-tool-scope.js";
 import { hasBrowserContractPrefix } from "../../shared/browser-contract.js";
 import { filterToolsForProvider } from "../model-router.js";
 import { mcpToolMatchesBaseName } from "../mcp-tool-name.js";
@@ -314,13 +314,6 @@ function isGsdManagedTool(name: string): boolean {
   return name.startsWith("gsd_") || name === "memory_query" || name === "capture_thought" || name === "gsd_graph";
 }
 
-function autoBaseToolNamesForUnit(unitType: string | undefined): readonly string[] {
-  const manifest = unitType ? resolveManifest(unitType) : null;
-  return manifest?.tools.mode === "workflow-only"
-    ? WORKFLOW_ONLY_AUTO_BASE_TOOL_NAMES
-    : MINIMAL_AUTO_BASE_TOOL_NAMES;
-}
-
 /**
  * Resolves requested tool names against active tools using exact and MCP-scoped matches.
  *
@@ -378,12 +371,22 @@ export function buildMinimalAutoGsdToolSet(
   unitType: string | undefined,
   registeredToolNames: readonly string[] = activeToolNames,
   warnOnUnresolvedRequiredTools = registeredToolNames !== activeToolNames,
+  basePath = process.cwd(),
 ): string[] {
+  const policy = unitType
+    ? resolveEffectivePlanningToolsPolicy(unitType, resolveManifest(unitType)?.tools, basePath)
+    : null;
+  const allowed = (name: string) => !unitType || (
+    !shouldBlockAutoUnitToolCall(unitType, name).block &&
+    !shouldBlockPlanningTool(name, unitType, policy).block
+  );
   if (unitType === "run-uat") {
-    return buildRunUatGsdToolSet(activeToolNames, registeredToolNames);
+    return buildRunUatGsdToolSet(activeToolNames, registeredToolNames).filter(allowed);
   }
   const unitTools = unitType ? AUTO_UNIT_SCOPED_TOOLS[unitType] ?? [] : [];
-  const autoBaseTools = new Set<string>(autoBaseToolNamesForUnit(unitType));
+  const autoBaseTools = new Set<string>(policy?.mode === "workflow-only"
+    ? WORKFLOW_ONLY_AUTO_BASE_TOOL_NAMES
+    : MINIMAL_AUTO_BASE_TOOL_NAMES);
   const availableBaseTools = registeredToolNames.filter((name) => autoBaseTools.has(name));
   const preserved = [...new Set([
     ...activeToolNames.filter((name) => autoBaseTools.has(name)),
@@ -393,7 +396,8 @@ export function buildMinimalAutoGsdToolSet(
     [...activeToolNames, ...registeredToolNames],
     [...MINIMAL_GSD_TOOL_NAMES, ...unitTools],
   );
-  const result = withPreservedShimTools([...new Set([...preserved, ...scoped])]);
+  const result = withPreservedShimTools([...new Set([...preserved, ...scoped])])
+    .filter(allowed);
   warnIfRequiredWorkflowToolsUnresolved(unitType, result, warnOnUnresolvedRequiredTools);
   return result;
 }
@@ -402,6 +406,7 @@ function hasResolvedWorkflowTool(
   resolvedToolNames: readonly string[],
   requiredToolName: string,
 ): boolean {
+  if (requiredToolName === "gsd_capture_thought" && resolvedToolNames.includes("capture_thought")) return true;
   return resolvedToolNames.some(
     (name) => name === requiredToolName || mcpToolMatchesBaseName(name, requiredToolName),
   );
@@ -476,6 +481,7 @@ export function buildRequestScopedGsdToolSet(
   registeredToolNames: readonly string[] = activeToolNames,
   guidedUnitType?: string,
   warnOnUnresolvedRequiredTools = registeredToolNames !== activeToolNames,
+  basePath = process.cwd(),
 ): string[] | undefined {
   for (let index = (requestCustomMessages?.length ?? 0) - 1; index >= 0; index--) {
     const currentCustomType = requestCustomMessages?.[index]?.customType;
@@ -491,6 +497,7 @@ export function buildRequestScopedGsdToolSet(
           guidedUnitType,
           registeredToolNames,
           warnOnUnresolvedRequiredTools,
+          basePath,
         );
       }
       return buildMinimalGsdWorkflowToolSet(activeToolNames, registeredToolNames);
@@ -547,6 +554,7 @@ function applyMinimalGsdToolSurface(pi: ExtensionAPI): void {
       dash.currentUnit.type,
       registeredToolNames,
       hasRegisteredSurface,
+      dash.basePath || undefined,
     );
     recordAutoToolSurfaceSnapshot({
       source: "runtime-scope",
@@ -565,13 +573,14 @@ function applyMinimalGsdToolSurface(pi: ExtensionAPI): void {
 export function scopeGsdWorkflowToolsForDispatch(
   pi: GsdWorkflowScopeApi,
   unitType?: string,
+  basePath?: string,
 ): ScopedGsdWorkflowState | null {
   if (isFullGsdToolSurfaceRequested()) return null;
   const current = pi.getActiveTools();
   const hasRegisteredSurface = typeof pi.getAllTools === "function";
   const registeredToolNames = resolveRegisteredToolNames(pi, current);
   const scoped = unitType
-    ? buildMinimalAutoGsdToolSet(current, unitType, registeredToolNames, hasRegisteredSurface)
+    ? buildMinimalAutoGsdToolSet(current, unitType, registeredToolNames, hasRegisteredSurface, basePath)
     : buildMinimalGsdWorkflowToolSet(current, registeredToolNames);
   recordAutoToolSurfaceSnapshot({
     source: "dispatch-scope",
@@ -2536,48 +2545,30 @@ export function registerHooks(
       event.selectedModelApi,
       event.selectedModelProvider,
     ).compatible.filter((name) => !(dropAliases && isWorkflowAliasTool(name)));
+    // A queued workflow message must not widen an active auto unit's scope.
+    const dash = getAutoRuntimeSnapshot();
+    const autoUnit = dash.active ? dash.currentUnit : null;
     const guidedUnit = getGuidedUnitContext();
-    const requestRegisteredToolNames = guidedUnit?.unitType === "run-uat"
+    const unitType = autoUnit?.type ?? guidedUnit?.unitType;
+    const requestRegisteredToolNames = unitType === "run-uat"
       ? compatibleRegisteredToolNames
       : registeredToolNames;
-    const requestScoped = buildRequestScopedGsdToolSet(
-      guidedUnit?.unitType === "run-uat" ? aliasFilteredCompatible : providerCompatible,
-      event.requestCustomMessages,
-      requestRegisteredToolNames,
-      guidedUnit?.unitType,
-      hasRegisteredSurface,
-    );
+    const active = unitType === "run-uat" ? aliasFilteredCompatible : providerCompatible;
+    const requestScoped = autoUnit
+      ? buildMinimalAutoGsdToolSet(active, autoUnit.type, requestRegisteredToolNames, hasRegisteredSurface, dash.basePath || undefined)
+      : buildRequestScopedGsdToolSet(
+          active, event.requestCustomMessages, requestRegisteredToolNames, guidedUnit?.unitType,
+          hasRegisteredSurface, guidedUnit?.basePath,
+        );
     if (requestScoped) {
       recordAutoToolSurfaceSnapshot({
         source: "provider-adjustment",
-        unitType: guidedUnit?.unitType,
+        unitType,
         modelFacingToolNames: requestScoped,
         registeredToolNames: requestRegisteredToolNames,
         scopedToolNames: requestScoped,
       });
       return { toolNames: requestScoped };
-    }
-    const dash = getAutoRuntimeSnapshot();
-    if (dash.active && dash.currentUnit) {
-      const registeredForUnit = dash.currentUnit.type === "run-uat"
-        ? compatibleRegisteredToolNames
-        : resolveRegisteredToolNames(pi, event.activeToolNames);
-      const scopedToolNames = buildMinimalAutoGsdToolSet(
-        dash.currentUnit.type === "run-uat" ? aliasFilteredCompatible : providerCompatible,
-        dash.currentUnit.type,
-        registeredForUnit,
-        hasRegisteredSurface,
-      );
-      recordAutoToolSurfaceSnapshot({
-        source: "provider-adjustment",
-        unitType: dash.currentUnit.type,
-        modelFacingToolNames: scopedToolNames,
-        registeredToolNames: registeredForUnit,
-        scopedToolNames,
-      });
-      return {
-        toolNames: scopedToolNames,
-      };
     }
     if (isGeneralGsdToolScopingRequested()) {
       return { toolNames: buildMinimalGsdToolSet(providerCompatible) };

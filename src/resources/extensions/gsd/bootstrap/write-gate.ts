@@ -1196,6 +1196,53 @@ type PlanningUnitBlockResult = {
 };
 
 /**
+ * Only refusals that no choice of path, command or agent can change.
+ * The path is used only for the workflow-only diagnostic.
+ */
+export function shouldBlockPlanningTool(
+  toolName: string,
+  unitType: string,
+  policy: ToolsPolicy | null | undefined,
+  pathOrCommand = "",
+): PlanningUnitBlockResult {
+  const tool = canonicalToolName(toolName);
+  if (!policy || policy.mode === "all") return { block: false };
+  if (PLANNING_SAFE_TOOLS.has(tool) || tool.startsWith("gsd_")) return { block: false };
+
+  if (policy.mode === "read-only") {
+    if (PLANNING_WRITE_TOOLS.has(tool) || tool === "bash" || PLANNING_SUBAGENT_TOOLS.has(tool)) {
+      return planningBlock(unitType, policy.mode, `${tool} is not permitted (read-only)`);
+    }
+    // Unknown tool in read-only mode — block by default.
+    return planningBlock(unitType, policy.mode, `tool "${tool}" is not on the read-only allowlist`);
+  }
+
+  if (PLANNING_SUBAGENT_TOOLS.has(tool)) {
+    if (allowsControlledSubagentDispatch(policy)) return { block: false };
+    return planningBlock(unitType, policy.mode, "subagent dispatch is not permitted in planning units");
+  }
+
+  if (policy.mode === "workflow-only") {
+    if (tool === "bash") {
+      return planningBlock(
+        unitType,
+        policy.mode,
+        `bash is not permitted; use the unit's dedicated GSD workflow tools for durable validation output`,
+      );
+    }
+    if (PLANNING_WRITE_TOOLS.has(tool)) {
+      return planningBlock(
+        unitType,
+        policy.mode,
+        `cannot ${tool} "${pathOrCommand}" — direct artifact writes are disabled; call the required GSD workflow tool instead`,
+      );
+    }
+    return planningBlock(unitType, policy.mode, `tool "${tool}" is not on the workflow-only allowlist`);
+  }
+  return { block: false };
+}
+
+/**
  * Planning-unit tool-policy enforcement. Returns { block } per the policy
  * resolved from the active unit's manifest:
  *
@@ -1248,85 +1295,50 @@ export function shouldBlockPlanningUnit(
   const autoScopeGuard = shouldBlockAutoUnitToolCall(unitType, toolName, toolInput, unitId);
   if (autoScopeGuard.block) return autoScopeGuard;
 
-  if (!policy) return { block: false };
-  if (policy.mode === "all") return { block: false };
+  if (!policy || policy.mode === "all") return { block: false };
+  const toolGuard = shouldBlockPlanningTool(toolName, unitType, policy, pathOrCommand);
+  if (toolGuard.block) return toolGuard;
 
-  // Read-only mode: only Read-class tools are permitted.
-  if (policy.mode === "read-only") {
-    if (PLANNING_SAFE_TOOLS.has(tool)) return { block: false };
-    if (tool.startsWith("gsd_")) return { block: false };
-    if (PLANNING_WRITE_TOOLS.has(tool) || tool === "bash" || PLANNING_SUBAGENT_TOOLS.has(tool)) {
-      return planningBlock(unitType, policy.mode, `${tool} is not permitted (read-only)`);
+  if (PLANNING_SUBAGENT_TOOLS.has(tool) && allowsControlledSubagentDispatch(policy)) {
+    const requested = (agentClasses ?? []).map(a => a.trim()).filter(Boolean);
+    const dispatchContract = compileSubagentPermissionContract(policy);
+    const allowedSubagents = dispatchContract.allowedSubagents;
+    const allowed = new Set(allowedSubagents);
+    const planningSubagentRegistry = loadEffectiveGSDPreferences(basePath)?.preferences.planning_subagent_registry;
+    // When agentClasses is undefined, the caller has not been updated to extract
+    // agent identities yet. Block and warn so stale callers surface in telemetry
+    // instead of silently bypassing the gate.
+    if (agentClasses === undefined) {
+      warnMissingControlledDispatchAgentClasses(unitType, policy.mode, tool);
+      return planningBlock(
+        unitType,
+        policy.mode,
+        `subagent dispatch blocked: stale caller did not supply agent identities for "${tool}"; update extractSubagentAgentClasses to handle this input shape`,
+      );
     }
-    // Unknown tool in read-only mode — block by default.
-    return planningBlock(unitType, policy.mode, `tool "${tool}" is not on the read-only allowlist`);
-  }
-
-  // planning / planning-dispatch / docs / verification modes share the same surface for safe tools, bash, and subagent.
-  if (PLANNING_SAFE_TOOLS.has(tool)) return { block: false };
-  if (tool.startsWith("gsd_")) return { block: false };
-
-  if (PLANNING_SUBAGENT_TOOLS.has(tool)) {
-    if (allowsControlledSubagentDispatch(policy)) {
-      const requested = (agentClasses ?? []).map(a => a.trim()).filter(Boolean);
-      const dispatchContract = compileSubagentPermissionContract(policy);
-      const allowedSubagents = dispatchContract.allowedSubagents;
-      const allowed = new Set(allowedSubagents);
-      const planningSubagentRegistry = loadEffectiveGSDPreferences(basePath)?.preferences.planning_subagent_registry;
-      // When agentClasses is undefined, the caller has not been updated to extract
-      // agent identities yet. Block and warn so stale callers surface in telemetry
-      // instead of silently bypassing the gate.
-      if (agentClasses === undefined) {
-        warnMissingControlledDispatchAgentClasses(unitType, policy.mode, tool);
-        return planningBlock(
-          unitType,
-          policy.mode,
-          `subagent dispatch blocked: stale caller did not supply agent identities for "${tool}"; update extractSubagentAgentClasses to handle this input shape`,
-        );
-      }
-      // agentClasses was explicitly provided but resolved to an empty list (for
-      // example, a bare tool call with no agent field). Pass through; no agents
-      // to validate means the downstream tool call itself will fail.
-      if (requested.length === 0) {
-        return { block: false };
-      }
-      const globallyDisallowed = requested.find(a => !isReadOnlyPlanningDispatchAgent(a, planningSubagentRegistry));
-      if (globallyDisallowed) {
-        return planningBlock(
-          unitType,
-          policy.mode,
-          `subagent dispatch of "${globallyDisallowed}" not permitted; only read-only specialists (${allowedPlanningDispatchAgentsList(planningSubagentRegistry)}) may be dispatched from ${policy.mode} units`,
-        );
-      }
-      const disallowedByPolicy = requested.find(a => !allowed.has(a));
-      if (disallowedByPolicy) {
-        return planningBlock(
-          unitType,
-          policy.mode,
-          `subagent dispatch of "${disallowedByPolicy}" not permitted by unit allowlist (ToolsPolicy.allowedSubagents/planning_subagents); permitted agents for this unit: ${allowedSubagents.join(", ")}`,
-        );
-      }
+    // agentClasses was explicitly provided but resolved to an empty list (for
+    // example, a bare tool call with no agent field). Pass through; no agents
+    // to validate means the downstream tool call itself will fail.
+    if (requested.length === 0) {
       return { block: false };
     }
-    return planningBlock(unitType, policy.mode, "subagent dispatch is not permitted in planning units");
-  }
-
-  if (policy.mode === "workflow-only") {
-    if (tool === "bash") {
+    const globallyDisallowed = requested.find(a => !isReadOnlyPlanningDispatchAgent(a, planningSubagentRegistry));
+    if (globallyDisallowed) {
       return planningBlock(
         unitType,
         policy.mode,
-        `bash is not permitted; use the unit's dedicated GSD workflow tools for durable validation output`,
+        `subagent dispatch of "${globallyDisallowed}" not permitted; only read-only specialists (${allowedPlanningDispatchAgentsList(planningSubagentRegistry)}) may be dispatched from ${policy.mode} units`,
       );
     }
-    if (PLANNING_WRITE_TOOLS.has(tool)) {
+    const disallowedByPolicy = requested.find(a => !allowed.has(a));
+    if (disallowedByPolicy) {
       return planningBlock(
         unitType,
         policy.mode,
-        `cannot ${tool} "${pathOrCommand}" — direct artifact writes are disabled; call the required GSD workflow tool instead`,
+        `subagent dispatch of "${disallowedByPolicy}" not permitted by unit allowlist (ToolsPolicy.allowedSubagents/planning_subagents); permitted agents for this unit: ${allowedSubagents.join(", ")}`,
       );
     }
-    return planningBlock(unitType, policy.mode, `tool "${tool}" is not on the workflow-only allowlist`);
+    return { block: false };
   }
 
   if (tool === "bash") {

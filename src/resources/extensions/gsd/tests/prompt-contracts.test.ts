@@ -16,6 +16,12 @@ import {
   MINIMAL_AUTO_BASE_TOOL_NAMES,
   MINIMAL_GSD_TOOL_NAMES,
 } from "../bootstrap/register-hooks.ts";
+import { registerDbTools } from "../bootstrap/db-tools.ts";
+import { registerExecTools } from "../bootstrap/exec-tools.ts";
+import { registerJournalTools } from "../bootstrap/journal-tools.ts";
+import { registerMemoryTools } from "../bootstrap/memory-tools.ts";
+import { registerQueryTools } from "../bootstrap/query-tools.ts";
+import { composeToolSurfaceInstructions } from "../unit-context-composer.ts";
 import { shouldBlockAutoUnitToolCall } from "../auto-unit-tool-scope.ts";
 import { UNIT_TOOL_CONTRACTS } from "../unit-tool-contracts.ts";
 import { loadPrompt } from "../prompt-loader.ts";
@@ -929,4 +935,30 @@ test("downstream discuss prompts default to complex when PROJECT.md lacks the ve
       `${downstream} must default to complex when the upstream verdict is missing`,
     );
   }
+});
+
+test("allowed tools use registered native names or explicitly name workflow MCP", () => {
+  const native = new Set<string>(MINIMAL_AUTO_BASE_TOOL_NAMES);
+  const pi = { registerTool: (tool: { name: string }) => native.add(tool.name) };
+  for (const register of [registerDbTools, registerExecTools, registerJournalTools, registerMemoryTools, registerQueryTools]) {
+    register(pi as never);
+  }
+  for (const unit of Object.keys(UNIT_TOOL_CONTRACTS)) {
+    const surface = composeToolSurfaceInstructions(unit, { renderMode: "standalone" });
+    const line = surface.match(/GSD lifecycle tools available here: ([^.]+)/)?.[1];
+    if (!UNIT_TOOL_CONTRACTS[unit].allowedGsdTools.length) continue;
+    assert.ok(line, unit);
+    for (const [, mcp, name] of line.matchAll(/(MCP: )?`([^`]+)`/g)) {
+      assert.ok(mcp || native.has(name), `${unit} presents ${name} as native`);
+    }
+  }
+});
+
+test("task and slice instructions distinguish native capture from workflow MCP", () => {
+  const capture = "`capture_thought` (over workflow MCP: `gsd_capture_thought`)";
+  for (const unit of ["execute-task", "complete-slice"]) {
+    assert.ok(readPrompt(unit).includes(capture), unit);
+  }
+  const surface = composeToolSurfaceInstructions("complete-slice", { renderMode: "standalone" });
+  assert.ok(surface.includes(`Capture learnings through ${capture}`));
 });

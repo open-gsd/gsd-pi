@@ -889,7 +889,7 @@ async function dispatchWorkflow(
         (t) => !t.startsWith("gsd_") || DISCUSS_TOOLS_ALLOWLIST.includes(t),
       );
       pi.setActiveTools(scopedTools);
-      scopeGsdWorkflowToolsForDispatch(pi, unitType);
+      scopeGsdWorkflowToolsForDispatch(pi, unitType, projectRoot);
       debugLog("discuss-tool-scoping", {
         unitType,
         before: currentTools.length,
@@ -897,7 +897,7 @@ async function dispatchWorkflow(
         removed: currentTools.length - pi.getActiveTools().length,
       });
     } else {
-      scopeGsdWorkflowToolsForDispatch(pi, unitType);
+      scopeGsdWorkflowToolsForDispatch(pi, unitType, projectRoot);
     }
 
     const workflowPath = process.env.GSD_WORKFLOW_PATH ?? join(gsdHome(), "agent", "GSD-WORKFLOW.md");
