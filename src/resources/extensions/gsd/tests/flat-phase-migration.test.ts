@@ -2,7 +2,7 @@
 // File Purpose: Tests the one-time migration from nested to flat-phase layout.
 import test, { afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { cpSync, mkdtempSync, mkdirSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync, existsSync, readdirSync, readFileSync } from "node:fs";
+import { closeSync, cpSync, fsyncSync, mkdtempSync, mkdirSync, openSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync, existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
@@ -22,7 +22,7 @@ import { _resetLogs, peekLogs } from "../workflow-logger.ts";
 import { writeCompatMarker } from "../compat/compat-marker.ts";
 import { resolveMilestonePath } from "../paths.ts";
 import { _latchProjectionRootIdentityLockForTest, _resetProjectionRootIdentityLockHealthForTest } from "@gsd/native/file-identity";
-import { beginManagedProjectionMutation, loadUnboundProjectionEvidence } from "../managed-projection-history.ts";
+import { _setManagedProjectionRootBoundaryForTest, beginManagedProjectionMutation, loadUnboundProjectionEvidence } from "../managed-projection-history.ts";
 import { fileBytes, makeProject, put } from "./helpers/stuck-project.ts";
 
 const tmpDirs: string[] = [];
@@ -978,6 +978,202 @@ function assertBothFolders(base: string, before: ReturnType<typeof putBothFolder
 /** The copies in .gsd-backups that hold exactly these files. */
 const copiesOf = (base: string, files: Record<string, string>): string[] => readdirSync(join(base, ".gsd-backups"))
   .filter((name) => !name.startsWith("move.json") && JSON.stringify(fileBytes(join(base, ".gsd-backups", name))) === JSON.stringify(files));
+
+test("plan move keeps the directory identity in both directions without copying files", async (t) => {
+  const base = makeProject(t);
+  put(base, ".gsd/milestones/M001/note.md");
+  const old = join(base, ".gsd/milestones");
+  const aside = join(base, ".gsd/milestones.migrating");
+  const identity = (path: string) => statSync(path, { bigint: true }).ino;
+  const original = identity(old);
+  const moved: bigint[] = [];
+  let copies = 0;
+  t.after(() => _setProjectionCopyBoundaryForTest(null));
+  _setProjectionCopyBoundaryForTest(() => { copies++; });
+  _setFlatPhaseMigrationBoundaryForTest((stage, path) => {
+    if (stage === "after-move") moved.push(identity(path === old ? aside : old));
+    if (stage === "before-remove" && path === join(base, ".gsd/phases")) throw new Error("disk full");
+  });
+
+  await assert.rejects(migrateToFlatPhase(base), /disk full/u);
+  assert.deepEqual({ moved, copies }, { moved: [original, original], copies: 0 });
+});
+
+for (const [file, reason] of [
+  ["gsd.db.maintenance.json", /gsd-db: Database writes are fenced while maintenance intent exists/u],
+  ["gsd.db.projection.lock", /gsd-db: Projection mutation claim is invalid/u],
+] as const) {
+  test("plan move reports the write lock error from " + file, async (t) => {
+    const base = makeProject(t);
+    put(base, ".gsd/milestones/M001/note.md");
+    _setFlatPhaseMigrationBoundaryForTest((stage) => {
+      if (stage === "before-move") writeFileSync(join(base, ".gsd", file), "{}");
+    });
+
+    await assert.rejects(migrateToFlatPhase(base), (error: Error) => {
+      assert.match(error.message, reason);
+      assert.doesNotMatch(error.message, /Close programs/u);
+      return true;
+    });
+  });
+}
+
+test("plan move leaves a busy Windows folder alone and retries after close", { skip: process.platform !== "win32" }, async (t) => {
+  // Repeating both paths in the 500-character startup message would hide the system error.
+  const base = makeProject(t, { folder: "plans-".repeat(16) });
+  const old = join(base, ".gsd/milestones");
+  const note = ".gsd/milestones/M001/note.md";
+  put(base, note);
+  const before = fileBytes(old);
+  const fd = openSync(join(base, note), "r");
+  let held = true;
+  t.after(() => { if (held) closeSync(fd); });
+  await assert.rejects(migrateToFlatPhase(base),
+    /Close programs that use \.gsd\/milestones and start GSD again\. The plan files were not changed\. \[.+\(os error \d+\)\)?\]/u);
+  assert.deepEqual(fileBytes(old), before);
+  assert.equal(existsSync(join(base, ".gsd/milestones.migrating")), false);
+  const journal = join(base, ".gsd/migration/projection-mutations");
+  assert.deepEqual(existsSync(journal) ? readdirSync(journal) : [], []);
+
+  closeSync(fd);
+  held = false;
+  await migrateToFlatPhase(base);
+  assert.equal(needsFlatPhaseMigration(base), false);
+  assert.equal(copiesOf(base, before).length, 1);
+});
+
+test("plan move keeps the complete staged folder on an error just after the move", async (t) => {
+  const base = makeProject(t);
+  const before = putBothFolders(base);
+  _setFlatPhaseMigrationBoundaryForTest((stage) => {
+    if (stage === "after-move") throw new Error("after the move");
+  });
+  await assert.rejects(migrateToFlatPhase(base), /after the move/u);
+  assert.equal(existsSync(join(base, ".gsd/milestones")), false);
+  assert.deepEqual(fileBytes(join(base, ".gsd/milestones.migrating")), before.milestones);
+  assert.ok(existsSync(recordOf(base)));
+
+  _setFlatPhaseMigrationBoundaryForTest(null);
+  await migrateToFlatPhase(base);
+  assert.equal(needsFlatPhaseMigration(base), false);
+  assert.equal(copiesOf(base, before.phases).length, 1);
+});
+
+function keptEdits(base: string): string {
+  const folders = readdirSync(join(base, ".gsd")).filter(name => name.startsWith("plan-edits-"));
+  assert.equal(folders.length, 1);
+  assert.equal(peekLogs().filter(({ message }) => message.includes(folders[0]!)).length, 1);
+  return join(base, ".gsd", folders[0]!);
+}
+
+for (const run of ["first start", "resumed start"] as const) {
+  test(`plan move keeps changed and new files with the same name on a ${run}`, async (t) => {
+    const base = makeProject(t);
+    put(base, ".gsd/milestones/M001/note.md", "before");
+    put(base, ".gsd/milestones/M001/other/note.md", "other");
+    const before = fileBytes(join(base, ".gsd/milestones"));
+    const staged = join(base, ".gsd/milestones.migrating");
+    if (run === "resumed start") stopMove(base, ["after-move", "milestones"]);
+    _setFlatPhaseMigrationBoundaryForTest((stage, path) => {
+      if (stage !== "before-remove" || path !== staged) return;
+      put(staged, "M001/note.md", "edited");
+      put(staged, "M001/new/note.md", "other");
+    });
+
+    await migrateToFlatPhase(base);
+
+    assert.equal(copiesOf(base, before).length, 1);
+    assert.equal(existsSync(staged), false);
+    const kept = keptEdits(base);
+    assert.equal(readFileSync(join(kept, "M001/note.md"), "utf8"), "edited");
+    assert.equal(readFileSync(join(kept, "M001/new/note.md"), "utf8"), "other");
+    assert.equal(readFileSync(join(kept, "M001/other/note.md"), "utf8"), "other");
+  });
+}
+
+test("plan move keeps an edit to an earlier staging folder before reusing its name", async (t) => {
+  const base = makeProject(t);
+  const staged = join(base, ".gsd/milestones.migrating");
+  put(base, ".gsd/milestones/M001/note.md", "before");
+  put(staged, "M001/note.md", "before");
+  _setFlatPhaseMigrationBoundaryForTest((stage, path) => {
+    if (stage !== "before-remove" || path !== staged) return;
+    _setFlatPhaseMigrationBoundaryForTest(null);
+    put(staged, "M001/note.md", "edited");
+  });
+  await migrateToFlatPhase(base);
+  assert.equal(readFileSync(join(keptEdits(base), "M001/note.md"), "utf8"), "edited");
+  assert.equal(copiesOf(base, { "M001/note.md": encoded("before") }).length, 1);
+});
+
+test("plan move keeps a write through a handle opened before the rename", { skip: process.platform === "win32" }, async (t) => {
+  const base = makeProject(t);
+  const note = ".gsd/milestones/M001/note.md";
+  put(base, note, "before");
+  const fd = openSync(join(base, note), "a");
+  _setFlatPhaseMigrationBoundaryForTest((stage) => {
+    if (stage !== "after-move") return;
+    writeFileSync(fd, " and after");
+    fsyncSync(fd);
+  });
+  try {
+    await migrateToFlatPhase(base);
+  } finally {
+    closeSync(fd);
+  }
+  assert.equal(readFileSync(join(keptEdits(base), "M001/note.md"), "utf8"), "before and after");
+  assert.equal(copiesOf(base, { "M001/note.md": encoded("before") }).length, 1);
+});
+
+test("plan move keeps both versions when the old folder reappears during rollback", async (t) => {
+  const base = makeProject(t);
+  const before = putBothFolders(base);
+  _setFlatPhaseMigrationBoundaryForTest((stage, path) => {
+    if (stage !== "after-remove" || path !== join(base, ".gsd/phases")) return;
+    put(base, ".gsd/milestones.migrating/M001/note.md", "edited");
+    put(base, ".gsd/milestones/M001/note.md", "recreated");
+    throw new Error("interrupted");
+  });
+  await assert.rejects(migrateToFlatPhase(base), /interrupted/u);
+  assert.equal(readFileSync(join(base, ".gsd/milestones/M001/note.md"), "utf8"), "edited");
+  assert.equal(readFileSync(join(keptEdits(base), "M001/note.md"), "utf8"), "recreated");
+  assert.equal(copiesOf(base, before.milestones).length, 1);
+});
+
+test("plan move leaves the staging folder and gives retry instructions when keeping edits fails", async (t) => {
+  const base = makeProject(t);
+  put(base, ".gsd/milestones/M001/note.md");
+  const staged = join(base, ".gsd/milestones.migrating");
+  t.after(() => _setManagedProjectionRootBoundaryForTest(null));
+  _setFlatPhaseMigrationBoundaryForTest((stage, path) => {
+    if (stage !== "before-remove" || path !== staged) return;
+    put(staged, "M001/note.md", "edited");
+    _setManagedProjectionRootBoundaryForTest(() => {
+      _setManagedProjectionRootBoundaryForTest(null);
+      throw new Error("cannot move aside");
+    });
+  });
+  await assert.rejects(migrateToFlatPhase(base), /milestones\.migrating.*start GSD again/u);
+  assert.equal(readFileSync(join(staged, "M001/note.md"), "utf8"), "edited");
+  assert.ok(existsSync(recordOf(base)));
+});
+
+test("plan move keeps the old folder in a worktree without its own database", async (t) => {
+  const base = makeProject(t);
+  const worktree = join(base, ".gsd-worktrees/topic");
+  for (const args of [["init"], ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-m", "init"],
+    ["worktree", "add", "-b", "topic", worktree]]) {
+    const git = spawnSync("git", args, { cwd: base, encoding: "utf8", timeout: 10_000 });
+    assert.equal(git.status, 0, git.stderr);
+  }
+  put(worktree, ".gsd/milestones/M001/note.md");
+  const old = join(worktree, ".gsd/milestones");
+  const before = fileBytes(old);
+  assert.equal(existsSync(join(worktree, ".gsd/gsd.db")), false);
+
+  await assert.rejects(migrateToFlatPhase(worktree), /later authority appeared during orphan cleanup/u);
+  assert.deepEqual(fileBytes(old), before);
+});
 
 for (const [name, stops] of [
   ["after the old folder is aside", [["after-move", "milestones"]]],

@@ -13,6 +13,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
+import { _latchProjectionRootIdentityLockForTest, _resetProjectionRootIdentityLockHealthForTest } from "@gsd/native/file-identity";
 import { atomicWriteSync } from "../atomic-write.ts";
 import { handleDoctor } from "../commands-handlers.ts";
 import { formatDoctorReport } from "../doctor-format.ts";
@@ -508,28 +509,44 @@ test("a tree that an unfinished write changes after the backup stops the start, 
   assert.deepEqual(Object.values(backups(base)), [{ "M001/note.md": "same\n" }, { "M001/note.md": "same\n", "M001/pending.md": "new text\n" }]);
 });
 
-test("a migration that is rolled back keeps the only copy of a named stream", { skip: !windows }, async (t) => {
-  t.after(() => _setFlatPhaseMigrationBoundaryForTest(null));
-  const base = makeProject(t);
-  put(base, ".gsd/milestones/M001/note.md");
-  put(base, ".gsd/phases/old.md");
-  writeFileSync(join(base, ".gsd/milestones/M001:private"), "on a folder");
-  let failed = false;
-  _setFlatPhaseMigrationBoundaryForTest((stage, path) => {
-    if (failed || stage !== "before-remove" || !path.endsWith("phases")) return;
-    failed = true; // Only once, so that the roll-back gets to its last step.
-    throw new Error("disk full");
+for (const mode of ["rename", "changed stream", "copy"] as const) {
+  test(`a migration that is rolled back keeps the only copy of a named stream (${mode})`, { skip: !windows }, async (t) => {
+    t.after(() => _setFlatPhaseMigrationBoundaryForTest(null));
+    const base = makeProject(t);
+    put(base, ".gsd/milestones/M001/note.md");
+    put(base, ".gsd/phases/old.md");
+    const stream = join(base, ".gsd/milestones/M001:private");
+    writeFileSync(stream, "on a folder");
+    if (mode === "copy") {
+      t.after(_resetProjectionRootIdentityLockHealthForTest);
+      _latchProjectionRootIdentityLockForTest();
+    }
+    let failed = false;
+    _setFlatPhaseMigrationBoundaryForTest((stage, path) => {
+      if (mode === "changed stream" && stage === "after-move" && path.endsWith("milestones.migrating")) {
+        writeFileSync(stream, "changed");
+      }
+      if (failed || stage !== "before-remove" || !path.endsWith("phases")) return;
+      failed = true; // Only once, so that the roll-back gets to its last step.
+      throw new Error("disk full");
+    });
+
+    await assert.rejects(migrateToFlatPhase(base), /disk full/u);
+
+    assert.ok(existsSync(join(base, ".gsd/milestones/M001/note.md")));
+    assert.ok(existsSync(join(base, ".gsd/phases/old.md")), "the roll-back got to its last step");
+    const copies = Object.keys(backups(base));
+    const savedStream = (name: string) => join(base, ".gsd-backups", name, "M001:private");
+    if (mode === "copy") assert.equal(existsSync(stream), false);
+    else assert.equal(readFileSync(stream, "utf8"), mode === "rename" ? "on a folder" : "changed");
+    assert.equal(copies.length, mode === "rename" ? 0 : 1);
+    if (mode !== "rename") assert.equal(readFileSync(savedStream(copies[0]!), "utf8"), "on a folder");
+
+    await migrateToFlatPhase(base);
+    const saved = Object.keys(backups(base)).map(savedStream).filter(existsSync).map((path) => readFileSync(path, "utf8"));
+    assert.deepEqual(saved.sort(), mode === "changed stream" ? ["changed", "on a folder"] : ["on a folder"]);
   });
-
-  await assert.rejects(migrateToFlatPhase(base), /disk full/u);
-
-  assert.ok(existsSync(join(base, ".gsd/milestones/M001/note.md")));
-  assert.ok(existsSync(join(base, ".gsd/phases/old.md")), "the roll-back got to its last step");
-  assert.deepEqual(streamsBelow(base), ["on a folder"], "the managed copy does not take it along");
-  assert.equal(Object.keys(backups(base)).length, 1, "the copy of .gsd/phases is not needed any more");
-  await migrateToFlatPhase(base);
-  assert.deepEqual(streamsBelow(base), ["on a folder"]);
-});
+}
 
 test("phase files that cannot all be copied stop the migration before anything moves", { skip: root }, async (t) => {
   const base = makeProject(t);
