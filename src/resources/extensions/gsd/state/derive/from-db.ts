@@ -32,6 +32,7 @@ import {
   type SliceRead,
   type TaskRead,
 } from '../../db/lifecycle-read.js';
+import { readPreviousUnitRetry, readStoredUnitRetry } from '../../db/unit-dispatch-retries.js';
 import { readProjectMilestoneSequence } from '../../db/writers/project-milestone-sequence.js';
 import {
   readinessNeedsDiscussion,
@@ -298,7 +299,13 @@ async function handleAllSlicesDone(
     sliceProgress,
   };
 
-  if (verdict === undefined) {
+  // Let the validation gate run its stored check before blocking for a person.
+  if (verdict === undefined || (
+    (verdict === 'needs-attention' || verdict === 'needs-remediation') &&
+    readStoredUnitRetry('validate-milestone', activeMilestone.id) !== null &&
+    // A newer dispatch already started the retry, even if it crashed before closeout.
+    readPreviousUnitRetry('validate-milestone', activeMilestone.id) === null
+  )) {
     return buildDerivedState(
       context,
       'validating-milestone',

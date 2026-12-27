@@ -6,6 +6,8 @@ import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
+import { claimTestDispatch } from './helpers/unit-dispatch.ts';
+import { releaseUnitRetry, storeUnitRetry } from '../db/unit-dispatch-retries.ts';
 import { deriveState, invalidateStateCache, deriveStateFromDb, isGhostMilestone } from '../state.ts';
 import { readCachedDeriveState, writeCachedDeriveState } from '../state/derive/cache.ts';
 import type { GSDState } from '../types.ts';
@@ -874,6 +876,31 @@ describe('derive-state-db', async () => {
 
     assert.deepStrictEqual(dbState.phase, 'completing-milestone');
   });
+
+  for (const verdict of ['needs-attention', 'needs-remediation']) {
+    test(`#3250: only a stored validation retry unblocks ${verdict}`, async (t) => {
+      const base = createFixtureBase();
+      t.after(() => { closeDatabase(); cleanup(base); });
+      openDatabase(':memory:');
+      insertMilestone({ id: 'M001', title: 'Validate', status: 'active' });
+      insertSlice({ id: 'S01', milestoneId: 'M001', title: 'Done', status: 'complete' });
+      insertAssessment({
+        path: 'milestones/M001/M001-VALIDATION.md', milestoneId: 'M001',
+        status: verdict, scope: 'milestone-validation', fullContent: `verdict: ${verdict}`,
+      });
+      const unitType = 'validate-milestone';
+      const unitId = 'M001';
+      claimTestDispatch(base, { milestoneId: unitId, unitType, unitId });
+      storeUnitRetry(unitType, { unitId, failureContext: verdict, attempt: 1 });
+      const pending = await deriveStateFromDb(base);
+      assert.equal(pending.phase, 'validating-milestone');
+      assert.deepEqual(pending.blockers, []);
+      releaseUnitRetry(unitType, unitId);
+      const released = await deriveStateFromDb(base);
+      assert.equal(released.phase, 'blocked');
+      assert.ok(released.blockers.some(message => message.includes(verdict)));
+    });
+  }
 
   // ─── Test 14b: needs-remediation + all slices done → blocked (#4506) ──
   test('derive-state-db: needs-remediation with all slices done returns blocked (#4506)', async () => {

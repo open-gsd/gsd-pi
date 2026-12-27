@@ -10,10 +10,13 @@ import { join } from "node:path";
 import { runPostUnitVerification, type VerificationContext } from "../auto-verification.ts";
 import { AutoSession } from "../auto/session.ts";
 import { readSourceRevisionForRecord } from "../verification-source-integrity.ts";
+import { deriveStateFromDb } from "../state.ts";
+import { DISPATCH_RULES } from "../auto-dispatch.ts";
 import { readStoredUnitRetry } from "../db/unit-dispatch-retries.ts";
 import { claimTestDispatch } from "./helpers/unit-dispatch.ts";
 import { clearPathCache } from "../paths.ts";
 import {
+  _getAdapter,
   openDatabase,
   closeDatabase,
   insertAssessment,
@@ -212,6 +215,34 @@ function writeCanonicalValidation(verdict: "fail" | "inconclusive", sourceRevisi
 describe("validate-milestone stuck-loop guard (#4094)", () => {
   beforeEach(() => setupTestEnvironment());
   afterEach(() => cleanupTestEnvironment());
+
+  for (const skip of ["preference", "trivial"]) {
+    test(`#3250: ${skip} cannot waive a stored validation retry on an adopted milestone`, async () => {
+      execFileSync("git", ["init", "-q"]);
+      writeFileSync(".gitignore", ".gsd/\n");
+      execFileSync("git", ["add", ".gitignore"]);
+      execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "Initial"]);
+      const title = skip === "trivial" ? "Fix README typo" : "Review milestone";
+      insertMilestone({ id: "M001", title, status: "active" });
+      insertSlice({ id: "S01", milestoneId: "M001", title: "Done", status: "complete" });
+      writeCanonicalValidation("inconclusive", readSourceRevisionForRecord(tempDir, undefined) ?? undefined);
+      writeValidationFile("needs-attention");
+      claimTestDispatch(tempDir, { milestoneId: "M001", unitType: "validate-milestone", unitId: "M001" });
+      const s = makeMockSession(tempDir, "validate-milestone", "M001");
+      assert.equal(await runPostUnitVerification({ s, ctx: makeMockCtx(), pi: makeMockPi() } as VerificationContext, async () => {}), "retry");
+      const rule = DISPATCH_RULES.find(candidate => candidate.name === "validating-milestone → validate-milestone");
+      assert.ok(rule);
+      const state = await deriveStateFromDb(tempDir);
+      const result = await rule.match({
+        basePath: tempDir, mid: "M001", midTitle: title, state: { ...state, phase: "validating-milestone" },
+        prefs: { phases: { skip_milestone_validation: skip === "preference" } },
+      });
+      assert.equal(_getAdapter()!.prepare("SELECT * FROM workflow_waivers").all().length, 0);
+      assert.equal(result?.action, "dispatch");
+      assert.equal(result.unitType, "validate-milestone");
+      assert.equal(result.unitId, "M001");
+    });
+  }
 
   test("retries when verdict=needs-remediation and all slices are closed", async () => {
     insertMilestone({ id: "M001" });
