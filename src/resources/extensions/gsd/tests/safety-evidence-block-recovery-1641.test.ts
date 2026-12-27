@@ -36,7 +36,10 @@ import {
   readLatestTaskAttempt,
   settleTaskAttempt,
 } from "../task-execution-domain-operation.ts";
-import { readTaskRecoveryRoute, recordFailureAndSelectRecovery } from "../task-recovery-domain-operation.ts";
+import { readPendingTaskRecoveryContext, readTaskRecoveryRoute, recordFailureAndSelectRecovery } from "../task-recovery-domain-operation.ts";
+import { renderTaskRecoveryDispatchContext } from "../auto-prompts.ts";
+import { appendNotification, initNotificationStore, readNotifications, _resetNotificationStore, type NotifySeverity } from "../notification-store.ts";
+import { peekLogs, readAuditLog, setLogBasePath, _resetLogs } from "../workflow-logger.ts";
 import {
   invalidateTaskTechnicalPass,
   readTaskTechnicalVerdict,
@@ -352,7 +355,13 @@ async function checkClaims(
   tools = ["bash"],
 ) {
   const base = makeTempRepo("gsd-claims-3397-");
+  initNotificationStore(base);
+  setLogBasePath(base);
+  _resetLogs();
   t.after(() => {
+    _resetNotificationStore();
+    setLogBasePath("");
+    _resetLogs();
     resetEvidence();
     closeDatabase();
     cleanup(base);
@@ -378,7 +387,8 @@ async function checkClaims(
   s.currentUnit = { type: "execute-task", id: "M001/S01/T01", startedAt: Date.now() };
   const notices: string[] = [];
   let paused = false;
-  const notify = (message: string, level: string) => {
+  const notify = (message: string, level: NotifySeverity) => {
+    appendNotification(message, level);
     if (message.startsWith("Safety:")) notices.push(level + " " + message);
   };
   const result = await postUnitPreVerification({
@@ -395,7 +405,7 @@ async function checkClaims(
     skipWorktreeSync: true,
     agentEndMessages: [{ role: "assistant", content: tools.map((name, i) => ({ type: "toolCall", id: "call-" + i, name })) }],
   });
-  return { result, paused, notices };
+  return { result, paused, notices, base };
 }
 
 test("#3397 surface the missing second check before the first check pauses", async (t) => {
@@ -403,7 +413,8 @@ test("#3397 surface the missing second check before the first check pauses", asy
   assert.equal(result, "evidence-xref-blocked");
   assert.equal(paused, true);
   assert.equal(notices.length, 2);
-  assert.match(notices[0], /^warning .*never_spec\.rb/);
+  assert.match(notices[0], /^warning .*"bundle exec"/);
+  assert.doesNotMatch(notices[0], /never_spec/);
   assert.match(notices[1], /^error .*no recorded run of that exact command .*test\/never\.rb.*recoveryActionId/);
   assert.doesNotMatch(notices[1], /failed in recorded execution/);
 });
@@ -413,7 +424,7 @@ test("#3397 an unrelated run leaves one visible warning without pausing", async 
   assert.equal(result, "continue");
   assert.equal(paused, false);
   assert.equal(notices.length, 1);
-  assert.match(notices[0], /^warning .*no recorded run in this attempt.*never_spec\.rb/);
+  assert.match(notices[0], /^warning .*no recorded run in this attempt.*"bundle exec"/);
 });
 
 for (const [name, claim, recording, tools] of [
@@ -441,7 +452,69 @@ test("#3397 show at most three masked claims and count the rest", async (t) => {
   const claims = Array.from({ length: 5 }, (_, i) => "npm test --token hidden\u202e" + i + " test-" + i);
   const { notices } = await checkClaims(t, claims);
   assert.equal(notices.length, 1);
-  assert.match(notices[0], /claimed 5 command.*redacted.*and 2 more/);
+  assert.match(notices[0], /claimed 5 command.*and 2 more/);
   assert.equal(notices[0].match(/npm test/g)?.length, 3);
   assert.doesNotMatch(notices[0], /hidden|[\p{Cc}\p{Cf}]/u);
+});
+
+test("#3397 unmatched notices use short labels and logs keep the original prefix limit", async (t) => {
+  const command = "npm test --other=" + "a".repeat(70) + " finalOption";
+  const { notices, base } = await checkClaims(t, [command, "curl -u sample:exampleValue"]);
+  assert.equal(notices.length, 1);
+  const logs = peekLogs().filter(entry => entry.component === "safety");
+  assert.equal(logs.length, 2);
+  const stored = readNotifications(base);
+  assert.ok(stored.some(entry => entry.source === "notify" && entry.message.includes("npm test")));
+  assert.ok(stored.some(entry => entry.source === "workflow-logger" && entry.message.includes("npm test")));
+  const hasExtra = (entry: { message: string }) => /finalOption|exampleValue/.test(entry.message);
+  assert.deepEqual({
+    screen: /other|exampleValue|finalOption/.test(notices[0]),
+    log: logs.some(hasExtra),
+    store: stored.some(hasExtra),
+  }, { screen: false, log: false, store: false });
+  assert.match(notices[0], /"npm test"/);
+  assert.match(notices[0], /"curl"/);
+});
+
+test("#3397 a pause and its recovery context use bounded command prefixes", async (t) => {
+  const run = "npm test " + "a".repeat(73) + " afterClaimLimit " + "b".repeat(65) + " afterRunLimit";
+  const { notices, base, result } = await checkClaims(t, [run + " claimOnly"], run);
+  assert.equal(result, "evidence-xref-blocked");
+  const recovery = readPendingTaskRecoveryContext(TASK);
+  assert.ok(recovery);
+  const verdict = _getAdapter()!.prepare("SELECT rationale FROM workflow_technical_verdicts").get();
+  assert.ok(verdict != null);
+  const prompt = renderTaskRecoveryDispatchContext(recovery);
+  const logs = peekLogs().filter(entry => entry.component === "safety");
+  const audit = readAuditLog(base).filter(entry => entry.component === "safety");
+  const stored = readNotifications(base).filter(entry => entry.message.includes("Claimed exitCode"));
+  assert.ok(logs.length && audit.length && stored.length);
+  const texts = {
+    screen: notices[0],
+    log: logs.map(entry => entry.message).join(" "),
+    audit: audit.map(entry => entry.message).join(" "),
+    store: stored.map(entry => entry.message).join(" "),
+    verdict: String(verdict.rationale),
+    recovery: recovery.rationale,
+    prompt,
+  };
+  const extended = Object.entries(texts).filter(([, text]) => /claimOnly|afterRunLimit/.test(text));
+  assert.deepEqual(extended.map(([place]) => place), []);
+  assert.match(notices[0], /no recorded run of that exact command \("npm test a+\.\.\."/);
+  assert.doesNotMatch(notices[0].split(" — ")[0], /afterClaimLimit/);
+  for (const message of [texts.verdict, recovery.rationale, prompt]) {
+    assert.match(message, /Closest recorded command \(exit code 1\): npm test/);
+  }
+});
+
+test("#3397 the short claim stays in the pause while the rationale describes the recording", async (t) => {
+  const run = "curl --pass exampleValue";
+  const { notices, base } = await checkClaims(t, ["curl claimOnly " + run], run);
+  const recovery = readPendingTaskRecoveryContext(TASK);
+  assert.ok(recovery);
+  assert.match(notices[0], /curl claimOnly/);
+  assert.doesNotMatch(renderTaskRecoveryDispatchContext(recovery), /claimOnly|exampleValue/);
+  for (const { message } of [...peekLogs(), ...readAuditLog(base), ...readNotifications(base)]) {
+    assert.doesNotMatch(message, /exampleValue/);
+  }
 });

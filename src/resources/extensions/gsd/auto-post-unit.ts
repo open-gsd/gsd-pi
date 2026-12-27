@@ -107,7 +107,7 @@ import {
   readCommittedHeadSha,
   type FileChangeAudit,
 } from "./safety/file-change-validator.js";
-import { crossReferenceEvidence, describeCommand, type ClaimedEvidence } from "./safety/evidence-cross-ref.js";
+import { commandLabel, crossReferenceEvidence, describeCommand, type ClaimedEvidence } from "./safety/evidence-cross-ref.js";
 import { validateContent } from "./safety/content-validator.js";
 import { resolveSafetyHarnessConfig } from "./safety/safety-harness.js";
 import { resolveExpectedArtifactPath as resolveArtifactForContent } from "./auto-artifact-paths.js";
@@ -2072,7 +2072,7 @@ export async function postUnitPreVerification(pctx: PostUnitContext, opts?: PreV
                     });
                   } else if (visible.length > 0) {
                     const shown = visible.slice(0, MAX_NOTIFICATION_DETAILS)
-                      .map(({ claimed }) => `"${describeCommand(claimed.command)}"`);
+                      .map(({ claimed }) => `"${commandLabel(claimed.command)}"`);
                     const more = visible.length - shown.length;
                     const summary = actual.some(entry => entry.kind === "bash")
                       ? `task ${sTid} claimed ${visible.length} command(s) with no recorded run in this attempt`

@@ -1193,16 +1193,16 @@ test("#3397 a shorter lint run did not check the extra file", () => {
   const run = "bin/lint app/a.rb app/b.rb test/a_test.rb";
   const mismatch = failedRecording(run + " test/never_checked_test.rb", run);
   assert.equal(mismatch.notRun, true);
-  assert.match(mismatch.reason, /Only in the claim: test\/never_checked_test\.rb/);
+  assert.doesNotMatch(mismatch.reason, /never_checked_test/);
   assert.match(mismatch.reason, /Closest recorded command \(exit code 1\): bin\/lint/);
   assert.doesNotMatch(mismatch.reason, /actual exitCode/);
 });
 
-test("#3397 the differing file survives the notification store limit", () => {
+test("#3397 the reason identifies the recorded run by its beginning", () => {
   const run = "bin/lint " + Array.from({ length: 9 }, (_, i) => "app/services/billing/component_" + i + ".rb").join(" ");
   const { reason } = failedRecording(run + " test/never_test.rb", run);
-  assert.match(reason.slice(0, 220), /Only in the claim: test\/never_test\.rb/);
-  assert.match(reason, /component_0.*\.\.\..*component_8/);
+  assert.ok(reason.includes(run.slice(0, 157) + "..."));
+  assert.doesNotMatch(reason, /component_8|never_test/);
 });
 
 test("#3397 a script sharing words need not contain the claimed command", () => {
@@ -1219,7 +1219,7 @@ test("#3397 quoting and shell wrappers still report the recorded failure", () =>
   }
 });
 
-test("#3397 mask both commands before taking differences or shortening text", () => {
+test("#3397 mask command values before shortening text", () => {
   const claim = "npm run lint --token hidden --password 'hidden phrase' TOKEN=" + "x".repeat(180) +
     "hidden \x1b[2Jhttps://user:hidden@host/\u202efile\nend";
   const { reason } = failedRecording(claim, "npm run lint --token hidden");
@@ -1228,15 +1228,42 @@ test("#3397 mask both commands before taking differences or shortening text", ()
     assert.doesNotMatch(message, /hidden|phrase|x{5}|user:|\[2J|[\p{Cc}\p{Cf}]/u);
     assert.match(message, /redacted/);
   }
-  assert.match(reason, /Only in the claim: .*redacted/);
-  assert.match(reason, /--token .*redacted/);
+  assert.match(reason, /npm run lint .*redacted/);
+});
+
+test("#3397 summarize common command options and assignments consistently", () => {
+  for (const option of [
+    "-u sample:exampleValue", '-H "X-Api-Key: exampleValue"', "--pass exampleValue",
+    "TOKEN= exampleValue", "--password 'exampleValue phrase'", "https://sample:exampleValue@host.test",
+  ]) {
+    const command = "curl " + option;
+    const [warning] = crossReferenceEvidence([{ command, exitCode: 0, verdict: "passed" }], []);
+    const { reason } = failedRecording(command + " more", command);
+    for (const message of [warning.reason, reason]) {
+      assert.doesNotMatch(message, /exampleValue|phrase/);
+      assert.match(message, /redacted/);
+    }
+  }
+});
+
+test("#3397 shortening a value or whitespace never extends the preview", () => {
+  for (const padding of [" ".repeat(160), "--token " + "a".repeat(160), "\x1b[2J".repeat(40)]) {
+    const command = "npm test " + padding + " lastArgument";
+    const [warning] = crossReferenceEvidence([{ command, exitCode: 0, verdict: "passed" }], []);
+    const { reason } = failedRecording(command + " more", command);
+    for (const message of [warning.reason, reason]) {
+      assert.doesNotMatch(message, /lastArgument|[\p{Cc}\p{Cf}]/u);
+    }
+  }
 });
 
 test("#3397 comparing and masking long arguments stays fast", { timeout: 2000 }, () => {
   const start = performance.now();
   for (const character of ["a", "-"]) {
-    const { reason } = failedRecording(character.repeat(100_000) + "tail", character.repeat(10));
-    assert.match(reason, /\.\.\..*tail/);
+    const command = character.repeat(100_000) + "tail";
+    const { reason } = failedRecording(command + " more", command);
+    assert.ok(reason.includes(command.slice(0, 157) + "..."));
+    assert.doesNotMatch(reason, /tail/);
   }
   assert.ok(performance.now() - start < 2000);
 });

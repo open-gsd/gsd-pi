@@ -161,7 +161,7 @@ function judgeClaimedCommand(
         severity: "error",
         claimed,
         actual: match,
-        reason: notRun ? notRunReason(command, match) : exitCodeMismatchReason(command, match),
+        reason: notRun ? notRunReason(match) : exitCodeMismatchReason(command, match),
         ...(notRun ? { notRun } : {}),
       }],
     };
@@ -484,42 +484,32 @@ function isRunOfClaim(command: string, match: BashEvidence): boolean {
   return comparable(recorded).includes(comparable(claimed)) || isWrapperEquivalentCommand(claimed, recorded);
 }
 
-function notRunReason(command: string, match: BashEvidence): string {
-  const claimed = safeCommandText(stripExecutionEvidenceLabel(command.trim()));
-  const recorded = safeCommandText(stripExecutionEvidenceLabel(match.command.trim()));
-  const words = new Set(comparable(recorded).split(" "));
-  const extra = claimed.split(" ").filter(word => !words.has(comparable(word))).join(" ");
+function notRunReason(match: BashEvidence): string {
+  const recorded = stripExecutionEvidenceLabel(match.command).trim();
+  // This text also becomes the recovery rationale. Only the pause quotes the claim.
   return (
     `Claimed exitCode=0, but no run of exactly this command was recorded. ` +
-    (extra ? `Only in the claim: ${shortenMiddle(extra, 120)}. ` : "") +
-    `Closest recorded command (exit code ${match.exitCode}): ${shortenMiddle(recorded, 160)}. ` +
-    `Run the claimed command itself and report its own result.`
+    `Check the arguments and file list, then run the claimed command itself and report its own result. ` +
+    `Closest recorded command (exit code ${match.exitCode}): ${describeCommand(recorded, 160)}`
   );
 }
 
-// Start at the beginning of a shell word and scan the name separately
-// from the value so long runs of dashes or repeated "token" stay linear.
-const SECRET_ARGUMENT = /((?:^| )(?=[\w-]*(?:key|token|secret|passw(?:or)?d|pwd|credential))(?:-[\w-]+(?:=| (?!-))|\w+=))(?:"(?:[^"\\]|\\.)*"|'[^']*'|\S+)/gi;
+// Stop at the first masked value or control character. Replacing or collapsing
+// text and then taking a prefix could pull later arguments into the preview.
+const PRIVATE_ARGUMENT = /(?:^|\s)(?:-u(?=[=\s])|(?=[\w-]*(?:key|token|secret|pass|pwd|credential))(?:-[\w-]+(?=[=\s])|\w+=))|x-api-key\s*:|:\/\/[^\s/]*@/i;
 
-function safeCommandText(command: string): string {
-  return redactSecrets(command
-    .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "")
-    .replace(/\s/g, " ")
-    .replace(/[\p{Cc}\p{Cf}]/gu, "")
-    .replace(/ +/g, " ")
-    .trim()
-    .replace(SECRET_ARGUMENT, "$1«redacted»")
-    .replace(/:\/\/[^\s/]+@/g, "://«redacted»@"));
+export function describeCommand(command: string, max = 80): string {
+  const masked = redactSecrets(command).replace(PRIVATE_ARGUMENT, "«redacted»");
+  const end = masked.search(/«redacted»|[\p{Cc}\p{Cf}\u2028\u2029]/u);
+  const preview = end < 0 ? masked : `${masked.slice(0, end).trimEnd()} «redacted»`;
+  return preview.length > max ? `${preview.slice(0, max - 3)}...` : preview;
 }
 
-function shortenMiddle(text: string, max: number): string {
-  if (text.length <= max) return text;
-  const tail = Math.floor((max - 3) / 2);
-  return `${text.slice(0, max - 3 - tail)}...${text.slice(-tail)}`;
-}
-
-export function describeCommand(command: string): string {
-  return shortenMiddle(safeCommandText(command), 110);
+/** New warnings identify a check by program and an optional plain subcommand. */
+export function commandLabel(command: string): string {
+  const [program, word] = describeCommand(command).trim().split(/\s+/, 2);
+  if (!/^[\w./\\-]+$/.test(program)) return "command";
+  return word && /^[a-z][\w-]*$/i.test(word) ? `${program} ${word}` : program;
 }
 
 /** Operator chains and multi-line scripts: the exit code belongs to the whole execution. */
