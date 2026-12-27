@@ -2,7 +2,8 @@
 // Reading a hook file is not part of this check, and the preferences check names a file name that leaves the folder.
 
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -14,7 +15,10 @@ import { upsertHookGateVerdict } from "../db/writers/hook-verdicts.ts";
 import { checkRuntimeHealth } from "../doctor-runtime-checks.ts";
 import { closeDatabase, getTask, insertMilestone, insertSlice, insertTask, openDatabase } from "../gsd-db.ts";
 import { _clearGsdRootCache } from "../paths.ts";
-import { checkPostUnitHooks, peekRetryTrigger, resetHookState, restoreHookState } from "../post-unit-hooks.ts";
+import { checkPostUnitHooks, clearPersistedHookState, peekRetryTrigger, resetHookState, resolveHookArtifactPath, restoreHookState } from "../post-unit-hooks.ts";
+import { writeTaskSummaryProjection } from "../markdown-renderer.ts";
+import { preserveProjectionChangesBeforeDispatch } from "../projection-worker.ts";
+import { reconcileBeforeDispatch, settleFlatPhaseMigration } from "../state-reconciliation/index.ts";
 import { validatePreferences } from "../preferences.ts";
 import { _resetLogs } from "../workflow-logger.ts";
 
@@ -304,4 +308,181 @@ test("preferences name the hook and a file name that is rooted or leads up, and 
   assert.deepEqual(preferences.pre_dispatch_hooks?.map((hook) => hook.skip_if), [
     "/../F.md", "C:\\G.md", "..\\H.md", "C:I.md", "notes/research.md", undefined,
   ]);
+});
+
+for (const folder of [".gsd-worktrees", ".gsd/worktrees"]) {
+  test(`retry removes the signal from the active Git worktree under ${folder}`, async (t) => {
+    const name = "reports/file.md";
+    const { cage, base, gsd } = retryProject(t, name);
+    const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=Fixture",
+      "-c", "user.email=fixture@example.invalid", ...args], { cwd: base, timeout: 10000, encoding: "utf8" });
+    git("init", "-q");
+    git("commit", "--allow-empty", "-qm", "fixture");
+    const wt = join(base, folder, "M001");
+    git("worktree", "add", "-q", "--detach", wt, "HEAD");
+    const original = write(cage, join(gsd, T, name), "project");
+    const signal = write(cage, join(wt, ".gsd", T, name), "worktree");
+    const summary = write(cage, join(gsd, T, "T01-SUMMARY.md"));
+    const copy = write(cage, join(wt, ".gsd", T, "T01-SUMMARY.md"));
+    const yaml = `post_unit_hooks:
+  - name: review
+    after: [execute-task]
+    prompt: Review
+    retry_on: reports/file.md
+    max_cycles: 3
+`;
+    writePreferences(base, yaml);
+    writePreferences(wt, yaml);
+    let calls = 0;
+    const context = retryContext(wt, TASK, async () => { calls++; });
+    context.s.originalBasePath = base;
+    assert.equal(context.s.canonicalProjectRoot, base);
+    assert.equal(checkPostUnitHooks("execute-task", TASK, wt)?.hookName, "review");
+    assert.equal(resolveHookArtifactPath(wt, TASK, name), signal);
+    assert.equal(await postUnitPostVerification(context), "continue");
+    assert.equal(calls, 1);
+    assert.equal(taskStatus(), "pending");
+    assert.deepEqual([existsSync(original), existsSync(signal)], [true, false]);
+    assert.equal(readFileSync(original, "utf8"), "project");
+    assert.equal(existsSync(summary), false);
+    assert.equal(readFileSync(copy, "utf8"), "keep\n");
+  });
+}
+
+for (const dir of [S, F]) {
+  test(`retry leaves a bare SUMMARY.md in ${dir} and continues`, async (t) => {
+    const { cage, base, gsd } = retryProject(t, "absent.md");
+    const path = write(cage, join(gsd, dir, "SUMMARY.md"));
+    let calls = 0;
+    assert.equal(await retry(base, async () => { calls++; }), "continue");
+    assert.equal(readFileSync(path, "utf8"), "keep\n");
+    assert.equal(calls, 1);
+    assert.equal(peekRetryTrigger(), null);
+  });
+}
+
+for (const clear of [false, true]) {
+  const state = clear ? "cleared" : "restored";
+  for (const linked of [false, true]) {
+    test(`retry refuses a ${linked ? "linked" : "bare"} task summary, then resumes with the trigger ${state}`, async (t) => {
+      const { cage, base, gsd } = retryProject(t, "extra.md");
+      const tasks = join(gsd, T);
+      const other = "milestones/M002/slices/S02/tasks";
+      const file = linked ? "T01-SUMMARY.md" : "SUMMARY.md";
+      const summary = write(cage, join(gsd, linked ? other : T, file));
+      const result = write(cage, join(gsd, S, "extra.md"));
+      if (linked) link(gsd, T, other);
+      let calls = 0;
+      const start = async () => { calls++; };
+      const advice = linked
+        ? `Replace the link ${tasks} with a real folder that does not contain ${file}, then run /gsd auto.`
+        : "Move it out of the tasks folder, then run /gsd auto.";
+      await assert.rejects(retry(base, start), (error: Error) =>
+        error.message.includes(TASK) && error.message.includes(join(tasks, file)) && error.message.endsWith(advice));
+      assert.equal(readFileSync(summary, "utf8"), "keep\n");
+      assert.equal(readFileSync(result, "utf8"), "keep\n");
+      assert.equal(taskStatus(), "pending");
+      assert.equal(calls, 0);
+      assert.equal(peekRetryTrigger()?.retryArtifact, "extra.md");
+
+      if (clear) clearPersistedHookState(base);
+      restart(base);
+      assert.equal(!!peekRetryTrigger(), !clear);
+      const kept = join(cage, "kept.md");
+      if (linked) {
+        unlinkSync(tasks);
+        mkdirSync(tasks);
+      } else {
+        renameSync(summary, kept);
+      }
+      assert.equal(await handlePendingHookOutcome(retryContext(base, TASK, start)), null);
+      assert.equal(readFileSync(linked ? summary : kept, "utf8"), "keep\n");
+      assert.equal(existsSync(result), clear);
+      assert.equal(calls, clear ? 0 : 1);
+      assert.equal(peekRetryTrigger(), null);
+      assert.equal(taskStatus(), "pending");
+    });
+  }
+
+  test(`retry refuses a summary file link, then resumes with the trigger ${state}`, async (t) => {
+    const { cage, base, gsd } = retryProject(t, "extra.md");
+    const target = write(cage, join(gsd, F, "other.md"));
+    const file = join(gsd, F, "S01-T01-SUMMARY.md");
+    try {
+      symlinkSync(target, file, "file");
+    } catch (error) {
+      if (process.platform === "win32" && (error as NodeJS.ErrnoException).code === "EPERM") {
+        return t.skip("Creating a file symlink requires permission on Windows");
+      }
+      throw error;
+    }
+    const result = write(cage, join(gsd, F, "extra.md"));
+    await assert.rejects(retry(base), (error: Error) =>
+      error.message.includes(TASK) && error.message.includes(file) && error.message.endsWith("Move it out of the way, then run /gsd auto."));
+    assert.equal(readFileSync(result, "utf8"), "keep\n");
+    assert.equal(peekRetryTrigger()?.retryArtifact, "extra.md");
+    if (clear) clearPersistedHookState(base);
+    restart(base);
+    renameSync(file, join(cage, "kept.md"));
+    assert.equal(await retryAgain(base), null);
+    assert.equal(taskStatus(), "pending");
+    assert.equal(readFileSync(target, "utf8"), "keep\n");
+    assert.equal(existsSync(result), clear);
+    assert.equal(peekRetryTrigger(), null);
+  });
+
+  test(`retry after fixing a result link has no dispatch blocker with the trigger ${state}`, async (t) => {
+    const { cage, base, gsd } = retryProject(t, "reports/file.md");
+    write(cage, join(gsd, F, "01-ROADMAP.md"));
+    await writeTaskSummaryProjection(base, "M001", "S01", "T01", "done");
+    const summary = join(gsd, F, "S01-T01-SUMMARY.md");
+    assert.ok(existsSync(summary));
+    const result = write(cage, join(gsd, "other/file.md"));
+    link(gsd, `${F}/reports`, "other");
+    let calls = 0;
+    const start = async () => { calls++; };
+    await assert.rejects(retry(base, start), {
+      message: `Hook retry of ${TASK} does not remove "reports/file.md": not in the folder of M001. Correct the file name in post_unit_hooks or the link that leads there.`,
+    });
+    assert.equal(existsSync(summary), false);
+    assert.equal(calls, 0);
+    assert.equal(taskStatus(), "pending");
+    assert.equal(peekRetryTrigger()?.retryArtifact, "reports/file.md");
+
+    if (clear) clearPersistedHookState(base);
+    restart(base);
+    assert.equal(!!peekRetryTrigger(), !clear);
+    const reports = join(gsd, F, "reports");
+    unlinkSync(reports);
+    mkdirSync(reports);
+    assert.equal(await handlePendingHookOutcome(retryContext(base, TASK, start)), null);
+    assert.equal(calls, clear ? 0 : 1);
+    assert.equal(peekRetryTrigger(), null);
+    assert.equal(readFileSync(result, "utf8"), "keep\n");
+    await settleFlatPhaseMigration(base);
+    assert.deepEqual((await preserveProjectionChangesBeforeDispatch(base)).held, []);
+    const dispatch = await reconcileBeforeDispatch(base);
+    assert.deepEqual(dispatch.blockers, []);
+    assert.equal(dispatch.stateSnapshot.activeTask?.id, "T01");
+  });
+}
+
+test("retry replay after a crash keeps the bare summary beside a removed task summary", async (t) => {
+  const { cage, base, gsd } = retryProject(t, "extra.md");
+  const own = write(cage, join(gsd, T, "T01-SUMMARY.md"));
+  const bare = write(cage, join(gsd, T, "SUMMARY.md"));
+  const result = write(cage, join(gsd, T, "extra.md"));
+  await assert.rejects(retry(base, async () => { throw new Error("lost response"); }), /lost response/);
+  assert.equal(existsSync(own), false);
+  assert.equal(existsSync(result), false);
+  restart(base);
+  await assert.rejects(retryAgain(base), /Move it out of the tasks folder/);
+  assert.equal(peekRetryTrigger()?.retryArtifact, "extra.md");
+  const kept = join(cage, "kept.md");
+  renameSync(bare, kept);
+  let calls = 0;
+  await handlePendingHookOutcome(retryContext(base, TASK, async () => { calls++; }));
+  assert.equal(readFileSync(kept, "utf8"), "keep\n");
+  assert.equal(calls, 1);
+  assert.equal(peekRetryTrigger(), null);
 });

@@ -1106,6 +1106,8 @@ post_unit_hooks:
 
 **Prompt substitutions:** `{milestoneId}`, `{sliceId}`, `{taskId}` are replaced with current context values.
 
+A hook retry removes its result in the active checkout. For a task, it first reopens the task and removes its summary in the project. If the summary is in a linked folder or named only `tasks/SUMMARY.md`, follow the message before running `/gsd auto` again.
+
 If a blocking `retry-unit` review returns `needs-rework` after `plan-slice` or `plan-milestone`, auto mode pauses before tasks start, even on unattended runs. Read the reason in the pause message. Revise the plan, then run `/gsd auto` in the same session for another review. Starting a fresh session can skip that review. If you accept the plan as it stands, ask the agent to record a `pass` for the named hook and unit with your reason before resuming.
 
 ### `pre_dispatch_hooks`
