@@ -246,6 +246,20 @@ export function classifyError(errorMsg: string, retryAfterMs?: number): ErrorCla
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
+// A sign-in refusal may move work to another paid provider. Require a specific
+// credential failure and keep permission, account and billing errors paused.
+const AUTH_REJECTION_RE =
+  /(?:^|\bstatus(?: code)?|\berror|\bhttp|\bfailed)\W*401\b|\bunauthori[sz]ed\b|\bauthentication[ _](?:error|failed|failure|required)\b|\b(?:invalid|incorrect) (?:x-)?api[ -]?key\b/i;
+const TOKEN_REJECTION_RE =
+  /\btoken (?:has |is |was )?(?:expired|invalid|revoked)\b|\b(?:expired|invalid|revoked) (?:(?:auth(?:entication)?|access|oauth|refresh) )?token\b/i;
+
+export function isAuthRejection(errorMsg: string, classification = classifyError(errorMsg)): boolean {
+  return (classification.kind === "permanent" || classification.kind === "unknown")
+    && !isTerminalToolSurfaceError(errorMsg)
+    && !/\b403\b|forbidden|billing|quota|suspended/i.test(errorMsg)
+    && (AUTH_REJECTION_RE.test(errorMsg) || TOKEN_REJECTION_RE.test(errorMsg));
+}
+
 /** Returns true for all transient (auto-resumable) error kinds. */
 export function isTransient(cls: ErrorClass): boolean {
   switch (cls.kind) {

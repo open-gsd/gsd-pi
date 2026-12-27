@@ -25,6 +25,7 @@ import {
   setCurrentUnitModelForRecovery,
 } from "../auto.js";
 import { resolveModelWithFallbacksForUnit } from "../preferences.js";
+import { autoSession } from "../auto-runtime-state.js";
 import { fallbackCandidate } from "../preferences-types.js";
 import { pauseAutoForProviderError } from "../provider-error-pause.js";
 import {
@@ -43,6 +44,7 @@ import { clearGuidedUnitContext, getGuidedUnitContext, settleGuidedKernelClaim, 
 import { resumeAutoAfterProviderDelay } from "./provider-error-resume.js";
 import {
   classifyError,
+  isAuthRejection,
   createRetryState,
   resetRetryState,
   isTransient,
@@ -141,27 +143,53 @@ type ProviderModelFallbackParams = {
   basePath?: string;
   unitType?: string;
   switchedNotify: (label: string) => void;
+  authRejected?: boolean;
 };
+
+// A resumed or repeated unit gets a new object, so a repaired sign-in is eligible again.
+const refusedProviders = new WeakMap<NonNullable<typeof autoSession.currentUnit>, Set<string>>();
 
 /** Try configured fallbacks, then the start model unless the hook has its own list. Returns true if switched. */
 async function tryProviderModelFallback(params: ProviderModelFallbackParams): Promise<boolean> {
   const { ctx, pi, rejectedProvider, rejectedId, basePath, unitType, switchedNotify } = params;
   if (!basePath || !unitType) return false;
 
-  const modelConfig = resolveModelWithFallbacksForUnit(unitType, basePath);
+  const unit = autoSession.currentUnit;
+  let refused = unit && refusedProviders.get(unit);
+  if (params.authRejected) {
+    if (!unit || !rejectedProvider) return false;
+    refused ??= new Set<string>();
+    refused.add(rejectedProvider.toLowerCase());
+    refusedProviders.set(unit, refused);
+  }
+
+  // Profile defaults are not consent to switch providers after a sign-in refusal.
+  const modelConfig = resolveModelWithFallbacksForUnit(unitType, basePath, undefined, undefined, params.authRejected);
   const availableModels = ctx.modelRegistry.getAvailable();
 
   if (modelConfig && modelConfig.fallbacks.length > 0) {
     const entries = [fallbackCandidate(modelConfig.primary), ...modelConfig.fallbacks.map(fallbackCandidate)]
       .map(entry => ({ ...entry, model: resolveModelId(entry.id, availableModels, rejectedProvider) }));
     // Advance by position. Looking up each successive id can loop on duplicate entries.
-    const failed = entries.findIndex(({ id, model }) => model
+    // On a refusal, reconsider the list in order, excluding every refused provider.
+    const failed = params.authRejected ? -1 : entries.findIndex(({ id, model }) => model
       ? model.provider === rejectedProvider && model.id === rejectedId
       : id === rejectedId || id === `${rejectedProvider}/${rejectedId}`);
     for (const next of entries.slice(failed + 1)) {
       const candidate = next.model;
+      if (!candidate || refused?.has(candidate.provider.toLowerCase())) continue;
+      if (params.authRejected) {
+        // Normal resolution accepts provider aliases and OpenRouter-style ids.
+        // Here require the exact route or a bare id with one available provider.
+        const id = next.id.trim().toLowerCase();
+        if (id.includes("/")) {
+          if (id !== `${candidate.provider}/${candidate.id}`.toLowerCase()) continue;
+        } else if (candidate.id.toLowerCase() !== id ||
+          availableModels.filter(model => model.id.toLowerCase() === id).length !== 1) {
+          continue;
+        }
+      }
       if (
-        candidate &&
         !(candidate.provider === rejectedProvider && candidate.id === rejectedId) &&
         !isModelUnavailable(basePath, candidate.provider, candidate.id)
       ) {
@@ -191,11 +219,12 @@ async function tryProviderModelFallback(params: ProviderModelFallbackParams): Pr
     }
   }
 
-  if (unitType.startsWith("hook/") && modelConfig) return false;
+  if (params.authRejected || (unitType.startsWith("hook/") && modelConfig)) return false;
 
   const sessionModel = getAutoModeStartModel();
   if (
     sessionModel &&
+    !refused?.has(sessionModel.provider.toLowerCase()) &&
     !(sessionModel.provider === rejectedProvider && sessionModel.id === rejectedId) &&
     !isModelUnavailable(basePath, sessionModel.provider, sessionModel.id)
   ) {
@@ -978,6 +1007,27 @@ export async function handleAgentEnd(
     if (isTransient(cls)) {
       await pauseTransientWithBackoff(cls, pi, ctx, errorDetail, false);
       return;
+    }
+
+    // Assistant prose alone must never authorize a paid fallback.
+    const signInError = rawErrorMsg || (/^\s*provider error\b/i.test(displayMsg) ? displayMsg : "");
+    if (event.willRetry !== true && isAuthRejection(signInError, cls)) {
+      const provider = ctx.model?.provider;
+      const switched = await tryProviderModelFallback({
+        ctx,
+        pi,
+        onFallback,
+        rejectedProvider: provider,
+        rejectedId: ctx.model?.id,
+        basePath: autoSession.basePath,
+        unitType: currentUnit?.type,
+        authRejected: true,
+        switchedNotify: (label) => ctx.ui.notify(
+          `${provider} refused the sign-in. Switched to your listed fallback ${label}. Run /login to repair ${provider}.`,
+          "warning",
+        ),
+      });
+      if (switched) return;
     }
 
     // --- Permanent / unknown: pause indefinitely ---

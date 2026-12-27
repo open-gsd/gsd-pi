@@ -289,3 +289,147 @@ test("a failed model switch skips to the next entry", async (t) => {
   await h.fail("400 invalid argument");
   assert.deepEqual(h.set, ["google/gem"]);
 });
+
+const expired = "Your authentication token has expired. Please try refreshing it.";
+const primary = "openai-codex/gpt-6.2-sol";
+const alternative = "openai/gpt-6.1-sol";
+
+for (const type of ["hook/review", "execute-task"]) {
+  test(`3229: ${type} continues on a listed provider after a sign-in expires`, async (t) => {
+    const prefs = type === "execute-task" ? execChain(primary, alternative) : chain(primary, alternative);
+    const h = harness(t, prefs, [codex, listed, start], type);
+    await h.fail(expired);
+    assert.deepEqual(h.set, [alternative]);
+    assert.equal(h.turns(), 1);
+    assert.equal(autoSession.active, true);
+    assert.ok(h.notes.some((note) => note.includes(alternative) && note.includes("/login")));
+  });
+}
+
+test("3229: a provider that refused sign-in is skipped for the rest of this run", async (t) => {
+  const other = model("openai/gpt-5.6-sol");
+  const h = harness(
+    t,
+    execChain(primary, alternative, "openai/gpt-5.6-sol"),
+    [codex, listed, other, start],
+    "execute-task",
+  );
+  await h.fail(expired);
+  await h.fail("401 Unauthorized");
+  assert.deepEqual(h.set, [alternative]);
+  assert.equal(autoSession.paused, true);
+  assert.equal(h.turns(), 1);
+});
+
+test("3229: a new run may use a repaired provider", async (t) => {
+  const h = harness(t, execChain(alternative, primary), [codex, listed], "execute-task");
+  await h.fail(expired);
+  assert.deepEqual(h.set, [alternative]);
+  assert.ok(autoSession.currentUnit);
+  autoSession.currentUnit = { ...autoSession.currentUnit, startedAt: autoSession.currentUnit.startedAt + 1 };
+  await h.fail(expired);
+  assert.deepEqual(h.set, [alternative, primary]);
+});
+
+test("3229: a refusal requires an explicit list and never borrows the start model", async (t) => {
+  for (const [prefs, expected] of [
+    [[], []],
+    [["models:", "  execution: " + primary], []],
+    [execChain(primary, alternative), [alternative]],
+  ]) {
+    const h = harness(t, prefs, [codex, listed, start], "execute-task");
+    await h.fail(expired);
+    assert.deepEqual(h.set, expected);
+    assert.equal(autoSession.paused, !expected.length);
+  }
+});
+
+test("3229: skip a substitute route and an ambiguous bare id, then accept a unique bare id", async (t) => {
+  const h = harness(t, chain(primary, alternative, "shared", "unique"), [
+    codex,
+    model("openrouter/" + alternative),
+    model("a/shared"),
+    model("b/shared"),
+    model("google/unique"),
+    start,
+  ]);
+  await h.fail(expired);
+  assert.deepEqual(h.set, ["google/unique"]);
+});
+
+test("3229: a refused sign-in skips an entry that throws while switching", async (t) => {
+  const h = harness(t, chain(primary, alternative, "google/gem"), [codex, listed, model("google/gem"), start]);
+  const real = h.pi.setModel;
+  h.pi.setModel = async (x: TestModel) => {
+    if (x.provider === "openai") throw new Error("key store locked");
+    return real(x);
+  };
+  await h.fail(expired);
+  assert.deepEqual(h.set, ["google/gem"]);
+});
+
+test("3229: only a sign-in refusal can switch a permanent or unknown error to a listed model", async (t) => {
+  for (const message of [
+    "billing error: account suspended",
+    "quota exceeded",
+    "provider exploded in a new way",
+    "403 Unauthorized",
+    "401 Unauthorized",
+  ]) {
+    const h = harness(t, chain(primary, alternative), [codex, listed, start]);
+    await h.fail(message);
+    assert.deepEqual(h.set, message.startsWith("401") ? [alternative] : [], message);
+    assert.equal(autoSession.paused, !message.startsWith("401"), message);
+  }
+});
+
+test("3229: core retry and assistant prose do not trigger a second turn, an adapter error does", async (t) => {
+  const prefs = chain(primary, alternative);
+  const retry = harness(t, prefs, [codex, listed, start]);
+  await retry.fail(expired, { willRetry: true });
+  assert.deepEqual(retry.set, []);
+  assert.equal(retry.turns(), 0);
+  for (const prefix of ["", "Provider error: "]) {
+    const h = harness(t, prefs, [codex, listed, start]);
+    await h.fail("", {
+      messages: [{ role: "assistant", stopReason: "error", content: [{ type: "text", text: prefix + expired }] }],
+    });
+    assert.deepEqual(h.set, prefix ? [alternative] : []);
+    assert.equal(autoSession.paused, !prefix);
+  }
+});
+
+test("3229: distinguish refused sign-ins from other errors", async () => {
+  const { isAuthRejection } = await import("../error-classifier.ts");
+  for (const message of [
+    expired,
+    "401 Unauthorized",
+    "401 Incorrect API key provided",
+    "Token refresh failed: 401",
+    "authentication_error: invalid x-api-key",
+    "OAuth token has expired",
+    "Invalid access token",
+    "Expired token",
+    "Token has expired",
+    "invalid API key",
+  ]) {
+    assert.equal(isAuthRejection(message), true, message);
+  }
+  for (const message of [
+    "403 Forbidden",
+    "403 authentication_error",
+    "401 account suspended",
+    "401 billing error",
+    "401 quota exceeded",
+    "429 unauthorized rate limit",
+    "author field is invalid",
+    "assertion failed at line 401",
+    "You have hit your ChatGPT usage limit (plus plan)",
+    "503 Service Unavailable",
+    'workflow tool surface not ready (terminal) status is "needs-auth": 401 Unauthorized',
+    "authentication is working",
+    "authentication token count exceeded",
+  ]) {
+    assert.equal(isAuthRejection(message), false, message);
+  }
+});
