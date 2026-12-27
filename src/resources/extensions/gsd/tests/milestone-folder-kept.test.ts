@@ -46,6 +46,7 @@ function project(t: TestContext, layout = "ordinary") {
   const wt = join(base, ".gsd-worktrees", "M001");
   const branch = "milestone/M001";
   git(base, "worktree", "add", "-b", branch, wt);
+  process.chdir(base); // Teardown checks the caller's working directory for a local gsd.db.
   const marker = join(wt, ".git");
   const record = resolve(wt, readFileSync(marker, "utf8").trimEnd().slice("gitdir: ".length));
   const finish = () => cleanupMergedMilestoneWorktree({
