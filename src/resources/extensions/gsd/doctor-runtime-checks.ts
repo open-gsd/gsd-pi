@@ -37,8 +37,8 @@ import {
   getSupersedingActiveMilestoneId,
   readStoredPausedSession,
 } from "./interrupted-session.js";
-import { LayoutRescueRequiredError } from "./flat-phase-migration.js";
-import { layoutRescueReason, layoutStuckReason } from "./layout-rescue-gate.js";
+import { LayoutRescueRequiredError, unfinishedMoveError } from "./flat-phase-migration.js";
+import { layoutRescueReason, layoutStuckReason, unfinishedReason } from "./layout-rescue-gate.js";
 import { deleteUatRetryCounter, listUatRetryCounters, readHookStateJson } from "./db/writers/runtime-control.js";
 
 const MAX_UAT_ATTEMPTS = 3;
@@ -157,7 +157,7 @@ export async function checkRuntimeHealth(
       code: "layout_rescue_required",
       scope: "project",
       unitId: "project",
-      message: new LayoutRescueRequiredError(rescueReason).message,
+      message: (stuck === null && unfinishedReason(basePath) ? await unfinishedMoveError(basePath, rescueReason) : new LayoutRescueRequiredError(rescueReason)).message,
       file: ".gsd",
       fixable: false,
     });

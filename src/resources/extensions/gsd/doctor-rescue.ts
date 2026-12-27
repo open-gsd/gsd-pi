@@ -22,7 +22,7 @@ import { flatPhaseMigrationLockTarget, isNativePartMissing, NATIVE_PART_MISSING 
 import { _getAdapter, openExistingDatabase, withDatabaseMaintenanceClaim } from "./gsd-db.js";
 import {
   asLayoutOwner, copyFolderStreams, earlierCopies, expectsPlanFiles, fileDigest, findRoadmap, firstMissing, holdsContent, inventory,
-  isLayoutMigrationRunning, layoutRescueReason, MIGRATION_LOCK_STALE_MS, readRescueReceipt, RESCUE_RECEIPT, treeContent,
+  isLayoutMigrationRunning, layoutRescueReason, MIGRATION_LOCK_STALE_MS, readRescueReceipt, recordMove, RESCUE_RECEIPT, treeContent,
   type RescueReceipt, type TreeEntry,
 } from "./layout-rescue-gate.js";
 import { clearPathCache, resolveGsdPathContract, resolveMilestonePath } from "./paths.js";
@@ -413,6 +413,7 @@ export async function handleDoctorRescue(
       if (readFileSync(receiptPath, "utf8") !== receiptText) throw new Error(`.gsd/${RESCUE_RECEIPT} changed during the rescue, so it stays`);
       writeDurable(join(base, COPIES, made, REPORT), `${report.join("\n")}\nIf .gsd/${RESCUE_RECEIPT} exists, the repair is not finished. Run ${command} again.\n`);
       renameSync(receiptPath, join(aside, RESCUE_RECEIPT)); // With everything that somebody added to it.
+      recordMove(base, null);
       const left = layoutRescueReason(base, { duringMigrationLock: true });
       if (left) throw new Error(left);
       ctx.ui.notify(["The project works again. The version in the database is now active.", ...report, `These places are also in ${COPIES}/${made}/${REPORT}.`].join("\n"), "success");
