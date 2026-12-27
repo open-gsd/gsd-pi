@@ -3,33 +3,35 @@
 
 import test from "node:test"
 import assert from "node:assert/strict"
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join, normalize } from "node:path"
+import { pathToFileURL } from "node:url"
+import { createJiti } from "@mariozechner/jiti"
 
 import { getJitiWorkspaceAliases } from "../jiti-workspace-aliases.js"
 
-// importUrl is a module file inside <root>/dist or <root>/src; resolvePackageRoot
-// climbs one level to the package root, so aliases live under <root>/packages/*.
-const importUrl = new URL("file:///pkg/dist/worktree-cli.js")
+for (const [layout, ext] of [["src", "ts"], ["dist", "js"]]) {
+  test(`worktree aliases resolve pi-ai and provider imports in ${layout}`, (t) => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "gsd-jiti-")))
+    t.after(() => rmSync(root, { recursive: true, force: true }))
+    const cli = join(root, "dist", "worktree-cli.js")
+    const entry = (pkg: string, name: string) => join(root, "packages", pkg, layout, `${name}.${ext}`)
+    const index = entry("pi-ai", "index")
+    const provider = entry("pi-ai", "providers/gsd-fake")
+    mkdirSync(join(root, "packages", "pi-ai", layout, "providers"), { recursive: true })
+    writeFileSync(index, "")
+    writeFileSync(provider, "")
 
-test("aliases resolve to source .ts entries in the monorepo layout", () => {
-  const aliases = getJitiWorkspaceAliases(importUrl.href, () => true)
-
-  assert.equal(aliases["@gsd/pi-ai"], "/pkg/packages/pi-ai/src/index.ts")
-  assert.equal(aliases["@gsd/pi-ai/oauth"], "/pkg/packages/pi-ai/src/oauth.ts")
-  assert.equal(aliases["@gsd/pi-ai/compat"], "/pkg/packages/pi-ai/src/compat.ts")
-  assert.equal(aliases["@gsd/pi-coding-agent"], "/pkg/packages/pi-coding-agent/src/index.ts")
-  assert.equal(aliases["@gsd/native/directory-sync"], "/pkg/packages/native/src/directory-sync/index.ts")
-  assert.equal(aliases["@gsd/native/file-identity"], "/pkg/packages/native/src/file-identity/index.ts")
-})
-
-test("aliases fall back to compiled dist .js when src is absent (published tarball)", () => {
-  // Published tarball ships only packages/<name>/dist — src/ does not exist on disk.
-  const aliases = getJitiWorkspaceAliases(importUrl.href, () => false)
-
-  assert.equal(aliases["@gsd/pi-ai"], "/pkg/packages/pi-ai/dist/index.js")
-  assert.equal(aliases["@gsd/pi-ai/oauth"], "/pkg/packages/pi-ai/dist/oauth.js")
-  assert.equal(aliases["@gsd/pi-ai/compat"], "/pkg/packages/pi-ai/dist/compat.js")
-  assert.equal(aliases["@gsd/pi-coding-agent"], "/pkg/packages/pi-coding-agent/dist/index.js")
-  assert.equal(aliases["@gsd/native/directory-sync"], "/pkg/packages/native/dist/directory-sync/index.js")
-  assert.equal(aliases["@gsd/native/file-identity"], "/pkg/packages/native/dist/file-identity/index.js")
-  assert.equal(aliases["@earendil-works/pi-ai"], "/pkg/packages/pi-ai/dist/index.js")
-})
+    const aliases = getJitiWorkspaceAliases(pathToFileURL(cli).href, () => layout === "src")
+    const jiti = createJiti(cli, { alias: aliases })
+    assert.equal(normalize(jiti.resolve("@gsd/pi-ai")), index)
+    assert.equal(normalize(jiti.resolve("@gsd/pi-ai/providers/gsd-fake")), provider)
+    assert.equal(normalize(jiti.resolve("@earendil-works/pi-ai")), index)
+    assert.equal(aliases["@gsd/pi-ai/oauth"], entry("pi-ai", "oauth"))
+    assert.equal(aliases["@gsd/pi-ai/compat"], entry("pi-ai", "compat"))
+    assert.equal(aliases["@gsd/pi-coding-agent"], entry("pi-coding-agent", "index"))
+    assert.equal(aliases["@gsd/native/directory-sync"], entry("native", "directory-sync/index"))
+    assert.equal(aliases["@gsd/native/file-identity"], entry("native", "file-identity/index"))
+  })
+}

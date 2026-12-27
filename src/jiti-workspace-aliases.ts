@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { resolvePackageRoot } from "./bundled-resource-path.js";
 
 export type FileExists = (path: string) => boolean;
@@ -26,7 +26,8 @@ export function getJitiWorkspaceAliases(
     return join(root, "packages", dir, "dist", ...distSegments);
   };
 
-  const piAi = pkg("pi-ai", "index.ts");
+  // Jiti appends subpaths such as providers/gsd-fake to the alias target.
+  const piAi = dirname(pkg("pi-ai", "index.ts"));
   const piAiOauth = pkg("pi-ai", "oauth.ts");
   const piAiCompat = pkg("pi-ai", "compat.ts");
   const piAgentCore = pkg("pi-agent-core", "index.ts");
