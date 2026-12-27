@@ -18,6 +18,8 @@ GSD 支持三种隔离模式，通过 `git.isolation` 偏好设置：
 
 适用于热重载工作流中“文件隔离会破坏开发工具”的情况（例如只能监视项目根目录的文件监听器），或者很小的项目里不值得承担分支开销的情况。
 
+如果 worktree 已不存在，但 GSD 确认对应的 `milestone/<MID>` 分支仍有未合并的工作，即使关闭了隔离，milestone 也不会完成。收到合并提示后，将该分支合并到目标分支，在目标分支上重新验证，再尝试完成 milestone。
+
 ### `worktree` 模式
 
 每个 milestone 都会在 `.gsd-worktrees/<MID>/` 下拥有自己的 git worktree，对应一个 `milestone/<MID>` 分支。所有执行都发生在该 worktree 中。完成后，worktree 会被 squash merge 回主分支，形成一个干净的提交，然后清理对应 worktree 和分支。
@@ -118,6 +120,10 @@ GSD-Task: M001/S01/T02
 /worktree merge
 /worktree remove
 ```
+
+如果有内容需要合并，而主工作目录中有已暂存的文件或未解决的冲突，`gsd worktree merge <name>` 会停止。先解决已有的冲突，提交或取消暂存相关更改，再重试。
+
+如果合并时发生冲突，GSD 会保留 worktree。在该 worktree 中把主分支合并到当前分支（主分支为 `main` 时运行 `git merge main`），解决冲突并提交。然后回到主工作目录，重新运行 `gsd worktree merge <name>`。
 
 ## 工作流模式
 

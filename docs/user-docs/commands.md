@@ -68,7 +68,9 @@ After a crash gsd does not merge the task by itself. When its session no longer 
 - Resume that session with the command that gsd shows: `gsd --session "<session file>"`. It merges at the end of its next turn. gsd shows this command only when the session was saved. `gsd headless --resume` does not find a session that was started by `gsd headless quick`.
 - Run `/gsd` and select **Merge quick task**. Without a screen, use `gsd headless cleanup quick` (exit code 10 when the merge is blocked). gsd then merges the committed work and leaves uncommitted changes in the checkout. Do this in the checkout of the task: for a quick task that was started in a GSD worktree, that is the worktree, and gsd names it when you are somewhere else. gsd cannot check that the session is really gone, so do not use this while the task still runs.
 
-If gsd cannot finish a merge, it says why and keeps the branch. After a merge conflict, solve the conflict, commit the result, and then delete the quick branch; until you do, no new quick task can start. You can also merge the quick branch yourself and then delete it. When the quick branch is gone, the task is closed and the next quick task can start. A task that was started by 1.23.0 or older also waits for you to merge it. Sessions that still run 1.23.0 or older do not know this rule and can merge an open quick task: update and restart all sessions of a project.
+If gsd cannot finish a merge, it says why and keeps the branch. After a merge conflict, solve the conflict, commit the result, and then delete the quick branch; until you do, no new quick task can start. You can also merge the quick branch yourself and then delete it. When the quick branch is gone, the task is closed and the next quick task can start.
+
+Finish open quick tasks before updating from 1.23.0. Restart all sessions after updating because an older session can still merge a running task. If the old session has stopped and left a task open, use the manual merge above.
 
 ## Visual Briefs
 
@@ -793,8 +795,8 @@ There is no separate `autonomous` alias: `/gsd auto` is the autonomous entry poi
 | `gsd --continue` (`-c`) | Resume the most recent session for the current directory |
 | `gsd --session <path\|id>` | Resume a specific session file or session ID |
 | `gsd --session-dir <dir>` | Store and look up sessions in a custom directory |
-| `gsd --model <id>` | Override the default model for this session |
-| `gsd --thinking <level>` | Override the thinking level for this session. Valid levels: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. On the `claude-code` provider, Claude Opus 5.6 and Sonnet 5.6 always think, so `off` runs them at `low`. |
+| `gsd --model <id>` | Override the model for this session without changing the saved default |
+| `gsd --thinking <level>` | Override the thinking level for this session without changing the saved default. Valid levels: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. On the `claude-code` provider, Claude Opus 5.6 and Sonnet 5.6 always think, so `off` runs them at `low`. |
 | `gsd --print "msg"` (`-p`) | Single-shot prompt mode (no TUI) |
 | `gsd --mode <text\|json\|rpc\|mcp>` | Output mode for non-interactive use |
 | `gsd --list-models [search]` | List available models and exit |
@@ -866,7 +868,7 @@ echo "Build a CLI tool" | gsd headless new-milestone --context -
 | `--timeout N` | Overall timeout in milliseconds. The default is 300000 (5 min), except `auto`, whose overall timeout is disabled unless this flag is set. Use `0` to disable explicitly. |
 | `--max-restarts N` | Auto-restart on crash with exponential backoff (default: 3). Set 0 to disable. Deterministic no-work failures are not restart-eligible. |
 | `--json` | Stream all events as JSONL to stdout |
-| `--model ID` | Override the model for the headless session |
+| `--model ID` | Override the model for the headless session. If the requested model is unknown, GSD exits with `1` before sending the prompt. |
 | `--thinking LEVEL` | Override the thinking level for the headless session. Valid levels: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. |
 | `--context <file>` | Context file for `new-milestone` (use `-` for stdin) |
 | `--context-text <text>` | Inline context text for `new-milestone` |

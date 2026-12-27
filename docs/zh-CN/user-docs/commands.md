@@ -40,6 +40,8 @@
 | `/gsd remote` | 控制远程自动模式 |
 | `/gsd help` | 查看所有 GSD 子命令的分类参考及说明 |
 
+从 1.23.0 升级前，请先完成正在进行的 quick task。升级后请重启所有会话，因为旧会话仍可能合并正在执行的任务。发生崩溃后，GSD 不会自动合并遗留的 quick task 分支。确认原会话已停止后，在任务所在的工作目录中运行 `gsd headless cleanup quick`，合并已提交的更改。未提交的更改会留在工作目录中。
+
 ## Visual Briefs
 
 `/gsd brief` 会让 agent 收集必要的证据，并生成一个响应式的自包含 HTML 文件，用于可视化审查、规划、回顾或演示。用法：
@@ -255,8 +257,8 @@
 | `gsd --continue`（`-c`） | 恢复当前目录最近一次会话 |
 | `gsd --session <path\|id>` | 恢复指定的 session 文件或 session ID |
 | `gsd --session-dir <dir>` | 使用自定义目录存储和查找 sessions |
-| `gsd --model <id>` | 为当前会话覆盖默认模型 |
-| `gsd --thinking <level>` | 覆盖当前会话的 thinking level。有效值：`off`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max` |
+| `gsd --model <id>` | 仅为当前会话指定模型，不改变已保存的默认设置 |
+| `gsd --thinking <level>` | 仅为当前会话指定 thinking level，不改变已保存的默认设置。有效值：`off`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max` |
 | `gsd --print "msg"`（`-p`） | 单次 prompt 模式（无 TUI） |
 | `gsd --mode <text\|json\|rpc\|mcp>` | 非交互使用时的输出模式 |
 | `gsd --list-models [search]` | 列出可用模型并退出 |
@@ -312,7 +314,7 @@ echo "Build a CLI tool" | gsd headless new-milestone --context -
 | `--timeout N` | 超时行为和默认值请参阅[英文命令参考](../../user-docs/commands.md#headless-mode) |
 | `--max-restarts N` | 崩溃时自动重启并指数退避（默认 3）。设为 0 可关闭 |
 | `--json` | 以 JSONL 形式把所有事件流式输出到 stdout |
-| `--model ID` | 覆盖 headless 会话使用的模型 |
+| `--model ID` | 指定 headless 会话使用的模型。如果找不到指定模型，GSD 会在发送提示前退出，退出码为 `1`。 |
 | `--thinking LEVEL` | 覆盖 headless 会话的 thinking level。有效值：`off`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max` |
 | `--context <file>` | 给 `new-milestone` 提供上下文文件（用 `-` 表示 stdin） |
 | `--context-text <text>` | 给 `new-milestone` 提供内联上下文文本 |

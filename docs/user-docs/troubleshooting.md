@@ -22,6 +22,29 @@ It checks:
 
 ## Common Issues
 
+### Upgrading from 1.23.0 to 1.24.0
+
+GSD 1.24.0 requires Node.js 22.19.0 or newer. It won't start on older versions.
+
+**If you might go back, close all GSD sessions and copy the entire project `.gsd/` folder before upgrading.** If `.gsd` is a link, copy the contents of the folder it points to. Check that the copy contains the project database, `gsd.db`. Once 1.24.0 upgrades that database, 1.23.0 can no longer open the project.
+
+#### Going back to 1.23.0
+
+1. Close all GSD sessions. In the same checkout, move everything out of the current `.gsd/` folder to a safe place. If it's a link, leave the link in place and move the contents of its target. Do this for every project you have opened with 1.24.0.
+2. Copy the saved contents into the empty folder, except `worktrees/`. If the contents you moved aside include `worktrees/`, move that folder back instead, because it holds code. Don't combine anything else from the two versions. This restores GSD records only up to the backup and leaves your code as it is.
+3. Switch back to 1.23.0. For a global npm install, run `npm install -g @opengsd/gsd-pi@1.23.0`. Move `~/.gsd/agent/managed-resources.json` aside if present (`$GSD_HOME/agent/managed-resources.json` if you set `GSD_HOME`). If that file lists a newer version, 1.23.0 stops with `Version mismatch detected`.
+4. Run `gsd headless status` in the project and check that it shows your saved progress.
+
+#### First start and headless commands
+
+If the project still has plans in `.gsd/milestones/`, the first start moves them to `.gsd/phases/`. Look in the backup under `.gsd-backups/migrate-*/` for personal notes you kept only in the old folders.
+
+On one Windows PC, the first start with this move took about 100 seconds for 60 milestones and 250 seconds for 150. Headless commands wait for the move within their overall time limit. For `gsd headless status`, the default is five minutes. Add `--timeout 0` to remove that limit.
+
+A refused or failed headless command now exits with `1`, and a blocked command exits with `10`. Update scripts that relied on `0` in these cases.
+
+If the move stops, [close programs using the folders and retry](#flat-phase-migration-does-not-finish-during-startup). If GSD suggests `/gsd doctor rescue`, [preview the repair before approving it](#project-is-stuck-between-two-file-layouts).
+
 ### Recovery after an interrupted move or copy
 
 If a move or copy leaves a recovery journal open in GSD 1.24.0 or later, use 1.24.0 or later to finish recovery. GSD 1.23.0 and earlier cannot read the new journal and will stop when opening the project. Reopen the project with the updated version. If GSD still blocks writes, run `/gsd doctor` to review the files it kept.
@@ -225,9 +248,9 @@ If auto mode then stops with `Task recovery stopped for Attempt <id>`, a differe
 
 ### Flat-phase migration does not finish during startup
 
-**Symptoms:** Startup shows `GSD did not finish the move of the plan files to .gsd/phases` with the reason, or fails with `flat-phase migration required but the workflow database could not be opened`.
+**Symptoms:** Startup shows `GSD did not finish the move of the plan files to .gsd/phases` with the reason, or fails because GSD cannot open the workflow database.
 
-**Cause:** The project still has the legacy nested `.gsd/milestones/` layout. On startup, GSD must migrate it to the flat `.gsd/phases/` layout before path resolvers and state checks run. Markdown for milestone, slice, and task identities already known to the database is archived in the migration backup and re-rendered from database authority; it is not imported during startup. A backup, rename, delete, or flat-phase verification failure stops the migration: GSD keeps starting, tries again at every start, and `/gsd doctor` names the same reason when the failure could be recorded, until the migration finishes. If the workflow database itself cannot be opened, startup throws before the migration begins (in headless mode this error is logged rather than printed at startup). When the database is missing or empty beside planned legacy markdown, GSD still starts, changes nothing on disk, and shows an `authority-missing` warning. Commands that need the workflow database are refused until you choose what to do: restore a backup with `/gsd db restore-backup`, or review the import with `/gsd recover`. Use `/gsd db start-empty` only if you intend to start without the earlier history. If a populated database lacks an identity found in the legacy markdown, GSD leaves the layout in place and warns you to run `/gsd recover`.
+**Cause:** The project still uses the old `.gsd/milestones/` layout. GSD backs up the old files and rebuilds the plans from the database. It does not import edits made only in those files. A backup, rename, delete, or flat-phase verification failure stops the migration: GSD keeps starting, tries again at every start, and `/gsd doctor` names the same reason when the failure could be recorded, until the migration finishes. If the workflow database itself cannot be opened, startup throws before the migration begins (in headless mode this error is logged rather than printed at startup). When the database is missing or empty beside planned legacy markdown, GSD still starts, changes nothing on disk, and shows an `authority-missing` warning. Commands that need the workflow database are refused until you choose what to do: restore a backup with `/gsd db restore-backup`, or review the import with `/gsd recover`. Use `/gsd db start-empty` only if you intend to start without the earlier history. If a populated database lacks an identity found in the legacy markdown, GSD leaves the layout in place and warns you to run `/gsd recover`.
 
 **Fix:**
 
@@ -250,8 +273,8 @@ The message can also name possible copies in `.gsd-backups/`. GSD found them by 
 **Fix:**
 
 1. Close all other GSD windows of this project, and stop auto mode.
-2. Run `/gsd doctor rescue` in the main project folder. It changes no project file. It shows the project, the database, the size of the copy, and a command that ends with `--consent=...`. The space it needs is estimated.
-3. Review the plan and run the command it prints. If the plan or files GSD would replace have changed, review the new plan.
+2. Run `/gsd doctor rescue` in the main project folder, or use `gsd headless doctor rescue` there without a session. The headless command exits with `1` when it shows a plan awaiting approval. The preview changes no project file. It shows the project, the database, the size of the copy, and a command that ends with `--consent=...`. The space it needs is estimated.
+3. Review the plan. If you agree, run the exact command it prints. If the plan or files GSD would replace have changed, review the new plan.
 
 The rescue copies `.gsd/` and `.planning/` to `.gsd-backups/rescue-<time>-<id>/` and compares every file, once after the copy and once directly before the first move. Then it moves the old plan folders to `.gsd/quarantine/rescue-<time>-<id>/`, and writes the plan files again from the database. This can replace `.md` files directly in `.gsd/`; the copy has the versions from before.
 
@@ -315,7 +338,7 @@ source ~/.zshrc
 
 - Missing workspace packages — fixed in a recent release
 - `postinstall` hangs on Linux (Playwright `--with-deps` triggering sudo) — fixed in a recent release
-- Node.js version too old — requires ≥ 22.18.0
+- Node.js version too old — requires ≥ 22.19.0
 - `ETARGET: No matching version found` / `notarget` — the `@opengsd/gsd-pi` package has not been published to the npm registry yet for the requested version (see below)
 
 If `gsd-browser` cannot download the release file from GitHub or verify its checksum, npm stops the entire `gsd-pi` installation. The browser installer does not try another version. Check that you can reach the GitHub release download, then retry the installation.
@@ -344,7 +367,7 @@ Options:
    npm install -g .
    ```
 
-   Requires Node.js ≥ 22.18.0 and pnpm. If `pnpm` is not installed: `npm install -g pnpm`.
+   Requires Node.js ≥ 22.19.0 and pnpm. If `pnpm` is not installed: `npm install -g pnpm`.
 
 ### Provider errors during auto mode
 

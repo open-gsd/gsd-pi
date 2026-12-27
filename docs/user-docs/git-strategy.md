@@ -18,6 +18,8 @@ Work happens directly on your current branch. No worktree, no milestone branch. 
 
 Use this for hot-reload workflows where file isolation breaks dev tooling (e.g., file watchers that only see the project root), or for small projects where branch overhead isn't worth it.
 
+If a worktree is gone but GSD detects unmerged work on its `milestone/<MID>` branch, the milestone stays open even with isolation off. When prompted, merge the branch into its intended target, validate that checkout again and retry completion.
+
 ### `worktree` Mode
 
 Each milestone gets its own git worktree at `.gsd-worktrees/<MID>/` on a `milestone/<MID>` branch. All execution happens inside the worktree. On completion, the worktree is squash-merged to main as one clean commit. The worktree and branch are then cleaned up.
@@ -136,6 +138,10 @@ Inside an active GSD TUI session, use `/gsd worktree` (or `/gsd wt`) for worktre
 ```
 
 `list` shows each worktree's branch, path, diff stats, commit count, and whether it is clean, unmerged, or has uncommitted changes. `merge` brings a worktree back into the detected main branch and removes it afterward; if the worktree has dirty files, GSD tries to auto-commit them before merging. `clean` removes only merged or empty worktrees and keeps anything with pending changes. `remove` refuses to discard unmerged or uncommitted work unless you pass `--force`.
+
+When there is work to merge, `gsd worktree merge <name>` stops if the main checkout has staged files or unresolved conflicts. Resolve any existing conflicts and commit or unstage the changes before retrying.
+
+If the merge hits a conflict, GSD keeps the worktree. In that worktree, merge the main branch into your branch (for example, `git merge main`), resolve the conflicts and commit. Return to the main checkout and retry `gsd worktree merge <name>`.
 
 When forced removal finds uncommitted work, GSD treats the worktree contents as recoverable data instead of deleting them. It moves the checkout to `.gsd/quarantine/worktrees/<name>-<timestamp>/`, writes `.gsd-quarantine.json` with the original path, branch, and `git status --porcelain` output, removes the quarantined `.git` pointer, and keeps the milestone branch. Inspect, copy, or merge any salvageable files from the quarantine before deleting it. If quarantine cannot be created, GSD leaves the original worktree in place.
 
