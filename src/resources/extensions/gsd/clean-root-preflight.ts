@@ -98,7 +98,7 @@ export function stagedRecovery(id: string, err: unknown, restored = false, solve
   if (err instanceof RestoreError) return err.message;
   const lines = errorText(err).trim().split(/\r?\n/);
   const reason = displayPath(lines.find(line => /CONFLICT|index\.lock|already exists|trailing whitespace/.test(line)) ?? lines[0]);
-  const view = `To see what you had staged, run git diff "${id}^1" "${id}^2". When you have everything back, run git stash list --format="%gd %H", find this ID and run git stash drop with the name in front of it.`;
+  const view = `To see what you had staged, run git diff "${id}^1" "${id}^2".`;
   if (solved) return `GSD solved a conflict in its own files. Your other files are back. GSD kept Git stash ${id} because it has your version of them. What you had staged may be only in this stash. ${view}`;
   if (restored) return `Your files are back on disk. GSD could not fully restore what you staged, so it kept Git stash ${id} (${reason}). ${view}`;
   if (/CONFLICT/.test(reason)) return `Open the files that "git status" lists as unmerged and choose the text you want, then run git add on them (${reason}). GSD kept Git stash ${id}. ${view}`;
@@ -557,6 +557,7 @@ export function postflightPopStash(
   notify: (message: string, level: "info" | "warning" | "error") => void,
 ): PostflightResult {
   let stashRef: string | null = null;
+  let stashId: string | undefined;
   let stagedId: string | undefined;
   try {
     stashRef = findPreflightStashRef(basePath, milestoneId, stashMarker);
@@ -571,6 +572,7 @@ export function postflightPopStash(
       };
     }
     const [id, parent, index, untracked] = gitText(basePath, ["rev-list", "--parents", "-1", stashRef]).trim().split(" ");
+    stashId = id;
     stagedId = id;
     if (parent && index) {
       let partial = false;
@@ -716,7 +718,7 @@ export function postflightPopStash(
     // Apply conflicts mean the merged code collides with the stashed changes.
     // Log a warning — the user needs to resolve manually, but the merge succeeded.
     const restoreHint = stashRef
-      ? `Run "git stash apply ${stashRef}" manually to restore the correct stash, then "git stash drop ${stashRef}" after recovery.`
+      ? `Run git stash apply ${stashId || `"${stashRef}"`} manually to restore the correct stash.`
       : `Run "git stash list" to find the matching GSD preflight stash before restoring manually.`;
     const msg = stagedId ? stagedRecovery(stagedId, err) : `git stash apply ${stashRef ?? ""}`.trim() + ` failed after merge of milestone ${milestoneId}: ${displayPath(err instanceof Error ? err.message : String(err), true)}. ${restoreHint}`;
     logWarning("preflight", msg);
