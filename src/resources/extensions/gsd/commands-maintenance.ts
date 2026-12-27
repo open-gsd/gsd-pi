@@ -588,7 +588,7 @@ async function confirmRecover(
 
   if (approvedPreviewHash !== null) {
     if (approvedPreviewHash !== prepared.preview.preview_hash) {
-      throw new Error("gsd recover approval does not match the sealed Import Preview");
+      throw new Error("gsd recover approval does not match the sealed Import Preview. Run gsd recover again and approve the new Preview.");
     }
     return true;
   }
@@ -671,6 +671,9 @@ export function formatLegacyImportErrorBaseline(err: StructuredLegacyImportError
  * gets.
  */
 function explainKnownLegacyImportError(err: StructuredLegacyImportError): string | null {
+  if (err.code === "LEGACY_IMPORT_PREVIEW_RESOLUTION_INVALID") {
+    return "Run gsd recover again and use the choices shown in the new Preview.";
+  }
   if (err.code === "LEGACY_IMPORT_CLASSIFICATION_LIFECYCLE_AUTHORITY_INVALID") {
     const targetKey = typeof err.context?.target_key === "string" ? err.context.target_key : undefined;
     if (!targetKey) return null;

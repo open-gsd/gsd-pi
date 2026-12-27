@@ -23,6 +23,7 @@ import {
   getSlice,
   getTask,
 } from '../gsd-db.ts';
+import { seedLifecycles } from './helpers/authority-cutover.ts';
 import { migrateHierarchyToDb } from './helpers/md-importer.ts';
 import { deriveStateFromDb, invalidateStateCache } from '../state.ts';
 import { handleRecover } from '../commands-maintenance.ts';
@@ -664,6 +665,241 @@ describe('gsd-recover', async () => {
       cleanup(base);
     }
   });
+
+  function openRecoverFixture(t: import('node:test').TestContext): string {
+    const base = createFixtureBase();
+    t.after(() => { closeDatabase(); cleanup(base); });
+    openDatabase(join(base, '.gsd', 'gsd.db'));
+    return base;
+  }
+
+  async function approveExclusion(base: string, expected: RegExp[]): Promise<void> {
+    const { ctx, notes } = makeCtx();
+    const before = canonicalRecoverSnapshot();
+    await handleRecover(ctx, base, '');
+    const message = notes.at(-1)?.message ?? '';
+    for (const pattern of expected) assert.match(message, pattern);
+    const choice = message.match(/--choice=sha256:[0-9a-f]{64}\.preserved/gu)?.join(' ');
+    assert.ok(choice, message);
+    assert.deepEqual(canonicalRecoverSnapshot(), before);
+    await handleRecover(ctx, base, choice);
+    const hash = /Preview hash: (sha256:[0-9a-f]{64})/u.exec(notes.at(-1)?.message ?? '')?.[1];
+    assert.ok(hash, notes.at(-1)?.message);
+    assert.deepEqual(canonicalRecoverSnapshot(), before);
+    await handleRecover(ctx, base, `${choice} --preview=${hash}`);
+    assert.equal(notes.at(-1)?.kind, 'success', notes.at(-1)?.message);
+  }
+
+  test('recover leaves an unchanged stored dependency alone even when its parent is missing', async (t) => {
+    const base = openRecoverFixture(t);
+    insertMilestone({ id: 'M001', title: 'Work' });
+    insertSlice({ milestoneId: 'M001', id: 'S01', title: 'Build', risk: 'low', depends: ['S99'] });
+    const path = 'milestones/M001/M001-ROADMAP.md';
+    writeFile(base, path, renderRoadmapContentFromDb('M001')!);
+    const before = canonicalRecoverSnapshot();
+    const { ctx, notes } = makeCtx();
+    await handleRecover(ctx, base, '');
+    const approval = /--preview=sha256:[0-9a-f]{64}/u.exec(notes.at(-1)?.message ?? '')?.[0];
+    assert.ok(approval, notes.at(-1)?.message);
+    assert.deepEqual(canonicalRecoverSnapshot(), before);
+    await handleRecover(ctx, base, approval);
+    assert.equal(notes.at(-1)?.kind, 'success', notes.at(-1)?.message);
+    assert.deepEqual(getSlice('M001', 'S01')?.depends, ['S99']);
+  });
+
+  test('recover excludes a slice that depends on itself before approval', async (t) => {
+    const base = openRecoverFixture(t);
+    writeFile(base, 'milestones/M001/M001-ROADMAP.md', [
+      '# M001: Work',
+      '- [ ] **S01: Build** `risk:low` `depends:[S01]`',
+      '- [ ] **S02: Ship** `risk:low` `depends:[S01]`',
+      '- [ ] **S03: Other** `risk:low` `depends:[]`',
+    ].join('\n'));
+    await approveExclusion(base, [/M001\/S01.*itself/, /Also kept out: M001\/S02/]);
+    assert.deepEqual(getMilestoneSlices('M001').map(slice => slice.id), ['S03']);
+  });
+
+  test('recover explains that the renderer may have omitted a skipped dependency', async (t) => {
+    const base = createFixtureBase();
+    t.after(() => { closeDatabase(); cleanup(base); });
+    openDatabase(join(base, 'original.db'));
+    insertMilestone({ id: 'M001', title: 'Work' });
+    insertSlice({ milestoneId: 'M001', id: 'S01', title: 'Setup', status: 'skipped' });
+    insertSlice({ milestoneId: 'M001', id: 'S02', title: 'Build', depends: ['S01'] });
+    writeFile(base, 'milestones/M001/M001-ROADMAP.md', renderRoadmapContentFromDb('M001')!);
+    closeDatabase();
+    openDatabase(join(base, '.gsd', 'gsd.db'));
+    await approveExclusion(base, [/M001\/S02.*M001\/S01.*may have been skipped/]);
+    assert.deepEqual(getMilestoneSlices('M001'), []);
+  });
+
+  for (const dependency of ['S99', 'S01-S02']) {
+    test(`recover excludes a slice with missing dependency ${dependency} and lists its dependents`, async (t) => {
+      const base = openRecoverFixture(t);
+      writeFile(base, 'milestones/M030/M030-ROADMAP.md', [
+        '# M030: Delivery',
+        '- [ ] **S04: Ship** `risk:low` `depends:[S03]`',
+        '- [ ] **S03: Build** `risk:low` `depends:[' + dependency + ']`',
+        '- [ ] **S01: Start** `risk:low` `depends:[]`',
+        '- [ ] **S02: Test** `risk:low` `depends:[S01]`',
+      ].join('\n'));
+      writeFile(base, 'milestones/M030/slices/S03/S03-PLAN.md', '# S03: Build\n- [ ] **T01: Compile**\n');
+      await approveExclusion(base, [
+        /missing-slice-dependency/, /M030\/S03/, new RegExp('M030/' + dependency), /M030\/S03\/T01/, /M030\/S04/,
+      ]);
+      assert.deepEqual(getMilestoneSlices('M030').map(slice => slice.id), ['S01', 'S02']);
+    });
+  }
+
+  test('recover checks missing dependencies even with another choice and a database parent', async (t) => {
+    const base = openRecoverFixture(t);
+    insertMilestone({ id: 'M030', title: 'Delivery' });
+    insertSlice({ milestoneId: 'M030', id: 'S01', title: 'Existing' });
+    writeFile(base, 'milestones/M030/M030-ROADMAP.md', [
+      ...conflictingRoadmap,
+      '- [ ] **S02: Keep** `risk:low` `depends:[S01]`',
+      '- [ ] **S03: Blocked** `risk:low` `depends:[S99]`',
+    ].join('\n'));
+    await approveExclusion(base, [/contradictory-source-row/, /missing-slice-dependency/, /M030\/S99/]);
+    assert.equal(getSlice('M030', 'S01')?.title, 'Existing');
+    assert.deepEqual(getSlice('M030', 'S02')?.depends, ['S01']);
+    assert.equal(getSlice('M030', 'S03'), null);
+  });
+
+  test('recover limits conflicting values to 80 characters and keeps the line numbers', async (t) => {
+    const base = openRecoverFixture(t);
+    const title = 'a'.repeat(50_000);
+    writeFile(base, 'milestones/M030/M030-ROADMAP.md', [
+      '# M030: Delivery',
+      '- [ ] **S16: ' + title + '** `risk:low` `depends:[]`',
+      '- [ ] **S16: Short** `risk:low` `depends:[]`',
+    ].join('\n'));
+    await approveExclusion(base, [/title.*"a{78}… \(line 2\).*Short.*line 3/]);
+  });
+
+  test('recover explains how to leave one of three milestone folders', async (t) => {
+    const base = openRecoverFixture(t);
+    for (const dir of ['30-a', '30-b', '30-c']) writeFile(base, `phases/${dir}/30-ROADMAP.md`, `# M030: ${dir}\n`);
+    await approveExclusion(base, [/30-a.*30-b.*30-c/, /rename or move all but one/i, /none/i]);
+    assert.equal(getMilestone('M030'), null);
+  });
+
+  for (const stale of ['choice', 'approval']) {
+    test('recover asks for a fresh Preview after an outdated ' + stale, async (t) => {
+      const base = openRecoverFixture(t);
+      const path = 'milestones/M030/M030-ROADMAP.md';
+      writeFile(base, path, stale === 'choice' ? conflictingRoadmap.join('\n') : '# M030: Delivery\n');
+      const { ctx, notes } = makeCtx();
+      const before = canonicalRecoverSnapshot();
+      await handleRecover(ctx, base, '');
+      const token = /--(?:choice|preview)=sha256:[0-9a-f]{64}(?:\.preserved)?/u.exec(notes.at(-1)?.message ?? '')?.[0];
+      assert.ok(token);
+      writeFile(base, path, '# M030: Changed\n');
+      await handleRecover(ctx, base, token);
+      assert.equal(notes.at(-1)?.kind, 'error');
+      assert.match(notes.at(-1)?.message ?? '', /run gsd recover again/i);
+      assert.deepEqual(canonicalRecoverSnapshot(), before);
+    });
+  }
+
+  const conflictingRoadmap = [
+    '# M030: Delivery',
+    '- [ ] **S16: Build** `risk:low` `depends:[]`',
+    '- [x] **S16: Build** `risk:low` `depends:[]`',
+  ];
+
+  test('recover names both lines of a repeated slice and imports independent work', async (t) => {
+    const base = openRecoverFixture(t);
+    writeFile(base, 'milestones/M030/M030-ROADMAP.md', [
+      ...conflictingRoadmap, '- [ ] **S17: Ship** `risk:low` `depends:[]`',
+    ].join('\n'));
+    await approveExclusion(base, [/contradictory-source-row/, /M030\/S16/, /status/, /pending.*line 2.*complete.*line 3/]);
+    assert.deepEqual(getMilestoneSlices('M030').map(slice => slice.id), ['S17']);
+  });
+
+  test('recover lists tasks and transitive dependents of an absent slice before approval', async (t) => {
+    const base = openRecoverFixture(t);
+    writeFile(base, 'milestones/M030/M030-ROADMAP.md', [
+      ...conflictingRoadmap,
+      '- [ ] **S18: Release** `risk:low` `depends:[S17]`',
+      '- [ ] **S17: Ship** `risk:low` `depends:[S16]`',
+    ].join('\n'));
+    writeFile(base, 'milestones/M030/slices/S16/S16-PLAN.md', '# S16: Build\n- [ ] **T01: Compile**\n');
+    await approveExclusion(base, [/M030\/S16\/T01/, /M030\/S17/, /M030\/S18/]);
+    assert.ok(getMilestone('M030'));
+    assert.deepEqual(getMilestoneSlices('M030'), []);
+    assert.equal(getTask('M030', 'S16', 'T01'), null);
+  });
+
+  test('recover keeps a dependent slice when its excluded parent already exists', async (t) => {
+    const base = openRecoverFixture(t);
+    insertMilestone({ id: 'M030', title: 'Delivery' });
+    insertSlice({ milestoneId: 'M030', id: 'S16', title: 'Existing' });
+    writeFile(base, 'milestones/M030/M030-ROADMAP.md', [
+      ...conflictingRoadmap, '- [ ] **S17: Ship** `risk:low` `depends:[S16]`',
+    ].join('\n'));
+    await approveExclusion(base, [/contradictory-source-row/]);
+    assert.equal(getSlice('M030', 'S16')?.title, 'Existing');
+    assert.ok(getSlice('M030', 'S17'));
+  });
+
+  test('recover names a repeated task in one plan', async (t) => {
+    const base = openRecoverFixture(t);
+    writeFile(base, 'milestones/M001/M001-ROADMAP.md', ROADMAP_M001);
+    writeFile(base, 'milestones/M001/slices/S01/S01-PLAN.md', '# S01: Setup\n- [ ] **T01: Init**\n- [x] **T01: Init**\n');
+    await approveExclusion(base, [/contradictory-source-row/, /M001\/S01\/T01/, /status/, /line 2.*line 3/]);
+    assert.equal(getTask('M001', 'S01', 'T01'), null);
+    assert.ok(getSlice('M001', 'S01'));
+  });
+
+  test('recover names both directories claiming one milestone and imports neither', async (t) => {
+    const base = openRecoverFixture(t);
+    for (const dir of ['30-a', '30-b']) writeFile(base, `phases/${dir}/30-ROADMAP.md`, `# M030: ${dir}\n`);
+    await approveExclusion(base, [/ambiguous-path/, /30-a/, /30-b/, /rename or move one/i, /neither/i]);
+    assert.equal(getMilestone('M030'), null);
+  });
+
+  for (const [kind, canonical, wanted, legacy] of [
+    ['milestone', 'ready', 'complete', 'active'],
+    ['milestone', 'paused', 'complete', 'paused'],
+    ['task', 'ready', 'complete', 'pending'],
+    ['task', 'ready', 'pending', 'complete'],
+    ['task', 'ready', 'pending', 'pending'],
+  ] as const) {
+    test(`recover checks ${kind} SUMMARY ${wanted} against ${canonical} with legacy ${legacy}`, async (t) => {
+      const base = openRecoverFixture(t);
+      const task = kind === 'task';
+      insertMilestone({ id: 'M030', title: 'Original', status: task ? 'active' : legacy });
+      if (task) {
+        insertSlice({ milestoneId: 'M030', id: 'S01', title: 'Setup' });
+        insertTask({ milestoneId: 'M030', sliceId: 'S01', id: 'T01', title: 'Init', status: legacy });
+      }
+      seedLifecycles('recover', [{
+        itemKind: kind, milestoneId: 'M030', lifecycleStatus: canonical,
+        ...(task ? { sliceId: 'S01', taskId: 'T01' } : {}),
+        occurredAt: '2026-07-17T00:00:00.000Z',
+      }]);
+      writeFile(base, 'phases/30-work/30-ROADMAP.md', task
+        ? '# M030: New title\n- [ ] **S01: Setup** `risk:low` `depends:[]`\n'
+        : '# M030: New title\n');
+      const identity = task ? 'id: T01\nparent: S01\nmilestone: M030' : 'id: M030';
+      writeFile(base, `phases/30-work/${task ? 'S01-T01' : '30'}-SUMMARY.md`, `---\n${identity}\nstatus: ${wanted}\n---\n# Summary\n`);
+      const before = canonicalRecoverSnapshot().workflow_item_lifecycles;
+      if (wanted === 'pending' && legacy === 'pending') {
+        const { ctx, notes } = makeCtx();
+        await handleRecover(ctx, base, previewApproval(base));
+        assert.equal(notes.at(-1)?.kind, 'success', notes.at(-1)?.message);
+      } else {
+        await approveExclusion(base, [
+          /status-change-contradicts-lifecycle/, task ? /M030\/S01\/T01/ : /M030/,
+          new RegExp(canonical), new RegExp(wanted),
+        ]);
+      }
+      assert.deepEqual(canonicalRecoverSnapshot().workflow_item_lifecycles, before);
+      if (task) assert.equal(getTask('M030', 'S01', 'T01')?.status, legacy);
+      else assert.equal(getMilestone('M030')?.title, 'Original');
+    });
+  }
 
   test('handleRecover resolves a requires-user diagnosis with the --choice token it prints', async () => {
     const base = createFixtureBase();

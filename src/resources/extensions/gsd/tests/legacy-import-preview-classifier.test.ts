@@ -516,21 +516,25 @@ describe("legacy preview change classification", () => {
     assert.deepEqual(result.changes.map((change) => [change.action, change.target.key]), [["create", "M001"]]);
   });
 
-  test("rejects contradictory same-source row and field claims", () => {
-    assertClassificationError(
-      () => classifyLegacyImportChanges(
-        base(),
-        interpretation([
-          candidate({ kind: "milestone", key: "M001" }, { id: "M001", title: "Foundation" }),
-          candidate(
-            { kind: "milestone", key: "M001", field: "title" },
-            "Different title",
-            { ordinal: 2 },
-          ),
-        ]),
-      ),
-      "LEGACY_IMPORT_CLASSIFICATION_CANDIDATE_INCONSISTENT",
-    );
+  test("checks encoded dependency lists and follows their reverse edges", () => {
+    const result = classifyLegacyImportChanges(base(), interpretation([
+      candidate({ kind: "slice", key: "M001/S01" }, { id: "S01", depends: '["S99"]' }),
+      candidate({ kind: "slice", key: "M001/S02" }, { id: "S02", depends: '["S01"]' }, { ordinal: 2 }),
+    ]));
+    assert.deepEqual(result.changes, []);
+    assert.equal(result.diagnoses[0].code, "missing-slice-dependency");
+    assert.match(result.diagnoses[0].message, /M001\/S01.*M001\/S99.*M001\/S02/);
+  });
+
+  test("blocks contradictory same-source row and field claims", () => {
+    const result = classifyLegacyImportChanges(base(), interpretation([
+      candidate({ kind: "milestone", key: "M001" }, { id: "M001", title: "Foundation" }),
+      candidate({ kind: "milestone", key: "M001", field: "title" }, "Different title", { ordinal: 2 }),
+    ]));
+    assert.deepEqual(result.changes, []);
+    assert.equal(result.diagnoses[0].code, "contradictory-source-row");
+    assert.match(result.diagnoses[0].message, /M001.*title/);
+    assert.equal(result.resolutions[0].disposition, "requires-user");
   });
 
   test("treats a complete member's conflicting other-source claim as ambiguity", () => {
@@ -790,7 +794,7 @@ describe("legacy preview change classification", () => {
           milestone_id: "M001",
           slice_id: "S01",
           task_id: "T01",
-          lifecycle_status: "pending",
+          lifecycle_status: "completed",
         }),
       ]),
       interpretation([

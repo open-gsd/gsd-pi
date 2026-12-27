@@ -718,6 +718,14 @@ function markClaimsUnparsed(claims: readonly HierarchyClaim[]): void {
   for (const claim of claims) claim.file.outcome = "unparsed";
 }
 
+function ambiguousPathMessage(id: string, claims: readonly HierarchyClaim[]): string {
+  const directories = claims.map((claim) => claim.directory).sort(compareText);
+  const hint = directories.length === 2
+    ? "Neither is imported. Rename or move one."
+    : "None are imported. Rename or move all but one.";
+  return `Directories ${directories.join(", ")} identify milestone ${id}. ${hint}`;
+}
+
 function diagnoseHybridGroup(
   id: string,
   claims: readonly HierarchyClaim[],
@@ -734,7 +742,7 @@ function diagnoseHybridGroup(
       diagnoses,
       evidence.file,
       "ambiguous-path",
-      `Two ${evidence.layout} directories identify milestone ${id}, so neither path can become canonical.`,
+      ambiguousPathMessage(id, duplicateLayout),
       { start: evidence.heading.start, end: evidence.heading.end },
     );
     if (flat.length > 0 && nested.length > 0) {
@@ -1200,7 +1208,7 @@ function interpretFlat(
       diagnoses,
       evidence.file,
       "ambiguous-path",
-      `Two flat directories identify milestone ${id}, so neither path can become canonical.`,
+      ambiguousPathMessage(id, group),
       { start: evidence.heading.start, end: evidence.heading.end },
     );
   }
@@ -1441,7 +1449,7 @@ function interpretNested(
         diagnoses,
         evidence.file,
         "ambiguous-path",
-        `Two nested directories identify milestone ${id}, so neither path can become canonical.`,
+        ambiguousPathMessage(id, group),
         { start: evidence.heading.start, end: evidence.heading.end },
       );
       continue;
