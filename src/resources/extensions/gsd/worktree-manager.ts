@@ -224,8 +224,8 @@ function stateWorktreesDirs(basePath: string): string[] {
  * Used as a safety gate before any destructive operation (rmSync,
  * nativeWorktreeRemove --force) to prevent #2365-style data loss.
  */
-export function isInsideWorktreesDir(basePath: string, targetPath: string): boolean {
-  return allWorktreesDirs(basePath).some((wtDir) => isOwnContainer(wtDir) && isStrictlyBelow(wtDir, targetPath));
+export function isInsideWorktreesDir(basePath: string, targetPath: string, use: "read" | "mutation" = "mutation"): boolean {
+  return allWorktreesDirs(basePath).some((wtDir) => isOwnContainer(wtDir) && isStrictlyBelow(wtDir, targetPath, use));
 }
 
 /** True when `targetPath` really is the folder `name` in one of the containers, not a link to another folder. */
@@ -738,7 +738,7 @@ export function verifyBranchFreeForWorktreeAdd(
   const blocking = staleRegistrations().find((entry) =>
     entry.branch === branch ||
     normalizePathForComparison(entry.path) === normalizePathForComparison(wtPath) ||
-    (entry.branch === "" && isInsideWorktreesDir(basePath, entry.path)),
+    (entry.branch === "" && isInsideWorktreesDir(basePath, entry.path, "read")),
   );
   if (!blocking) return; // the retry prune cleared everything that could block this add
 

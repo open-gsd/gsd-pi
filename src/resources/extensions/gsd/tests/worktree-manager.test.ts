@@ -1,6 +1,6 @@
 import { describe, test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { execSync } from "node:child_process";
@@ -359,6 +359,21 @@ describe("createWorktree — stale worktree registration (#2317)", () => {
 
 describe("verifyBranchFreeForWorktreeAdd (#2317)", () => {
   const staleEntry = { path: "/repo/.gsd-worktrees/M013", branch: "worktree/M013", isBare: false };
+
+  test("an undeterminable branch still blocks creation behind an unavailable state folder", (t) => {
+    const base = mkdtempSync(join(tmpdir(), "gsd-registration-"));
+    const state = join(base, ".gsd");
+    symlinkSync(join(base, "offline"), state, "junction");
+    t.after(() => {
+      unlinkSync(state);
+      rmSync(base, { recursive: true, force: true });
+    });
+    const path = join(state, "worktrees", "M014");
+    assert.throws(() => verifyBranchFreeForWorktreeAdd(base, "M014", "worktree/M014", worktreePath(base, "M014"), {
+      list: () => [{ path, branch: "", isBare: false }],
+      prune: () => {},
+    }), { code: GSD_LOCK_HELD, message: /stale worktree registration/ });
+  });
 
   test("retries prune once and passes when the stale registration clears", () => {
     let listCalls = 0;

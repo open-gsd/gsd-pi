@@ -2,7 +2,7 @@
 //
 // Imports nothing from other GSD files, so any module can use it.
 
-import { lstatSync, realpathSync } from "node:fs";
+import { lstatSync, readlinkSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 /** Names Windows reserves for devices, also with an extension: `NUL`, `com1.txt`. */
@@ -19,12 +19,22 @@ export function isSafePathSegment(name: string, platform: NodeJS.Platform = proc
   return platform !== "win32" || !(/[<>:"|?*]|[. ]$/.test(name) || WINDOWS_DEVICE_NAME_RE.test(name));
 }
 
+// Windows lstat can follow a volume or share junction and report its target missing.
+function hasUnreportedEntry(path: string): boolean {
+  if (process.platform !== "win32") return false;
+  try { readlinkSync(path); return true; } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return code !== "ENOENT" && code !== "ENOTDIR";
+  }
+}
+
 /**
  * The real path of `path`: links are followed and Windows short names are
  * written out. The part that does not exist yet is kept as given. Compare two
- * results with `relative`, which ignores case on Windows.
+ * results with `relative`, which ignores case on Windows. Only read-only
+ * comparisons may treat an unavailable link like a missing path.
  */
-export function canonicalPath(path: string): string {
+export function canonicalPath(path: string, use: "read" | "mutation" = "mutation"): string {
   const absolute = resolve(path);
   try {
     return realpathSync.native(absolute);
@@ -32,23 +42,26 @@ export function canonicalPath(path: string): string {
     const code = (error as NodeJS.ErrnoException).code;
     const parent = dirname(absolute);
     if (code !== "ENOENT" && code !== "ENOTDIR") throw error;
-    return parent === absolute ? absolute : join(canonicalPath(parent), basename(absolute));
+    if (parent === absolute) return absolute;
+    // A missing target still leaves a directory entry at the link itself.
+    if (use === "mutation" && (lstatSync(absolute, { throwIfNoEntry: false })?.isSymbolicLink() ?? hasUnreportedEntry(absolute))) throw error;
+    return join(canonicalPath(parent, use), basename(absolute));
   }
 }
 
 /** True when both paths lead to the same place, however they are spelled. */
 export function isSamePath(a: string, b: string): boolean {
   try {
-    return relative(canonicalPath(a), canonicalPath(b)) === "";
+    return relative(canonicalPath(a, "read"), canonicalPath(b, "read")) === "";
   } catch {
     return false;
   }
 }
 
 /** True when `path` lies below `root`. The root itself does not, nor does a path that cannot be resolved. */
-export function isStrictlyBelow(root: string, path: string): boolean {
+export function isStrictlyBelow(root: string, path: string, use: "read" | "mutation" = "mutation"): boolean {
   try {
-    const rest = relative(canonicalPath(root), canonicalPath(path));
+    const rest = relative(canonicalPath(root, use), canonicalPath(path, use));
     return rest !== "" && !isAbsolute(rest) && rest.split(sep)[0] !== "..";
   } catch {
     return false;
@@ -61,15 +74,17 @@ export function nonPlainStatePath(root: string, target: string, kind: "file" | "
   let current = root;
   try {
     const rel = relative(root, target);
+    const realRoot = kind === "links" ? root : canonicalPath(root);
     for (const part of rel.split(sep)) {
       if (kind !== "links" && !isSafePathSegment(part)) return target;
       current = join(current, part);
       const entry = lstatSync(current, { throwIfNoEntry: false });
-      if (!entry) break;
+      if (!entry && hasUnreportedEntry(current)) return current;
+      if (!entry) continue;
       if (kind === "links" && !entry.isSymbolicLink()) continue;
       const wantFile = kind === "file" && relative(current, target) === "";
       if (wantFile ? !entry.isFile() || entry.nlink > 1 : !entry.isDirectory()) return current;
     }
-    if (kind !== "links" && process.platform === "win32" && relative(join(canonicalPath(root), rel), canonicalPath(target))) return target;
+    if (kind !== "links" && process.platform === "win32" && relative(join(realRoot, rel), canonicalPath(target))) return target;
   } catch { if (kind !== "links") return current; }
 }
