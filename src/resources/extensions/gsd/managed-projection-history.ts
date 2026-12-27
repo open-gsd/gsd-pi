@@ -638,6 +638,17 @@ export function scanProjectionJournalWedges(basePath: string): ProjectionJournal
       continue;
     }
     if (stat.isSymbolicLink() || !stat.isFile()) continue;
+    // Same filter as recoverManagedProjectionMutations: clearly foreign
+    // files (e.g. .DS_Store) are skipped, never parsed as journals; files
+    // inside the .gsd namespace are interrupted journal-bound artifacts,
+    // which recovery treats as fail-closed anomalies, so they list as
+    // malformed instead of silently disappearing from the report.
+    if (!name.endsWith(".json")) {
+      if (name.startsWith(".gsd")) {
+        malformed.push({ journalName: name, reason: "non-JSON file in the .gsd namespace (recovery treats it as an invalid journal)" });
+      }
+      continue;
+    }
     let parsed: unknown;
     try {
       parsed = JSON.parse(readFileSync(entryPath, "utf8"));
@@ -651,7 +662,11 @@ export function scanProjectionJournalWedges(basePath: string): ProjectionJournal
     }
     const record = parsed as Record<string, unknown>;
     const logicalPath = record["logicalPath"];
-    const operation = record["operation"];
+    // persistMutation() stores the operation with the "v2-" prefix; strip
+    // it exactly like validateMutation() does so real journals are
+    // recognized instead of listing as malformed.
+    const storedOperation = record["operation"];
+    const operation = typeof storedOperation === "string" ? storedOperation.replace(/^v2-/u, "") : storedOperation;
     if (typeof logicalPath !== "string" || logicalPath.length === 0
       || (operation !== "write" && operation !== "remove" && operation !== "remove-tree")) {
       malformed.push({ journalName: name, reason: "entry lacks logicalPath or a known operation" });
