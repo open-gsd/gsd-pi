@@ -82,6 +82,11 @@ interface GuardedWorktreeRemoval {
   status: 'removed' | 'live-session' | 'preserved' | 'partial'
 }
 
+interface WorktreeMergeCheck {
+  empty: boolean
+  error?: string
+}
+
 interface ExtensionModules {
   createWorktree: (basePath: string, name: string) => { path: string; branch: string }
   listWorktrees: (basePath: string) => Array<{ name: string; path: string; branch: string }>
@@ -93,7 +98,11 @@ interface ExtensionModules {
   formatUnremovedWorktreeReason: (removal: GuardedWorktreeRemoval) => string | null
   findLiveWorktreeSession: (basePath: string, worktree: ListedWorktree) => LiveWorktreeSession | null
   formatLiveWorktreeSession: (session: LiveWorktreeSession) => string
-  mergeWorktreeToMain: (basePath: string, name: string, commitMessage: string, branch?: string) => void
+  checkWorktreeMerge: (basePath: string, status: WorktreeStatus, mainBranch: string) => WorktreeMergeCheck
+  mergeWorktreeToMain: (
+    basePath: string, name: string, commitMessage: string, branch?: string,
+    mainBranch?: string, check?: WorktreeMergeCheck,
+  ) => void
   diffWorktreeAll: (basePath: string, name: string, branch?: string) => WorktreeDiff
   diffWorktreeNumstat: (basePath: string, name: string, branch?: string) => Array<{ added: number; removed: number }>
   worktreeBranchName: (name: string) => string
@@ -113,6 +122,7 @@ interface MergeModules {
 interface WorktreeManagerModule {
   createWorktree: ExtensionModules['createWorktree']
   listWorktrees: ExtensionModules['listWorktrees']
+  checkWorktreeMerge: ExtensionModules['checkWorktreeMerge']
   mergeWorktreeToMain: ExtensionModules['mergeWorktreeToMain']
   diffWorktreeAll: ExtensionModules['diffWorktreeAll']
   diffWorktreeNumstat: ExtensionModules['diffWorktreeNumstat']
@@ -179,6 +189,7 @@ async function loadExtensionModules(): Promise<ExtensionModules> {
     formatUnremovedWorktreeReason: guarded.formatUnremovedWorktreeReason,
     findLiveWorktreeSession: liveSession.findLiveWorktreeSession,
     formatLiveWorktreeSession: liveSession.formatLiveWorktreeSession,
+    checkWorktreeMerge: wtMgr.checkWorktreeMerge,
     mergeWorktreeToMain: wtMgr.mergeWorktreeToMain,
     diffWorktreeAll: wtMgr.diffWorktreeAll,
     diffWorktreeNumstat: wtMgr.diffWorktreeNumstat,
@@ -280,7 +291,13 @@ async function doMerge(ext: ExtensionModules, basePath: string, name: string): P
 
   const mergeExt = await loadMergeModules()
   const status = getWorktreeStatus(ext, basePath, name, wt.path, wt.branch)
-  if (status.filesChanged === 0 && !status.uncommitted) {
+  const mainBranch = ext.nativeDetectMainBranch(basePath)
+  const check = ext.checkWorktreeMerge(basePath, status, mainBranch)
+  if (check.error) {
+    process.stderr.write(chalk.red(`${check.error}\n`))
+    process.exit(1)
+  }
+  if (check.empty) {
     process.stderr.write(chalk.dim(`Worktree "${name}" has no changes to merge.\n`))
     // Clean up empty worktree
     const unremoved = ext.formatUnremovedWorktreeReason(
@@ -307,11 +324,11 @@ async function doMerge(ext: ExtensionModules, basePath: string, name: string): P
   const commitType = mergeExt.inferCommitType(name)
   const commitMessage = `${commitType}: merge worktree ${name}\n\nGSD-Worktree: ${name}`
 
-  process.stderr.write(`\nMerging ${chalk.bold.cyan(name)} → ${chalk.magenta(ext.nativeDetectMainBranch(basePath))}\n`)
+  process.stderr.write(`\nMerging ${chalk.bold.cyan(name)} → ${chalk.magenta(mainBranch)}\n`)
   process.stderr.write(chalk.dim(`  ${status.filesChanged} files, ${chalk.green(`+${status.linesAdded}`)} ${chalk.red(`-${status.linesRemoved}`)}\n\n`))
 
   try {
-    ext.mergeWorktreeToMain(basePath, name, commitMessage, wt.branch)
+    ext.mergeWorktreeToMain(basePath, name, commitMessage, wt.branch, undefined, check)
     const unremoved = ext.formatUnremovedWorktreeReason(
       ext.removeWorktreeGuarded(basePath, wt, { ignoreLiveSession: true }),
     )
@@ -325,7 +342,12 @@ async function doMerge(ext: ExtensionModules, basePath: string, name: string): P
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
     process.stderr.write(chalk.red(`✗ Merge failed: ${msg}\n`))
-    process.stderr.write(chalk.dim('  Resolve conflicts manually, then run gsd worktree merge again.\n'))
+    const code = err instanceof Error && 'code' in err ? err.code : undefined
+    if (code === 'GSD_STALE_STATE') process.exit(1)
+    const hint = code === 'GSD_MERGE_CONFLICT' && !msg.includes('__dirty_working_tree__')
+      ? `In the worktree, merge ${mainBranch} into ${wt.branch}, resolve conflicts and commit there, then retry gsd worktree merge ${name}.`
+      : 'Resolve conflicts manually, then run gsd worktree merge again.'
+    process.stderr.write(chalk.dim(`  ${hint}\n`))
     process.exit(1)
   }
 }

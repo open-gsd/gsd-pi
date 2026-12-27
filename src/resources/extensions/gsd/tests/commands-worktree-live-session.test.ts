@@ -271,3 +271,211 @@ test("/worktree remove all keeps the live session's worktree and removes the oth
   assert.match(note.message, /Removed: .*M007/);
   assert.match(note.message, /Not removed: .*M008.* \(in use by a running auto-mode session/);
 });
+
+for (const [branch, conflict] of [
+  ["milestone/M001", "content"],
+  ["worktree/M001", "content"],
+  ["milestone/M001", "delete/modify"],
+  ["milestone/M001", "directory/file"],
+] as const) {
+  test(`/gsd worktree merge keeps ${branch} on ${conflict} conflict and cleans up after retry`, async (t) => {
+    const base = makeRepo(t);
+    const wt = addMilestoneWorktree(base, "M001");
+    if (branch !== "milestone/M001") git(wt, ["branch", "-m", branch]);
+    if (conflict === "directory/file") {
+      writeFileSync(join(wt, "df"), "file\n");
+      mkdirSync(join(base, "df"));
+      writeFileSync(join(base, "df", "child"), "child\n");
+    } else {
+      writeFileSync(join(wt, "README.md"), "work\n");
+      if (conflict === "delete/modify") git(base, ["rm", "README.md"]);
+      else writeFileSync(join(base, "README.md"), "main\n");
+    }
+    commitInWorktree(wt, "extra");
+    git(base, ["add", "."]);
+    git(base, ["commit", "-m", "main"]);
+    const tip = git(wt, ["rev-parse", "HEAD"]);
+    const main = git(base, ["rev-parse", "HEAD"]);
+    const merge = () => run(base, "merge M001");
+
+    const [failed] = await merge();
+    assert.equal(failed.level, "error");
+    assert.match(failed.message, /Merge conflicts detected/);
+    assert.equal(git(base, ["rev-parse", "HEAD"]), main);
+    assert.equal(git(base, ["status", "--porcelain"]), "");
+    for (const marker of ["MERGE_HEAD", "MERGE_MSG", "SQUASH_MSG", "AUTO_MERGE"]) {
+      assert.equal(existsSync(join(base, ".git", marker)), false, marker);
+    }
+    assert.equal(existsSync(wt), true);
+    assert.equal(git(base, ["rev-parse", branch]), tip);
+    assert.equal(git(wt, ["status", "--porcelain"]), "");
+    assert.match(failed.message, /merge main.*resolve.*commit.*retry/i);
+
+    // Resolve in the source checkout, choosing its version of the conflicting paths.
+    assert.throws(() => git(wt, ["merge", "main", "--no-edit"]));
+    git(wt, ["add", "-A"]); // Mark Git’s renamed file in a directory/file conflict resolved.
+    git(wt, ["restore", "--source=HEAD", "--staged", "--worktree", "--", "."]);
+    git(wt, ["commit", "-m", "resolve"]);
+    const [retried] = await merge();
+    assert.equal(retried.level, "info", retried.message);
+    assert.equal(git(base, ["show", "HEAD:extra"]), "extra");
+    assert.equal(git(base, ["rev-parse", "HEAD^"]), main);
+    assert.equal(existsSync(wt), false);
+    assert.equal(git(base, ["branch", "--list", branch]), "");
+  });
+}
+
+test("/gsd worktree merge keeps the source when the squash makes no commit", async (t) => {
+  const base = makeRepo(t);
+  const wt = addMilestoneWorktree(base, "M001");
+  commitInWorktree(wt, "source-only");
+  const tip = git(wt, ["rev-parse", "HEAD"]);
+  const main = git(base, ["rev-parse", "HEAD"]);
+  const hooks = join(base, ".git", "hooks");
+  mkdirSync(hooks, { recursive: true });
+  writeFileSync(join(hooks, "pre-commit"), "#!/bin/sh\necho nothing to commit >&2\nexit 1\n", { mode: 0o755 });
+
+  const [result] = await run(base, "merge M001");
+  assert.equal(git(base, ["rev-parse", "HEAD"]), main);
+  assert.equal(existsSync(wt), true);
+  assert.equal(git(base, ["rev-parse", "milestone/M001"]), tip);
+  assert.equal(result.level, "error");
+  assert.match(result.message, /No squash commit was made/);
+  assert.doesNotMatch(result.message, /resolve conflicts/i);
+});
+
+test("/gsd worktree merge does not discard a commit hidden by the status display", async (t) => {
+  const base = makeRepo(t);
+  const wt = addMilestoneWorktree(base, "M007");
+  mkdirSync(join(wt, ".gsd"), { recursive: true });
+  writeFileSync(join(wt, ".gsd", "STATE.md"), "source only\n");
+  git(wt, ["add", "-f", ".gsd/STATE.md"]);
+  git(wt, ["commit", "-m", "state"]);
+
+  const [result] = await run(base, "merge M007");
+  assert.equal(result.level, "info", result.message);
+  assert.equal(git(base, ["show", "main:.gsd/STATE.md"]), "source only");
+});
+
+test("/gsd worktree merge names at most five staged or unmerged paths", async (t) => {
+  const base = makeRepo(t);
+  const wt = addMilestoneWorktree(base, "M001");
+  commitInWorktree(wt, "work");
+  git(base, ["checkout", "-b", "other"]);
+  writeFileSync(join(base, "README.md"), "other\n");
+  git(base, ["commit", "-am", "other"]);
+  git(base, ["checkout", "main"]);
+  writeFileSync(join(base, "README.md"), "main\n");
+  git(base, ["commit", "-am", "main"]);
+  assert.throws(() => git(base, ["merge", "other"]));
+  for (let i = 1; i <= 5; i++) writeFileSync(join(base, `file${i}`), "staged\n");
+  git(base, ["add", "file*"]);
+  const before = git(base, ["ls-files", "--stage"]);
+  const [result] = await run(base, "merge M001");
+  assert.equal(result.level, "error");
+  assert.match(result.message, /README\.md.*file4/);
+  assert.doesNotMatch(result.message, /file5/);
+  assert.match(result.message, /Commit or unstage them, then run the same command again/);
+  assert.equal(git(base, ["ls-files", "--stage"]), before);
+  assert.equal(existsSync(wt), true);
+});
+
+test("/gsd worktree merge still removes an empty worktree with staged changes on main", async (t) => {
+  const base = makeRepo(t);
+  const wt = addMilestoneWorktree(base, "M001");
+  writeFileSync(join(base, "mine"), "staged\n");
+  git(base, ["add", "mine"]);
+  const [result] = await run(base, "merge M001");
+  assert.equal(result.message, "Removed empty worktree M001.");
+  assert.equal(git(base, ["show", ":mine"]), "staged");
+  assert.equal(existsSync(wt), false);
+});
+
+test("/gsd worktree merge explains how to finish after an empty squash on advanced main", async (t) => {
+  const base = makeRepo(t);
+  const wt = addMilestoneWorktree(base, "M001");
+  commitInWorktree(wt, "feature");
+  git(base, ["merge", "--squash", "milestone/M001"]);
+  git(base, ["commit", "-m", "squash feature"]);
+  commitInWorktree(base, "later");
+  const head = git(base, ["rev-parse", "HEAD"]);
+  const merge = () => run(base, "merge M001");
+
+  const [kept] = await merge();
+  assert.equal(kept.level, "error");
+  assert.equal(existsSync(wt), true);
+  assert.match(kept.message, /In the worktree, merge main into milestone\/M001, check the result, then run the same command again\./);
+  assert.doesNotMatch(kept.message, /git reset/);
+
+  git(wt, ["merge", "--no-edit", "main"]);
+  assert.equal(git(wt, ["diff", "--stat", "main", "HEAD"]), "");
+  const [done] = await merge();
+  assert.equal(done.message, "Removed empty worktree M001.");
+  assert.equal(git(base, ["rev-parse", "HEAD"]), head);
+  assert.equal(existsSync(wt), false);
+  assert.equal(git(base, ["branch", "--list", "milestone/M001"]), "");
+});
+
+test("/gsd worktree merge explains a rejected squash commit only in the checked run", async (t) => {
+  const base = makeRepo(t);
+  const wt = addMilestoneWorktree(base, "M001");
+  commitInWorktree(wt, "feature");
+  commitInWorktree(base, "later");
+  const hook = join(base, ".git", "hooks", "pre-commit");
+  mkdirSync(dirname(hook), { recursive: true });
+  writeFileSync(join(base, "README.md"), "local edit\n");
+  writeFileSync(hook, `#!/bin/sh
+if [ "$(git show :feature)" = "feature" ]; then
+  git add README.md
+  echo refused >&2
+  exit 1
+fi
+`, { mode: 0o755 });
+  const merge = () => run(base, "merge M001");
+
+  const [failed] = await merge();
+  assert.equal(failed.level, "error");
+  assert.equal(git(base, ["diff", "--cached", "--name-only"]), "README.md\nfeature");
+  assert.equal(existsSync(wt), true);
+  assert.match(failed.message, /refused/);
+  assert.match(failed.message, /merge result is still staged.*fix the cause.*git reset --merge.*main checkout.*run the same command again/i);
+  assert.match(failed.message, /make and commit it in the worktree, not in the main checkout/i);
+  assert.match(failed.message, /Unstage any file there that is not part of the merge/);
+  assert.doesNotMatch(failed.message, /resolve conflicts/i);
+
+  writeFileSync(join(wt, "feature"), "repaired\n");
+  git(wt, ["commit", "-am", "repair feature"]);
+  const [blocked] = await merge();
+  assert.match(blocked.message, /Commit or unstage them/);
+  assert.doesNotMatch(blocked.message, /git reset/);
+  git(base, ["restore", "--staged", "README.md"]);
+  git(base, ["reset", "--merge"]);
+  const [done] = await merge();
+  assert.equal(done.level, "info", done.message);
+  assert.equal(git(base, ["show", "HEAD:feature"]), "repaired");
+  assert.equal(git(base, ["status", "--porcelain"]), "M README.md");
+  assert.match(git(base, ["diff", "--", "README.md"]), /\+local edit/);
+  assert.equal(existsSync(wt), false);
+});
+
+test("/gsd worktree merge explains a missing local main branch and retries after checkout", async (t) => {
+  const base = makeRepo(t);
+  const wt = addMilestoneWorktree(base, "M001");
+  commitInWorktree(wt, "feature");
+  git(base, ["update-ref", "refs/remotes/origin/main", "HEAD"]);
+  git(base, ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
+  git(base, ["branch", "-m", "topic"]);
+  const merge = () => run(base, "merge M001");
+
+  const [failed] = await merge();
+  assert.equal(failed.level, "error");
+  assert.match(failed.message, /no local main branch.*origin\/main.*run the same command again/i);
+  assert.doesNotMatch(failed.message, /rev-parse|ambiguous argument|git reset/);
+  assert.equal(existsSync(wt), true);
+
+  git(base, ["checkout", "-b", "main", "origin/main"]);
+  const [done] = await merge();
+  assert.equal(done.level, "info", done.message);
+  assert.equal(git(base, ["show", "main:feature"]), "feature");
+  assert.equal(existsSync(wt), false);
+});

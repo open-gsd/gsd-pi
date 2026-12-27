@@ -693,6 +693,7 @@ Use `/gsd worktree` from an active TUI session to inspect and clean up GSD-manag
 
 Safety behavior:
 
+- If there is work to merge, `merge` stops before auto-commit when the main checkout has staged changes or unmerged files. Commit or unstage those changes before retrying.
 - `merge` auto-commits dirty worktree changes before merging when possible.
 - `merge` refuses to continue if the project root is not on the detected main branch; check out the main branch and rerun it.
 - `clean` never deletes worktrees with pending file changes.

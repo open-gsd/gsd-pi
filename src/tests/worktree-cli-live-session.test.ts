@@ -8,7 +8,7 @@ import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -167,4 +167,72 @@ test("gsd worktree clean keeps a worktree whose branch has unmerged commits", as
   assert.equal(existsSync(wtPath), true);
   assert.match(output, /Kept .*M007.* \(1 changed files\)/);
   assert.match(output, /Cleaned 0 worktrees\./);
+});
+
+test("gsd worktree merge refuses staged files before auto-commit and retries after unstaging", async (t) => {
+  const base = makeRepo(t);
+  const wt = addMilestoneWorktree(base, "M001");
+  const main = git(base, ["rev-parse", "HEAD"]);
+  writeFileSync(join(wt, "work.txt"), "work\n");
+  writeFileSync(join(base, "README.md"), "staged\n");
+  writeFileSync(join(base, "new file"), "new\n");
+  git(base, ["add", "README.md", "new file"]);
+  writeFileSync(join(base, "README.md"), "staged\nunstaged\n");
+  const index = readFileSync(join(base, ".git", "index"));
+  const merge = () => runCli(t, ["worktree", "merge", "M001"], () => handleMerge(base, ["M001"]));
+
+  const refused = await merge();
+  assert.equal(git(base, ["diff", "--name-only", main, "HEAD"]), "");
+  assert.equal(refused.exitCode, 1, refused.output);
+  assert.match(refused.output, /README\.md/);
+  assert.match(refused.output, /new file/);
+  assert.match(refused.output, /Commit or unstage them, then run the same command again/);
+  assert.doesNotMatch(refused.output, /git reset/);
+  assert.deepEqual(readFileSync(join(base, ".git", "index")), index);
+  assert.equal(readFileSync(join(base, "README.md"), "utf8"), "staged\nunstaged\n");
+  assert.equal(readFileSync(join(base, "new file"), "utf8"), "new\n");
+  assert.equal(git(base, ["rev-parse", "HEAD"]), main);
+  assert.equal(git(wt, ["rev-parse", "HEAD"]), main);
+  assert.equal(git(wt, ["status", "--porcelain"]), "?? work.txt");
+
+  git(base, ["restore", "--staged", "README.md", "new file"]);
+  const retry = await merge();
+  assert.equal(retry.exitCode, undefined, retry.output);
+  assert.equal(git(base, ["diff", "--name-only", main, "HEAD"]), "work.txt");
+  assert.equal(readFileSync(join(base, "README.md"), "utf8"), "staged\nunstaged\n");
+  assert.equal(readFileSync(join(base, "new file"), "utf8"), "new\n");
+  assert.equal(existsSync(wt), false);
+});
+
+test("gsd worktree merge gives recovery steps for a rejected squash commit", async (t) => {
+  const base = makeRepo(t);
+  const wt = addMilestoneWorktree(base, "M001");
+  writeFileSync(join(wt, "feature"), "work\n");
+  git(wt, ["add", "feature"]);
+  git(wt, ["commit", "-m", "work"]);
+  const hooks = join(base, ".git", "hooks");
+  mkdirSync(hooks, { recursive: true });
+  const hook = join(hooks, "pre-commit");
+  writeFileSync(hook, `#!/bin/sh
+if [ "$(git show :feature)" = "work" ]; then
+  echo refused >&2
+  exit 1
+fi
+`, { mode: 0o755 });
+  const merge = () => runCli(t, ["worktree", "merge", "M001"], () => handleMerge(base, ["M001"]));
+
+  const failed = await merge();
+  assert.equal(failed.exitCode, 1);
+  assert.equal(git(base, ["diff", "--cached", "--name-only"]), "feature");
+  assert.match(failed.output, /merge result is still staged.*fix the cause.*git reset --merge.*main checkout.*run the same command again/i);
+  assert.match(failed.output, /make and commit it in the worktree, not in the main checkout/i);
+  assert.match(failed.output, /Unstage any file there that is not part of the merge/);
+  assert.doesNotMatch(failed.output, /resolve conflicts/i);
+  writeFileSync(join(wt, "feature"), "repaired\n");
+  git(wt, ["commit", "-am", "repair feature"]);
+  git(base, ["reset", "--merge"]);
+  const retry = await merge();
+  assert.equal(retry.exitCode, undefined, retry.output);
+  assert.equal(git(base, ["show", "HEAD:feature"]), "repaired");
+  assert.equal(existsSync(wt), false);
 });
