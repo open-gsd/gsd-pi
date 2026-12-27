@@ -1179,3 +1179,64 @@ test("#3011: equal-timestamp labeled runs decide by recording order, not match-s
 
   assert.deepEqual(mismatches, [], "the newer exact pass must win the equal-timestamp tie");
 });
+
+function failedRecording(claim: string, recorded: string) {
+  const [mismatch] = crossReferenceEvidence(
+    [{ command: claim, exitCode: 0, verdict: "passed" }],
+    [{ kind: "bash", toolCallId: "lint", command: recorded, exitCode: 1, outputSnippet: "", timestamp: 1 }],
+  );
+  assert.equal(mismatch?.severity, "error");
+  return mismatch;
+}
+
+test("#3397 a shorter lint run did not check the extra file", () => {
+  const run = "bin/lint app/a.rb app/b.rb test/a_test.rb";
+  const mismatch = failedRecording(run + " test/never_checked_test.rb", run);
+  assert.equal(mismatch.notRun, true);
+  assert.match(mismatch.reason, /Only in the claim: test\/never_checked_test\.rb/);
+  assert.match(mismatch.reason, /Closest recorded command \(exit code 1\): bin\/lint/);
+  assert.doesNotMatch(mismatch.reason, /actual exitCode/);
+});
+
+test("#3397 the differing file survives the notification store limit", () => {
+  const run = "bin/lint " + Array.from({ length: 9 }, (_, i) => "app/services/billing/component_" + i + ".rb").join(" ");
+  const { reason } = failedRecording(run + " test/never_test.rb", run);
+  assert.match(reason.slice(0, 220), /Only in the claim: test\/never_test\.rb/);
+  assert.match(reason, /component_0.*\.\.\..*component_8/);
+});
+
+test("#3397 a script sharing words need not contain the claimed command", () => {
+  const { reason } = failedRecording("npm run lint missing.js", "npm run lint other.js && echo done");
+  assert.match(reason, /no run of exactly this command/);
+  assert.doesNotMatch(reason, /compound script/);
+});
+
+test("#3397 quoting and shell wrappers still report the recorded failure", () => {
+  for (const command of ["node 'check.js'", "cd x && node check.js", "node check.js > out.log", 'cd "a && b" && node check.js']) {
+    const mismatch = failedRecording(command, "node check.js");
+    assert.equal(mismatch.notRun, undefined);
+    assert.match(mismatch.reason, /Claimed exitCode=0 but actual exitCode=1/);
+  }
+});
+
+test("#3397 mask both commands before taking differences or shortening text", () => {
+  const claim = "npm run lint --token hidden --password 'hidden phrase' TOKEN=" + "x".repeat(180) +
+    "hidden \x1b[2Jhttps://user:hidden@host/\u202efile\nend";
+  const { reason } = failedRecording(claim, "npm run lint --token hidden");
+  const [warning] = crossReferenceEvidence([{ command: claim, exitCode: 0, verdict: "passed" }], []);
+  for (const message of [reason, warning.reason]) {
+    assert.doesNotMatch(message, /hidden|phrase|x{5}|user:|\[2J|[\p{Cc}\p{Cf}]/u);
+    assert.match(message, /redacted/);
+  }
+  assert.match(reason, /Only in the claim: .*redacted/);
+  assert.match(reason, /--token .*redacted/);
+});
+
+test("#3397 comparing and masking long arguments stays fast", { timeout: 2000 }, () => {
+  const start = performance.now();
+  for (const character of ["a", "-"]) {
+    const { reason } = failedRecording(character.repeat(100_000) + "tail", character.repeat(10));
+    assert.match(reason, /\.\.\..*tail/);
+  }
+  assert.ok(performance.now() - start < 2000);
+});

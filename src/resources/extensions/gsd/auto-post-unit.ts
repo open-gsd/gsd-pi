@@ -95,7 +95,11 @@ import {
   holdQuickTask,
   promoteHeldQuickTask,
 } from "./db/writers/unit-dispatch-sidecars.js";
-import { getEvidence, clearEvidenceFromDisk, archiveEvidenceToBlocked, isExecutionToolName } from "./safety/evidence-collector.js";
+import {
+  getEvidence, clearEvidenceFromDisk, archiveEvidenceToBlocked, isExecutionToolName,
+  type EvidenceEntry,
+} from "./safety/evidence-collector.js";
+import { isGsdWorkflowToolInvocation, isLikelyCommand } from "./verification-gate.js";
 import { removeProjectionFileSync } from "./atomic-write.js";
 import {
   validateFileChanges,
@@ -103,7 +107,7 @@ import {
   readCommittedHeadSha,
   type FileChangeAudit,
 } from "./safety/file-change-validator.js";
-import { crossReferenceEvidence, type ClaimedEvidence } from "./safety/evidence-cross-ref.js";
+import { crossReferenceEvidence, describeCommand, type ClaimedEvidence } from "./safety/evidence-cross-ref.js";
 import { validateContent } from "./safety/content-validator.js";
 import { resolveSafetyHarnessConfig } from "./safety/safety-harness.js";
 import { resolveExpectedArtifactPath as resolveArtifactForContent } from "./auto-artifact-paths.js";
@@ -799,12 +803,10 @@ export function _shouldDispatchQuickTaskForTest(
     hasHeldQuickTask();
 }
 
-export function _hasExecutionToolCallsInSessionForTest(entries: readonly unknown[]): boolean {
+function* sessionToolCalls(entries: readonly unknown[]): Generator<{ id: unknown; name: unknown }> {
   for (const entry of entries) {
     const e = entry as any;
-    if (e?.type === "toolCall" && isExecutionToolName(e?.name ?? e?.toolName)) {
-      return true;
-    }
+    if (e?.type === "toolCall") yield { id: e.id, name: e.name ?? e.toolName };
 
     // Accept both session-manager entries ({type: "message", message}) and
     // bare agent-end messages ({role, content}) — the auto loop passes the
@@ -813,10 +815,36 @@ export function _hasExecutionToolCallsInSessionForTest(entries: readonly unknown
     if (!msg || msg.role !== "assistant" || !Array.isArray(msg.content)) continue;
     for (const block of msg.content) {
       if (block?.type !== "toolCall") continue;
-      if (isExecutionToolName(block?.toolName ?? block?.name)) return true;
+      yield { id: block.id, name: block.toolName ?? block.name };
     }
   }
+}
+
+export function _hasExecutionToolCallsInSessionForTest(entries: readonly unknown[]): boolean {
+  for (const { name } of sessionToolCalls(entries)) {
+    if (isExecutionToolName(name)) return true;
+  }
   return false;
+}
+
+/** Only expand warning visibility when every execution has a usable recording (#3397). */
+export function _isExecutionEvidenceCompleteForTest(
+  recorded: readonly EvidenceEntry[],
+  entries: readonly unknown[],
+): boolean {
+  const ids = new Set<string>();
+  for (const entry of recorded) {
+    if (entry.kind !== "bash") continue;
+    if (!entry.command.trim()) return false;
+    ids.add(entry.toolCallId);
+  }
+  if (!ids.size) return false;
+  for (const { id, name } of sessionToolCalls(entries)) {
+    // These tools can execute commands outside the collector.
+    if (typeof name === "string" && /^(?:mcp__.+__)?(?:bg_shell|subagent|agent|task)$/i.test(name.trim())) return false;
+    if (isExecutionToolName(name) && (typeof id !== "string" || !ids.has(id))) return false;
+  }
+  return true;
 }
 
 export function shouldDeferCloseoutGitAction(unitType: string): boolean {
@@ -2032,16 +2060,26 @@ export async function postUnitPreVerification(pctx: PostUnitContext, opts?: PreV
                     ? opts.agentEndMessages
                     : (ctx.sessionManager?.getEntries?.() ?? []);
                   const hasSessionExecutionCalls = _hasExecutionToolCallsInSessionForTest(entries);
-                  if (hasSessionExecutionCalls) {
+                  const visible = hasSessionExecutionCalls
+                    ? missingCommandMismatches.filter(({ claimed }) =>
+                      isLikelyCommand(claimed.command) && !isGsdWorkflowToolInvocation(claimed.command))
+                    : missingCommandMismatches;
+                  if (hasSessionExecutionCalls && !_isExecutionEvidenceCompleteForTest(actual, entries)) {
                     debugLog("postUnit", {
                       phase: "safety-evidence-xref",
                       taskId: sTid,
-                      suppressedWarning: "evidence-empty-but-session-has-exec-calls",
+                      suppressedWarning: "evidence-incomplete",
                     });
-                  } else {
-                    logWarning("safety", `evidence mismatch: ${missingCommandMismatches.length} claimed command(s) not found in recorded execution calls`);
+                  } else if (visible.length > 0) {
+                    const shown = visible.slice(0, MAX_NOTIFICATION_DETAILS)
+                      .map(({ claimed }) => `"${describeCommand(claimed.command)}"`);
+                    const more = visible.length - shown.length;
+                    const summary = actual.some(entry => entry.kind === "bash")
+                      ? `task ${sTid} claimed ${visible.length} command(s) with no recorded run in this attempt`
+                      : `GSD recorded no commands in this attempt, so it could not check ${visible.length} command(s) that task ${sTid} claimed`;
                     ctx.ui.notify(
-                      `Safety: task ${sTid} claimed ${missingCommandMismatches.length} command(s) not found in recorded execution calls`,
+                      `Safety: ${summary}: ${shown.join(", ")}${more ? ` and ${more} more` : ""}. ` +
+                      "Do not rely on the claimed result without your own check.",
                       "warning",
                     );
                   }
@@ -2087,10 +2125,15 @@ export async function postUnitPreVerification(pctx: PostUnitContext, opts?: PreV
                   } catch (clearError) {
                     debugLog("postUnit", { phase: "safety-evidence-clear", error: String(clearError) });
                   }
-                  const mismatchDetail =
-                    `"${blockingMismatch.claimed.command.slice(0, 80)}" — ${blockingMismatch.reason}`;
+                  const description = blockingMismatch.notRun
+                    ? "but has no recorded run of that exact command"
+                    : "that failed in recorded execution";
+                  const command = blockingMismatch.notRun
+                    ? describeCommand(blockingMismatch.claimed.command)
+                    : blockingMismatch.claimed.command.slice(0, 80);
+                  const mismatchDetail = `"${command}" — ${blockingMismatch.reason}`;
                   ctx.ui.notify(
-                    `Safety: task ${sTid} claimed passing verification that failed in recorded execution (${mismatchDetail}). ${routePresentation.exitInstruction}`,
+                    `Safety: task ${sTid} claimed passing verification ${description} (${mismatchDetail}). ${routePresentation.exitInstruction}`,
                     "error",
                   );
                   // Commit the unit's work before pausing so the blocked Attempt

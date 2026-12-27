@@ -9,6 +9,7 @@
 
 import { INCONCLUSIVE_EXIT_CODE } from "./evidence-collector.js";
 import type { BashEvidence, EvidenceEntry } from "./evidence-collector.js";
+import { redactSecrets } from "../redact-secrets.js";
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
@@ -24,6 +25,8 @@ export interface EvidenceMismatch {
   claimed: ClaimedEvidence;
   actual: BashEvidence | null;
   reason: string;
+  /** A different recorded command decided this blocking mismatch (#3397). */
+  notRun?: true;
 }
 
 // ─── Public API ─────────────────────────────────────────────────────────────
@@ -92,7 +95,7 @@ export function crossReferenceEvidence(
         severity: "warning",
         claimed,
         actual: null,
-        reason: `No bash tool call found matching "${claimed.command.slice(0, 80)}"`,
+        reason: `No bash tool call found matching "${describeCommand(claimed.command)}"`,
       });
       continue;
     }
@@ -151,13 +154,15 @@ function judgeClaimedCommand(
   // Exit code mismatch: LLM claims success but actual command failed
   const match = latestMatch(commandRuns);
   if (claimed.exitCode === 0 && match.exitCode !== 0) {
+    const notRun = !isRunOfClaim(command, match);
     return {
       matched: true,
       mismatches: [{
         severity: "error",
         claimed,
         actual: match,
-        reason: exitCodeMismatchReason(command, match),
+        reason: notRun ? notRunReason(command, match) : exitCodeMismatchReason(command, match),
+        ...(notRun ? { notRun } : {}),
       }],
     };
   }
@@ -463,6 +468,58 @@ function exitCodeMismatchReason(claimedCommand: string, match: BashEvidence): st
     `(recorded: ${summarizeCommand(recorded)}); exit code ${match.exitCode} belongs to that ` +
     `recorded command. Verification evidence must match the executed command exactly.`
   );
+}
+
+/** Diagnostic only. The match and its verdict are already decided (#3397). */
+function comparable(command: string): string {
+  return command.replace(/\\(?=["'\r\n])/g, "").replace(/["']/g, "")
+    .replace(/\\/g, "/").replace(/\s+/g, " ").trim();
+}
+
+function isRunOfClaim(command: string, match: BashEvidence): boolean {
+  const raw = command.trim();
+  if (match.command.includes(raw)) return true;
+  const claimed = stripExecutionEvidenceLabel(raw).trim() || raw;
+  const recorded = stripExecutionEvidenceLabel(match.command.trim()).trim();
+  return comparable(recorded).includes(comparable(claimed)) || isWrapperEquivalentCommand(claimed, recorded);
+}
+
+function notRunReason(command: string, match: BashEvidence): string {
+  const claimed = safeCommandText(stripExecutionEvidenceLabel(command.trim()));
+  const recorded = safeCommandText(stripExecutionEvidenceLabel(match.command.trim()));
+  const words = new Set(comparable(recorded).split(" "));
+  const extra = claimed.split(" ").filter(word => !words.has(comparable(word))).join(" ");
+  return (
+    `Claimed exitCode=0, but no run of exactly this command was recorded. ` +
+    (extra ? `Only in the claim: ${shortenMiddle(extra, 120)}. ` : "") +
+    `Closest recorded command (exit code ${match.exitCode}): ${shortenMiddle(recorded, 160)}. ` +
+    `Run the claimed command itself and report its own result.`
+  );
+}
+
+// Start at the beginning of a shell word and scan the name separately
+// from the value so long runs of dashes or repeated "token" stay linear.
+const SECRET_ARGUMENT = /((?:^| )(?=[\w-]*(?:key|token|secret|passw(?:or)?d|pwd|credential))(?:-[\w-]+(?:=| (?!-))|\w+=))(?:"(?:[^"\\]|\\.)*"|'[^']*'|\S+)/gi;
+
+function safeCommandText(command: string): string {
+  return redactSecrets(command
+    .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "")
+    .replace(/\s/g, " ")
+    .replace(/[\p{Cc}\p{Cf}]/gu, "")
+    .replace(/ +/g, " ")
+    .trim()
+    .replace(SECRET_ARGUMENT, "$1«redacted»")
+    .replace(/:\/\/[^\s/]+@/g, "://«redacted»@"));
+}
+
+function shortenMiddle(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const tail = Math.floor((max - 3) / 2);
+  return `${text.slice(0, max - 3 - tail)}...${text.slice(-tail)}`;
+}
+
+export function describeCommand(command: string): string {
+  return shortenMiddle(safeCommandText(command), 110);
 }
 
 /** Operator chains and multi-line scripts: the exit code belongs to the whole execution. */

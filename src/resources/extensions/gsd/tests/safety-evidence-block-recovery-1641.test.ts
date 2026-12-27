@@ -341,3 +341,107 @@ test("a route conflict after an evidence block does not tell the user to run aut
   }
   assert.match(s.lastSafetyBlockRecovery?.resumeInstruction ?? "", /report the task recovery conflict/);
 });
+
+const lint = "bin/lint app/a.rb app/b.rb test/a_test.rb";
+const missing = "bundle exec rspec spec/never_spec.rb";
+
+async function checkClaims(
+  t: test.TestContext,
+  claims: string[],
+  recording: string | null = lint,
+  tools = ["bash"],
+) {
+  const base = makeTempRepo("gsd-claims-3397-");
+  t.after(() => {
+    resetEvidence();
+    closeDatabase();
+    cleanup(base);
+  });
+  openDatabase(":memory:");
+  insertMilestone({ id: "M001", title: "Milestone", status: "active" });
+  insertSlice({ id: "S01", milestoneId: "M001", title: "Slice", status: "active" });
+  insertTask({ id: "T01", sliceId: "S01", milestoneId: "M001", title: "Task", status: "complete" });
+  for (const command of claims) {
+    insertVerificationEvidence({ ...TASK, command, exitCode: 0, verdict: "passed", durationMs: 10 });
+  }
+  // All claims must belong to the same latest batch, even across a clock tick.
+  _getAdapter()!.prepare("UPDATE verification_evidence SET created_at = ?").run("2026-08-08T00:00:00.000Z");
+  settleCanonicalTaskForHostVerification(base);
+  resetEvidence();
+  if (recording !== null) {
+    recordToolCall("call-0", "bash", { command: recording });
+    recordToolResult("call-0", "bash", "Command exited with code 1\nfailed\n", true);
+  }
+  const s = new AutoSession();
+  s.active = true;
+  s.basePath = base;
+  s.currentUnit = { type: "execute-task", id: "M001/S01/T01", startedAt: Date.now() };
+  const notices: string[] = [];
+  let paused = false;
+  const notify = (message: string, level: string) => {
+    if (message.startsWith("Safety:")) notices.push(level + " " + message);
+  };
+  const result = await postUnitPreVerification({
+    s,
+    ctx: { ui: { notify } } as unknown as PostUnitContext["ctx"],
+    pi: {} as PostUnitContext["pi"],
+    buildSnapshotOpts: () => ({}),
+    lockBase: () => base,
+    stopAuto: async () => {},
+    pauseAuto: async () => { paused = true; },
+    updateProgressWidget: () => {},
+  }, {
+    skipSettleDelay: true,
+    skipWorktreeSync: true,
+    agentEndMessages: [{ role: "assistant", content: tools.map((name, i) => ({ type: "toolCall", id: "call-" + i, name })) }],
+  });
+  return { result, paused, notices };
+}
+
+test("#3397 surface the missing second check before the first check pauses", async (t) => {
+  const { result, paused, notices } = await checkClaims(t, [lint + " test/never.rb", missing]);
+  assert.equal(result, "evidence-xref-blocked");
+  assert.equal(paused, true);
+  assert.equal(notices.length, 2);
+  assert.match(notices[0], /^warning .*never_spec\.rb/);
+  assert.match(notices[1], /^error .*no recorded run of that exact command .*test\/never\.rb.*recoveryActionId/);
+  assert.doesNotMatch(notices[1], /failed in recorded execution/);
+});
+
+test("#3397 an unrelated run leaves one visible warning without pausing", async (t) => {
+  const { result, paused, notices } = await checkClaims(t, [missing]);
+  assert.equal(result, "continue");
+  assert.equal(paused, false);
+  assert.equal(notices.length, 1);
+  assert.match(notices[0], /^warning .*no recorded run in this attempt.*never_spec\.rb/);
+});
+
+for (const [name, claim, recording, tools] of [
+  ["background shell", missing, lint, ["bash", "bg_shell"]],
+  ["subagent", missing, lint, ["bash", "subagent"]],
+  ["missing recording", missing, lint, ["bash", "bash"]],
+  ["blank recording", missing, " ", ["bash"]],
+  ["prose", "Manual review of README", lint, ["bash"]],
+  ["workflow tool", "gsd_complete_task", lint, ["bash"]],
+] as const) {
+  test("#3397 suppress a new warning for " + name, async (t) => {
+    const { notices, result } = await checkClaims(t, [claim], recording, [...tools]);
+    assert.equal(result, "continue");
+    assert.deepEqual(notices, []);
+  });
+}
+
+test("#3397 explain when no commands were recorded", async (t) => {
+  const { notices } = await checkClaims(t, ["npm test"], null, []);
+  assert.equal(notices.length, 1);
+  assert.match(notices[0], /^warning .*recorded no commands.*could not check.*npm test/);
+});
+
+test("#3397 show at most three masked claims and count the rest", async (t) => {
+  const claims = Array.from({ length: 5 }, (_, i) => "npm test --token hidden\u202e" + i + " test-" + i);
+  const { notices } = await checkClaims(t, claims);
+  assert.equal(notices.length, 1);
+  assert.match(notices[0], /claimed 5 command.*redacted.*and 2 more/);
+  assert.equal(notices[0].match(/npm test/g)?.length, 3);
+  assert.doesNotMatch(notices[0], /hidden|[\p{Cc}\p{Cf}]/u);
+});
