@@ -35,7 +35,7 @@ import {
   milestoneCloseoutEffects,
   readSettledMilestoneMerge,
 } from "../milestone-closeout-effects.js";
-import { recognizeDirectMilestoneMerge } from "../auto-worktree-merge-already-merged.js";
+import { describeLeftoverMilestoneWork, recognizeDirectMilestoneMerge } from "../auto-worktree-merge-already-merged.js";
 import { autoWorktreeBranch } from "../auto-worktree-branch-lifecycle.js";
 import { isAutoActive } from "../auto-runtime-state.js";
 import { hasLiveAutoWorkerForProject } from "../db/auto-workers.js";
@@ -266,6 +266,7 @@ export async function handleCompleteMilestone(
   // ── Guards + canonical write inside one Domain Operation ────────────────
   let completedAt = new Date().toISOString();
   let alreadyComplete = false;
+  let leftover: ReturnType<typeof describeLeftoverMilestoneWork> = {};
   let recognizedBranch: string | undefined;
   let githubClose: ReturnType<typeof completeSettledCloseout>;
   let canonicalReceipt: MilestoneCompletionReceipt;
@@ -289,9 +290,9 @@ export async function handleCompleteMilestone(
     // The effects come from the tree this closeout proves. A call from the
     // project root still closes out the live milestone worktree, so its
     // merge stays required.
-    const effects = lifecycleStatus === "ready" || lifecycleStatus === "in_progress"
-      ? milestoneCloseoutEffects(artifactBasePath, params.milestoneId)
-      : [];
+    const open = lifecycleStatus === "ready" || lifecycleStatus === "in_progress";
+    if (open) leftover = describeLeftoverMilestoneWork(artifactBasePath, params.milestoneId);
+    const effects = open ? milestoneCloseoutEffects(artifactBasePath, params.milestoneId, !!leftover.pending) : [];
     // A live plan that waits for an effect the Milestone no longer needs
     // (the branch was merged and deleted by hand, or the work now runs on
     // the integration branch) is superseded by a plan with the current
@@ -315,11 +316,11 @@ export async function handleCompleteMilestone(
       let nextStep: string | null = null;
       if (autoOwnsMerge) {
         if (hasPendingCloseoutEffect(params.milestoneId)) {
-          nextStep = "Auto-mode will check and merge the milestone branch. Do not merge it yourself. " +
+          nextStep = `Auto-mode will check ${leftover.pending ? "the milestone branch when it ends and may ask the user to merge it" : "and merge the milestone branch"}. Do not merge it yourself. ` +
             "If auto-mode is paused, run /gsd auto to resume it or /gsd stop before calling this tool again.";
         }
       } else if (needsMerge) {
-        nextStep = recognizeDirectMilestoneMerge(artifactBasePath, params.milestoneId);
+        nextStep = leftover.pending ?? recognizeDirectMilestoneMerge(artifactBasePath, params.milestoneId);
         if (!nextStep && readSettledMilestoneMerge(params.milestoneId)?.recognized) {
           recognizedBranch = autoWorktreeBranch(params.milestoneId);
         }
@@ -465,7 +466,7 @@ export async function handleCompleteMilestone(
   return {
     milestoneId: params.milestoneId,
     summaryPath,
-    ...(openEffectsNote ? { openEffectsNote } : {}),
+    ...(openEffectsNote || leftover.note ? { openEffectsNote: [openEffectsNote, leftover.note].filter(Boolean).join(" ") } : {}),
     ...(recognizedBranch && !superseded ? { recognizedBranch } : {}),
     ...(projectionStale ? { stale: true } : {}),
     ...(alreadyComplete ? { alreadyComplete: true } : {}),
