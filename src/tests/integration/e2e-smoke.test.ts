@@ -567,8 +567,7 @@ test("gsd worktree list loads the built worktree CLI without module errors", asy
 
   t.after(() => { rmSync(tmpDir, { recursive: true, force: true }); });
 
-  // Cold packaged startup in a fresh temp repo is now regularly >10s because
-  // the built CLI loads bundled TS resources through jiti before listing.
+  // A restored build should load the compiled worktree modules directly.
   const result = await runGsd(["worktree", "list"], 30_000, {}, tmpDir);
 
   assert.ok(!result.timedOut, "process should not hang");
