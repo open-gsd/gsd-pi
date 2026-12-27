@@ -65,7 +65,9 @@ for (const [r, route] of ROUTES.entries()) {
     const [id, ...more] = stashes(repo);
     assert.deepEqual(more, []);
     assert.equal(git(repo, "show", `${id}^2:a.txt`), "staged version");
-    assert.ok(peekLogs().some(({ message }) => message === `Git stash ${id} stays in the list, because it has your own files.`));
+    const messages = peekLogs().map(entry => entry.message);
+    assert.ok(messages.some(m => m.includes("GSD solved a conflict in its own files") &&
+      m.includes("What you had staged may be only in this stash.") && m.includes(`git diff "${id}^1" "${id}^2"`)), messages.join("\n"));
   });
 }
 

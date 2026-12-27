@@ -24,10 +24,10 @@ import {
   hasConflictMarkers,
   popStashByRef,
   stashAlreadyExistsFilesFromError,
-  stashRefFromError,
 } from "./worktree-git-recovery.js";
 import { logWarning } from "./workflow-logger.js";
 import { checkpointDatabase } from "./gsd-db.js";
+import { applyStagedStash, RestoreError, stagedRecovery, stashDropWarning } from "./clean-root-preflight.js";
 
 export interface PreMergeStash {
   stash(): void;
@@ -113,7 +113,8 @@ export function createPreMergeStash(
     restoreForMergeFailure(): void {
       if (!stashed) return;
       try {
-        popStashByRef(basePath, marker);
+        if (options.excludeGsdState) popStashByRef(basePath, marker);
+        else restoreMergeStash(basePath, marker, false);
         stashed = false;
       } catch (err) {
         logWarning("worktree", `git stash pop failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -122,7 +123,7 @@ export function createPreMergeStash(
 
     restoreAfterCommit(): void {
       if (!stashed) return;
-      restoreStashAfterCommit(basePath, marker);
+      restoreMergeStash(basePath, marker, true);
       stashed = false;
     },
   };
@@ -185,18 +186,28 @@ function createStashMarker(milestoneId: string): string {
   return `gsd-pre-merge:${milestoneId}:${process.pid}:${Date.now()}:${process.hrtime.bigint().toString(36)}`;
 }
 
-function restoreStashAfterCommit(basePath: string, marker: string | null): void {
+function restoreMergeStash(basePath: string, marker: string | null, committed: boolean): void {
   let stashRefForDrop: string | null = null;
+  let id: string | undefined;
   try {
-    stashRefForDrop = popStashByRef(basePath, marker);
+    const entry = gitOutput(basePath, "stash", "list", "--format=%gd %H %s").split("\n").find(line => marker && line.includes(marker));
+    const [ref, hash] = entry?.split(" ") ?? [];
+    if (!ref || !hash) throw new Error("Missing merge stash");
+    id = hash;
+    if (applyStagedStash(basePath, ref, id)) {
+      try { return void gitOutput(basePath, "stash", "drop", ref); }
+      catch (err) { return logWarning("worktree", stashDropWarning(id, err)); }
+    }
+    stashRefForDrop = ref;
+    gitOutput(basePath, "stash", "pop", ref);
   } catch (e) {
-    stashRefForDrop = stashRefFromError(e);
-    logWarning("worktree", `git stash pop failed, attempting conflict resolution: ${(e as Error).message}`);
-    resolveStashPopConflict(basePath, e, stashRefForDrop);
+    if (!id) return logWarning("worktree", 'GSD could not find the stash with your uncommitted files. Run "git stash list" and look for "gsd: pre-merge stash".');
+    const solved = committed && !(e instanceof RestoreError) && resolveStashPopConflict(basePath, e, stashRefForDrop);
+    logWarning("worktree", !stashRefForDrop ? stagedRecovery(id, e, false, !!solved) : `git stash pop failed: ${(e as Error).message}`);
   }
 }
 
-function resolveStashPopConflict(basePath: string, error: unknown, stashRefForDrop: string | null): void {
+function resolveStashPopConflict(basePath: string, error: unknown, stashRefForDrop: string | null): boolean | void {
   const uu = nativeConflictFiles(basePath);
   const gsdUU = uu.filter((f) => f.startsWith(".gsd/"));
   const nonGsdUU = uu.filter((f) => !f.startsWith(".gsd/"));
@@ -211,6 +222,8 @@ function resolveStashPopConflict(basePath: string, error: unknown, stashRefForDr
 
   const gsdConflictFiles = [...new Set([...gsdUU, ...gsdContentConflicts])];
   resolveGsdConflictFiles(basePath, gsdConflictFiles);
+  if (!stashRefForDrop) return gsdUU.length > 0 && !nonGsdUU.length && alreadyExists.every(path => path.startsWith(".gsd/"))
+    && !nativeConflictFiles(basePath).length;
 
   if (gsdConflictFiles.length > 0 && nonGsdUU.length === 0) {
     dropStashIfNoNonGsdConflictsRemain(basePath, stashRefForDrop);

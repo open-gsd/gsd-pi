@@ -77,7 +77,7 @@ export interface PostflightResult {
   collidedPaths?: string[];
 }
 
-function gitText(basePath: string, args: string[], input?: string): string {
+function gitText(basePath: string, args: string[], input?: string | Buffer): string {
   return execFileSync("git", args, {
     cwd: basePath,
     input, maxBuffer: 32 * 1024 * 1024,
@@ -87,9 +87,77 @@ function gitText(basePath: string, args: string[], input?: string): string {
   });
 }
 
-function gitBuffer(basePath: string, args: string[]): Buffer {
+export class RestoreError extends Error {}
+
+export function stashDropWarning(id: string, err: unknown): string {
+  const reason = errorText(err).match(/^error: .+/m)?.[0] ?? "git stash drop failed";
+  return `Your files are back. GSD could not remove Git stash ${id} (${displayPath(reason)}). You do not need it any more. Check "git status" and stage again what is missing there.`;
+}
+
+export function stagedRecovery(id: string, err: unknown, restored = false, solved = false): string {
+  if (err instanceof RestoreError) return err.message;
+  const lines = errorText(err).trim().split(/\r?\n/);
+  const reason = displayPath(lines.find(line => /CONFLICT|index\.lock|already exists|trailing whitespace/.test(line)) ?? lines[0]);
+  const view = `To see what you had staged, run git diff "${id}^1" "${id}^2". When you have everything back, run git stash list --format="%gd %H", find this ID and run git stash drop with the name in front of it.`;
+  if (solved) return `GSD solved a conflict in its own files. Your other files are back. GSD kept Git stash ${id} because it has your version of them. What you had staged may be only in this stash. ${view}`;
+  if (restored) return `Your files are back on disk. GSD could not fully restore what you staged, so it kept Git stash ${id} (${reason}). ${view}`;
+  if (/CONFLICT/.test(reason)) return `Open the files that "git status" lists as unmerged and choose the text you want, then run git add on them (${reason}). GSD kept Git stash ${id}. ${view}`;
+  if (/index\.lock/.test(reason)) return `Your uncommitted files are not back on disk yet (${reason}). They are safe in Git stash ${id}. Solve that problem first, then run git stash apply --index ${id}.`;
+  if (/already exists/.test(reason)) return `Only some of your uncommitted files are back (${reason}). To see the full list, run git stash show --include-untracked ${id}. ${view}`;
+  return `GSD could not finish restoring your uncommitted files (${reason}). They are safe in Git stash ${id}. Check "git status" before you apply it. ${view}`;
+}
+
+/** Copy only entries whose base survived the milestone. A second merge could run a driver that writes working files. */
+export function applyStagedStash(basePath: string, ref: string, id: string): boolean {
+  const base = `${id}^1`, index = `${id}^2`, quiet = ["-c", `core.hooksPath=${devNull}`];
+  const records = (...args: string[]) => readZeroDelimitedPaths(gitBuffer(basePath, [...quiet, "-c", "diff.relative=false",
+    "diff", "--no-renames", "--no-ext-diff", "--ignore-submodules=none", "-z", ...args], 32 * 1024 * 1024).toString("latin1"));
+  const diff = (...args: string[]) => new Set(records("--name-only", ...args));
+  const staged: string[] = [], added: string[] = [], modeChanges = new Set<string>();
+  const entries = records("--raw", base, index);
+  for (let i = 0; i < entries.length; i += 2) {
+    const [before, after] = entries[i].slice(1).split(" "), path = entries[i + 1];
+    staged.push(path);
+    if (before === "000000") added.push(path);
+    else if (before !== after && after !== "000000") modeChanges.add(path);
+  }
+  if (!staged.length) return false;
+  gitText(basePath, ["stash", "apply", ref]);
+  try {
+    const changed = diff(base, "HEAD");
+    // The working restore may have moved a new path or merged a milestone edit into it.
+    if (added.length) {
+      const merged = diff("--cached", id);
+      for (const path of added) if (merged.has(path)) changed.add(path);
+    }
+    const paths = staged.filter(path => !changed.has(path));
+    if (paths.length) {
+      const root = gitText(basePath, ["rev-parse", "--show-toplevel"]).replace(/\r?\n$/, "");
+      gitText(root, [...quiet, "--literal-pathspecs", "restore", "--staged", `--source=${index}`,
+        "--pathspec-from-file=-", "--pathspec-file-nul"], Buffer.from(paths.join("\0") + "\0", "latin1"));
+      const different = diff("--cached", index);
+      if (paths.some(path => different.has(path))) throw new Error("the index changed during restore");
+    }
+    if (paths.length !== staged.length) {
+      const split = diff(index, id);
+      // A clean content merge can still lose the executable bit on a mode-insensitive filesystem.
+      const raw = records("--raw", index);
+      for (let i = 0; i < raw.length; i += 2) {
+        const [saved, current] = raw[i].slice(1).split(" "), path = raw[i + 1];
+        // A moved path disappears under its old name. Keep an explicit mode change there.
+        if (saved !== current && (current !== "000000" || modeChanges.has(path))) split.add(path);
+      }
+      if (staged.some(p => changed.has(p) && split.has(p))) throw new Error("the milestone changed a file you had staged");
+    }
+    if (gitText(basePath, ["rev-parse", ref]).trim() !== id) throw new Error("stash reference changed");
+  } catch (err) { throw new RestoreError(stagedRecovery(id, err, true)); }
+  return true;
+}
+
+function gitBuffer(basePath: string, args: string[], maxBuffer = 1024 * 1024): Buffer {
   return execFileSync("git", args, {
     cwd: basePath,
+    maxBuffer,
     stdio: ["ignore", "pipe", "pipe"],
     env: GIT_NO_PROMPT_ENV,
   });
@@ -489,6 +557,7 @@ export function postflightPopStash(
   notify: (message: string, level: "info" | "warning" | "error") => void,
 ): PostflightResult {
   let stashRef: string | null = null;
+  let stagedId: string | undefined;
   try {
     stashRef = findPreflightStashRef(basePath, milestoneId, stashMarker);
     if (!stashRef) {
@@ -502,14 +571,18 @@ export function postflightPopStash(
       };
     }
     const [id, parent, index, untracked] = gitText(basePath, ["rev-list", "--parents", "-1", stashRef]).trim().split(" ");
+    stagedId = id;
     if (parent && index) {
+      let partial = false;
       const files = new Map<string, { source: string; oid: string }>();
       const original = new Map<string, string>();
       // Raw records give the exact path and both blob IDs. The working copy takes precedence over the index.
       for (const source of [index, id]) {
         const raw = readZeroDelimitedPaths(gitText(basePath, ["-c", "diff.relative=false", "diff", "--raw", "--no-renames", "--no-abbrev", "-z", parent, source]));
+        if (source === index && !raw.length) stagedId = undefined;
         for (let i = 0; i < raw.length; i += 2) {
           const [oldMode, mode, old, oid] = raw[i].split(" "), path = raw[i + 1];
+          if (source === id && files.has(path) && files.get(path)?.oid !== oid) partial = true;
           original.set(path, oldMode.startsWith(":100") ? old : "");
           if (mode !== "000000") files.set(path, { source, oid: mode.startsWith("100") ? oid : "" });
         }
@@ -569,6 +642,7 @@ export function postflightPopStash(
           } catch { failed = paths[0]; }
           failed = paths.find(p => !existsSync(join(basePath, p)) || stamp(p) === before.get(p)) ?? failed;
         }
+        if (partial) throw new RestoreError(stagedRecovery(id, "different staged and working copies", !kept.length && !failed));
         if (failed) {
           const message = `Could not restore "${displayPath(failed)}" after milestone ${milestoneId} merge. ` +
             `Kept ${stashRef} for manual recovery. Run "git stash apply ${id}".`;
@@ -608,12 +682,7 @@ export function postflightPopStash(
         };
       }
     }
-    execFileSync("git", ["stash", "apply", stashRef], {
-      cwd: basePath,
-      stdio: ["ignore", "pipe", "pipe"],
-      encoding: "utf-8",
-      env: GIT_NO_PROMPT_ENV,
-    });
+    if (!stagedId || !applyStagedStash(basePath, stashRef, stagedId)) gitText(basePath, ["stash", "apply", stashRef]);
     let dropWarning: string | null = null;
     try {
       execFileSync("git", ["stash", "drop", stashRef], {
@@ -623,20 +692,20 @@ export function postflightPopStash(
         env: GIT_NO_PROMPT_ENV,
       });
     } catch (err) {
-      dropWarning = ` Stash was restored, but git stash drop ${stashRef} failed: ${err instanceof Error ? err.message : String(err)}.`;
+      dropWarning = stashDropWarning(id, err);
       logWarning("preflight", dropWarning.trim());
     }
-    const msg = `Restored stashed changes after milestone ${milestoneId} merge.`;
-    notify(`${msg}${dropWarning ?? ""}`, dropWarning ? "warning" : "info");
+    const msg = dropWarning ?? `Restored stashed changes after milestone ${milestoneId} merge.`;
+    notify(msg, dropWarning ? "warning" : "info");
     return {
       restored: true,
       needsManualRecovery: false,
-      message: `${msg}${dropWarning ?? ""}`,
+      message: msg,
       stashRef,
       resolution: "applied",
     };
   } catch (err) {
-    if (stashRef) {
+    if (stashRef && !stagedId) {
       const reconciled = reconcileAlreadyPresentUntrackedStash(basePath, milestoneId, stashRef, err);
       if (reconciled) {
         logWarning("preflight", reconciled.message);
@@ -649,7 +718,7 @@ export function postflightPopStash(
     const restoreHint = stashRef
       ? `Run "git stash apply ${stashRef}" manually to restore the correct stash, then "git stash drop ${stashRef}" after recovery.`
       : `Run "git stash list" to find the matching GSD preflight stash before restoring manually.`;
-    const msg = `git stash apply ${stashRef ?? ""}`.trim() + ` failed after merge of milestone ${milestoneId}: ${displayPath(err instanceof Error ? err.message : String(err), true)}. ${restoreHint}`;
+    const msg = stagedId ? stagedRecovery(stagedId, err) : `git stash apply ${stashRef ?? ""}`.trim() + ` failed after merge of milestone ${milestoneId}: ${displayPath(err instanceof Error ? err.message : String(err), true)}. ${restoreHint}`;
     logWarning("preflight", msg);
     notify(msg, "warning");
     return {
