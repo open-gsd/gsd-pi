@@ -2,8 +2,8 @@
 // File Purpose: One-time migration from legacy nested .gsd/milestones/ to
 // flat-phase .gsd/phases/. Used by startup and pre-reconciliation layout settlement.
 
-import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { basename, join } from "node:path";
 import { isProjectionRootIdentityLockAvailable, isSqliteFileIdentityLockAvailable } from "@gsd/native/file-identity";
 
 import { renderAllFromDb, renderRoadmapFromDb } from "./markdown-renderer.js";
@@ -22,7 +22,7 @@ import { logWarning } from "./workflow-logger.js";
 import { LAYOUT_SEGMENTS } from "./layout-policy.js";
 import {
   asLayoutOwner, classifyNestedTrees, copyFolderStreams, earlierCopies, firstMissing, hasLegacyMilestoneSubdirs, inventory,
-  layoutStuckReason, MIGRATION_LOCK_STALE_MS, treeContent, type TreeEntry,
+  holdsContent, layoutStuckReason, MIGRATION_LOCK_STALE_MS, treeContent, type TreeEntry,
 } from "./layout-rescue-gate.js";
 import {
   canonicalPhaseDirName,
@@ -32,6 +32,7 @@ import {
   resolveMilestonePath,
 } from "./paths.js";
 import {
+  atomicWriteSync,
   copyProjectionTreeSync,
   createProjectionDirectorySync,
   removeProjectionFileSync,
@@ -39,6 +40,8 @@ import {
 } from "./atomic-write.js";
 
 const LEGACY_MIGRATING_SEGMENT = "milestones.migrating";
+/** Released versions kept phases/ under this name inside their copy of the old plan folder. */
+const OLDER_PHASES_COPY = "__phases";
 const EXPLICIT_RECOVERY_REQUIRED =
   "flat-phase migration skipped: legacy markdown contains state absent from the canonical DB. " +
   "Recommended: run `/gsd recover` (or `gsd headless recover`) and approve its exact Preview hash to import explicitly.";
@@ -142,6 +145,15 @@ function expectedPhaseDirs(basePath: string): string[] {
   );
 }
 
+/** The move only takes plain files and folders. Look for links first, so that a refused move leaves nothing behind. */
+function assertNoLink(path: string): void {
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  if (stat?.isSymbolicLink()) {
+    throw new Error(`the plan folders were not moved, because ${path} is a link. Put a plain file or folder in its place, or remove the link, and start GSD again`);
+  }
+  if (stat?.isDirectory()) for (const name of readdirSync(path)) assertNoLink(join(path, name));
+}
+
 /** A path in .gsd-backups that does not exist yet. */
 function newBackupPath(basePath: string): string {
   mkdirSync(join(basePath, ".gsd-backups"), { recursive: true });
@@ -163,22 +175,22 @@ function removeOwnCopy(copy: string, restored: string | null): void {
 
 interface SavedTree { readonly dir: string; readonly created: boolean; readonly entries: readonly TreeEntry[] }
 
+/** The copies of earlier migrations that fit. One that cannot be read never does. */
+function migrationCopies(basePath: string, fits: (path: string) => boolean): string[] {
+  return earlierCopies(basePath).filter((name) => name.startsWith("migrate-"))
+    .map((name) => join(basePath, ".gsd-backups", name))
+    .filter((path) => { try { return fits(path); } catch { return false; } });
+}
+
 /**
  * Keep a complete copy of a plan tree. The migration can re-fire (#1292), so an equal copy of an earlier
  * run is used again. Any other copy, also one that cannot be read, stays as it is beside a new one.
+ * `not` is a copy of another tree: two trees never share one.
  */
-function saveTree(basePath: string, source: string): SavedTree {
+function saveTree(basePath: string, source: string, not?: string): SavedTree {
   const entries = inventory(source);
   const content = treeContent(entries);
-  const equal = earlierCopies(basePath).filter((name) => name.startsWith("migrate-"))
-    .map((name) => join(basePath, ".gsd-backups", name))
-    .find((path) => {
-      try {
-        return treeContent(inventory(path)) === content;
-      } catch {
-        return false;
-      }
-    });
+  const [equal] = migrationCopies(basePath, (path) => path !== not && treeContent(inventory(path)) === content);
   if (equal) {
     logWarning("migration", `flat-phase migration re-fired; reused existing backup ${equal} instead of creating another (issue #1292)`);
     return { dir: equal, created: false, entries };
@@ -195,6 +207,43 @@ function saveTree(basePath: string, source: string): SavedTree {
     throw err;
   }
   return { dir, created: true, entries };
+}
+
+/** The copies that the running move made. It is there from the end of the backup to the end of the move or the roll-back. */
+function moveRecordPath(basePath: string): string {
+  return join(basePath, ".gsd-backups", "move.json");
+}
+
+function writeMoveRecord(basePath: string, old: SavedTree, phases: SavedTree | null): void {
+  const record = { version: 1, old: basename(old.dir), phases: phases && basename(phases.dir) };
+  atomicWriteSync(moveRecordPath(basePath), `${JSON.stringify(record)}\n`);
+}
+
+/** What phases/ was before the stopped move (`phases` is null when there was none), or null when no usable record tells it. */
+function readMoveRecord(basePath: string): { readonly phases: SavedTree | null } | null {
+  const path = moveRecordPath(basePath);
+  const copy = (name: unknown): SavedTree => {
+    if (typeof name !== "string" || !/^migrate-\d+(?:-\d+)?$/u.test(name)) throw new Error("it names no copy of a move");
+    const dir = join(basePath, ".gsd-backups", name);
+    return { dir, created: false, entries: inventory(dir) };
+  };
+  try {
+    if (!existsSync(path)) return null;
+    const record = (lstatSync(path).isFile() ? JSON.parse(readFileSync(path, "utf8")) : {}) as Record<string, unknown>;
+    if (record["version"] !== 1 || Object.keys(record).length !== 3) throw new Error("GSD did not write it like this");
+    copy(record["old"]);
+    return { phases: record["phases"] === null ? null : copy(record["phases"]) };
+  } catch (err) {
+    logWarning("migration", `the record of the stopped move, ${path}, is not used: ${(err as Error).message}`);
+    return null;
+  }
+}
+
+/** The copy of phases/ that a stopped released version left. Only when exactly one backup has one and equals the old folder. */
+function olderPhasesCopy(basePath: string, old: readonly TreeEntry[]): string | null {
+  const [found, second] = migrationCopies(basePath, (path) => inventory(join(path, OLDER_PHASES_COPY)).length > 1
+    && treeContent(inventory(path, (entry) => entry.split("/", 1)[0] !== OLDER_PHASES_COPY)) === treeContent(old));
+  return found && !second ? join(found, OLDER_PHASES_COPY) : null;
 }
 
 function milestoneIdFromLegacyDirName(name: string): string | null {
@@ -290,21 +339,22 @@ function legacyHierarchyContainsUnknownIdentity(basePath: string, legacyRoot: st
   );
 }
 
-function restoreFlatProjection(phasesPath: string, phasesCopy: SavedTree | null): void {
-  if (phasesCopy === null || !existsSync(phasesCopy.dir)) return;
+/** False when phases/ is not as it was before the move. */
+function restoreFlatProjection(phasesPath: string, phasesCopy: SavedTree | null): boolean {
   try {
     if (existsSync(phasesPath)) {
+      // It was locked, but nothing is missing.
+      if (phasesCopy && firstMissing(phasesCopy.entries, inventory(phasesPath)) === null) return true;
       removeManagedPath(phasesPath);
     }
-    copyProjectionTreeSync(phasesCopy.dir, phasesPath);
+    if (phasesCopy && existsSync(phasesCopy.dir)) copyProjectionTreeSync(phasesCopy.dir, phasesPath);
+    return true;
   } catch (restoreErr) {
     logWarning(
       "migration",
-      `rollback: could not restore ${LAYOUT_SEGMENTS.level1}/ from backup: ${(restoreErr as Error).message}`,
+      `rollback: could not restore ${LAYOUT_SEGMENTS.level1}/ ${phasesCopy ? `from its copy ${phasesCopy.dir}` : "(there was none before the move)"}: ${(restoreErr as Error).message}`,
     );
-    throw restoreErr;
-  } finally {
-    if (phasesCopy.created) removeOwnCopy(phasesCopy.dir, phasesPath); // Also when phases/ was locked and is still there.
+    return false;
   }
 }
 
@@ -339,11 +389,14 @@ function rollbackPartialMigration(
     );
   }
   const milestonesPath = join(basePath, ".gsd", "milestones");
+  // First phases/. When that fails, the old folder stays aside, and the next start resumes with the record.
+  if (!restoreFlatProjection(phasesPath, phasesCopy) && existsSync(migratingPath) && !existsSync(milestonesPath)) return;
   // Deleting the backup after a successful rollback keeps the gate from leaking
   // one .gsd-backups/migrate-<ts>/ per session_start. An older one stays.
   const finishRestore = (): void => {
     if (backupCreatedThisRun) removeOwnCopy(backupDir, milestonesPath);
-    restoreFlatProjection(phasesPath, phasesCopy);
+    if (phasesCopy?.created) removeOwnCopy(phasesCopy.dir, phasesPath);
+    removeOwnCopy(moveRecordPath(basePath), null);
   };
 
   // Restore milestones/ — prefer renaming the preserved migrating copy back.
@@ -465,6 +518,8 @@ async function migrateToFlatPhaseLocked(basePath: string): Promise<void> {
   const phasesPath = join(basePath, ".gsd", LAYOUT_SEGMENTS.level1);
   const resumingInterrupted = classifyNestedTrees(join(basePath, ".gsd")).source === LEGACY_MIGRATING_SEGMENT;
 
+  for (const tree of [milestonesPath, migratingPath, phasesPath]) assertNoLink(tree);
+
   // Markdown is a projection, never startup authority. Refuse the layout
   // conversion before touching disk only when the legacy tree contains identities
   // the canonical DB does not hold; explicit recovery owns that import. Content
@@ -485,12 +540,20 @@ async function migrateToFlatPhaseLocked(basePath: string): Promise<void> {
 
   let saved: SavedTree[];
   let phasesCopy: SavedTree | null;
+  let onDisk: SavedTree | null;
+  // After a stop phases/ on disk can be gone or half-written. Then a copy from before the stop tells what it was.
+  const recorded = resumingInterrupted ? readMoveRecord(basePath) : null;
+  let older: string | null = null;
+  const phasesToSave = () => (recorded || older ? holdsContent(phasesPath) : existsSync(phasesPath));
   try {
     saved = [saveTree(basePath, legacySource)];
     // The other tree goes too. Keep all of it when it has any entry that the source does not have like that.
     const other = resumingInterrupted ? milestonesPath : migratingPath;
     if (existsSync(other) && firstMissing(inventory(other), saved[0]!.entries) !== null) saved.push(saveTree(basePath, other));
-    phasesCopy = existsSync(phasesPath) ? saveTree(basePath, phasesPath) : null;
+    if (!recorded && !holdsContent(phasesPath)) older = olderPhasesCopy(basePath, saved[0]!.entries);
+    onDisk = phasesToSave() ? saveTree(basePath, phasesPath, saved[0]!.dir) : null;
+    phasesCopy = recorded ? recorded.phases : older ? saveTree(basePath, older, saved[0]!.dir) : onDisk;
+    if (!recorded) writeMoveRecord(basePath, saved[0]!, phasesCopy);
   } catch (err) {
     logWarning("migration", `flat-phase migration backup failed: ${(err as Error).message}`);
     throw err;
@@ -510,8 +573,10 @@ async function migrateToFlatPhaseLocked(basePath: string): Promise<void> {
   const nestedRemains = hasLegacyMilestoneSubdirs(milestonesPath);
   const backupCreatedThisRun = saved[0]!.created && (resumingInterrupted || nestedRemains);
   // phases/ goes too. Replay can finish a write in it, and then the copy from before is not enough.
-  if (!existsSync(phasesPath)) phasesCopy = null;
-  else if (phasesCopy === null || treeContent(inventory(phasesPath)) !== treeContent(phasesCopy.entries)) phasesCopy = saveTree(basePath, phasesPath);
+  if (phasesToSave() && treeContent(inventory(phasesPath)) !== treeContent(onDisk?.entries ?? [])) {
+    const late = saveTree(basePath, phasesPath, backupDir);
+    if (!recorded && !older) writeMoveRecord(basePath, saved[0]!, phasesCopy = late);
+  }
   if (nestedRemains) {
     if (existsSync(migratingPath)) {
       removeManagedPath(migratingPath);
@@ -626,4 +691,5 @@ async function migrateToFlatPhaseLocked(basePath: string): Promise<void> {
       `flat-phase migration succeeded but could not remove ${LEGACY_MIGRATING_SEGMENT}: ${(err as Error).message}`,
     );
   }
+  removeOwnCopy(moveRecordPath(basePath), null);
 }
