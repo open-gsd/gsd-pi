@@ -3318,7 +3318,9 @@ async function startAutoImplementation(
       return false;
     }
     ctx.ui.notify(
-      `Wedge ${wedgeId} acknowledged — its originating guard is clear. Re-entering auto-mode.`,
+      ack.checked
+        ? `Wedge ${wedgeId} acknowledged — its originating guard is clear. Re-entering auto-mode.`
+        : `Wedge ${wedgeId} acknowledged. Its guard (${ack.wedge.guardId}) was not checked. If the cause is still there, auto-mode stops again.`,
       "info",
     );
     return true;

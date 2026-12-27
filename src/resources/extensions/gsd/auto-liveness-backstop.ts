@@ -16,6 +16,7 @@ import {
 } from './gsd-db.js';
 import { readMilestone } from './db/lifecycle-read.js';
 import { getLatestForUnit } from './db/unit-dispatches.js';
+import type { WedgeRecheckResult } from './auto/contracts.js';
 import { parseUnitId } from './unit-id.js';
 
 /**
@@ -385,12 +386,12 @@ export function acknowledgeWedgesForParkedMilestones(
 }
 
 export type AcknowledgeResult =
-  | { ok: true; wedge: WedgeRecord }
+  | { ok: true; wedge: WedgeRecord; checked: boolean }
   | { ok: false; reason: string };
 
 export type WedgeBlockerRecheck = (
   wedge: WedgeRecord,
-) => Promise<{ blocking: boolean; reason?: string }> | { blocking: boolean; reason?: string };
+) => Promise<WedgeRecheckResult> | WedgeRecheckResult;
 
 /**
  * Acknowledge a wedge only after its originating guard has been re-evaluated.
@@ -412,7 +413,7 @@ export async function acknowledgeWedge(
     ).get({ ':wid': wedgeId, ':scope': scopeId }) as Record<string, unknown> | undefined;
     if (!stored) return { ok: false, reason: `no wedge record ${wedgeId} for this project` };
     const currentWedge = rowToWedge(stored);
-    if (currentWedge.acknowledgedAt) return { ok: true, wedge: currentWedge };
+    if (currentWedge.acknowledgedAt) return { ok: true, wedge: currentWedge, checked: false };
 
     const blocker = await recheck(currentWedge);
     if (blocker.blocking) {
@@ -431,14 +432,18 @@ export async function acknowledgeWedge(
       ).get({ ':wid': wedgeId, ':scope': scopeId }) as Record<string, unknown> | undefined;
       if (!row) return { ok: false, reason: `no wedge record ${wedgeId} for this project` };
       const wedge = rowToWedge(row);
-      if (wedge.acknowledgedAt) return { ok: true, wedge };
+      if (wedge.acknowledgedAt) return { ok: true, wedge, checked: blocker.checked !== false };
       const now = nowIso();
       acknowledgeLivenessWedgeRecord(wedgeId, now);
-      return { ok: true, wedge: { ...wedge, acknowledgedAt: now } };
+      return { ok: true, wedge: { ...wedge, acknowledgedAt: now }, checked: blocker.checked !== false };
     });
   } catch (err) {
     return { ok: false, reason: err instanceof Error ? err.message : String(err) };
   }
+}
+
+export function isStateReconciliationGuard(guardId: string): boolean {
+  return guardId.startsWith('state-reconciliation:');
 }
 
 /**
@@ -472,13 +477,13 @@ export async function acknowledgeWedgeStepMode(
     if (wedge.guardId === COMPLETED_NO_ADVANCE_GUARD_ID) {
       return recheckCompletedNoAdvanceWedge(wedge);
     }
-    if (ORCHESTRATOR_ONLY_RECHECK_GUARD_IDS.has(wedge.guardId)) {
+    if (isStateReconciliationGuard(wedge.guardId) || ORCHESTRATOR_ONLY_RECHECK_GUARD_IDS.has(wedge.guardId)) {
       return {
         blocking: true,
         reason: `${wedge.guardId} needs a live orchestrator recheck; use \`/gsd auto --resume-wedge ${wedge.wedgeId}\``,
       };
     }
-    return { blocking: false };
+    return { blocking: false, checked: false };
   });
 }
 

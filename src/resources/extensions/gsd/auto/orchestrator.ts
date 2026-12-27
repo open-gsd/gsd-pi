@@ -23,6 +23,7 @@ export type AutoAdvanceFailureResult = Extract<AutoAdvanceResult, { kind: "pause
 
 import { debugCount, debugLog, debugTime } from "../debug-logger.js";
 import {
+  heldProjectionChangesBeforeDispatch,
   reconcileBeforeDispatch,
   settleFlatPhaseMigration,
   type ReconciliationBlockerDetail,
@@ -83,6 +84,7 @@ import {
   garbageCollectResolvedWedges,
   getOpenWedge,
   hashBackstopInput,
+  isStateReconciliationGuard,
   lookupLatestLedgerError,
   recheckCompletedNoAdvanceWedge,
   recordNonAdvancingOutcome,
@@ -104,6 +106,7 @@ import {
   getDispatchById,
 } from "../db/unit-dispatches.js";
 import { readStoredUnitRetry, releaseUnitRetry } from "../db/unit-dispatch-retries.js";
+import { isDbAvailable } from "../gsd-db.js";
 import { isAutoWorkerLive } from "../db/auto-workers.js";
 import type { IterationRunOutcome } from "./iteration-run.js";
 import {
@@ -988,6 +991,26 @@ export class AutoOrchestrator implements AutoOrchestrationModule {
       return recheckCompletedNoAdvanceWedge(wedge);
     }
 
+    if (isStateReconciliationGuard(wedge.guardId)) {
+      try {
+        if (!isDbAvailable()) {
+          return { blocking: true, reason: `could not recheck ${wedge.guardId}: workflow database unavailable` };
+        }
+        const basePath = this.getLiveDispatchBasePath();
+        const kinds = new Set(wedge.guardId.slice("state-reconciliation:".length).split("+"));
+        // A held projection stops dispatch before the drift detectors run.
+        if (kinds.has("state")) {
+          const held = await heldProjectionChangesBeforeDispatch(basePath);
+          if (held) return { blocking: true, reason: held };
+        }
+        const result = await reconcileBeforeDispatch(basePath, { dryRun: true });
+        const blocker = result.blockerDetails.find(detail => kinds.has(reconciliationBlockerKind(detail)));
+        return blocker ? { blocking: true, reason: blocker.message } : { blocking: false };
+      } catch (error) {
+        return { blocking: true, reason: `could not recheck ${wedge.guardId}: ${getErrorMessage(error)}` };
+      }
+    }
+
     if (wedge.guardId === "orphaned-active-unit") {
       const current = this.readOrphanedActiveUnitBlocker(wedge.unitType, wedge.unitId);
       return {
@@ -1033,7 +1056,7 @@ export class AutoOrchestrator implements AutoOrchestrationModule {
     // cannot be repeated without running the unit again. Preserve their
     // existing explicit-ack behavior; state-derived guards above must prove
     // that their blocker has cleared before acknowledgment.
-    return { blocking: false };
+    return { blocking: false, checked: false };
   }
 
   private readOrphanedActiveUnitBlocker(
@@ -1274,9 +1297,7 @@ export class AutoOrchestrator implements AutoOrchestrationModule {
         const blockerDetails = "blockerDetails" in reconciliation
           ? reconciliation.blockerDetails
           : [{ message: blocked.reason }];
-        const blockerKinds = blockerDetails.map((detail) =>
-          detail.drift?.kind ?? detail.detectorKind ?? "state"
-        ).sort();
+        const blockerKinds = blockerDetails.map(reconciliationBlockerKind).sort();
         return this.withLivenessInput(blocked, {
           guardId: `state-reconciliation:${[...new Set(blockerKinds)].join("+")}`,
           inputPayload: serializeNonAdvancingEvidence(blockerDetails),
@@ -1926,6 +1947,10 @@ function storedReplanId(unit: UnitRef): string | null {
   const attempt = readLatestTaskAttempt({ milestoneId: milestone, sliceId: slice, taskId: task });
   const route = attempt && readTaskRecoveryRoute(attempt.attemptId);
   return route?.recoveryOwner === "agent" && route.action === "replan" ? route.recoveryActionId : null;
+}
+
+function reconciliationBlockerKind(detail: ReconciliationBlockerDetail): string {
+  return detail.drift?.kind ?? detail.detectorKind ?? "state";
 }
 
 function isUsableLiveOrchestratorBasePath(basePath: string): boolean {

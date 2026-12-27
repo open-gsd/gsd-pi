@@ -13,6 +13,8 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { DRIFT_REGISTRY } from "../state-reconciliation.js";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -38,7 +40,9 @@ import { RuleRegistry, convertDispatchRules, initRegistry, setRegistry, resetReg
 import type { UnifiedRule } from "../rule-types.js";
 import { supportsStructuredQuestions } from "../workflow-mcp.js";
 import {
+  _getAdapter,
   closeDatabase,
+  deleteArtifactByPath,
   insertArtifact,
   insertAssessment,
   insertGateRow,
@@ -66,6 +70,7 @@ import { invalidateAllCaches } from "../cache.js";
 import { invalidateStateCache } from "../state.js";
 import {
   COMPLETED_NO_ADVANCE_GUARD_ID,
+  acknowledgeWedge,
   getOpenWedge,
 } from "../auto-liveness-backstop.js";
 import { renderRoadmapFromDb } from "../markdown-renderer.js";
@@ -975,6 +980,107 @@ test("completeActiveUnit clears in-flight idempotency and stops stale same-unit 
     inputHash: "different-target-state",
   })).blocking, false);
   assert.ok(f.journalNames().includes("unit-finalized"));
+});
+
+function reconciliationSnapshot(base: string): string {
+  const root = join(base, ".gsd");
+  const hash = createHash("sha256");
+  for (const entry of readdirSync(root, { recursive: true, withFileTypes: true })) {
+    // Compare SQLite contents as rows, excluding volatile lock and journal bytes.
+    if (!entry.isFile() || entry.name.startsWith("gsd.db")) continue;
+    const path = join(entry.parentPath, entry.name);
+    hash.update(path).update(readFileSync(path));
+  }
+  const db = _getAdapter()!;
+  const tables = db.prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").all();
+  for (const { name } of tables as { name: string }[]) {
+    hash.update(name).update(JSON.stringify(db.prepare(`SELECT * FROM "${name}"`).all()));
+  }
+  return hash.digest("hex");
+}
+
+async function tripArtifactWedge(f: Fixture) {
+  const path = join(f.base, ".gsd", "milestones", "M001", "slices", "S01", "tasks", "T01-SUMMARY.md");
+  const summary = "# Unproven summary\n";
+  writeFileSync(path, summary);
+  insertArtifact({
+    path, artifact_type: "SUMMARY", milestone_id: "M001", slice_id: "S01", task_id: "T01", full_content: summary,
+  });
+  assert.equal((await f.orchestrator.advance()).kind, "blocked");
+  assert.equal((await f.orchestrator.advance()).kind, "blocked");
+  const open = getOpenWedge(normalizeRealPath(f.base));
+  assert.ok(open.ok && open.wedge);
+  assert.equal(open.wedge.guardId, "state-reconciliation:artifact-db-status-divergence");
+  return { wedge: open.wedge, path };
+}
+
+test("reconciliation wedge checks the original kinds without writes and clears after repair", async (t) => {
+  const f = makeFixture();
+  t.after(() => f.cleanup());
+  const { wedge, path } = await tripArtifactWedge(f);
+  const before = reconciliationSnapshot(f.base);
+  const check = await f.orchestrator.recheckWedge!({
+    ...wedge, guardId: wedge.guardId + "+state", inputHash: "earlier-drift",
+  });
+  assert.equal(check.blocking, true);
+  assert.match(check.reason ?? "", /Artifact\/DB status drift/);
+  assert.equal(reconciliationSnapshot(f.base), before);
+  const acknowledge = () => acknowledgeWedge(wedge.scopeId, wedge.wedgeId, f.orchestrator.recheckWedge!.bind(f.orchestrator));
+  assert.equal((await acknowledge()).ok, false);
+  deleteArtifactByPath(path);
+  const ack = await acknowledge();
+  assert.ok(ack.ok && ack.checked);
+});
+
+test("reconciliation wedge keeps a changed tracked projection intact", async (t) => {
+  const f = makeFixture();
+  t.after(() => f.cleanup());
+  await migrateToFlatPhase(f.base);
+  const rendered = await renderRoadmapFromDb(f.base, "M001");
+  assert.ok("roadmapPath" in rendered);
+  execFileSync("git", ["add", "-f", rendered.roadmapPath], { cwd: f.base });
+  execFileSync("git", ["commit", "-m", "Track roadmap"], { cwd: f.base });
+  writeFileSync(rendered.roadmapPath, "# Manual edit\n");
+  assert.equal((await f.orchestrator.advance()).kind, "blocked");
+  assert.equal((await f.orchestrator.advance()).kind, "blocked");
+  const open = getOpenWedge(normalizeRealPath(f.base));
+  assert.ok(open.ok && open.wedge);
+  assert.equal(open.wedge.guardId, "state-reconciliation:state");
+  const check = await f.orchestrator.recheckWedge!(open.wedge);
+  assert.equal(check.blocking, true);
+  assert.match(check.reason ?? "", /changed outside GSD/);
+  assert.equal(readFileSync(rendered.roadmapPath, "utf8"), "# Manual edit\n");
+});
+
+test("reconciliation wedge cannot clear with a closed database", async (t) => {
+  const f = makeFixture();
+  t.after(() => f.cleanup());
+  closeDatabase();
+  const check = await f.orchestrator.recheckWedge!({
+    guardId: "state-reconciliation:state", unitType: "orchestration", unitId: "workflow", inputHash: "",
+  });
+  assert.equal(check.blocking, true);
+  assert.match(check.reason ?? "", /workflow database unavailable/);
+});
+
+test("reconciliation wedge stays open when the dry run throws", async (t) => {
+  const f = makeFixture();
+  t.after(() => f.cleanup());
+  const { wedge } = await tripArtifactWedge(f);
+  const handler = DRIFT_REGISTRY.find(h => h.kind === "artifact-db-status-divergence")!;
+  t.mock.method(handler as Required<typeof handler>, "blocker", () => { throw new Error("cannot inspect drift"); });
+  const check = await f.orchestrator.recheckWedge!(wedge);
+  assert.equal(check.blocking, true);
+  assert.match(check.reason ?? "", /could not recheck .*cannot inspect drift/);
+});
+
+test("finalize-break can be acknowledged without claiming a successful recheck", async (t) => {
+  const f = makeFixture();
+  t.after(() => f.cleanup());
+  const check = await f.orchestrator.recheckWedge!({
+    guardId: "finalize-break", unitType: "validate-milestone", unitId: "M001", inputHash: "",
+  });
+  assert.deepEqual(check, { blocking: false, checked: false });
 });
 
 test("dispatch-rule wedge recheck preserves a live blocker and clears after it resolves", async (t) => {
