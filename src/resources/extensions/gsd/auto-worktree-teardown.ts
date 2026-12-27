@@ -13,6 +13,8 @@ import {
   removeWorktree,
   worktreePath,
   isInsideWorktreesDir,
+  canFinishWorktreeRemoval,
+  KeptWorktreeFolderError,
   worktreeManualCleanupCommand,
 } from "./worktree-manager.js";
 import { nudgeGitBranchCache } from "./worktree.js";
@@ -119,6 +121,7 @@ export function teardownAutoWorktree(
     // backslashes (#1436), leaving ~1 GB+ orphaned directories.
     const wtDir = worktreePath(originalBasePath, milestoneId);
     if (!preserveWorktree && worktreeRemoved && existsSync(wtDir)) {
+      if (!canFinishWorktreeRemoval(wtDir)) return logError("worktree", new KeptWorktreeFolderError(wtDir).message);
       logWarning(
         "reconcile",
         `Worktree directory still exists after teardown: ${wtDir}. ` +

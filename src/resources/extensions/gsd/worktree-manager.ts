@@ -23,6 +23,7 @@ import { copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, re
 import { execFileSync } from "node:child_process";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { GSDError, GSD_PARSE_ERROR, GSD_STALE_STATE, GSD_LOCK_HELD, GSD_GIT_ERROR, GSD_MERGE_CONFLICT } from "./errors.js";
+import { GIT_NO_PROMPT_ENV } from "./git-constants.js";
 import { logError, logWarning } from "./workflow-logger.js";
 import {
   assertGitOperand,
@@ -286,7 +287,7 @@ export function inspectUncommittedWorktreeState(wtPath: string): { dirty: boolea
     const status = execFileSync(
       "git",
       ["status", "--porcelain=v1", "--untracked-files=all"],
-      { cwd: wtPath, stdio: ["ignore", "pipe", "pipe"], encoding: "utf-8" },
+      { cwd: wtPath, env: GIT_NO_PROMPT_ENV, stdio: ["ignore", "pipe", "pipe"], encoding: "utf-8" },
     ).trimEnd();
     return { dirty: status.length > 0, status };
   } catch (err) {
@@ -401,6 +402,26 @@ export function isLiveGitWorktreeCheckout(wtPath: string): boolean {
   }
 }
 
+/** Confirm both directions of the checkout link and the owning repository. */
+function hasMatchingWorktreeRecord(basePath: string, wtPath: string): boolean {
+  if (!isLiveGitWorktreeCheckout(wtPath)) return false;
+  try {
+    const commonDir = (cwd: string) => resolve(cwd, execFileSync("git", ["rev-parse", "--git-common-dir"], {
+      cwd, env: GIT_NO_PROMPT_ENV, encoding: "utf8", stdio: "pipe",
+    }).trimEnd());
+    const record = realpathSync.native(resolveGitDir(wtPath));
+    const marker = resolve(record, readFileSync(join(record, "gitdir"), "utf8").trimEnd());
+    const common = commonDir(basePath);
+    const same = (a: string, b: string) => {
+      const x = statSync(a, { bigint: true }), y = statSync(b, { bigint: true });
+      return !!x.dev && !!x.ino && x.dev === y.dev && x.ino === y.ino;
+    };
+    // A hard link can give two checkouts the same marker file, but not the same directory.
+    return relative(join(dirname(marker), ".git"), marker) === "" && same(dirname(marker), wtPath)
+      && same(dirname(record), join(common, "worktrees")) && same(common, commonDir(wtPath));
+  } catch { return false; }
+}
+
 /** True when a worktree directory should count toward idle milestone residue detection. */
 export function isMilestoneWorktreeResidueCandidate(basePath: string, wtPath: string): boolean {
   return isRegisteredGitWorktreeAtPath(basePath, wtPath) || isLiveGitWorktreeCheckout(wtPath);
@@ -421,17 +442,39 @@ export function isEphemeralGhostWorktreeContents(dirPath: string): boolean {
     return readdirSync(dirPath).every((entry) => {
       const path = join(dirPath, entry);
       const stat = lstatSync(path);
-      if (entry === ".bg-shell") return stat.isDirectory();
+      if (entry === ".bg-shell") return stat.isDirectory() && readdirSync(path).every(e => e === "manifest.json" && lstatSync(join(path, e)).isFile());
       if (entry === ".DS_Store") return stat.isFile();
       if (entry === ".git") return stat.isFile() && hasDeadGitPointer(dirPath);
-      // A linked .gsd leads to the project state; only the link goes with the folder.
-      return entry === ".gsd" && (stat.isSymbolicLink() || readdirSync(path).every((e) => e === "doctor-history.jsonl" && lstatSync(join(path, e)).isFile()));
+      if (entry === ".gsd" && stat.isSymbolicLink()) return true;
+      return entry === ".gsd" && stat.isDirectory() && readdirSync(path).every(e =>
+        e === "doctor-history.jsonl" && lstatSync(join(path, e)).isFile() &&
+        readFileSync(join(path, e), "utf8").trimEnd().split("\n").every(line => line.startsWith('{"ts":"') && typeof JSON.parse(line).ok === "boolean"));
     });
   } catch {
     return false;
   }
 }
 
+// A failed delete may lose its Git record. Retry only the same folder and unchanged surviving entries.
+function cleanSnapshot(root: string, before?: Map<string, string>) {
+  try {
+    const files = new Map<string, string>(), paths = [root];
+    for (const path of paths) {
+      const s = lstatSync(path, { bigint: true });
+      // The empty key checks the root's identity even when the project was opened through an alias.
+      const key = relative(root, path);
+      const id = `${s.dev}:${s.ino}:${s.birthtimeNs}` + (s.isDirectory() ? "" : `:${s.size}:${s.mtimeNs}`);
+      if (!s.dev || !s.ino || (before && before.get(key) !== id)) return;
+      files.set(key, id);
+      if (s.isDirectory()) for (const name of readdirSync(path)) paths.push(join(path, name));
+    }
+    return files;
+  } catch { return undefined; }
+}
+let pendingRemoval: ReturnType<typeof cleanSnapshot>;
+export function canFinishWorktreeRemoval(root: string): boolean {
+  return !!(pendingRemoval && cleanSnapshot(root, pendingRemoval)) || isEphemeralGhostWorktreeContents(root);
+}
 /** Why the worktree folder `name` must stay, or null. Files that Git ignores do not count; `emptied` accepts missing tracked files. */
 export function worktreeKeepReason(basePath: string, name: string, wtPath: string, emptied = false): string | null {
   if (!isSafePathSegment(name) || !isWorktreeFolder(allWorktreesDirs(basePath), name, wtPath)) {
@@ -1274,7 +1317,7 @@ export function removeWorktreeDetailed(
     branchPath = nativeWorktreeList(basePath).find(e => e.branch === branch)?.path;
     if (branchPath && isWorktreeFolder(containers, name, branchPath)) {
       wtPath = branchPath;
-    } else if (branchPath && isWorktreeFolder(stateWorktreesDirs(basePath), name, branchPath)) {
+    } else if (branchPath && isWorktreeFolder(stateWorktreesDirs(basePath), name, branchPath) && hasMatchingWorktreeRecord(basePath, branchPath)) {
       // Without force, so that git keeps it when it holds uncommitted work.
       try { nativeWorktreeRemove(basePath, branchPath, false); } catch (e) { logWarning("worktree", `non-force worktree remove failed for ${branchPath}: ${e instanceof Error ? e.message : String(e)}`); }
     }
@@ -1309,6 +1352,22 @@ export function removeWorktreeDetailed(
     if (deleteBranchAfterRemoval) {
       deleteBranchIfPresent(basePath, branch, "nativeBranchDelete failed");
     }
+    return { status: "removed", path: resolvedWtPath };
+  }
+
+  const verified = resolvedPathSafe && hasMatchingWorktreeRecord(basePath, resolvedWtPath);
+  if (resolvedPathSafe && !verified && !canFinishWorktreeRemoval(resolvedWtPath)) {
+    // Move the entire folder. Even .git and quarantine metadata may belong to the user.
+    const saved = uniqueQuarantinePath(basePath, name);
+    try {
+      mkdirSync(dirname(saved), { recursive: true });
+      renameSync(resolvedWtPath, saved);
+    } catch (err) {
+      logError("worktree", new KeptWorktreeFolderError(resolvedWtPath, `quarantine failed (${(err as NodeJS.ErrnoException).code ?? "I/O error"}). Please close programs that use it`).message);
+      return { status: "preserved", path: resolvedWtPath };
+    }
+    logError("worktree", `Kept worktree folder ${resolvedWtPath} at ${saved}: Git cannot confirm this worktree. Do not run Git in the kept folder.`);
+    nativeWorktreePrune(basePath);
     return { status: "removed", path: resolvedWtPath };
   }
 
@@ -1391,14 +1450,8 @@ export function removeWorktreeDetailed(
     }
   }
 
-  // Dirty-worktree quarantine (#2365): once submodule (#2337) and nested-.git
-  // (#2616) rescue have run — they commit/clean the tree first — quarantine any
-  // uncommitted state that remains instead of force-deleting it. Gate on a live
-  // git checkout so a stale local directory left behind by state-sync (which
-  // has no `.git` file and is not a registered worktree) is removed normally
-  // rather than quarantined; otherwise its branch would never be deleted and
-  // the worktree would never be unregistered (#1852).
-  if (force && resolvedPathSafe && isLiveGitWorktreeCheckout(resolvedWtPath)) {
+  // After rescue, quarantine remaining changes in a verified checkout (#2365).
+  if (force && verified) {
     const dirtyState = inspectUncommittedWorktreeState(resolvedWtPath);
     if (dirtyState.dirty) {
       const quarantinePath = quarantineDirtyWorktree(
@@ -1417,7 +1470,7 @@ export function removeWorktreeDetailed(
         nativeWorktreePrune(basePath);
         return { status: "removed", path: resolvedWtPath };
       }
-    }
+    } else pendingRemoval = cleanSnapshot(resolvedWtPath);
   }
 
   // Remove worktree — only use force/rmSync when the path is safely contained
@@ -1470,10 +1523,6 @@ export function removeWorktreeDetailed(
   // Prune stale entries so git knows the worktree is gone
   nativeWorktreePrune(basePath);
 
-  if (deleteBranchAfterRemoval) {
-    deleteBranchIfPresent(basePath, branch, "final branch delete failed");
-  }
-
   const leftoverPath = [resolvedWtPath, wtPath].find((candidate) => existsSync(candidate));
   if (leftoverPath) {
     return {
@@ -1482,6 +1531,8 @@ export function removeWorktreeDetailed(
       cleanupCommand: worktreeManualCleanupCommand(leftoverPath),
     };
   }
+  pendingRemoval = undefined;
+  if (deleteBranchAfterRemoval) deleteBranchIfPresent(basePath, branch, "final branch delete failed");
   return { status: "removed", path: resolvedWtPath };
 }
 

@@ -60,7 +60,7 @@ test('worktree-symlink-removal removes the git-registered symlink target safely'
   mkdirSync(join(externalState, "worktrees"), { recursive: true });
 
   // Create .gsd as a symlink to the external state directory
-  symlinkSync(externalState, join(base, ".gsd"));
+  symlinkSync(externalState, join(base, ".gsd"), "junction");
 
   // Verify the symlink is in place
   assert.ok(existsSync(join(base, ".gsd")), ".gsd symlink exists");
@@ -126,11 +126,11 @@ test('worktree-symlink-removal removes the git-registered symlink target safely'
     "worktree removed from git worktree list after removeWorktree",
   );
 
-  // The branch should be deleted
+  // The unverified local folder went to quarantine, so the branch must stay.
   const branches = run("git branch", base);
   assert.ok(
-    !branches.includes("milestone/M002"),
-    "milestone/M002 branch deleted after removeWorktree",
+    branches.includes("milestone/M002"),
+    "milestone/M002 branch retained after quarantine",
   );
 
   // The worktree directory should be gone
@@ -139,8 +139,8 @@ test('worktree-symlink-removal removes the git-registered symlink target safely'
     "worktree directory removed from disk",
   );
 
-  // List should be empty
+  // The retained branch can still be listed without a checkout.
   const listed = listWorktrees(base);
-  assert.deepStrictEqual(listed.length, 0, "no worktrees listed after removal");
+  assert.deepStrictEqual(listed.filter(wt => wt.exists).length, 0, "no worktrees listed after removal");
 
 });
