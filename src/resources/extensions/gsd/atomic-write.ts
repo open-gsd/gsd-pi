@@ -11,6 +11,7 @@ import {
   commitManagedProjectionMutation,
   createManagedProjectionDirectorySync,
   isExhaustedTransientProjectionSharingError,
+  loadUnboundProjectionEvidence,
   removeLegacyProjectionTreeSync,
   retainManagedProjectionMutation,
   shelterManagedProjectionTreeSync,
@@ -568,6 +569,36 @@ export function renameProjectionTreeSync(sourcePath: string, directoryPath: stri
       // Native errors can repeat two long paths before the system reason, beyond the startup message limit.
       const reason = message.replace(/^projection root operation failed: .*?: /u, "");
       throw new Error(`${failureHint} [${reason}]`, { cause: error });
+    }
+  });
+}
+
+/** Move the live tree out of the way before comparing it. A stop leaves a named folder, never a pending deletion. */
+export function retireProjectionTreeSync(source: string, kept: string, backedUp: (path: string) => boolean): void {
+  withProjectionMutationSync(source, () => {
+    const root = dirname(source);
+    if (!lstatSync(source).isDirectory()) throw new Error("the plan folder is not a plain directory");
+    if (!isProjectionRootIdentityLockAvailable() || !existsSync(join(root, "gsd.db"))) {
+      if (!backedUp(source)) throw new Error("the plan folder changed after backup");
+      removeProjectionTreeSync(source);
+      return;
+    }
+    const name = basename(source);
+    const conflicts = loadUnboundProjectionEvidence(dirname(root)).some(entry =>
+      [entry.logicalPath, entry.evidencePath].some(path => path === name || path.startsWith(`${name}/`)));
+    if (conflicts) throw new Error("the plan folder has unresolved recovery evidence");
+    const receipt = shelterManagedProjectionTreeSync(dirname(root), source, kept);
+    if (receipt.degraded || !backedUp(kept)) return;
+
+    // Use the identity and digest from BEFORE the comparison. A fresh remove-tree
+    // mutation would accept a later edit as the content it was allowed to delete.
+    const parent = realpathSync.native(root);
+    const stat = lstatSync(parent, { bigint: true });
+    const handle = acquireProjectionRootIdentityLock(parent, stat.dev.toString(), stat.ino.toString());
+    try {
+      handle.removeFileViaGuardExact(receipt.shelterPath, receipt.identity, receipt.shelterPath, true, receipt.contentDigest);
+    } finally {
+      handle.close();
     }
   });
 }

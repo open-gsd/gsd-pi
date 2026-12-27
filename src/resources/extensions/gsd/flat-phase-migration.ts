@@ -3,6 +3,7 @@
 // flat-phase .gsd/phases/. Used by startup and pre-reconciliation layout settlement.
 
 import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 import { isProjectionRootIdentityLockAvailable, isSqliteFileIdentityLockAvailable } from "@gsd/native/file-identity";
 
@@ -19,7 +20,7 @@ import {
 import { withFileLock } from "./file-lock.js";
 import { loadUnboundProjectionEvidence } from "./managed-projection-history.js";
 import { countDbHierarchy, scanMarkdownHierarchy } from "./migration-auto-check.js";
-import { logWarning } from "./workflow-logger.js";
+import { isGsdExtensionStderrEnabled, logWarning } from "./workflow-logger.js";
 import { LAYOUT_SEGMENTS } from "./layout-policy.js";
 import {
   asLayoutOwner, classifyNestedTrees, copyFolderStreams, earlierCopies, firstMissing, hasLegacyMilestoneSubdirs, inventory,
@@ -39,6 +40,7 @@ import {
   removeProjectionFileSync,
   removeProjectionTreeSync,
   renameProjectionTreeSync,
+  retireProjectionTreeSync,
 } from "./atomic-write.js";
 
 const LEGACY_MIGRATING_SEGMENT = "milestones.migrating";
@@ -140,6 +142,30 @@ function removeManagedPath(path: string): void {
   if (!existsSync(path)) return;
   if (lstatSync(path).isDirectory()) removeProjectionTreeSync(path);
   else removeProjectionFileSync(path);
+  flatPhaseMigrationBoundaryForTest?.("after-remove", path);
+}
+
+function retirePlanFolder(path: string, backup: string): void {
+  flatPhaseMigrationBoundaryForTest?.("before-remove", path);
+  if (!existsSync(path)) return;
+  // Stay on the same volume even when .gsd is linked to another disk. A rename
+  // keeps open handles attached to the user's files, including named streams.
+  const kept = join(dirname(path), `plan-edits-${randomUUID()}`);
+  try {
+    retireProjectionTreeSync(path, kept, tree => {
+      const saved = inventory(backup);
+      return firstMissing(inventory(tree), saved) === null;
+    });
+  } catch (error) {
+    if (existsSync(path) || !existsSync(kept)) {
+      throw new Error(`Could not set aside ${path}. Copy it somewhere safe, close programs using it and start GSD again. ${(error as Error).message}`, { cause: error });
+    }
+  }
+  if (existsSync(kept)) {
+    const message = `GSD kept the old plan folder at ${kept}. Check it for edits made during the move.`;
+    logWarning("migration", message);
+    if (isGsdExtensionStderrEnabled()) process.stderr.write(`${message}\n`);
+  }
   flatPhaseMigrationBoundaryForTest?.("after-remove", path);
 }
 
@@ -425,17 +451,15 @@ function rollbackPartialMigration(
 
   // Restore milestones/ — prefer renaming the preserved migrating copy back.
   try {
-    if (existsSync(migratingPath) && !existsSync(milestonesPath)) {
+    if (existsSync(migratingPath)) {
+      if (existsSync(milestonesPath)) retirePlanFolder(milestonesPath, backupDir);
       moveManagedTree(migratingPath, milestonesPath);
       finishRestore();
       return;
     }
     if (existsSync(backupDir)) {
-      copyProjectionTreeSync(backupDir, milestonesPath);
+      if (!existsSync(milestonesPath)) copyProjectionTreeSync(backupDir, milestonesPath);
       finishRestore();
-    }
-    if (existsSync(migratingPath)) {
-      removeManagedPath(migratingPath);
     }
   } catch (restoreErr) {
     logWarning(
@@ -610,7 +634,7 @@ async function migrateToFlatPhaseLocked(basePath: string): Promise<void> {
   }
   if (nestedRemains) {
     if (existsSync(migratingPath)) {
-      removeManagedPath(migratingPath);
+      retirePlanFolder(migratingPath, saved[1]?.dir ?? backupDir);
     }
 
     // 3. Move the legacy tree aside before rendering so path resolvers target
@@ -713,14 +737,7 @@ async function migrateToFlatPhaseLocked(basePath: string): Promise<void> {
     throw err;
   }
 
-  // 7. Remove the renamed legacy tree (backup already on disk).
-  try {
-    removeManagedPath(migratingPath);
-  } catch (err) {
-    logWarning(
-      "migration",
-      `flat-phase migration succeeded but could not remove ${LEGACY_MIGRATING_SEGMENT}: ${(err as Error).message}`,
-    );
-  }
+  // 7. Discard only files that are still covered by the verified backup.
+  retirePlanFolder(migratingPath, backupDir);
   removeOwnCopy(moveRecordPath(basePath), null);
 }
