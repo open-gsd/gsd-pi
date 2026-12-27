@@ -31,6 +31,7 @@ import {
   relMilestoneFile,
   relSliceFile,
   relTaskFile,
+  gsdProjectionRoot,
   normalizeRealPath,
   resolveVerificationFailureMarker,
   resolveMilestonePath,
@@ -478,7 +479,7 @@ export async function handlePendingHookOutcome(
       "info",
     );
     try {
-      const disposition = await prepareHookRetry(trigger, s.canonicalProjectRoot);
+      const disposition = await prepareHookRetry(trigger, s.canonicalProjectRoot, s.basePath);
       if (disposition === "retry") {
         if (!s.orchestration) throw new Error("Hook retry requires an active orchestration session");
         await s.orchestration.retryActiveUnit({
@@ -533,6 +534,7 @@ function isInMilestoneFolder(projectRoot: string, mid: string, path: string): bo
 async function prepareHookRetry(
   trigger: PendingHookRetry,
   projectRoot: string,
+  basePath: string,
 ): Promise<"retry" | "obsolete"> {
   const { milestone: mid, slice: sid, task: tid } = parseUnitId(trigger.unitId);
   if (trigger.unitType === "execute-task") {
@@ -592,13 +594,33 @@ async function prepareHookRetry(
     await renderPlanCheckboxes(projectRoot, mid, sid);
 
     const summaryPath = resolveTaskArtifactPath(projectRoot, mid, sid, tid, "SUMMARY");
-    if (summaryPath && existsSync(summaryPath)) removeProjectionFileSync(summaryPath);
+    if (summaryPath && existsSync(summaryPath)) {
+      const file = basename(summaryPath);
+      const parent = dirname(summaryPath);
+      const bare = file.toLowerCase() === "summary.md";
+      // The legacy fallback also finds slice and phase summaries. Leave those alone.
+      if (!bare || basename(parent) === "tasks") {
+        const refusal = `Hook retry of ${trigger.unitId} does not remove "${summaryPath}"`;
+        const link = nonPlainStatePath(gsdProjectionRoot(projectRoot), parent, "directory");
+        if (link) {
+          throw new Error(`${refusal}: the folder is linked. Replace the link ${link} with a real folder that does not contain ${file}, then run /gsd auto.`);
+        }
+        if (!isInMilestoneFolder(projectRoot, mid, summaryPath) || !lstatSync(summaryPath).isFile()) {
+          throw new Error(`${refusal}: not a regular file in the folder of ${mid}. Move it out of the way, then run /gsd auto.`);
+        }
+        if (bare) {
+          throw new Error(`${refusal}: the name does not identify a task. Move it out of the tasks folder, then run /gsd auto.`);
+        }
+        removeProjectionFileSync(summaryPath);
+      }
+    }
   }
 
+  // Hook results belong to the checkout where the hook looked for them.
   if (trigger.retryArtifact) {
-    const retryArtifactPath = resolveHookArtifactPath(projectRoot, trigger.unitId, trigger.retryArtifact);
+    const retryArtifactPath = resolveHookArtifactPath(basePath, trigger.unitId, trigger.retryArtifact);
     if (existsSync(retryArtifactPath)) {
-      if (isAbsolute(trigger.retryArtifact) || !isInMilestoneFolder(projectRoot, mid, retryArtifactPath)) {
+      if (isAbsolute(trigger.retryArtifact) || !isInMilestoneFolder(basePath, mid, retryArtifactPath)) {
         throw new Error(`Hook retry of ${trigger.unitId} does not remove "${trigger.retryArtifact}": not in the folder of ${mid}. Correct the file name in post_unit_hooks or the link that leads there.`);
       }
       removeProjectionFileSync(retryArtifactPath);
@@ -887,7 +909,7 @@ import {
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync } from "node:fs";
 import { getOperationIdByIdempotencyKey, getTaskLifecycleHead } from "./db/lifecycle-queries.js";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
-import { isSafePathSegment, isStrictlyBelow } from "./safe-path.js";
+import { isSafePathSegment, isStrictlyBelow, nonPlainStatePath } from "./safe-path.js";
 import { _resetHasChangesCache } from "./native-git-bridge.js";
 import { autoCommitCurrentBranch } from "./worktree.js";
 import { isTaskSourceCommitSettled } from "./auto/task-source-commit.js";
