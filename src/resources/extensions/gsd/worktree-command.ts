@@ -32,7 +32,7 @@ import { formatUnremovedWorktreeReason, removeWorktreeGuarded } from "./worktree
 import { inferCommitType } from "./git-service.js";
 import type { FileLineStat } from "./worktree-manager.js";
 import { existsSync, realpathSync, renameSync } from "node:fs";
-import { nativeMergeAbort } from "./native-git-bridge.js";
+import { nativeBranchExists, nativeMergeAbort } from "./native-git-bridge.js";
 import { readCommittedHeadSha } from "./safety/file-change-validator.js";
 import { _hasWorktreeLocalDb, worktreeLocalDbInstruction, worktreeOwnDbPath } from "./auto-worktree-cleanup.js";
 import type { ReconcileResult } from "./db/writers/reconcile.js";
@@ -844,7 +844,7 @@ async function handleRemove(
       return;
     }
 
-    ctx.ui.notify(`${CLR.ok("✓")} Worktree ${CLR.name(name)} removed ${CLR.muted("(branch deleted)")}.`, "info");
+    ctx.ui.notify(`${CLR.ok("✓")} Worktree ${CLR.name(name)} removed${nativeBranchExists(mainBase, wt.branch) ? "" : CLR.muted(" (branch deleted)")}.`, "info");
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
     ctx.ui.notify(`Failed to remove worktree: ${msg}`, "error");

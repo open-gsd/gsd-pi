@@ -574,7 +574,7 @@ test("the clean-up of empty folders keeps files in .gsd and tells it once", (t) 
   const project = makeProject(t);
   const { base, container } = project;
   const notes = write(project, join(container, "M001", ".gsd", "milestones", "notes.md"));
-  const history = write(project, join(container, "M002", ".gsd", "doctor-history.jsonl"), "{}\n");
+  const history = write(project, join(container, "M002", ".gsd", "doctor-history.jsonl"), JSON.stringify({ ts: new Date().toISOString(), ok: true }) + "\n");
   link(project, project.beside, join(container, "M003", ".gsd"));
   write(project, join(project.beside, "state.txt"));
 
@@ -711,7 +711,7 @@ for (const [kind, arrange] of Object.entries(OTHER_KINDS)) {
 test("creation removes a leftover folder with the runtime files as they are made", (t) => {
   const project = makeProject(t);
   const path = join(project.container, "M001");
-  write(project, join(path, ".gsd", "doctor-history.jsonl"), "{}\n");
+  write(project, join(path, ".gsd", "doctor-history.jsonl"), JSON.stringify({ ts: new Date().toISOString(), ok: true }) + "\n");
   write(project, join(path, ".DS_Store"));
   write(project, join(path, ".bg-shell", "manifest.json"), "[]\n");
 

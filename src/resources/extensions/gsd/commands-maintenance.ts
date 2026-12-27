@@ -223,7 +223,7 @@ export async function handleCleanupWorktrees(ctx: ExtensionCommandContext, baseP
           lines.push(`  ⊘ ${wt.name}  (not removed — ${unremoved})`);
           continue;
         }
-        lines.push(`  ✓ ${wt.name}  removed (branch ${wt.branch} deleted)`);
+        lines.push(`  ✓ ${wt.name}  removed${nativeBranchList(basePath, wt.branch).length ? "" : ` (branch ${wt.branch} deleted)`}`);
         removed++;
       } catch (e) {
         logWarning("command", `worktree removal failed for ${wt.name}: ${(e as Error).message}`);
