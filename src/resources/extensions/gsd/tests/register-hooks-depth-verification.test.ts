@@ -4,6 +4,10 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
+import { runInPiToolSession } from "../bootstrap/dynamic-tools.ts";
+import { readProjectSnapshotFromDb } from "../state/project-snapshot.ts";
+import { executeSummarySave } from "../tools/workflow-tool-executors.ts";
+import { registerMilestones } from "../milestone-registration.ts";
 import { registerHooks } from "../bootstrap/register-hooks.ts";
 import {
   clearPendingAutoStart,
@@ -1550,3 +1554,53 @@ test("tool_result without details or structured content leaves the gate pending 
 
   assert.equal(getPendingGate(dir), "depth_verification_M002_confirm");
 });
+
+for (const otherWriter of [false, true]) {
+  test(`first answered round allows a save only from a current snapshot (other writer: ${otherWriter})`, async (t) => {
+    const dir = makeTempDir("answer-save");
+    const originalCwd = process.cwd();
+    process.chdir(dir);
+    t.after(() => {
+      clearDiscussionFlowState(dir);
+      clearPendingAutoStart(dir);
+      closeDatabase();
+      process.chdir(originalCwd);
+      rmSync(dir, { recursive: true, force: true });
+    });
+    mkdirSync(join(dir, ".gsd"));
+    assert.ok(openDatabase(join(dir, ".gsd", "gsd.db")));
+    const { handlers, pi } = makeHookHarness();
+    const ctx = { cwd: dir, sessionManager: { getSessionId: () => "discussion" } } as any;
+    registerHooks(pi, []);
+    setPendingAutoStart(dir, { basePath: dir, milestoneId: "M001", ctx, pi });
+    assert.ok(await runInPiToolSession(ctx, () => readProjectSnapshotFromDb(dir)));
+    if (otherWriter) {
+      runInPiToolSession({ sessionManager: { getSessionId: () => "other" } }, () =>
+        registerMilestones([{ id: "M002", title: "Second" }], "test"));
+    }
+
+    const questions = [{
+      id: "scope", header: "Scope", question: "What should ship first?",
+      options: [
+        { label: "CLI", description: "Start with the command line." },
+        { label: "Web", description: "Start with the browser." },
+      ],
+    }];
+    const details = { questions, cancelled: false, response: { answers: { scope: { selected: "CLI" } } } };
+    for (const handler of handlers.get("tool_execution_end") ?? []) {
+      await handler({ toolCallId: "round", toolName: "ask_user_questions", isError: false, result: { details } }, ctx);
+    }
+    assert.ok(getMilestone("M001"));
+    assert.equal(_getAdapter()!.prepare("SELECT COUNT(*) AS n FROM workflow_answers").get()?.["n"], 1);
+
+    const save = await runInPiToolSession(ctx, () => executeSummarySave({
+      artifact_type: "CONTEXT-DRAFT", milestone_id: "M001", content: "# First release",
+    }, dir));
+    if (otherWriter) {
+      assert.equal(save.isError, true);
+      assert.match(String(save.content[0].text), /stale view.*gsd_project_snapshot/);
+    } else {
+      assert.ok(!save.isError, String(save.content[0].text));
+    }
+  });
+}

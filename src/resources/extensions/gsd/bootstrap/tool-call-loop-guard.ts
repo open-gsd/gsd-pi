@@ -387,6 +387,8 @@ export function checkToolCallLoop(
     lastToolName = toolName;
   }
 
+  const canonicalName = canonicalToolName(toolName);
+
   // ── Guard 1: identical-signature streak ──
   const threshold = STRICT_LOOP_TOOLS.has(toolName)
     ? MAX_CONSECUTIVE_STRICT
@@ -394,6 +396,10 @@ export function checkToolCallLoop(
 
   if (config.identicalEnabled && consecutiveCount > threshold) {
     const escalate = noteGuardBlock(toolName);
+    const guidance = DEFAULT_PER_TOOL_CAP_EXEMPT_TOOLS.some((name) => name === canonicalName)
+      ? `Do not call ${toolName} again now. Use its last result. Other tools stay open. ` +
+        `If a save failed with "stale view", send that save again now. Otherwise answer in text.`
+      : "Do not retry this tool or call other tools this turn — stop and respond to the user in text.";
     return {
       block: true,
       reason:
@@ -401,7 +407,7 @@ export function checkToolCallLoop(
         `with identical arguments (max ${threshold}). Blocking to prevent infinite loop. ` +
         `Raise tool_call_loop_guard.identical_args.max_consecutive_calls in .gsd/PREFERENCES.md ` +
         `(or GSD_TOOL_LOOP_IDENTICAL_MAX) if this is expected. ` +
-        `Do not retry this tool or call other tools this turn — stop and respond to the user in text.`,
+        guidance,
       count: consecutiveCount,
       escalate,
     };
@@ -429,7 +435,6 @@ export function checkToolCallLoop(
   // so MCP-surfaced variants (mcp__<server>__gsd_decision_get, …) are covered
   // too. Browser Automation Contract tools (browser_*) are likewise a
   // distinct-arg-heavy, read-mostly surface (#1120).
-  const canonicalName = canonicalToolName(toolName);
   if (
     !config.repeatedEnabled ||
     config.perToolExempt.has(toolName) ||

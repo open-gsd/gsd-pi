@@ -961,16 +961,21 @@ const NON_INTERFERING_OPERATION_TYPES: readonly string[] = [
   "conversation.question.ask",
   "conversation.question.answer",
 ];
-const toolSession = new AsyncLocalStorage<string>();
+const toolSession = new AsyncLocalStorage<{ key: string; hostWrite: boolean }>();
 
 /** Run one tool call of a transport session. */
 export function runInToolSession<T>(sessionKey: string, run: () => T): T {
-  return toolSession.run(sessionKey, run);
+  return toolSession.run({ key: sessionKey, hostWrite: false }, run);
 }
 
-function sessionReadKey(projectId: string): string | undefined {
-  const sessionKey = toolSession.getStore();
-  return sessionKey === undefined ? undefined : `${sessionKey}\n${projectId}`;
+/** Attribute host writes that store an answered question round to its session. */
+export function runHostWritesForSession<T>(sessionKey: string, run: () => T): T {
+  return toolSession.run({ key: sessionKey, hostWrite: true }, run);
+}
+
+function sessionReadKey(projectId: string, hostWrite = false): string | undefined {
+  const session = toolSession.getStore();
+  return session?.hostWrite === hostWrite ? `${session.key}\n${projectId}` : undefined;
 }
 
 /**
@@ -1085,7 +1090,7 @@ function executeDomainOperationCore(
       throw new GSDError(
         GSD_REVISION_CONFLICT,
         `stale view: the project changed after this session last read it (read at revision ${readRevision}, ` +
-        `now ${authority.revision}). Read the project status again, then retry.`,
+        `now ${authority.revision}). Call gsd_project_snapshot once, then send the same save again.`,
       );
     }
 
@@ -1285,6 +1290,13 @@ function executeDomainOperationCore(
   if (result.status === "committed") {
     const readKey = sessionReadKey(result.projectId);
     if (readKey !== undefined) sessionReadRevisions.delete(readKey);
+
+    // A host write can advance the view only across its own commit. A gap
+    // means another writer intervened, so keep the original read for the fence.
+    const hostKey = sessionReadKey(result.projectId, true);
+    if (hostKey !== undefined && sessionReadRevisions.get(hostKey) === result.resultingRevision - 1) {
+      sessionReadRevisions.set(hostKey, result.resultingRevision);
+    }
   }
 
   hitFault("after-commit", request.operationType);

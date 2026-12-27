@@ -93,7 +93,7 @@ import { mcpToolMatchesBaseName } from "../mcp-tool-name.js";
 import { RUN_UAT_READ_ONLY_TOOL_NAMES, RUN_UAT_WORKFLOW_TOOL_NAMES } from "../tool-presentation-plan.js";
 import { supportsSourceObservationsForUnit } from "../source-observations.js";
 import { clearPendingAutoStart } from "../pending-auto-start.js";
-import { resolveWorkflowToolBasePath } from "./dynamic-tools.js";
+import { resolveWorkflowToolBasePath, runHostWritesForPiSession } from "./dynamic-tools.js";
 import { getRequiredWorkflowToolsForUnit } from "../unit-tool-contracts.js";
 import { flushAllManifests } from "../workflow-manifest.js";
 import { clearUnitHarnessAbort, recordUnitHarnessAbort, type UnitHarnessAbortRecord } from "../unit-runtime.js";
@@ -2449,7 +2449,9 @@ export function registerHooks(
     askUserQuestionsInputByCallId.delete(event.toolCallId);
     if (toolName === "ask_user_questions" && !event.isError) {
       // A failed capture must not skip the error classification below.
-      await captureAnsweredQuestionRound(contextBasePath(ctx), event.toolCallId, inputQuestions, event.result).catch((err) =>
+      await runHostWritesForPiSession(ctx, () =>
+        captureAnsweredQuestionRound(contextBasePath(ctx), event.toolCallId, inputQuestions, event.result),
+      ).catch((err) =>
         safetyLogWarning("guided", `question round capture failed: ${err instanceof Error ? err.message : String(err)}`));
     }
     // #2883/#4974: Capture deterministic invocation/policy errors
