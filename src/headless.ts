@@ -12,6 +12,7 @@
  *   11 — cancelled (SIGINT/SIGTERM received)
  */
 
+import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, writeFileSync, writeSync } from 'node:fs'
 import { join } from 'node:path'
 import { resolve } from 'node:path'
@@ -25,6 +26,8 @@ import { getProjectSessionsDir } from './project-sessions.js'
 import { loadAndValidateAnswerFile, AnswerInjector } from './headless-answers.js'
 
 import {
+  getCommandBlockContent,
+  hasDeterministicNoWorkTail,
   isTerminalNotification,
   isBlockedNotification,
   isMilestoneReadyNotification,
@@ -573,7 +576,8 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): 
     clientOptions.env = injector.getSecretEnvVars()
   }
   // Signal headless mode to the GSD extension (skips UAT human pause, etc.)
-  clientOptions.env = { ...(clientOptions.env as Record<string, string> || {}), GSD_HEADLESS: '1' }
+  const commandSignal = `gsd-headless-command-${randomUUID()}`
+  clientOptions.env = { ...(clientOptions.env as Record<string, string> || {}), GSD_HEADLESS: '1', GSD_HEADLESS_COMMAND: commandSignal }
   if (answerFilePath) {
     clientOptions.env = { ...(clientOptions.env as Record<string, string> || {}), GSD_HEADLESS_ANSWERS_PATH: answerFilePath }
   }
@@ -709,13 +713,8 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): 
 
   // Idle timeout — fallback completion detection
   let idleTimer: ReturnType<typeof setTimeout> | null = null
-  // Quick commands (status, history, help, …) are short extension-layer
-  // operations that never enter the LLM agent loop, so they emit no
-  // execution_complete and make no tool calls. The idle timer is what
-  // resolves them; without arming it for zero-tool quick commands the run
-  // hangs and exits with a spurious "cancelled" (11). See
-  // shouldArmHeadlessIdleTimeout.
-  const isQuickCmd = isQuickCommand(options.command, options.commandArgs)
+  // A quiet extension may still be working. Wait for its explicit answer.
+  let commandSettled = false
   let effectiveIdleTimeout = isNewMilestone
     ? NEW_MILESTONE_IDLE_TIMEOUT_MS
     : isAutoMode
@@ -725,7 +724,7 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): 
   function resetIdleTimer(): void {
     if (idleTimer) clearTimeout(idleTimer)
     if (
-      effectiveIdleTimeout > 0 &&
+      effectiveIdleTimeout > 0 && toolCallCount > 0 &&
       shouldArmHeadlessIdleTimeout(toolCallCount, interactiveToolCallIds.size, options.command, options.commandArgs)
     ) {
       idleTimer = setTimeout(() => {
@@ -754,7 +753,23 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): 
 
   // Event handler
   client.onEvent((event) => {
+    if (commandSettled) return
     const eventObj = event as unknown as Record<string, unknown>
+    // The prompt acknowledgement precedes dispatch. Only this private status
+    // clear follows the handler, including its final notification.
+    if (eventObj.type === 'extension_ui_request' && eventObj.method === 'setStatus' &&
+        ['complete', 'warning', 'error'].some(result => eventObj.statusKey === `${commandSignal}:${result}`)) {
+      // A quick command may answer with a warning. Any other command that only warned did not do its work.
+      const failed = eventObj.statusKey === `${commandSignal}:error` || hasDeterministicNoWorkTail(recentEvents) ||
+        (eventObj.statusKey === `${commandSignal}:warning` && !isQuickCommand(options.command, options.commandArgs))
+      if (!completed && !timedOut && (failed || !isQuickTask)) {
+        commandSettled = true
+        completed = true
+        exitCode = blocked ? EXIT_BLOCKED : failed ? EXIT_ERROR : EXIT_SUCCESS
+        resolveCompletion()
+      }
+      return
+    }
     trackEvent(eventObj)
 
     const eventType = String(eventObj.type ?? '')
@@ -970,6 +985,8 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): 
         blocked = true
       }
       if (isTerminalNotification(eventObj)) {
+        const reason = getCommandBlockContent(eventObj)
+        if (reason && !completed && !options.json) process.stderr.write(`${reason}\n`)
         completed = true
         exitCode = blocked ? EXIT_BLOCKED : EXIT_SUCCESS
         resolveCompletion()
@@ -1274,6 +1291,7 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): 
     // Disable the overall timeout — auto-mode has its own internal supervisor.
     if (timeoutTimer) clearTimeout(timeoutTimer)
     completed = false
+    commandSettled = false
     milestoneReady = false
     blocked = false
     isMultiTurnCommand = true
@@ -1330,7 +1348,7 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): 
   // never `Status: complete` / exit 0 over a parked discussion. An unreadable
   // database is not silently treated as "no gate": the run keeps its outcome
   // but the failed verification is surfaced.
-  const isWorkflowRun = !isQuickTask && !isQuickCmd
+  const isWorkflowRun = !commandSettled && !isQuickTask && !isQuickCommand(options.command, options.commandArgs)
   let pendingGateId: string | null = null
   if (isWorkflowRun && !blocked && exitCode === EXIT_SUCCESS) {
     const gateRead = readPendingWriteGateState(process.cwd())
@@ -1388,6 +1406,10 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): 
 
   // Emit structured JSON result in batch mode
   await emitStructuredResult()
+  await new Promise<void>(resolve => {
+    const deadline = setTimeout(resolve, 1500)
+    process.stderr.write('', () => { clearTimeout(deadline); resolve() })
+  })
 
   return { exitCode, interrupted, totalEvents, toolCallCount, recentEvents: [...recentEvents], status }
 }

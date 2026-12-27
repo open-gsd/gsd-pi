@@ -1,4 +1,5 @@
-import type { ExtensionAPI, ExtensionCommandContext } from "@gsd/pi-coding-agent";
+import type { CommandAPI } from "../index.js";
+import type { ExtensionCommandContext } from "@gsd/pi-coding-agent";
 
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -105,7 +106,7 @@ export function parseMilestoneTarget(input: string): { milestoneId: string | nul
   return { milestoneId: match[1], rest };
 }
 
-export async function handleAutoCommand(trimmed: string, ctx: ExtensionCommandContext, pi: ExtensionAPI): Promise<boolean> {
+export async function handleAutoCommand(trimmed: string, ctx: ExtensionCommandContext, pi: CommandAPI): Promise<boolean> {
   if (/^next(?:\s|$)/.test(trimmed)) {
     if (parseAutoRecoverFlag(trimmed).autoRecover) {
       ctx.ui.notify("--auto-recover is for /gsd auto, not single-step /gsd next.", "error");
@@ -134,10 +135,11 @@ export async function handleAutoCommand(trimmed: string, ctx: ExtensionCommandCo
       }
     }
 
-    startAutoDetached(ctx, pi, basePath, verboseMode, {
+    const accepted = startAutoDetached(ctx, pi, basePath, verboseMode, {
       step: true,
       milestoneLock: milestoneId,
     });
+    pi.onAutoStart?.(accepted);
     return true;
   }
 
@@ -174,7 +176,7 @@ export async function handleAutoCommand(trimmed: string, ctx: ExtensionCommandCo
       const availableModels = ctx.modelRegistry.getAvailable();
       const targetModel = resolveModelId(modelQuery, availableModels, ctx.model?.provider);
       if (!targetModel) {
-        ctx.ui.notify(`Model "${modelQuery}" not found. Use an exact provider/model or model ID.`, "warning");
+        ctx.ui.notify(`Model "${modelQuery}" not found. Use an exact provider/model or model ID.`, "error");
         return true;
       }
 
@@ -209,13 +211,15 @@ export async function handleAutoCommand(trimmed: string, ctx: ExtensionCommandCo
       const { showHeadlessMilestoneCreation } = await import("../../guided-flow.js");
       await showHeadlessMilestoneCreation(ctx, pi, basePath, seedContent);
     } else if (milestoneId) {
-      startAutoDetached(ctx, pi, basePath, verboseMode, {
+      const accepted = startAutoDetached(ctx, pi, basePath, verboseMode, {
         milestoneLock: milestoneId,
         resumeWedgeId,
         autoRecover,
       });
+      pi.onAutoStart?.(accepted);
     } else {
-      startAutoDetached(ctx, pi, basePath, verboseMode, { resumeWedgeId, autoRecover });
+      const accepted = startAutoDetached(ctx, pi, basePath, verboseMode, { resumeWedgeId, autoRecover });
+      pi.onAutoStart?.(accepted);
     }
     return true;
   }

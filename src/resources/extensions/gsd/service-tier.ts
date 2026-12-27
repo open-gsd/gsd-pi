@@ -196,6 +196,6 @@ export async function handleFast(args: string, ctx: ExtensionCommandContext): Pr
 
   ctx.ui.notify(
     "Usage: /gsd fast [on|off|flex|status]\n\n  on    Priority tier (2x cost, faster)\n  off   Disable service tier\n  flex  Flex tier (0.5x cost, slower)\n  status Show current setting",
-    "warning",
+    "error",
   );
 }

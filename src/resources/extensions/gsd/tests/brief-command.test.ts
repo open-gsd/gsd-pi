@@ -75,7 +75,7 @@ test("/gsd brief reports usage for empty args instead of sending a prompt", asyn
 
   assert.equal(handled, true);
   assert.equal(pi.sentMessages.length, 0);
-  assert.deepEqual(ctx.notifications, [{ message: VISUAL_BRIEF_USAGE, level: "info" }]);
+  assert.deepEqual(ctx.notifications, [{ message: VISUAL_BRIEF_USAGE, level: "error" }]);
 });
 
 test("/gsd help full lists brief separately from visualize", () => {

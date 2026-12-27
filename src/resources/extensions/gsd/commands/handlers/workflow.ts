@@ -1,4 +1,5 @@
-import type { ExtensionAPI, ExtensionCommandContext } from "@gsd/pi-coding-agent";
+import type { CommandAPI } from "../index.js";
+import type { ExtensionCommandContext } from "@gsd/pi-coding-agent";
 
 import { existsSync, mkdirSync, readFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
@@ -254,7 +255,7 @@ async function dispatchPluginByMode(
   plugin: WorkflowPlugin,
   args: string,
   ctx: ExtensionCommandContext,
-  pi: ExtensionAPI,
+  pi: CommandAPI,
 ): Promise<void> {
   switch (plugin.meta.mode) {
     case "oneshot": {
@@ -272,7 +273,8 @@ async function dispatchPluginByMode(
         setActiveEngineId("custom");
         setActiveRunDir(runDir);
         ctx.ui.notify(`Created workflow run: ${plugin.name}\nRun dir: ${runDir}`, "info");
-        startAutoDetached(ctx, pi, base, false);
+        const accepted = startAutoDetached(ctx, pi, base, false);
+        pi.onAutoStart?.(accepted);
       } catch (err) {
         setActiveEngineId(null);
         setActiveRunDir(null);
@@ -287,7 +289,7 @@ async function dispatchPluginByMode(
         ctx.ui.notify(
           "Cannot start a markdown-phase workflow while auto-mode is running.\n" +
           "Run /gsd pause first.",
-          "warning",
+          "error",
         );
         return;
       }
@@ -310,7 +312,7 @@ async function dispatchPluginByMode(
 async function handleCustomWorkflow(
   sub: string,
   ctx: ExtensionCommandContext,
-  pi: ExtensionAPI,
+  pi: CommandAPI,
 ): Promise<boolean> {
   // Bare `/gsd workflow` — list plugins
   if (!sub) {
@@ -334,7 +336,7 @@ async function handleCustomWorkflow(
   // ── run <name> [param=value ...] ──
   if (head === "run") {
     if (!rest) {
-      ctx.ui.notify("Usage: /gsd workflow run <name> [param=value ...]", "warning");
+      ctx.ui.notify("Usage: /gsd workflow run <name> [param=value ...]", "error");
       return true;
     }
     const { defName, overrides } = parseWorkflowRunArgs(rest);
@@ -347,7 +349,8 @@ async function handleCustomWorkflow(
       setActiveEngineId("custom");
       setActiveRunDir(runDir);
       ctx.ui.notify(`Created workflow run: ${defName}\nRun dir: ${runDir}`, "info");
-      startAutoDetached(ctx, pi, base, false);
+      const accepted = startAutoDetached(ctx, pi, base, false);
+      pi.onAutoStart?.(accepted);
     } catch (err) {
       setActiveEngineId(null);
       setActiveRunDir(null);
@@ -379,13 +382,13 @@ async function handleCustomWorkflow(
   // ── info <name> ──
   if (head === "info") {
     if (!rest) {
-      ctx.ui.notify("Usage: /gsd workflow info <name>", "warning");
+      ctx.ui.notify("Usage: /gsd workflow info <name>", "error");
       return true;
     }
     const base = projectRoot();
     const plugin = resolvePlugin(base, rest);
     if (!plugin) {
-      ctx.ui.notify(`Plugin not found: ${rest}\nRun /gsd workflow to list plugins.`, "warning");
+      ctx.ui.notify(`Plugin not found: ${rest}\nRun /gsd workflow to list plugins.`, "error");
       return true;
     }
     ctx.ui.notify(formatPluginInfo(plugin), "info");
@@ -401,7 +404,7 @@ async function handleCustomWorkflow(
         "  https://…/path/workflow.yaml\n" +
         "  gist:<id>\n" +
         "  gh:owner/repo/path[@ref]",
-        "warning",
+        "error",
       );
       return true;
     }
@@ -461,7 +464,7 @@ async function handleCustomWorkflow(
   // ── uninstall <name> ──
   if (head === "uninstall") {
     if (!rest) {
-      ctx.ui.notify("Usage: /gsd workflow uninstall <name>", "warning");
+      ctx.ui.notify("Usage: /gsd workflow uninstall <name>", "error");
       return true;
     }
     const base = projectRoot();
@@ -469,7 +472,7 @@ async function handleCustomWorkflow(
     if (!result.removed) {
       ctx.ui.notify(
         `No installed plugin named "${rest}" found in ${globalInstallDir()} or ${projectInstallDir(base)}.`,
-        "warning",
+        "error",
       );
       return true;
     }
@@ -483,7 +486,7 @@ async function handleCustomWorkflow(
   // ── validate <name> ──
   if (head === "validate") {
     if (!rest) {
-      ctx.ui.notify("Usage: /gsd workflow validate <name>", "warning");
+      ctx.ui.notify("Usage: /gsd workflow validate <name>", "error");
       return true;
     }
     const base = projectRoot();
@@ -541,11 +544,11 @@ async function handleCustomWorkflow(
   if (head === "pause" && !rest) {
     const engineId = getActiveEngineId();
     if (engineId === "dev" || engineId === null) {
-      ctx.ui.notify("No custom workflow is running. Use /gsd pause for dev workflow.", "warning");
+      ctx.ui.notify("No custom workflow is running. Use /gsd pause for dev workflow.", "error");
       return true;
     }
     if (!isAutoActive()) {
-      ctx.ui.notify("Auto-mode is not active.", "warning");
+      ctx.ui.notify("Auto-mode is not active.", "error");
       return true;
     }
     await pauseAuto(ctx, pi, "user_request");
@@ -563,7 +566,8 @@ async function handleCustomWorkflow(
       setActiveEngineId("custom");
       setActiveRunDir(runDir);
       ctx.ui.notify(`Resuming workflow run: ${rest}`, "info");
-      startAutoDetached(ctx, pi, base, false);
+      const accepted = startAutoDetached(ctx, pi, base, false);
+      pi.onAutoStart?.(accepted);
     } catch (err) {
       setActiveEngineId(null);
       setActiveRunDir(null);
@@ -577,7 +581,7 @@ async function handleCustomWorkflow(
   if (head === "approve") {
     const [runId, stepId, ...extra] = rest.split(/\s+/).filter(Boolean);
     if (!runId || !stepId || extra.length > 0) {
-      ctx.ui.notify("Usage: /gsd workflow approve <name>/<timestamp> <step>", "warning");
+      ctx.ui.notify("Usage: /gsd workflow approve <name>/<timestamp> <step>", "error");
       return true;
     }
     if (requireNotAutoActive("/gsd workflow approve", ctx)) return true;
@@ -600,10 +604,11 @@ async function handleCustomWorkflow(
   if (head === "resume" && !rest) {
     const engineId = getActiveEngineId();
     if (engineId === "dev" || engineId === null) {
-      ctx.ui.notify("No custom workflow to resume. Use /gsd auto for dev workflow.", "warning");
+      ctx.ui.notify("No custom workflow to resume. Use /gsd auto for dev workflow.", "error");
       return true;
     }
-    startAutoDetached(ctx, pi, projectRoot(), false);
+    const accepted = startAutoDetached(ctx, pi, projectRoot(), false);
+    pi.onAutoStart?.(accepted);
     ctx.ui.notify("Custom workflow resumed.", "info");
     return true;
   }
@@ -620,11 +625,11 @@ async function handleCustomWorkflow(
   }
 
   // Unknown subcommand — show usage
-  ctx.ui.notify(`Unknown workflow subcommand or plugin: "${head}"\n\n${WORKFLOW_USAGE}`, "warning");
+  ctx.ui.notify(`Unknown workflow subcommand or plugin: "${head}"\n\n${WORKFLOW_USAGE}`, "error");
   return true;
 }
 
-export async function handleWorkflowCommand(trimmed: string, ctx: ExtensionCommandContext, pi: ExtensionAPI): Promise<boolean> {
+export async function handleWorkflowCommand(trimmed: string, ctx: ExtensionCommandContext, pi: CommandAPI): Promise<boolean> {
   // ── /gsd do — natural language routing (must be early to route to other commands) ──
   if (trimmed === "do" || trimmed.startsWith("do ")) {
     if (requireNotAutoActive("/gsd do", ctx)) return true;
@@ -660,7 +665,7 @@ export async function handleWorkflowCommand(trimmed: string, ctx: ExtensionComma
     const args = trimmed.replace(/^discuss\s*/, "").trim();
     const parsed = parseDiscussArgs(args);
     if (parsed.error) {
-      ctx.ui.notify(parsed.error, "warning");
+      ctx.ui.notify(parsed.error, "error");
       return true;
     }
     await showDiscuss(ctx, pi, projectRoot(), { target: parsed.target ?? undefined });
@@ -726,7 +731,7 @@ export async function handleWorkflowCommand(trimmed: string, ctx: ExtensionComma
     if (!targetId) {
       const state = await deriveState(basePath);
       if (!state.activeMilestone) {
-        ctx.ui.notify("No active milestone to park.", "warning");
+        ctx.ui.notify("No active milestone to park.", "error");
         return true;
       }
       targetId = state.activeMilestone.id;
@@ -746,7 +751,7 @@ export async function handleWorkflowCommand(trimmed: string, ctx: ExtensionComma
     }
     ctx.ui.notify(
       success ? `Parked ${targetId}. Run /gsd unpark ${targetId} to reactivate.` : `Could not park ${targetId} — milestone not found.`,
-      success ? "info" : "warning",
+      success ? "info" : "error",
     );
     return true;
   }
@@ -779,7 +784,7 @@ export async function handleWorkflowCommand(trimmed: string, ctx: ExtensionComma
     }
     ctx.ui.notify(
       success ? `Unparked ${targetId}. It will resume its normal position in the queue.` : `Could not unpark ${targetId} — milestone not found or not parked.`,
-      success ? "info" : "warning",
+      success ? "info" : "error",
     );
     return true;
   }
@@ -787,7 +792,7 @@ export async function handleWorkflowCommand(trimmed: string, ctx: ExtensionComma
     if (requireNotAutoActive("/gsd discard", ctx)) return true;
     const args = trimmed.replace(/^discard\s*/, "").trim().split(/\s+/).filter(Boolean);
     if (args.length !== 1) {
-      ctx.ui.notify("Usage: /gsd discard <milestone-id>", "warning");
+      ctx.ui.notify("Usage: /gsd discard <milestone-id>", "error");
       return true;
     }
     const targetId = args[0]!;
@@ -811,7 +816,7 @@ export async function handleWorkflowCommand(trimmed: string, ctx: ExtensionComma
     }
     ctx.ui.notify(
       success ? `Discarded ${targetId}.` : `Could not discard ${targetId} — milestone not found.`,
-      success ? "info" : "warning",
+      success ? "info" : "error",
     );
     return true;
   }

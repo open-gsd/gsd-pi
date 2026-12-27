@@ -130,7 +130,7 @@ export async function handleOpsCommand(trimmed: string, ctx: ExtensionCommandCon
     return true;
   }
   if (trimmed === "skip") {
-    ctx.ui.notify("Usage: /gsd skip <unit-id>  Example: /gsd skip M001/S01/T03", "warning");
+    ctx.ui.notify("Usage: /gsd skip <unit-id>  Example: /gsd skip M001/S01/T03", "error");
     return true;
   }
   if (trimmed.startsWith("skip ")) {
@@ -184,7 +184,7 @@ export async function handleOpsCommand(trimmed: string, ctx: ExtensionCommandCon
   if (isAttentionCommand(trimmed)) {
     const rest = trimmed.replace(/^attention\s*/, "").trim();
     if (rest !== "") {
-      ctx.ui.notify("Usage: /gsd attention  (read-only overview; no arguments)", "warning");
+      ctx.ui.notify("Usage: /gsd attention  (read-only overview; no arguments)", "error");
       return true;
     }
     const { showAttentionOverlay } = await import("../../attention-overview.js");
@@ -279,7 +279,7 @@ Unit types:
 
 Examples:
   /gsd run-hook code-review execute-task M001/S01/T01
-  /gsd run-hook lint-check plan-slice M001/S01`, "warning");
+  /gsd run-hook lint-check plan-slice M001/S01`, "error");
     return true;
   }
   if (trimmed.startsWith("steer ")) {
@@ -287,7 +287,7 @@ Examples:
     return true;
   }
   if (trimmed === "steer") {
-    ctx.ui.notify("Usage: /gsd steer <description of change>. Example: /gsd steer Use Postgres instead of SQLite", "warning");
+    ctx.ui.notify("Usage: /gsd steer <description of change>. Example: /gsd steer Use Postgres instead of SQLite", "error");
     return true;
   }
   if (trimmed.startsWith("knowledge ")) {
@@ -295,7 +295,7 @@ Examples:
     return true;
   }
   if (trimmed === "knowledge") {
-    ctx.ui.notify("Usage: /gsd knowledge <rule|pattern|lesson> <description>. Example: /gsd knowledge rule Use real DB for integration tests", "warning");
+    ctx.ui.notify("Usage: /gsd knowledge <rule|pattern|lesson> <description>. Example: /gsd knowledge rule Use real DB for integration tests", "error");
     return true;
   }
   if (trimmed === "migrate" || trimmed.startsWith("migrate ")) {
@@ -312,7 +312,7 @@ Examples:
     if (!phase) {
       ctx.ui.notify(
         "Usage: /gsd dispatch <phase>  (research|plan|execute|complete|complete-milestone|validate|reassess|uat|replan)",
-        "warning",
+        "error",
       );
       return true;
     }

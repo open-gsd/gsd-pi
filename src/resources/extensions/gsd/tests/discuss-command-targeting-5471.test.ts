@@ -56,23 +56,23 @@ describe("discuss dispatch via handleWorkflowCommand (#5471)", () => {
     _setAutoActiveForTest(false);
   });
 
-  test("discuss --milestone with no value warns and returns handled", async () => {
+  test("discuss --milestone with no value reports an error and returns handled", async () => {
     const ctx = makeCtx();
     const handled = await handleWorkflowCommand("discuss --milestone", ctx as any, {} as any);
 
     assert.equal(handled, true);
-    const warning = ctx.notifications.find((n) => n.level === "warning");
-    assert.ok(warning, "expected warning notification");
-    assert.match(warning!.message, /--milestone/i);
+    const error = ctx.notifications.find((n) => n.level === "error");
+    assert.ok(error, "expected error notification");
+    assert.match(error!.message, /--milestone/i);
   });
 
-  test("discuss with unknown flag warns and returns handled", async () => {
+  test("discuss with unknown flag reports an error and returns handled", async () => {
     const ctx = makeCtx();
     const handled = await handleWorkflowCommand("discuss --unknown foo", ctx as any, {} as any);
 
     assert.equal(handled, true);
-    const warning = ctx.notifications.find((n) => n.level === "warning");
-    assert.ok(warning, "expected warning notification");
+    const error = ctx.notifications.find((n) => n.level === "error");
+    assert.ok(error, "expected error notification");
   });
 
   test("discuss target is blocked in auto-mode", async () => {
@@ -87,17 +87,17 @@ describe("discuss dispatch via handleWorkflowCommand (#5471)", () => {
     }]);
   });
 
-  test("valid discuss target does not emit parse warning", async () => {
+  test("valid discuss target does not emit parse error", async () => {
     const ctx = makeCtx();
     try {
       await handleWorkflowCommand("discuss M014", ctx as any, {} as any);
     } catch {
       // showDiscuss can throw in tests without a full project context.
     }
-    const parseWarning = ctx.notifications.find(
-      (n) => n.level === "warning" && /--milestone|--slice|unknown discuss arguments/i.test(n.message),
+    const parseError = ctx.notifications.find(
+      (n) => n.level === "error" && /--milestone|--slice|unknown discuss arguments/i.test(n.message),
     );
-    assert.equal(parseWarning, undefined);
+    assert.equal(parseError, undefined);
   });
 });
 

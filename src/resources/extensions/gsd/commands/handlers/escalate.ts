@@ -72,14 +72,14 @@ export async function handleEscalateCommand(
   if (prefs?.phases?.mid_execution_escalation !== true) {
     ctx.ui.notify(
       "Escalation is off. Enable with `phases: { mid_execution_escalation: true }` in your PREFERENCES.md.",
-      "warning",
+      "error",
     );
     return;
   }
 
   const milestoneId = await getActiveMilestoneId(basePath);
   if (!milestoneId) {
-    ctx.ui.notify("No active milestone — cannot list escalations.", "warning");
+    ctx.ui.notify("No active milestone — cannot list escalations.", "error");
     return;
   }
 
@@ -122,11 +122,11 @@ export async function handleEscalateCommand(
     const ref = trimmed.slice(5).trim();
     const row = locateRow(ref);
     if (row === "ambiguous") {
-      ctx.ui.notify(`Task ${ref} matches multiple slices. Use Sxx/Tyy format.`, "warning");
+      ctx.ui.notify(`Task ${ref} matches multiple slices. Use Sxx/Tyy format.`, "error");
       return;
     }
     if (row === "not-found") {
-      ctx.ui.notify(`No escalation found for ${ref} in ${milestoneId}.`, "warning");
+      ctx.ui.notify(`No escalation found for ${ref} in ${milestoneId}.`, "error");
       return;
     }
     const escalation = readTaskEscalation(milestoneId, row.slice_id, row.id) ?? readLegacyEscalation(basePath, row);
@@ -145,17 +145,17 @@ export async function handleEscalateCommand(
     const choice = parts[1];
     const rationale = parts.slice(2).join(" ").trim();
     if (!ref || !choice) {
-      ctx.ui.notify("Usage: /gsd escalate resolve <taskId|Sxx/Tyy> <choice> [rationale...]", "warning");
+      ctx.ui.notify("Usage: /gsd escalate resolve <taskId|Sxx/Tyy> <choice> [rationale...]", "error");
       return;
     }
 
     const row = locateRow(ref);
     if (row === "ambiguous") {
-      ctx.ui.notify(`Task ${ref} matches multiple slices. Use Sxx/Tyy format.`, "warning");
+      ctx.ui.notify(`Task ${ref} matches multiple slices. Use Sxx/Tyy format.`, "error");
       return;
     }
     if (row === "not-found") {
-      ctx.ui.notify(`No escalation found for ${ref} in ${milestoneId}.`, "warning");
+      ctx.ui.notify(`No escalation found for ${ref} in ${milestoneId}.`, "error");
       return;
     }
     const taskId = row.id;
@@ -164,7 +164,7 @@ export async function handleEscalateCommand(
     await renderStateProjection(basePath);
 
     if (result.status !== "resolved" && result.status !== "rejected-to-blocker") {
-      ctx.ui.notify(result.message, result.status === "invalid-choice" ? "warning" : "error");
+      ctx.ui.notify(result.message, "error");
       return;
     }
 
@@ -193,5 +193,5 @@ export async function handleEscalateCommand(
     return;
   }
 
-  ctx.ui.notify(`Unknown subcommand. ${helpMessage()}`, "warning");
+  ctx.ui.notify(`Unknown subcommand. ${helpMessage()}`, "error");
 }

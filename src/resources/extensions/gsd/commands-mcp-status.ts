@@ -301,14 +301,14 @@ export async function handleMcpStatus(
         const available = configs.map((config) => config.name).join(", ") || "(none)";
         ctx.ui.notify(
           `Usage: /gsd mcp discover <server>\n\nAvailable: ${available}`,
-          "warning",
+          "error",
         );
         return;
       }
     }
 
     const result = await testMcpServerConnection(serverName);
-    ctx.ui.notify(formatMcpDiscoveryResult(result), result.ok ? "info" : "warning");
+    ctx.ui.notify(formatMcpDiscoveryResult(result), result.ok ? "info" : "error");
     return;
   }
 
@@ -316,7 +316,7 @@ export async function handleMcpStatus(
   if (lowered.startsWith("test ")) {
     const serverName = trimmed.slice("test ".length).trim();
     const result = await testMcpServerConnection(serverName);
-    ctx.ui.notify(formatMcpConnectionTestResult(result), result.ok ? "info" : "warning");
+    ctx.ui.notify(formatMcpConnectionTestResult(result), result.ok ? "info" : "error");
     return;
   }
 
@@ -327,7 +327,7 @@ export async function handleMcpStatus(
       const updated = setProjectLocalMcpServerDisabled(serverName, true);
       ctx.ui.notify(`Disabled MCP server "${updated.name}" in ${updated.sourcePath}.`, "info");
     } catch (err) {
-      ctx.ui.notify(err instanceof Error ? err.message : String(err), "warning");
+      ctx.ui.notify(err instanceof Error ? err.message : String(err), "error");
     }
     return;
   }
@@ -339,7 +339,7 @@ export async function handleMcpStatus(
       const updated = setProjectLocalMcpServerDisabled(serverName, false);
       ctx.ui.notify(`Enabled MCP server "${updated.name}" in ${updated.sourcePath}.`, "info");
     } catch (err) {
-      ctx.ui.notify(err instanceof Error ? err.message : String(err), "warning");
+      ctx.ui.notify(err instanceof Error ? err.message : String(err), "error");
     }
     return;
   }
@@ -350,14 +350,14 @@ export async function handleMcpStatus(
     const confirmed = /\s--confirm$/.test(raw) || raw === "--confirm";
     const serverName = raw.replace(/\s--confirm$/, "").trim();
     if (!confirmed || !serverName) {
-      ctx.ui.notify(`Usage: /gsd mcp delete <server> --confirm`, "warning");
+      ctx.ui.notify(`Usage: /gsd mcp delete <server> --confirm`, "error");
       return;
     }
     try {
       deleteProjectLocalMcpServer(serverName);
       ctx.ui.notify(`Deleted local MCP server "${serverName}".`, "info");
     } catch (err) {
-      ctx.ui.notify(err instanceof Error ? err.message : String(err), "warning");
+      ctx.ui.notify(err instanceof Error ? err.message : String(err), "error");
     }
     return;
   }
@@ -371,11 +371,11 @@ export async function handleMcpStatus(
     const source = configs.find((config) => config.name === sourceName);
     if (!source) {
       const available = configs.map((config) => config.name).join(", ") || "(none)";
-      ctx.ui.notify(`Unknown MCP server: "${sourceName}"\n\nAvailable: ${available}`, "warning");
+      ctx.ui.notify(`Unknown MCP server: "${sourceName}"\n\nAvailable: ${available}`, "error");
       return;
     }
     if (source.transport === "unsupported") {
-      ctx.ui.notify(`Cannot import "${sourceName}" because transport is unsupported.`, "warning");
+      ctx.ui.notify(`Cannot import "${sourceName}" because transport is unsupported.`, "error");
       return;
     }
     try {
@@ -398,7 +398,7 @@ export async function handleMcpStatus(
       });
       ctx.ui.notify(`Imported MCP server "${source.name}" as "${saved.name}" into ${saved.sourcePath}.`, "info");
     } catch (err) {
-      ctx.ui.notify(err instanceof Error ? err.message : String(err), "warning");
+      ctx.ui.notify(err instanceof Error ? err.message : String(err), "error");
     }
     return;
   }
@@ -411,7 +411,7 @@ export async function handleMcpStatus(
       const available = configs.map((c) => c.name).join(", ") || "(none)";
       ctx.ui.notify(
         `Unknown MCP server: "${serverName}"\n\nAvailable: ${available}`,
-        "warning",
+        "error",
       );
       return;
     }
@@ -476,6 +476,6 @@ export async function handleMcpStatus(
     "  delete <server> --confirm  Delete a local GSD-managed server\n" +
     "  import <server> [as <name>] Copy a discovered server to .gsd/mcp.json\n" +
     "  init [dir]       Write .mcp.json for the local GSD workflow and browser MCP servers",
-    "warning",
+    "error",
   );
 }

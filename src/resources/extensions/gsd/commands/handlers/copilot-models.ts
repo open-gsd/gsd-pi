@@ -1039,7 +1039,7 @@ export async function handleCopilotModels(
     const firstToken = (args ?? "").trim().split(/\s+/)[0] ?? "";
     ctx.ui.notify(
       `Unknown /gsd copilot-models subcommand "${firstToken}".\n\n${COPILOT_MODELS_USAGE}`,
-      "warning",
+      "error",
     );
     return;
   }
@@ -1047,7 +1047,7 @@ export async function handleCopilotModels(
   if (command === "why") {
     const parsed = parseProviderModelArgument("why", args, true);
     if (!parsed.valid || !parsed.target) {
-      ctx.ui.notify(parsed.error ?? "Usage: /gsd copilot-models why <model>", "warning");
+      ctx.ui.notify(parsed.error ?? "Usage: /gsd copilot-models why <model>", "error");
       return;
     }
     // Resolve the CURRENT account's snapshot, not whichever account last
@@ -1074,7 +1074,7 @@ export async function handleCopilotModels(
   if (command === "pricing") {
     const parsed = parseProviderModelArgument("pricing", args, false);
     if (!parsed.valid) {
-      ctx.ui.notify(parsed.error ?? "Usage: /gsd copilot-models pricing <model>", "warning");
+      ctx.ui.notify(parsed.error ?? "Usage: /gsd copilot-models pricing <model>", "error");
       return;
     }
 

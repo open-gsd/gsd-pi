@@ -336,12 +336,12 @@ export async function undoLastCompletedUnit(basePath: string): Promise<UndoUnitR
 
 /** /gsd undo: reopen the last completed Unit after an explicit --force. */
 export async function handleUndo(args: string, ctx: ExtensionCommandContext, _pi: ExtensionAPI, basePath: string): Promise<void> {
+  const dbError = openUndoDatabase(basePath);
+  if (dbError) {
+    ctx.ui.notify(dbError, "error");
+    return;
+  }
   if (!args.includes("--force")) {
-    const dbError = openUndoDatabase(basePath);
-    if (dbError) {
-      ctx.ui.notify(dbError, "warning");
-      return;
-    }
     const info = await describeLastCompletedUnit(basePath);
     if (!info.lastUnitType) {
       ctx.ui.notify("Nothing to undo — no completed unit is recorded in the database.", "info");
@@ -440,7 +440,7 @@ export async function handleUndoTask(
       "Usage: /gsd undo-task <taskId> [--force]\n\n" +
       "Accepts: T01, S01/T01, or M001/S01/T01\n" +
       "Reopens the task for execution and re-renders plan checkboxes.",
-      "warning",
+      "error",
     );
     return;
   }
@@ -469,7 +469,7 @@ export async function handleUndoTask(
       `  - Delete task summary file (if exists)\n` +
       `  - Re-render plan checkboxes\n\n` +
       `Run /gsd undo-task ${rawId} --force to confirm.`,
-      "warning",
+      "error",
     );
     return;
   }
@@ -505,7 +505,7 @@ export async function handleResetSlice(
       "Usage: /gsd reset-slice <sliceId> [--force]\n\n" +
       "Accepts: S01 or M001/S01\n" +
       "Resets the slice and all its tasks, re-renders plan + roadmap checkboxes.",
-      "warning",
+      "error",
     );
     return;
   }
@@ -538,7 +538,7 @@ export async function handleResetSlice(
       `  - Delete task summary files, slice summary, and UAT files\n` +
       `  - Re-render plan + roadmap checkboxes\n\n` +
       `Run /gsd reset-slice ${rawId} --force to confirm.`,
-      "warning",
+      "error",
     );
     return;
   }

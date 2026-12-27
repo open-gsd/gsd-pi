@@ -500,7 +500,7 @@ function findDependents(targetId: string, installedExtDir: string): string[] {
 
 async function handleUninstall(id: string | undefined, ctx: ExtensionCommandContext): Promise<void> {
   if (!id) {
-    ctx.ui.notify("Usage: /gsd extensions uninstall <id>", "warning");
+    ctx.ui.notify("Usage: /gsd extensions uninstall <id>", "error");
     return;
   }
 
@@ -806,7 +806,7 @@ async function updatePackageManagedNpmExtension(
 
 async function handleInstall(specifier: string | undefined, ctx: ExtensionCommandContext): Promise<void> {
   if (!specifier) {
-    ctx.ui.notify("Usage: /gsd extensions install <npm-package|git-url|local-path>", "warning");
+    ctx.ui.notify("Usage: /gsd extensions install <npm-package|git-url|local-path>", "error");
     return;
   }
 
@@ -992,7 +992,7 @@ export async function handleExtensions(args: string, ctx: ExtensionCommandContex
 
   ctx.ui.notify(
     `Unknown: /gsd extensions ${subCmd}. Usage: /gsd extensions [list|enable|disable|info|install|uninstall|update|validate]`,
-    "warning",
+    "error",
   );
 }
 
@@ -1057,7 +1057,7 @@ function handleList(ctx: ExtensionCommandContext): void {
 
 function handleEnable(id: string | undefined, ctx: ExtensionCommandContext): void {
   if (!id) {
-    ctx.ui.notify("Usage: /gsd extensions enable <id>", "warning");
+    ctx.ui.notify("Usage: /gsd extensions enable <id>", "error");
     return;
   }
 
@@ -1088,7 +1088,7 @@ function handleEnable(id: string | undefined, ctx: ExtensionCommandContext): voi
 
 function handleDisable(id: string | undefined, reason: string, ctx: ExtensionCommandContext): void {
   if (!id) {
-    ctx.ui.notify("Usage: /gsd extensions disable <id>", "warning");
+    ctx.ui.notify("Usage: /gsd extensions disable <id>", "error");
     return;
   }
 
@@ -1132,7 +1132,7 @@ function handleDisable(id: string | undefined, reason: string, ctx: ExtensionCom
 
 function handleInfo(id: string | undefined, ctx: ExtensionCommandContext): void {
   if (!id) {
-    ctx.ui.notify("Usage: /gsd extensions info <id>", "warning");
+    ctx.ui.notify("Usage: /gsd extensions info <id>", "error");
     return;
   }
 
@@ -1206,7 +1206,7 @@ function handleInfo(id: string | undefined, ctx: ExtensionCommandContext): void 
 
 function handleValidate(path: string | undefined, ctx: ExtensionCommandContext): void {
   if (!path) {
-    ctx.ui.notify("Usage: /gsd extensions validate <path>", "warning");
+    ctx.ui.notify("Usage: /gsd extensions validate <path>", "error");
     return;
   }
   const resolved = resolve(path);

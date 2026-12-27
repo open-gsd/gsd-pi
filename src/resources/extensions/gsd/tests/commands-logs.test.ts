@@ -516,11 +516,11 @@ test("logs exec rejects invalid index and invalid copy grammar", async (t) => {
   assert.ok(ctx.notifications[0].msg.includes("not found"));
 
   await handleLogs("exec 1 copy both", ctx as any);
-  assert.equal(ctx.notifications[1].level, "warning");
+  assert.equal(ctx.notifications[1].level, "error");
   assert.ok(ctx.notifications[1].msg.includes("Usage"));
 
   await handleLogs("exec 1 copy", ctx as any);
-  assert.equal(ctx.notifications[2].level, "warning");
+  assert.equal(ctx.notifications[2].level, "error");
 
   assert.deepEqual(clipboard.captured, [], "no clipboard write may happen for invalid grammar");
 });

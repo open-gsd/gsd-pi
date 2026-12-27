@@ -12,12 +12,21 @@ import {
   stopParallel,
 } from "../../parallel-orchestrator.js";
 import { formatEligibilityReport } from "../../parallel-eligibility.js";
-import { formatMergeResults, mergeAllCompleted, mergeCompletedMilestone } from "../../parallel-merge.js";
+import { formatMergeResults, mergeAllCompleted, mergeCompletedMilestone, type MergeResult } from "../../parallel-merge.js";
 import { loadEffectiveGSDPreferences, resolveParallelConfig } from "../../preferences.js";
 import { reconcileBeforeSpawn } from "../../state-reconciliation.js";
 import { projectRoot } from "../context.js";
 function emitParallelMessage(pi: ExtensionAPI, content: string): void {
   pi.sendMessage({ customType: "gsd-parallel", content, display: true });
+}
+
+function emitMergeResults(ctx: ExtensionCommandContext, pi: ExtensionAPI, results: MergeResult[]): void {
+  if (results.length === 0) return ctx.ui.notify(formatMergeResults(results), "error");
+  emitParallelMessage(pi, formatMergeResults(results));
+  const failed = results.filter((result) => !result.success);
+  if (failed.length > 0) {
+    ctx.ui.notify(`Parallel merge failed: ${failed.map((result) => `${result.milestoneId}: ${result.error}`).join("; ")}`, "error");
+  }
 }
 
 export async function handleParallelCommand(trimmed: string, _ctx: ExtensionCommandContext, pi: ExtensionAPI): Promise<boolean> {
@@ -32,13 +41,14 @@ export async function handleParallelCommand(trimmed: string, _ctx: ExtensionComm
     const loaded = loadEffectiveGSDPreferences();
     const config = resolveParallelConfig(loaded?.preferences);
     if (!config.enabled) {
-      emitParallelMessage(pi, "Parallel mode is not enabled. Set `parallel.enabled: true` in your preferences.");
+      _ctx.ui.notify("Parallel mode is not enabled. Set `parallel.enabled: true` in your preferences.", "error");
       return true;
     }
     const candidates = await prepareParallelStart(root, loaded?.preferences);
     const report = formatEligibilityReport(candidates);
     if (candidates.eligible.length === 0) {
-      emitParallelMessage(pi, `${report}\n\nNo milestones are eligible for parallel execution.`);
+      emitParallelMessage(pi, report);
+      _ctx.ui.notify("No milestones are eligible for parallel execution.", "error");
       return true;
     }
     // ADR-017 #5707: reconcile before spawning so workers don't independently
@@ -46,10 +56,8 @@ export async function handleParallelCommand(trimmed: string, _ctx: ExtensionComm
     // user-visible message.
     const gate = await reconcileBeforeSpawn(root);
     if (!gate.ok) {
-      emitParallelMessage(
-        pi,
-        `${report}\n\nParallel orchestration aborted before spawn — ${gate.reason}`,
-      );
+      emitParallelMessage(pi, report);
+      _ctx.ui.notify(`Parallel orchestration aborted before spawn — ${gate.reason}`, "error");
       return true;
     }
     const result = await startParallel(
@@ -58,12 +66,12 @@ export async function handleParallelCommand(trimmed: string, _ctx: ExtensionComm
       loaded?.preferences,
     );
     const lines = ["Parallel orchestration started.", `Workers: ${result.started.join(", ")}`];
-    if (result.errors.length > 0) {
-      lines.push(`Errors: ${result.errors.map((entry) => `${entry.mid}: ${entry.error}`).join("; ")}`);
-    }
+    const errors = result.errors.map((entry) => `${entry.mid}: ${entry.error}`).join("; ");
+    if (errors) lines.push(`Errors: ${errors}`);
     // Names the repaired drift and each preserved copy of a projection changed outside GSD.
     if (gate.reason) lines.push(gate.reason);
     emitParallelMessage(pi, `${report}\n\n${lines.join("\n")}`);
+    if (errors) _ctx.ui.notify(`Parallel workers failed to start: ${errors}`, "error");
     return true;
   }
 
@@ -112,16 +120,16 @@ export async function handleParallelCommand(trimmed: string, _ctx: ExtensionComm
     const milestoneId = rest.trim() || undefined;
     if (milestoneId) {
       const result = await mergeCompletedMilestone(projectRoot(), milestoneId);
-      emitParallelMessage(pi, formatMergeResults([result]));
+      emitMergeResults(_ctx, pi, [result]);
       return true;
     }
     const workers = getWorkerStatuses(projectRoot());
     if (workers.length === 0) {
-      emitParallelMessage(pi, "No parallel workers to merge.");
+      _ctx.ui.notify("No parallel workers to merge.", "error");
       return true;
     }
     const results = await mergeAllCompleted(projectRoot(), workers);
-    emitParallelMessage(pi, formatMergeResults(results));
+    emitMergeResults(_ctx, pi, results);
     return true;
   }
 
@@ -143,7 +151,7 @@ export async function handleParallelCommand(trimmed: string, _ctx: ExtensionComm
     return true;
   }
 
-  emitParallelMessage(pi, `Unknown parallel subcommand "${subcommand}". Usage: /gsd parallel [start|status|stop|pause|resume|merge|watch]`);
+  _ctx.ui.notify(`Unknown parallel subcommand "${subcommand}". Usage: /gsd parallel [start|status|stop|pause|resume|merge|watch]`, "error");
   return true;
 }
 

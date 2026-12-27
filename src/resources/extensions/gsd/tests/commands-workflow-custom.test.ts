@@ -222,12 +222,12 @@ describe("workflow command handler", () => {
     );
   });
 
-  it("'/gsd workflow run' without name shows usage warning", async () => {
+  it("'/gsd workflow run' without name shows usage error", async () => {
     const { handled, notifications } = await callHandler("workflow run");
     assert.ok(handled, "should be handled");
     assert.ok(
-      notifications.some((n) => n.level === "warning" && n.message.includes("Usage")),
-      "should show usage warning",
+      notifications.some((n) => n.level === "error" && n.message.includes("Usage")),
+      "should show usage error",
     );
   });
 
@@ -293,12 +293,12 @@ describe("workflow command handler", () => {
     );
   });
 
-  it("'/gsd workflow validate' without name shows usage warning", async () => {
+  it("'/gsd workflow validate' without name shows usage error", async () => {
     const { handled, notifications } = await callHandler("workflow validate");
     assert.ok(handled, "should be handled");
     assert.ok(
-      notifications.some((n) => n.level === "warning" && n.message.includes("Usage")),
-      "should show usage warning",
+      notifications.some((n) => n.level === "error" && n.message.includes("Usage")),
+      "should show usage error",
     );
   });
 
@@ -311,21 +311,21 @@ describe("workflow command handler", () => {
     );
   });
 
-  it("'/gsd workflow pause' without custom engine shows warning", async () => {
+  it("'/gsd workflow pause' without custom engine shows error", async () => {
     const { handled, notifications } = await callHandler("workflow pause");
     assert.ok(handled, "should be handled");
     assert.ok(
-      notifications.some((n) => n.level === "warning"),
-      "should show warning when no custom workflow is running",
+      notifications.some((n) => n.level === "error"),
+      "should show error when no custom workflow is running",
     );
   });
 
-  it("'/gsd workflow resume' without custom engine shows warning", async () => {
+  it("'/gsd workflow resume' without custom engine shows error", async () => {
     const { handled, notifications } = await callHandler("workflow resume");
     assert.ok(handled, "should be handled");
     assert.ok(
-      notifications.some((n) => n.level === "warning"),
-      "should show warning when no custom workflow to resume",
+      notifications.some((n) => n.level === "error"),
+      "should show error when no custom workflow to resume",
     );
   });
 

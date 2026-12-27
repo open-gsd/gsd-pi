@@ -85,7 +85,7 @@ export async function handleDo(
       "  /gsd do run autonomously\n" +
       "  /gsd do clean up old branches\n" +
       "  /gsd do fix the login bug",
-      "warning",
+      "error",
     );
     return;
   }

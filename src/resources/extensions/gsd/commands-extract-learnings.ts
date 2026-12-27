@@ -427,7 +427,7 @@ export async function handleExtractLearnings(
   const { milestoneId } = parseExtractLearningsArgs(args);
 
   if (!milestoneId) {
-    ctx.ui.notify("Usage: /gsd extract-learnings <milestoneId>  (e.g. M001)", "warning");
+    ctx.ui.notify("Usage: /gsd extract-learnings <milestoneId>  (e.g. M001)", "error");
     return;
   }
 

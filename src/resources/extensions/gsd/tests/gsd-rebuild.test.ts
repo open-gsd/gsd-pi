@@ -558,7 +558,7 @@ test("handleRebuild has no database target: it shows usage and does not import m
     assert.equal(notes.length, 1);
     assert.match(notes[0]?.message ?? "", /^Usage:\n {2}\/gsd rebuild markdown /);
     assert.doesNotMatch(notes[0]?.message ?? "", /database/i);
-    assert.equal(notes[0]?.kind, "warning");
+    assert.equal(notes[0]?.kind, "error");
   } finally {
     cleanup(base);
   }

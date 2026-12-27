@@ -47,7 +47,7 @@ async function listBacklog(basePath: string, ctx: ExtensionCommandContext): Prom
 
 async function handleAdd(basePath: string, title: string, ctx: ExtensionCommandContext): Promise<void> {
   if (!title) {
-    ctx.ui.notify("Usage: /gsd backlog add <title>", "warning");
+    ctx.ui.notify("Usage: /gsd backlog add <title>", "error");
     return;
   }
 
@@ -62,13 +62,13 @@ async function handlePromote(
   ctx: ExtensionCommandContext,
 ): Promise<void> {
   if (!itemId) {
-    ctx.ui.notify("Usage: /gsd backlog promote <id>\nExample: /gsd backlog promote 999.1", "warning");
+    ctx.ui.notify("Usage: /gsd backlog promote <id>\nExample: /gsd backlog promote 999.1", "error");
     return;
   }
 
   const item = loadBacklogItems().find((entry) => entry.id === itemId);
   if (!item) {
-    ctx.ui.notify(`Backlog item ${itemId} not found.`, "warning");
+    ctx.ui.notify(`Backlog item ${itemId} not found.`, "error");
     return;
   }
   if (item.done) {
@@ -93,13 +93,13 @@ async function handlePromote(
 
 async function handleRemove(basePath: string, itemId: string, ctx: ExtensionCommandContext): Promise<void> {
   if (!itemId) {
-    ctx.ui.notify("Usage: /gsd backlog remove <id>", "warning");
+    ctx.ui.notify("Usage: /gsd backlog remove <id>", "error");
     return;
   }
 
   const item = loadBacklogItems().find((entry) => entry.id === itemId);
   if (!item) {
-    ctx.ui.notify(`Backlog item ${itemId} not found.`, "warning");
+    ctx.ui.notify(`Backlog item ${itemId} not found.`, "error");
     return;
   }
 

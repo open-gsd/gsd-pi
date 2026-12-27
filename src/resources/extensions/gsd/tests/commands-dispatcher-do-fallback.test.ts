@@ -63,7 +63,7 @@ for (const command of ["status d", "do status d", "pause later now"]) {
     const redispatches = calls.filter((call) => call.message.startsWith("→ /gsd "));
     assert.equal(redispatches.length, 1, JSON.stringify(calls));
     const unknown = calls.at(-1);
-    assert.equal(unknown?.kind, "warning");
+    assert.equal(unknown?.kind, "error");
     assert.match(unknown?.message ?? "", /^Unknown: \/gsd /);
   }));
 }

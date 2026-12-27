@@ -156,7 +156,7 @@ async function handleMerge(args: string, ctx: ExtensionCommandContext): Promise<
       return;
     } else {
       const names = worktrees.map((w) => w.name).join(", ");
-      ctx.ui.notify(`Usage: /gsd worktree merge <name>\n\nWorktrees: ${names}`, "warning");
+      ctx.ui.notify(`Usage: /gsd worktree merge <name>\n\nWorktrees: ${names}`, "error");
       return;
     }
   }
@@ -332,7 +332,7 @@ async function handleRemove(args: string, ctx: ExtensionCommandContext): Promise
   const force = tokens.includes("--force");
   const name = tokens.find((t) => t !== "--force");
   if (!name) {
-    ctx.ui.notify("Usage: /gsd worktree remove <name> [--force]", "warning");
+    ctx.ui.notify("Usage: /gsd worktree remove <name> [--force]", "error");
     return;
   }
 
@@ -448,7 +448,7 @@ export async function handleWorktree(args: string, ctx: ExtensionCommandContext)
       return;
     }
 
-    ctx.ui.notify(`Unknown worktree command: ${trimmed}\n\n${HELP_TEXT}`, "warning");
+    ctx.ui.notify(`Unknown worktree command: ${trimmed}\n\n${HELP_TEXT}`, "error");
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     ctx.ui.notify(`Worktree command failed: ${msg}`, "error");

@@ -153,7 +153,7 @@ export async function handleMemory(
       handleCap(ctx, parsed.positional[0]);
       return;
     default:
-      ctx.ui.notify(`Unknown subcommand "${parsed.sub}". ${usage()}`, "warning");
+      ctx.ui.notify(`Unknown subcommand "${parsed.sub}". ${usage()}`, "error");
       return;
   }
 }
@@ -198,7 +198,7 @@ async function ensureDb(): Promise<void> {
 
 function handleList(ctx: ExtensionCommandContext): void {
   if (!isDbAvailable()) {
-    ctx.ui.notify("No GSD database available.", "warning");
+    ctx.ui.notify("No GSD database available.", "error");
     return;
   }
   const memories = getActiveMemoriesRanked(50);
@@ -215,17 +215,17 @@ function handleList(ctx: ExtensionCommandContext): void {
 
 function handleShow(ctx: ExtensionCommandContext, id: string | undefined): void {
   if (!id) {
-    ctx.ui.notify("Usage: /gsd memory show <MEM###>", "warning");
+    ctx.ui.notify("Usage: /gsd memory show <MEM###>", "error");
     return;
   }
   const adapter = _getAdapter();
   if (!adapter) {
-    ctx.ui.notify("No GSD database available.", "warning");
+    ctx.ui.notify("No GSD database available.", "error");
     return;
   }
   const row = adapter.prepare("SELECT * FROM memories WHERE id = :id").get({ ":id": id });
   if (!row) {
-    ctx.ui.notify(`Memory not found: ${id}`, "warning");
+    ctx.ui.notify(`Memory not found: ${id}`, "error");
     return;
   }
   const tags = row["tags"] ? safeJsonArray(row["tags"] as string) : [];
@@ -250,12 +250,12 @@ function handleShow(ctx: ExtensionCommandContext, id: string | undefined): void 
 
 function handleForget(ctx: ExtensionCommandContext, id: string | undefined): void {
   if (!id) {
-    ctx.ui.notify("Usage: /gsd memory forget <MEM###>", "warning");
+    ctx.ui.notify("Usage: /gsd memory forget <MEM###>", "error");
     return;
   }
   const ok = supersedeMemory(id, "CAP_EXCEEDED");
   if (!ok) {
-    ctx.ui.notify(`Failed to forget ${id}.`, "warning");
+    ctx.ui.notify(`Failed to forget ${id}.`, "error");
     return;
   }
   ctx.ui.notify(`Forgot ${id}.`, "info");
@@ -265,7 +265,7 @@ function handleForget(ctx: ExtensionCommandContext, id: string | undefined): voi
 function handleStats(ctx: ExtensionCommandContext): void {
   const adapter = _getAdapter();
   if (!adapter) {
-    ctx.ui.notify("No GSD database available.", "warning");
+    ctx.ui.notify("No GSD database available.", "error");
     return;
   }
   try {
@@ -325,13 +325,13 @@ function handleStats(ctx: ExtensionCommandContext): void {
     ].join("\n");
     ctx.ui.notify(out, "info");
   } catch (err) {
-    ctx.ui.notify(`Stats failed: ${(err as Error).message}`, "warning");
+    ctx.ui.notify(`Stats failed: ${(err as Error).message}`, "error");
   }
 }
 
 function handleExport(ctx: ExtensionCommandContext, target: string | undefined): void {
   if (!target) {
-    ctx.ui.notify("Usage: /gsd memory export <path.json>", "warning");
+    ctx.ui.notify("Usage: /gsd memory export <path.json>", "error");
     return;
   }
   try {
@@ -395,7 +395,7 @@ interface ExportedRelation {
 
 function handleImport(ctx: ExtensionCommandContext, target: string | undefined): void {
   if (!target) {
-    ctx.ui.notify("Usage: /gsd memory import <path.json>", "warning");
+    ctx.ui.notify("Usage: /gsd memory import <path.json>", "error");
     return;
   }
   let parsed: { memories?: ExportedMemory[]; relations?: ExportedRelation[] };
@@ -510,7 +510,7 @@ function handleDecay(ctx: ExtensionCommandContext): void {
 function handleCap(ctx: ExtensionCommandContext, arg: string | undefined): void {
   const max = arg ? Number.parseInt(arg, 10) : 50;
   if (!Number.isFinite(max) || max < 1) {
-    ctx.ui.notify("Usage: /gsd memory cap <max>  (default 50)", "warning");
+    ctx.ui.notify("Usage: /gsd memory cap <max>  (default 50)", "error");
     return;
   }
   enforceMemoryCap(max);
@@ -534,7 +534,7 @@ function handleSources(ctx: ExtensionCommandContext): void {
 async function handleNote(ctx: ExtensionCommandContext, args: MemoryCmdArgs): Promise<void> {
   const text = args.positional.join(" ").trim();
   if (!text) {
-    ctx.ui.notify('Usage: /gsd memory note "your note"', "warning");
+    ctx.ui.notify('Usage: /gsd memory note "your note"', "error");
     return;
   }
   try {
@@ -552,7 +552,7 @@ async function handleNote(ctx: ExtensionCommandContext, args: MemoryCmdArgs): Pr
 async function handleIngest(ctx: ExtensionCommandContext, args: MemoryCmdArgs): Promise<void> {
   const target = args.positional[0];
   if (!target) {
-    ctx.ui.notify("Usage: /gsd memory ingest <path|url> [--tag a,b] [--scope project|global]", "warning");
+    ctx.ui.notify("Usage: /gsd memory ingest <path|url> [--tag a,b] [--scope project|global]", "error");
     return;
   }
   try {
@@ -579,12 +579,12 @@ function handleExtractSource(
   id: string | undefined,
 ): void {
   if (!id) {
-    ctx.ui.notify("Usage: /gsd memory extract <SRC-xxx>", "warning");
+    ctx.ui.notify("Usage: /gsd memory extract <SRC-xxx>", "error");
     return;
   }
   const source = getMemorySource(id);
   if (!source) {
-    ctx.ui.notify(`Source not found: ${id}`, "warning");
+    ctx.ui.notify(`Source not found: ${id}`, "error");
     return;
   }
 

@@ -298,7 +298,7 @@ export async function handleVisualize(ctx: ExtensionCommandContext): Promise<voi
 export async function handleBrief(args: string, ctx: ExtensionCommandContext, pi?: ExtensionAPI): Promise<void> {
   const request = parseVisualBriefArgs(args);
   if (!request) {
-    ctx.ui.notify(VISUAL_BRIEF_USAGE, "info");
+    ctx.ui.notify(VISUAL_BRIEF_USAGE, "error");
     return;
   }
 
