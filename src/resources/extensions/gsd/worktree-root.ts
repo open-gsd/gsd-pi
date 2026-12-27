@@ -364,7 +364,7 @@ function resolveVerifiedGitCommonDirectory(path: string, workingTreeRoot?: strin
   }
 }
 
-function gitEnvironmentWithoutInheritedContext() {
+export function gitEnvironmentWithoutInheritedContext() {
   const env = { ...process.env };
   for (const key of Object.keys(env)) {
     if (key.startsWith("GIT_")) delete env[key];

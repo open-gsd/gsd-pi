@@ -18,23 +18,27 @@ import { randomUUID } from "node:crypto";
 import {
   appendFileSync,
   existsSync,
-  lstatSync,
   rmSync,
   writeFileSync,
   readFileSync,
   mkdirSync,
+  realpathSync,
   renameSync,
   unlinkSync,
 } from "node:fs";
-import { isAbsolute, join, dirname, resolve } from "node:path";
+import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gsdRoot } from "./paths.js";
-import { isStrictlyBelow } from "./safe-path.js";
-import { assertWorktreeCreatable, createWorktree, KeptWorktreeFolderError, worktreePath, removeWorktree } from "./worktree-manager.js";
+import { isSamePath } from "./safe-path.js";
+import {
+  assertWorktreeCreatable, createWorktree, isEphemeralGhostWorktreeContents, KeptWorktreeFolderError, removeWorktree, resolveGitDir,
+  worktreeKeepReason, worktreePath,
+} from "./worktree-manager.js";
 import { autoWorktreeBranch } from "./auto-worktree-branch-lifecycle.js";
 import { nativeDetectMainBranch, nativeIsAncestor } from "./native-git-bridge.js";
 import { syncGsdStateToWorktreeByScope } from "./auto-worktree-sync.js";
 import { runWorktreePostCreateHook } from "./worktree-post-create-hook.js";
+import { gitEnvironmentWithoutInheritedContext } from "./worktree-root.js";
 import { createWorkspace, scopeMilestone } from "./workspace.js";
 import {
   writeSessionStatus,
@@ -44,6 +48,7 @@ import {
 import { hasFileConflict } from "./slice-parallel-conflict.js";
 import { terminateProcessTree } from "@gsd/pi-coding-agent";
 import { getErrorMessage } from "./error-utils.js";
+import { logWarning } from "./workflow-logger.js";
 import { selectConflictFreeBatch } from "./uok/execution-graph.js";
 
 // ─── Types ─────────────────────────────────────────────────────────────────
@@ -114,22 +119,27 @@ export function _buildSliceWorkerEnvForTest(
   };
 }
 
-function isValidSliceWorktreePath(basePath: string, wtPath: string): boolean {
-  if (!existsSync(wtPath)) return false;
-  const gitPath = join(wtPath, ".git");
-  if (!existsSync(gitPath)) return false;
+function gitCommonDir(path: string): string {
+  const cwd = realpathSync.native(path);
+  const env = gitEnvironmentWithoutInheritedContext();
+  return resolve(cwd, execFileSync("git", ["rev-parse", "--git-common-dir"], { cwd, env, stdio: ["ignore", "pipe", "ignore"], encoding: "utf-8" }).trim());
+}
+
+/**
+ * `valid`: a checkout whose record lies in the worktrees folder of this project and leads back to it. `leftover`: only runtime entries.
+ * `kept`: everything else, also when Git or gsd cannot read it. Never remove that one.
+ */
+function inspectSliceWorktree(basePath: string, wtPath: string): "valid" | "leftover" | "kept" {
   try {
-    if (!lstatSync(gitPath).isFile()) return false;
-    const content = readFileSync(gitPath, "utf8").trim();
-    if (!content.startsWith("gitdir: ")) return false;
-    const rawGitdir = content.slice("gitdir: ".length).trim();
-    if (!rawGitdir) return false;
-    const resolvedGitdir = isAbsolute(rawGitdir) ? rawGitdir : resolve(wtPath, rawGitdir);
-    // A failed lookup here marks the checkout for deletion. Keep it when its record is unavailable.
-    return isStrictlyBelow(join(basePath, ".git", "worktrees"), resolvedGitdir, "read");
-  } catch {
-    return false;
-  }
+    // Relative entries count from the real folders, so links are resolved first.
+    const realPath = realpathSync.native(wtPath);
+    const record = realpathSync.native(resolveGitDir(realPath));
+    const checkout = resolve(record, readFileSync(join(record, "gitdir"), "utf-8").trim());
+    const commonDir = gitCommonDir(basePath);
+    const isOwnRecord = isSamePath(dirname(record), join(commonDir, "worktrees")) && isSamePath(gitCommonDir(realPath), commonDir);
+    if (isOwnRecord && isSamePath(checkout, join(realPath, ".git"))) return "valid";
+  } catch { /* no readable record: only the content can tell */ }
+  return isEphemeralGhostWorktreeContents(wtPath) ? "leftover" : "kept";
 }
 
 function isWorkerPidAlive(pid: number): boolean {
@@ -158,9 +168,14 @@ async function waitForStartupGrace(pid: number, graceMs: number): Promise<boolea
  * No code merges that branch yet, so deleting it would delete the commits of
  * a slice worker. The next start for the slice reuses the kept branch when it
  * holds commits of its own; a branch without own commits moves to the current
- * start point.
+ * start point. A folder that is no checkout and no leftover stays where it is.
  */
 function removeSliceWorktree(basePath: string, wtName: string): void {
+  const wtPath = worktreePath(basePath, wtName);
+  if (existsSync(wtPath) && inspectSliceWorktree(basePath, wtPath) === "kept") {
+    logWarning("worktree", `Kept slice worktree ${wtPath}: Git cannot use it as a checkout of this project.`);
+    return;
+  }
   removeWorktree(basePath, wtName, { deleteBranch: false, force: true });
 }
 
@@ -174,9 +189,9 @@ function createSliceWorktree(basePath: string, milestoneId: string, sliceId: str
   assertWorktreeCreatable(basePath, wtName);
   const wtPath = worktreePath(basePath, wtName);
 
-  if (existsSync(wtPath) && !isValidSliceWorktreePath(basePath, wtPath)) {
-    rmSync(wtPath, { recursive: true, force: true });
-  }
+  const found = existsSync(wtPath) ? inspectSliceWorktree(basePath, wtPath) : null;
+  if (found === "kept") throw new KeptWorktreeFolderError(wtPath, worktreeKeepReason(basePath, wtName, wtPath) ?? undefined);
+  if (found === "leftover") rmSync(wtPath, { recursive: true, force: true });
   if (!existsSync(wtPath)) {
     const startPoint = nativeDetectMainBranch(basePath);
     createWorktree(basePath, wtName, {

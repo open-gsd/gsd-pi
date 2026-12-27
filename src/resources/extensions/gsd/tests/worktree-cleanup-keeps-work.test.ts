@@ -1096,12 +1096,13 @@ test("parallel milestones: one with a leftover folder is refused, gets no worker
   assert.deepEqual(snapshot(join(project.container, "M001")), before);
 });
 
-test("parallel slices: one with a leftover folder is refused, gets no worker, and its folder stays", async (t) => {
+for (const kind of ["leftover folder", "checkout without its .git file"]) test(`parallel slices: one with a ${kind} is refused, gets no worker, and its folder stays`, async (t) => {
   const project = makeProject(t);
   const started = useTestWorker(t, project);
   t.after(() => resetSliceOrchestrator());
   insertMilestone({ id: "M001", title: "M001", status: "active" });
   for (const id of ["S01", "S02"]) write(project, join(project.base, ".gsd", "milestones", "M001", "slices", id, `${id}-PLAN.md`), "# Plan\n");
+  if (kind !== "leftover folder") rmSync(join(createWorktree(project.base, "M001-S01", { branch: "slice/M001/S01" }).path, ".git"));
   write(project, join(project.container, "M001-S01", "notes.txt"));
   const before = everything(project);
 
