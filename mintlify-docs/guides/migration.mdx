@@ -15,7 +15,7 @@ If you have projects with `.planning` directories from Git Ship Done v1 (now con
 /gsd migrate ~/projects/my-old-project
 ```
 
-The first run prints the Import Preview with its hash and writes nothing. To apply it, run the `/gsd migrate --preview=sha256:<hash>` command that it prints. `gsd headless migrate` is the form with no TUI. See the [authoritative migration contract](../../docs/user-docs/migration.md#running-the-migration).
+The first run prints the Import Preview with its hash and writes nothing. To apply it, run the `/gsd migrate --preview=sha256:<hash>` command that it prints. `gsd headless migrate` is the form with no TUI. See the [authoritative migration contract](https://github.com/open-gsd/gsd-pi/blob/main/docs/user-docs/migration.md#running-the-migration).
 
 ## What gets migrated
 
@@ -25,7 +25,7 @@ The migration tool:
 - Maps phases → slices, plans → tasks, milestones → milestones
 - Treats an explicit path as the target project root, so `/gsd migrate ~/projects/my-old-project` writes to `~/projects/my-old-project/.gsd`
 - Blocks zero-slice migrations and refuses to run while active, paused, or worktree session state exists
-- Uses the verified backup, retained Import Application, and retry behavior defined by the [authoritative migration contract](../../docs/user-docs/migration.md#what-gets-migrated)
+- Uses the verified backup, retained Import Application, and retry behavior defined by the [authoritative migration contract](https://github.com/open-gsd/gsd-pi/blob/main/docs/user-docs/migration.md#what-gets-migrated)
 - Writes imported hierarchy into the GSD database, then renders markdown projections from that database
 - Preserves completion state (`[x]` phases stay done, summaries carry over)
 - Consolidates research files and archives the full legacy `.planning` source under `.gsd/migration/legacy/`
@@ -56,4 +56,4 @@ Verify the output:
 
 This checks `.gsd/` integrity and flags any structural issues.
 
-Use `/gsd inspect` for database diagnostics. For recovery or explicit legacy import, follow the [authoritative migration contract](../../docs/user-docs/migration.md#post-migration).
+Use `/gsd inspect` for database diagnostics. For recovery or explicit legacy import, follow the [authoritative migration contract](https://github.com/open-gsd/gsd-pi/blob/main/docs/user-docs/migration.md#post-migration).

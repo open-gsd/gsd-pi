@@ -454,7 +454,7 @@ staged review or an implementation test. No package/type/native pass is implied.
 After approved implementation/tests exist, run the smallest scoped tests first,
 `pnpm run test:compile`, relevant compiled `node --test` suites,
 `pnpm run typecheck:extensions`, and `pnpm run verify:fast`. Before review run
-`pnpm run verify:merge:needed -- --base upstream/main` on committed changes and
+`pnpm run verify:merge:needed` on committed changes and
 satisfy applicable merge gates per contribution policy. Portable or remote CI
 cannot replace fresh Pi/GSD native proof; retain all unavailable/blocked outcomes.
 

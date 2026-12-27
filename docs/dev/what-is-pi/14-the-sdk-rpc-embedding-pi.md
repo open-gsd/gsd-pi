@@ -7,10 +7,11 @@ Pi isn't just a terminal tool. It's designed to be embedded in other application
 For Node.js/TypeScript applications, import and use pi directly:
 
 ```typescript
-import { AuthStorage, createAgentSession, ModelRegistry, SessionManager } from "@gsd/pi-coding-agent";
+import { createAgentSession } from "@gsd/agent-core";
+import { AuthStorage, ModelRegistry, SessionManager } from "@gsd/pi-coding-agent";
 
 const authStorage = AuthStorage.create();
-const modelRegistry = new ModelRegistry(authStorage);
+const modelRegistry = await ModelRegistry.create(authStorage);
 
 const { session } = await createAgentSession({
   sessionManager: SessionManager.inMemory(),
@@ -46,6 +47,8 @@ Send commands:
 {"type": "steer", "message": "Stop and do this instead"}
 {"type": "follow_up", "message": "After you're done, also do this"}
 ```
+
+`set_model` and `set_thinking_level` accept `"persist": false`: the change then holds for this session only. `get_binding_snapshot` returns the model and thinking level that the session uses.
 
 Receive events:
 

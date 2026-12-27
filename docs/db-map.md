@@ -59,7 +59,7 @@ After commit: regenerate markdown artifacts → write to disk → invalidate cac
 - Fresh, active, and cached opens verify the registered non-versioned schema invariants described under [ADR-047 liveness ledger](#adr-047-liveness-ledger-non-versioned) before reuse.
 - A new open fails closed when the database is at a lower Authority Epoch than a Domain Operation receipt that the same process holds for that Project (the file was replaced by an older copy). The receipt is in process memory only, so a new process does not have this fence.
 - On process exit: close without checkpointing; coordinated maintenance owns checkpoint and vacuum
-- Before file-backed schema migrations, `db-migration-backup.ts` checkpoints WAL and copies the database being migrated to `.gsd/gsd.db.backup-vN`. An existing backup is never overwritten: later copies go to the first free `backup-vN.latest`, `backup-vN.latest-2`, ... name, and `/gsd db restore-backup` lists and accepts all of them. The copy must report the expected schema version and pass SQLite `quick_check`; checkpoint, copy, or validation failures warn and fail closed before migration DDL.
+- Before file-backed schema migrations, `db-migration-backup.ts` checkpoints WAL and copies the database being migrated to `gsd.db.backup-vN` beside it. An existing backup is never overwritten: later copies go to the first free `backup-vN.latest`, `backup-vN.latest-2`, ... name, and `/gsd db restore-backup` lists and accepts all of them. The copy must report the expected schema version and pass SQLite `quick_check`; checkpoint, copy, or validation failures warn and fail closed before migration DDL.
 
 **Provider selection:**
 
@@ -125,8 +125,57 @@ history below explains each migration without duplicating that live value.
 | V46 | **State-DB cutover stamp**: records schema version 46 and stamps `PRAGMA application_id` and `PRAGMA user_version`; adds no tables |
 | V47 | **Same-lease Attempt settlement** (#1740): extends the Attempt dispatch-scope transition trigger so a worker holding its own milestone lease can settle its own running Attempt after its coordination dispatch is gone; adds no tables |
 | V48 | **Task execution-tool requirements**: adds `tasks.required_workflow_tools` as a non-null JSON-array column defaulting to `[]`; planning and replanning persist the workflow tools each Task expects its execution unit to expose |
+| V49 | **Validation verdict for an interrupted Attempt** (#2025): recreates `trg_workflow_technical_verdict_scope`, so `milestone.validate` can store a `pass` verdict for one check that passed although the whole Attempt did not succeed. For every other operation a `pass` still needs a succeeded Attempt; adds no tables |
+| V50 | **Accepted blocker status** (#2202): adds the Task end status `blocker-accepted` to `workflow_item_lifecycles`, with the changes `in_progress → blocker-accepted` and `blocker-accepted → ready`. An older database gets the table rebuilt, because SQLite cannot change a CHECK; adds no tables |
 | V51 | **Outbox as audit link**: drops `workflow_outbox` delivery columns (`attempt_count`, `claimed_by`, `claim_expires_at`, `delivered_at`, `last_error`) and `idx_workflow_outbox_pending`; `workflow_projection_work` is the only delivery queue |
-| V52 | **Slice artifact names** (#3237): `artifacts` rows of a slice that have the file name of their milestone (`02-RESEARCH.md` for `S02` of `M002`) move to the slice's own name (`02-02-RESEARCH.md`); when the slice has another text of the type, also in its `slices` column, the old text is kept as `02-02-RESEARCH-PRE3237-<hash>.md`. A `run-uat` row in `assessments` stays only as the one verdict of its slice, beside the one ASSESSMENT text and with one UAT text; otherwise the UAT sign-off is removed (run-uat assessments, the UAT gate, uat_retry_counters, `attempt_ref` of its `uat_exec` exec_runs), its text is kept as a `PRE3237` artifact, one `gate_runs` row with `gate_type` `uat-removed` records the removal, and the check runs again. The record never ends: for a slice with this record the milestone validation counts only a saved `run-uat` row, not the ASSESSMENT file or artifact; adds no tables |
+| V52 | **Slice artifact names** (#3237): repairs old `artifacts` rows that have the file name of their milestone (`02-RESEARCH.md` for `S02` of `M002`). Only a slice whose number equals the milestone number can have such a row. The row moves to the slice's own name (`02-02-RESEARCH.md`); a row with no text is dropped; when the slice has another text of the type, also in its `slices` column, the old text is kept as `02-02-RESEARCH-PRE3237-<hash>.md`. For a slice with such an old `run-uat`, UAT or ASSESSMENT row, V52 also checks the UAT sign-off. If the slice has no saved `run-uat` row in `assessments`, V52 skips this check: it removes no sign-off and records no removal. If it has one or more, one verdict stays only if all copies agree on target path, status and text, the target path is free or belongs to one of these copies, the one ASSESSMENT text of the slice equals the verdict text, there is at most one distinct UAT text, and no old UAT or ASSESSMENT text had to be kept under a `PRE3237` name; if not, the UAT sign-off is removed (run-uat assessments, the UAT gate, uat_retry_counters, `attempt_ref` of its `uat_exec` exec_runs), its text is kept as a `PRE3237` artifact, one `gate_runs` row with `gate_type` `uat-removed` records the removal, and the check runs again. The record never ends: for a slice with this record the milestone validation counts only a saved `run-uat` row, not the ASSESSMENT file or artifact; adds no tables, columns, indexes or triggers. See [Upgrade from v51 to v52](#upgrade-from-v51-to-v52) |
+
+### Version mark
+
+The database holds its version in two places:
+
+| Place | Value in version 52 | Used for |
+|-------|---------------------|----------|
+| `schema_version` table | highest `version` is 52 | decides which migrations run, and whether this GSD can open the file |
+| `PRAGMA user_version` | 52 | lets other tools read the version |
+
+`PRAGMA application_id` is `1196639298` (the letters `GSDB`) and marks the file as a GSD database. A new database has one row in `schema_version`. An upgraded one has a row for each step it ran.
+
+To read the version and change nothing:
+
+```bash
+sqlite3 -readonly .gsd/gsd.db "PRAGMA user_version;"
+```
+
+`/gsd inspect` shows it too, but it opens the database the normal way and so upgrades an older one first.
+
+### Upgrade from v51 to v52
+
+GSD 1.23.0 uses version 51. GSD 1.24.0 uses version 52.
+
+**When it runs.** The first command of 1.24.0 that opens the database upgrades it. Commands that only read do this too, for example `gsd headless query`. Linked worktrees share one database, so one upgrade counts for all of them.
+
+**Order of the steps:**
+
+1. GSD takes exclusive use of the database. If another process holds it, GSD tries again after 100 ms and after 200 ms, and then stops with an error.
+2. It writes all pending changes from the WAL file into `gsd.db`.
+3. It copies `gsd.db` to `gsd.db.backup-v51` in the same folder. If that name is taken, it uses `gsd.db.backup-v51.latest`, then `.latest-2`, and so on. It never overwrites or deletes a copy.
+4. It checks the copy: SQLite `quick_check` must pass and the copy must be at version 51.
+5. It changes the data and the version in one transaction. If this transaction fails, its data and version changes roll back and the database stays at version 51. Schema changes made earlier in the same open, such as the column `unit_dispatch_retries.verify_contract`, can remain.
+
+If step 2, 3 or 4 fails, GSD logs `Pre-migration backup failed: ...`, stops before the migration and does not open the database. A copy that failed halfway can stay on disk; the next try uses the next free name.
+
+**What changes.** Version 52 changes rows only: the file names of slice artifacts and, where a verdict is not certain, the UAT sign-off. The V52 row above gives the rules. If rows moved, GSD logs a warning with the count, the name of the copy and the advice to run `/gsd rebuild markdown`. The same open also adds the column `unit_dispatch_retries.verify_contract`. That column belongs to the [parts without a version number](#adr-047-liveness-ledger-non-versioned). Old rows keep `NULL` there. After the upgrade the database has the same tables, columns, indexes and triggers as a new one.
+
+**What an older version does.** GSD 1.23.0 does not open a version 52 database. It reads the version before it takes a lock or writes, and stops with:
+
+```text
+gsd.db schema is v52, newer than the v51 this gsd-pi supports. Update gsd-pi (npm i -g @opengsd/gsd-pi) before opening this project.
+```
+
+The file is not changed.
+
+**Way back.** There is no downgrade of the database. To return to 1.23.0, use the copy of the whole `.gsd/` folder from before the upgrade: see [Upgrading from 1.23.0 to 1.24.0](user-docs/troubleshooting.md#upgrading-from-1230-to-1240). `/gsd db restore-backup` lists the copies next to the database and restores one after approval. If you restore a version 51 copy while you run 1.24.0, the next open upgrades it to version 52 again.
 
 ---
 
@@ -328,7 +377,7 @@ attempt_ref  TEXT NOT NULL DEFAULT ''   ← Attempt that made the claim (non-ver
 FOREIGN KEY (milestone_id, slice_id, task_id) → tasks
 ```
 
-- Indexes: `idx_verification_evidence_task`, unique dedup index (V13) on
+- Indexes: `idx_verification_evidence_task`, unique dedup index `idx_verification_evidence_dedup` (V13) on
   `(task_id, slice_id, milestone_id, attempt_ref, command, verdict)`
 - `attempt_ref` and the dedup index with it are the non-versioned required
   schema feature `verification-evidence-attempt`. Host verification reads only
@@ -341,7 +390,7 @@ FOREIGN KEY (milestone_id, slice_id, task_id) → tasks
 
 ```text
 id                       INTEGER PRIMARY KEY AUTOINCREMENT
-milestone_id             TEXT NOT NULL
+milestone_id             TEXT NOT NULL DEFAULT ''
 slice_id                 TEXT DEFAULT NULL
 task_id                  TEXT DEFAULT NULL
 summary                  TEXT NOT NULL DEFAULT ''
@@ -350,6 +399,8 @@ replacement_artifact_path TEXT DEFAULT NULL
 created_at               TEXT NOT NULL DEFAULT ''
 FOREIGN KEY milestone_id → milestones(id)
 ```
+
+- Index: `idx_replan_history_milestone` (milestone_id, created_at)
 
 ---
 
@@ -637,6 +688,8 @@ Triggers: memories_ai, memories_ad, memories_au (keep in sync)
 Fallback: LIKE scan if FTS5 unavailable
 ```
 
+SQLite keeps the index data in four tables of its own: `memories_fts_data`, `memories_fts_idx`, `memories_fts_docsize` and `memories_fts_config`. GSD never writes to them directly.
+
 ---
 
 ### 3c. Auto-Mode Coordination (V24 and ADR-047)
@@ -668,6 +721,8 @@ status         TEXT NOT NULL
 FOREIGN KEY worker_id → workers(worker_id)
 FOREIGN KEY milestone_id → milestones(id)
 ```
+
+- `gsd coordination-maintenance --project <absolute path>` can release one expired lease of a lost worker. The write is the Domain Operation `coordination.expired-lease.release`. `--json` takes `prepare`, `apply` and `receipt` requests from a program; `--attended-same-machine` is the form for a person at a macOS terminal.
 
 ---
 
@@ -747,12 +802,17 @@ result_json  TEXT
 
 `db-required-schema.ts` is the registration and completeness authority for
 non-versioned schema features required on every database open. It registers
-the ADR-047 liveness feature, the ADR-048
+the ADR-047 liveness feature
+([`liveness_block_signatures`](#liveness_block_signatures-non-versioned),
+[`liveness_wedge_records`](#liveness_wedge_records-non-versioned)), the
+[`auto_pause_blocker_links`](#auto_pause_blocker_links-non-versioned) feature,
+the [`exec_runs`](#exec_runs) feature, the `attempt_ref` column of
+`verification_evidence`, the write-gate state, the ADR-048
 [`unit_dispatch_budgets`](#unit_dispatch_budgets-non-versioned),
 [`unit_dispatch_sidecars`](#unit_dispatch_sidecars-non-versioned),
 [`unit_dispatch_retries`](#unit_dispatch_retries-non-versioned) and
 [`unit_dispatch_stages`](#unit_dispatch_stages-non-versioned) features,
-the [`auto_pauses`](#auto_pauses-non-versioned) feature,
+the [`auto_pauses`](#auto_pauses-non-versioned) feature and its `blocker_id` column,
 the runtime-control feature, the
 [`milestone_integration_branches`](#milestone_integration_branches-non-versioned)
 feature, the
@@ -772,11 +832,73 @@ detected repair of the liveness feature.
 
 ---
 
+#### `liveness_block_signatures` (non-versioned)
+
+```text
+scope_id          TEXT NOT NULL
+guard_id          TEXT NOT NULL      ← the check that blocked the unit
+unit_type         TEXT NOT NULL
+unit_id           TEXT NOT NULL
+input_hash        TEXT NOT NULL      ← hash of the inputs the check saw
+occurrence_count  INTEGER NOT NULL DEFAULT 1
+first_seen_at     TEXT NOT NULL
+last_seen_at      TEXT NOT NULL
+PRIMARY KEY (scope_id, guard_id, unit_type, unit_id, input_hash)
+```
+
+- Counts how often the same check blocks the same unit with the same inputs. A new `input_hash` removes the older rows of that check and unit, so the count starts again.
+- At count 2 auto-mode stops the repeat. Most checks then write a `liveness_wedge_records` row. A check that only counts repeats (`recordNonAdvancingRecurrence`) pauses and writes no such row.
+- DDL owner: `db-liveness-backstop-schema.ts`. Writer: `db/writers/liveness-backstop.ts`. Rules: `auto-liveness-backstop.ts`.
+
+---
+
+#### `liveness_wedge_records` (non-versioned)
+
+```text
+wedge_id          TEXT PRIMARY KEY   ← 'W-' and 8 characters
+scope_id          TEXT NOT NULL
+guard_id          TEXT NOT NULL
+unit_type         TEXT NOT NULL
+unit_id           TEXT NOT NULL
+input_hash        TEXT NOT NULL
+occurrence_count  INTEGER NOT NULL
+sanctioned_exit   TEXT NOT NULL      ← what the user can do to continue
+forensics_path    TEXT
+created_at        TEXT NOT NULL
+acknowledged_at   TEXT               ← NULL while the record is open
+```
+
+- Index: `idx_liveness_wedges_open` (scope_id) WHERE acknowledged_at IS NULL.
+- `--resume-wedge` runs the check again. Only if the blocker is gone does it set `acknowledged_at` and permit one more try; otherwise the record stays open.
+
+---
+
+#### `auto_pause_blocker_links` (non-versioned)
+
+```text
+blocker_id    TEXT PRIMARY KEY
+pause_id      TEXT NOT NULL UNIQUE
+lifecycle_id  TEXT NOT NULL
+milestone_id  TEXT NOT NULL
+unit_type     TEXT NOT NULL
+unit_id       TEXT NOT NULL
+created_at    TEXT NOT NULL
+resolved_at   TEXT DEFAULT NULL      ← NULL while the blocker is open
+FOREIGN KEY blocker_id → workflow_blockers(blocker_id)
+FOREIGN KEY lifecycle_id → workflow_item_lifecycles(lifecycle_id)
+```
+
+- Links a pause that an older build stored in `runtime_kv` to its Blocker. A pause in `auto_pauses` has its own `blocker_id` column.
+- The Domain Operation `pause.blocker.open` adds the row; `pause.blocker.resolve.by-id` sets `resolved_at`.
+- DDL owner: `db-pause-blocker-link-schema.ts`. Writer: `db/writers/pause-blockers.ts`.
+
+---
+
 #### `unit_dispatch_budgets` (non-versioned)
 
 ```text
 dispatch_id  INTEGER NOT NULL
-kind         TEXT NOT NULL      ← 'zero-tool' | 'tool-unavailable' | 'pre-exec' | 'verification' | 'git-commit' | 'timeout-recovery' | 'exhausted'
+kind         TEXT NOT NULL      ← 'zero-tool' | 'tool-unavailable' | 'pre-exec' | 'verification' | 'git-commit' | 'timeout-recovery' | 'exhausted' | 'validation-attention'
 used         INTEGER NOT NULL CHECK (used >= 0)
 updated_at   TEXT NOT NULL
 PRIMARY KEY (dispatch_id, kind)
@@ -871,7 +993,9 @@ FOREIGN KEY dispatch_id → unit_dispatches(id)
 ```text
 id                  INTEGER PRIMARY KEY AUTOINCREMENT
 scope               TEXT NOT NULL      ← the worker: '<milestone lock of a parallel worker>/<slice lock>'
-blocker_kind        TEXT NOT NULL      ← the seven human blocker kinds | 'user_request' | 'machine_fixable'
+blocker_kind        TEXT NOT NULL      ← 'missing_authority' | 'missing_access' | 'external_dependency' | 'consent' |
+                                       'ambiguous_intent' | 'subjective_uat' | 'user_limit' |
+                                       'user_request' | 'machine_fixable'
 dispatch_id         INTEGER            ← the unit that was active; NULL when no unit with a dispatch row was active
 milestone_id        TEXT
 unit_type           TEXT
@@ -887,6 +1011,7 @@ milestone_lock      TEXT
 pause_reason        TEXT
 paused_at           TEXT NOT NULL
 closed_at           TEXT               ← NULL while the pause is open
+blocker_id          TEXT               ← the workflow_blockers row of this pause, or NULL
 FOREIGN KEY dispatch_id → unit_dispatches(id)
 ```
 
@@ -1080,7 +1205,8 @@ milestone_id TEXT               ← uat_exec only
 slice_id     TEXT               ← uat_exec only
 check_id     TEXT               ← uat_exec only
 attempt_ref  TEXT               ← the Attempt the run belongs to, or NULL
-source_revision TEXT            ← uat_exec only: project source revision when the run was recorded
+source_revision TEXT            ← project source revision of a uat_exec run, or of an exec run of a Task's Verify command that may be reused as evidence
+run_contract TEXT               ← JSON: program, arguments, folder and a digest of such an exec run; else NULL
 ```
 
 - Index: `idx_exec_runs_attempt` on `(attempt_ref)`
@@ -1223,8 +1349,8 @@ V31 created these tables on fresh databases and transactionally upgraded V30
 databases. Production now routes milestone/slice/task planning, task/slice
 replanning, roadmap reassessment, Task execution/recovery/publication, and Slice
 complete/cancel/reopen/reset through Domain Operations and lifecycle primitives.
-Milestone lifecycle commands, UAT orchestration, and import application remain
-separate later cutovers.
+Milestone validation, completion, reopen, park, unpark, discard and reorder are
+Domain Operations too; [section 5](#5-complete-gsd_-tool--table-map) lists them.
 
 #### `project_authority`
 
@@ -1401,7 +1527,8 @@ milestone_id          TEXT NOT NULL
 slice_id              TEXT DEFAULT NULL
 task_id               TEXT DEFAULT NULL
 lifecycle_status      TEXT NOT NULL    ← 'pending' | 'ready' | 'in_progress' |
-                                         'paused' | 'completed' | 'cancelled'
+                                         'paused' | 'completed' | 'cancelled' |
+                                         'blocker-accepted' (tasks only, V50)
 state_version         INTEGER NOT NULL DEFAULT 0
 created_at            TEXT NOT NULL
 updated_at            TEXT NOT NULL
@@ -1416,7 +1543,11 @@ last_authority_epoch  INTEGER NOT NULL
 - Updates preserve identity, increment `state_version` by one, and permit only
   `pending → ready|cancelled`, `ready → in_progress|paused|cancelled`,
   `in_progress → paused|completed|cancelled`, `paused → ready|in_progress|cancelled`,
-  or `completed|cancelled → ready`. Operation/revision/Authority Epoch
+  or `completed|cancelled → ready`. Some changes are limited to one kind or one
+  operation: Slice `ready → completed` (V41); Milestone
+  `ready|in_progress → completed` only through `milestone.complete` (V43); Task
+  `in_progress → blocker-accepted` and `blocker-accepted → ready` (V50);
+  `completed → cancelled` only through `import.forward_repair`. Operation/revision/Authority Epoch
   provenance must advance; deletes are rejected as durable-history loss.
 - Indexes: `idx_workflow_lifecycle_milestone`,
   `idx_workflow_lifecycle_slice`, and `idx_workflow_lifecycle_task`.
@@ -1461,6 +1592,9 @@ claim_authority_epoch     INTEGER NOT NULL
 settle_operation_id       TEXT DEFAULT NULL
 settle_project_revision   INTEGER DEFAULT NULL
 settle_authority_epoch    INTEGER DEFAULT NULL
+settle_outcome            TEXT DEFAULT NULL       ← 'succeeded' | 'failed' | 'interrupted' (V36)
+recovery_worker_id        TEXT DEFAULT NULL       ← V36, the worker that settled the Attempt for a lost worker
+recovery_milestone_lease_token INTEGER DEFAULT NULL ← V36, above 0
 ```
 
 - `(lifecycle_id, attempt_number)` is unique, attempt numbers are contiguous,
@@ -1468,13 +1602,18 @@ settle_authority_epoch    INTEGER DEFAULT NULL
   lifecycle. A partial unique index permits only one `claimed` or `running`
   Attempt per lifecycle.
 - Worker-bound inserts and transitions require the current unexpired held
-  milestone lease. Dispatch attribution must match the lifecycle's complete
-  milestone/slice/task scope, worker, fencing token, and active dispatch state.
+  milestone lease, with two exceptions for a settlement as `interrupted`: a
+  replacement worker that holds a newer lease (`attempt.interrupt`), and
+  `task.cancel` or `slice.cancel`, which need no lease. Dispatch attribution must
+  match the lifecycle's complete milestone/slice/task scope, worker, fencing
+  token, and active dispatch state. A worker that still holds its own lease can
+  settle its running Attempt after its dispatch is gone (V47).
 - Only `claimed → running|settled` and `running → settled` are valid.
   Claim identity and timestamps are preserved, settlement provenance must
   advance causally, and settled Attempts and all deletes are immutable.
 - Index: `idx_workflow_attempt_active` (lifecycle_id), limited to `claimed` and
-  `running` rows.
+  `running` rows. `idx_workflow_attempt_scope_v34` makes (attempt_id,
+  lifecycle_id, project_id) unique for foreign keys.
 
 #### `workflow_attempt_results`
 
@@ -1495,9 +1634,12 @@ authority_epoch   INTEGER NOT NULL
 
 - Exactly one Result may exist per Attempt, and only after that Attempt is
   settled. Its operation, revision, and Authority Epoch must exactly match the
-  Attempt's settlement provenance.
+  Attempt's settlement provenance, and its `outcome` must equal the Attempt's
+  `settle_outcome`.
 - Updates and deletes are rejected. Result outcome does not mutate lifecycle
   status or requirement disposition.
+- Unique index for foreign keys: `idx_workflow_result_scope_v34` (result_id,
+  attempt_id, lifecycle_id, project_id).
 
 #### `workflow_blockers`
 
@@ -1529,6 +1671,8 @@ resolved_authority_epoch INTEGER DEFAULT NULL
 - Opening facts are immutable. An open Blocker may become `resolved` or
   `dismissed` with causally newer operation provenance; terminal records and
   deletes are immutable.
+- Unique index for foreign keys: `idx_workflow_blocker_scope_v34` (blocker_id,
+  lifecycle_id, project_id).
 
 #### `workflow_waivers`
 
@@ -1620,7 +1764,8 @@ context_id             TEXT PRIMARY KEY
 project_id             TEXT NOT NULL
 lifecycle_id           TEXT NOT NULL
 milestone_id           TEXT NOT NULL
-milestone_kind         TEXT NOT NULL
+milestone_kind         TEXT NOT NULL    ← 'discovery' | 'research' | 'requirements' |
+                                          'roadmap' | 'delivery' | 'remediation'
 planned_start_at       TEXT DEFAULT NULL
 planned_end_at         TEXT DEFAULT NULL
 review_at              TEXT DEFAULT NULL
@@ -1683,7 +1828,8 @@ interaction_id              TEXT PRIMARY KEY
 project_id                  TEXT NOT NULL
 question_id                 TEXT NOT NULL
 sequence                    INTEGER NOT NULL
-interaction_kind            TEXT NOT NULL
+interaction_kind            TEXT NOT NULL    ← 'open' | 'clarification' | 'consent' |
+                                               'subjective-uat'
 presentation_state          TEXT NOT NULL    ← 'prepared' | 'presented'
 focused_prompt              TEXT NOT NULL
 requires_answer             INTEGER NOT NULL
@@ -1731,7 +1877,8 @@ answer_id                  TEXT PRIMARY KEY
 project_id                 TEXT NOT NULL
 question_id                TEXT NOT NULL
 interaction_id             TEXT NOT NULL
-response_kind              TEXT NOT NULL
+response_kind              TEXT NOT NULL    ← 'answer' | 'pushback' | 'correction' |
+                                              'clarification' | 'consent'
 verbatim_response          TEXT NOT NULL
 selected_option_id         TEXT DEFAULT NULL
 normalized_interpretation  TEXT NOT NULL
@@ -1815,6 +1962,8 @@ PRIMARY KEY (decision_id, impact_ordinal)
   fail. `impacts` is optional on the tool: omitted or empty writes no rows. A
   superseding save also writes one `supersedes` row whose scope is the amended
   D### (`idx_workflow_statement_impact_supersedes` allows one per decision).
+- Index for lookups by Milestone: `idx_workflow_statement_impact_milestone`
+  (milestone_id) WHERE milestone_id IS NOT NULL.
 - Reads: `gsd_decision_get` / `gsd_decision_list` return the rows of a
   decision, and the DECISIONS.md render re-emits the supersede as the
   `(amends D###)` cell suffix derived from the stored supersede, never by
@@ -1827,7 +1976,9 @@ checkpoint_id          TEXT PRIMARY KEY
 project_id             TEXT NOT NULL
 scope_key              TEXT NOT NULL
 lifecycle_id           TEXT NOT NULL
-checkpoint_kind        TEXT NOT NULL
+checkpoint_kind        TEXT NOT NULL    ← 'discovery' | 'research' | 'requirements' |
+                                          'roadmap' | 'delivery' | 'answer' | 'correction' |
+                                          'recap'
 sequence               INTEGER NOT NULL
 previous_checkpoint_id TEXT DEFAULT NULL UNIQUE
 confirmed_context      TEXT NOT NULL DEFAULT ''
@@ -1938,7 +2089,8 @@ project_id          TEXT NOT NULL
 lifecycle_id        TEXT NOT NULL
 failure_kind        TEXT NOT NULL
 failure_fingerprint TEXT NOT NULL
-policy_class        TEXT NOT NULL
+policy_class        TEXT NOT NULL    ← 'transient-execution' | 'deterministic-repair' |
+                                       'schema-correction' | 'objective-uat'
 max_uses            INTEGER NOT NULL
 policy_version      TEXT NOT NULL
 created_at          TEXT NOT NULL
@@ -2051,7 +2203,8 @@ authority_epoch        INTEGER NOT NULL
   current-head chain for the same criterion, Attempt, and tested source revision.
 - Only the current technical criterion and a matching settled V32 Attempt may
   receive a verdict. PASS additionally requires the Attempt Result to be
-  `succeeded`. Supersession must advance the project revision without decreasing
+  `succeeded`, unless the same `milestone.validate` operation recorded both the
+  Result and the verdict (V49). Supersession must advance the project revision without decreasing
   the Authority Epoch, and forks from a non-head verdict are rejected.
 - Verification-caused recovery additionally selects the current non-superseded
   criterion and latest non-superseded verdict with Verification Evidence across
@@ -2183,6 +2336,9 @@ each failure/action bundle, each verdict/evidence bundle, and any applicable
 remediation links. Task execution, recovery, publication, Slice lifecycle, and
 Milestone validation/completion/reopen writers have cut over. Kernel queries
 require bundle completeness before dispatch or closeout.
+- `idx_workflow_remediation_technical_target` and
+  `idx_workflow_remediation_human_target` allow one link per source, target and
+  `remediation_fingerprint`.
 
 ### 3i. Additive Projection, Import, Kernel, And Closeout Foundation (V35)
 
@@ -2515,6 +2671,104 @@ and settlement ordering. The Domain Operation boundary owns the base
 atomic provenance/event/outbox/Projection Work bundle and authority CAS. Later
 milestones own command-specific adapters and sibling facts, queries, stage and
 readiness prerequisites, runtime cutover, and final lifecycle completion.
+
+### 3j. Triggers And Foreign Keys
+
+A trigger is a rule inside the database. It holds for every program that writes
+to the file. All names start with `trg_`, except the three that keep the
+`memories_fts` search index up to date. The name gives
+the subject, not the exact rule. Many triggers have a condition, so read the
+`sql` column of `sqlite_schema` before you rely on one. For example,
+`trg_workflow_interaction_immutable_update` lets a prepared interaction become
+presented and refuses every other update, and
+`trg_workflow_projection_current_head_update` refuses changes only to a row that
+a newer row has replaced.
+
+#### Triggers by table
+
+| Table | Triggers |
+|-------|----------|
+| `memories` | `memories_ad`, `memories_ai`, `memories_au` |
+| `milestones` | `trg_milestones_lifecycle_coverage`, `trg_milestones_status_authority` |
+| `project_authority` | `trg_project_authority_lifecycle_coverage` |
+| `slices` | `trg_slices_lifecycle_coverage`, `trg_slices_status_authority` |
+| `tasks` | `trg_tasks_lifecycle_coverage`, `trg_tasks_status_authority` |
+| `workflow_acceptance_criteria` | `trg_workflow_criterion_immutable_delete`, `trg_workflow_criterion_immutable_update`, `trg_workflow_criterion_supersession` |
+| `workflow_answers` | `trg_workflow_answer_acceptance`, `trg_workflow_answer_immutable_delete`, `trg_workflow_answer_immutable_update` |
+| `workflow_attempt_results` | `trg_workflow_attempt_result_outcome_v36`, `trg_workflow_attempt_result_requires_settlement`, `trg_workflow_attempt_results_immutable_delete`, `trg_workflow_attempt_results_immutable_update` |
+| `workflow_authority_cutovers` | `trg_workflow_authority_cutover_causality`, `trg_workflow_authority_cutover_delete`, `trg_workflow_authority_cutover_update` |
+| `workflow_blockers` | `trg_workflow_blocker_causal_provenance`, `trg_workflow_blocker_delete`, `trg_workflow_blocker_opening_immutable`, `trg_workflow_blocker_terminal_immutable`, `trg_workflow_blocker_transition` |
+| `workflow_closeout_effects` | `trg_workflow_closeout_effect_current_plan`, `trg_workflow_closeout_effect_delete`, `trg_workflow_closeout_effect_ordinal`, `trg_workflow_closeout_effect_update` |
+| `workflow_closeout_plans` | `trg_workflow_closeout_plan_attempt`, `trg_workflow_closeout_plan_delete`, `trg_workflow_closeout_plan_head`, `trg_workflow_closeout_plan_update` |
+| `workflow_conversation_decisions` | `trg_workflow_decision_accepted_answer`, `trg_workflow_decision_correction`, `trg_workflow_decision_immutable_delete`, `trg_workflow_decision_immutable_update`, `trg_workflow_decision_supersession` |
+| `workflow_decision_impacts` | `trg_workflow_decision_impact_immutable_delete`, `trg_workflow_decision_impact_immutable_update`, `trg_workflow_decision_impact_reachable` |
+| `workflow_decision_statement_impacts` | `trg_workflow_statement_impact_immutable_delete`, `trg_workflow_statement_impact_immutable_update` |
+| `workflow_domain_events` | `trg_workflow_domain_events_immutable_delete`, `trg_workflow_domain_events_immutable_update` |
+| `workflow_execution_attempts` | `trg_workflow_attempt_causal_provenance`, `trg_workflow_attempt_delete`, `trg_workflow_attempt_dispatch_scope`, `trg_workflow_attempt_fencing`, `trg_workflow_attempt_identity_immutable`, `trg_workflow_attempt_number_sequence`, `trg_workflow_attempt_retry_sequence`, `trg_workflow_attempt_route_authority_v39`, `trg_workflow_attempt_settlement_insert_shape_v36`, `trg_workflow_attempt_settlement_shape_v36`, `trg_workflow_attempt_terminal_immutable`, `trg_workflow_attempt_transition_dispatch_scope`, `trg_workflow_attempt_transition_fencing`, `trg_workflow_attempt_transition` |
+| `workflow_failure_observations` | `trg_workflow_failure_immutable_delete`, `trg_workflow_failure_immutable_update`, `trg_workflow_failure_recovery_owner`, `trg_workflow_failure_result_scope` |
+| `workflow_human_acceptances` | `trg_workflow_human_acceptance_head`, `trg_workflow_human_acceptance_immutable_delete`, `trg_workflow_human_acceptance_immutable_update`, `trg_workflow_human_acceptance_scope` |
+| `workflow_import_applications` | `trg_workflow_import_application_causality`, `trg_workflow_import_application_delete`, `trg_workflow_import_application_update` |
+| `workflow_import_forward_repairs` | `trg_workflow_import_forward_repair_causality`, `trg_workflow_import_forward_repair_delete`, `trg_workflow_import_forward_repair_update` |
+| `workflow_import_restores` | `trg_workflow_import_restore_causality`, `trg_workflow_import_restore_delete`, `trg_workflow_import_restore_update` |
+| `workflow_interaction_options` | `trg_workflow_interaction_option_immutable_delete`, `trg_workflow_interaction_option_immutable_update`, `trg_workflow_interaction_option_prepared` |
+| `workflow_interactions` | `trg_workflow_interaction_immutable_delete`, `trg_workflow_interaction_immutable_update`, `trg_workflow_interaction_initial_state`, `trg_workflow_interaction_present` |
+| `workflow_item_lifecycles` | `trg_workflow_lifecycle_causal_provenance`, `trg_workflow_lifecycle_delete`, `trg_workflow_lifecycle_identity_immutable`, `trg_workflow_lifecycle_milestone_completion_insert`, `trg_workflow_lifecycle_reopen_authorization`, `trg_workflow_lifecycle_transition` |
+| `workflow_kernel_checkpoints` | `trg_workflow_kernel_checkpoint_attempt_claim`, `trg_workflow_kernel_checkpoint_chain`, `trg_workflow_kernel_checkpoint_delete`, `trg_workflow_kernel_checkpoint_update`, `trg_workflow_kernel_execute_result_v36`, `trg_workflow_kernel_stage_transition_v36` |
+| `workflow_milestone_contexts` | `trg_workflow_milestone_context_immutable_delete`, `trg_workflow_milestone_context_immutable_update`, `trg_workflow_milestone_context_scope` |
+| `workflow_open_questions` | `trg_workflow_question_delete`, `trg_workflow_question_initial_state`, `trg_workflow_question_transition` |
+| `workflow_operations` | `trg_workflow_authority_recovery_operation_update`, `trg_workflow_import_operation_update` |
+| `workflow_outbox` | `trg_workflow_outbox_delete`, `trg_workflow_outbox_safe_identity` |
+| `workflow_projection_work` | `trg_workflow_projection_current_head_update`, `trg_workflow_projection_delete`, `trg_workflow_projection_delivery_transition`, `trg_workflow_projection_identity_immutable`, `trg_workflow_projection_initial_state`, `trg_workflow_projection_lineage` |
+| `workflow_question_dependencies` | `trg_workflow_question_dependency_immutable_delete`, `trg_workflow_question_dependency_immutable_update` |
+| `workflow_recovery_actions` | `trg_workflow_recovery_action_blocker`, `trg_workflow_recovery_action_budget`, `trg_workflow_recovery_action_immutable_delete`, `trg_workflow_recovery_action_immutable_update`, `trg_workflow_recovery_action_remediation_target`, `trg_workflow_recovery_action_scope` |
+| `workflow_recovery_budgets` | `trg_workflow_recovery_budget_immutable_delete`, `trg_workflow_recovery_budget_immutable_update` |
+| `workflow_remediation_links` | `trg_workflow_remediation_immutable_delete`, `trg_workflow_remediation_immutable_update`, `trg_workflow_remediation_source`, `trg_workflow_remediation_target` |
+| `workflow_requirement_dispositions` | `trg_workflow_requirement_disposition_causal_provenance`, `trg_workflow_requirement_disposition_head`, `trg_workflow_requirement_disposition_waiver_authority`, `trg_workflow_requirement_dispositions_immutable_delete`, `trg_workflow_requirement_dispositions_immutable_update` |
+| `workflow_settlement_receipts` | `trg_workflow_settlement_receipt_delete`, `trg_workflow_settlement_receipt_order`, `trg_workflow_settlement_receipt_update` |
+| `workflow_technical_verdicts` | `trg_workflow_technical_verdict_head`, `trg_workflow_technical_verdict_immutable_delete`, `trg_workflow_technical_verdict_immutable_update`, `trg_workflow_technical_verdict_scope` |
+| `workflow_verification_evidence` | `trg_workflow_evidence_immutable_delete`, `trg_workflow_evidence_immutable_update`, `trg_workflow_evidence_verdict` |
+| `workflow_waivers` | `trg_workflow_waiver_causal_provenance`, `trg_workflow_waiver_delete`, `trg_workflow_waiver_dependent_disposition`, `trg_workflow_waiver_grant_immutable`, `trg_workflow_waiver_terminal_immutable`, `trg_workflow_waiver_transition` |
+| `workflow_work_checkpoints` | `trg_workflow_checkpoint_chain`, `trg_workflow_checkpoint_immutable_delete`, `trg_workflow_checkpoint_immutable_update` |
+
+#### Foreign keys of the `workflow_*` tables
+
+| Table | Points to |
+|-------|-----------|
+| `workflow_acceptance_criteria` | `project_authority`, `requirements`, `workflow_acceptance_criteria`, `workflow_item_lifecycles`, `workflow_operations` |
+| `workflow_answers` | `workflow_interaction_options`, `workflow_interactions`, `workflow_open_questions`, `workflow_operations` |
+| `workflow_attempt_results` | `project_authority`, `workflow_execution_attempts`, `workflow_operations` |
+| `workflow_authority_cutovers` | `project_authority`, `workflow_operations` |
+| `workflow_blockers` | `project_authority`, `workflow_item_lifecycles`, `workflow_operations` |
+| `workflow_closeout_effects` | `workflow_closeout_plans` |
+| `workflow_closeout_plans` | `project_authority`, `workflow_closeout_plans`, `workflow_execution_attempts`, `workflow_item_lifecycles`, `workflow_operations` |
+| `workflow_conversation_decisions` | `workflow_answers`, `workflow_conversation_decisions`, `workflow_open_questions`, `workflow_operations` |
+| `workflow_decision_impacts` | `workflow_conversation_decisions`, `workflow_item_lifecycles` |
+| `workflow_domain_events` | `workflow_domain_events`, `workflow_operations` |
+| `workflow_execution_attempts` | `project_authority`, `unit_dispatches`, `workers`, `workflow_execution_attempts`, `workflow_item_lifecycles`, `workflow_operations` |
+| `workflow_failure_observations` | `project_authority`, `workflow_attempt_results`, `workflow_blockers`, `workflow_execution_attempts`, `workflow_item_lifecycles`, `workflow_operations` |
+| `workflow_human_acceptances` | `project_authority`, `workflow_acceptance_criteria`, `workflow_answers`, `workflow_human_acceptances`, `workflow_operations` |
+| `workflow_import_applications` | `project_authority`, `workflow_operations` |
+| `workflow_import_forward_repairs` | `project_authority`, `workflow_import_applications`, `workflow_operations` |
+| `workflow_import_restores` | `project_authority`, `workflow_operations` |
+| `workflow_interaction_options` | `workflow_interactions` |
+| `workflow_interactions` | `workflow_open_questions`, `workflow_operations` |
+| `workflow_item_lifecycles` | `milestones`, `project_authority`, `slices`, `tasks`, `workflow_operations` |
+| `workflow_kernel_checkpoints` | `project_authority`, `workflow_execution_attempts`, `workflow_item_lifecycles`, `workflow_kernel_checkpoints`, `workflow_operations` |
+| `workflow_milestone_contexts` | `project_authority`, `workflow_item_lifecycles`, `workflow_milestone_contexts`, `workflow_operations` |
+| `workflow_open_questions` | `project_authority`, `workflow_item_lifecycles`, `workflow_operations` |
+| `workflow_operations` | `project_authority` |
+| `workflow_outbox` | `workflow_domain_events` |
+| `workflow_projection_work` | `project_authority`, `workflow_operations`, `workflow_projection_work` |
+| `workflow_question_dependencies` | `workflow_item_lifecycles`, `workflow_open_questions`, `workflow_operations` |
+| `workflow_recovery_actions` | `project_authority`, `workflow_blockers`, `workflow_failure_observations`, `workflow_item_lifecycles`, `workflow_operations`, `workflow_recovery_budgets` |
+| `workflow_recovery_budgets` | `project_authority`, `workflow_item_lifecycles`, `workflow_operations` |
+| `workflow_remediation_links` | `project_authority`, `workflow_human_acceptances`, `workflow_item_lifecycles`, `workflow_operations`, `workflow_technical_verdicts` |
+| `workflow_requirement_dispositions` | `project_authority`, `requirements`, `workflow_operations`, `workflow_requirement_dispositions`, `workflow_waivers` |
+| `workflow_settlement_receipts` | `workflow_closeout_effects`, `workflow_operations` |
+| `workflow_technical_verdicts` | `project_authority`, `workflow_acceptance_criteria`, `workflow_execution_attempts`, `workflow_operations`, `workflow_technical_verdicts` |
+| `workflow_verification_evidence` | `workflow_operations`, `workflow_technical_verdicts` |
+| `workflow_waivers` | `project_authority`, `requirements`, `workflow_blockers`, `workflow_item_lifecycles`, `workflow_operations` |
+| `workflow_work_checkpoints` | `project_authority`, `workflow_item_lifecycles`, `workflow_operations`, `workflow_work_checkpoints` |
 
 ---
 

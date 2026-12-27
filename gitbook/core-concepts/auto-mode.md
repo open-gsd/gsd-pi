@@ -46,7 +46,7 @@ Milestone, slice, and task planning, task and slice replanning, and roadmap reas
 
 The detailed Attempt, Result, host-verification, recovery, blocker, and one-use
 resume contracts are maintained in the authoritative
-[Auto Mode guide](../../docs/user-docs/auto-mode.md#state-authority).
+[Auto Mode guide](https://github.com/open-gsd/gsd-pi/blob/main/docs/user-docs/auto-mode.md#state-authority).
 
 In worktree mode, the project-root database remains authoritative. Project-root
 and worktree markdown projections are diagnostics, not state to sync back.
@@ -160,7 +160,7 @@ Recovery classification treats deterministic policy, tool-schema, stale-worker, 
 
 ## Reactive Task Execution
 
-Reactive task execution is enabled by default. During task execution, GSD derives a dependency graph from the planned inputs and expected output on the task rows in the database. With default settings, it only attempts a reactive batch when at least three ready tasks are available and the graph is non-ambiguous. Non-conflicting tasks are dispatched in parallel via subagents; dependent tasks wait for their predecessors. A task that has a lifecycle row is not put in a parallel batch; see the authoritative [Reactive Task Execution guide](../../docs/user-docs/auto-mode.md#reactive-task-execution).
+Reactive task execution is enabled by default. During task execution, GSD derives a dependency graph from the planned inputs and expected output on the task rows in the database. With default settings, it only attempts a reactive batch when at least three ready tasks are available and the graph is non-ambiguous. Non-conflicting tasks are dispatched in parallel via subagents; dependent tasks wait for their predecessors. A task that has a lifecycle row is not put in a parallel batch; see the authoritative [Reactive Task Execution guide](https://github.com/open-gsd/gsd-pi/blob/main/docs/user-docs/auto-mode.md#reactive-task-execution).
 
 ```yaml
 reactive_execution:
@@ -236,7 +236,7 @@ If a runnable verification check fails, the failed host Technical Verdict is rec
 
 Commands must be directly runnable checks such as `npm run lint`, `npm run test`, or `python3 -m pytest`. GSD supports single shell pipelines with `|`, so commands like `python3 -m pytest | tail -5` are valid. Logical OR fallbacks (`||`) are rejected, and GSD also rejects redirects (`>` and `<`), semicolons, backticks, and command substitution because verification is run as a controlled command list, not as an arbitrary shell program.
 
-If no verification commands are configured and the task plan does not provide a `verify` command, GSD attempts project discovery. See the authoritative [Configuration — Verification](../../docs/user-docs/configuration.md#verification) section for the discovery order and package-manager command forms. Browser-facing tasks with no runnable host command can continue to slice UAT only after the canonical executor Result succeeds and no blocking runtime errors are found.
+If no verification commands are configured and the task plan does not provide a `verify` command, GSD attempts project discovery. See the authoritative [Configuration — Verification](https://github.com/open-gsd/gsd-pi/blob/main/docs/user-docs/configuration.md#verification) section for the discovery order and package-manager command forms. Browser-facing tasks with no runnable host command can continue to slice UAT only after the canonical executor Result succeeds and no blocking runtime errors are found.
 
 ## Post-Task Commit Hook Remediation
 
@@ -256,11 +256,11 @@ Auto mode pauses before each slice, showing the plan for your approval before bu
 
 ## Liveness Backstop
 
-See the authoritative [Auto Mode liveness and recovery guide](../../docs/user-docs/auto-mode.md#liveness-backstop).
+See the authoritative [Auto Mode liveness and recovery guide](https://github.com/open-gsd/gsd-pi/blob/main/docs/user-docs/auto-mode.md#liveness-backstop).
 
 ## Artifact Verification Retries
 
-After each unit, GSD verifies that the unit recorded its result in the database and retries a unit with no recorded result. A file on disk does not prove completion. See the authoritative [Artifact Verification Retries guide](../../docs/user-docs/auto-mode.md#artifact-verification-retries), which also covers the `reactive-execute` recovery block and `S##-REACTIVE-BLOCKER.md`.
+After each unit, GSD verifies that the unit recorded its result in the database and retries a unit with no recorded result. A file on disk does not prove completion. See the authoritative [Artifact Verification Retries guide](https://github.com/open-gsd/gsd-pi/blob/main/docs/user-docs/auto-mode.md#artifact-verification-retries), which also covers the `reactive-execute` recovery block and `S##-REACTIVE-BLOCKER.md`.
 
 ## Cost Tracking
 

@@ -345,7 +345,7 @@ complete migration history.
 | Workspace isolation: one DB per project root, shared across worktrees via WAL | `db-connection-cache.ts` identityKey |
 | Coordination: one active dispatch per unit_id at a time | `idx_unit_dispatches_active_per_unit` unique partial index |
 | Memory FTS fallback: LIKE scan if FTS5 unavailable | `tryCreateMemoriesFtsSchema` onUnavailable callback |
-| Pre-migration backup: file-backed migrations checkpoint WAL before replacing `.gsd/gsd.db.backup-vN`; the copied database must have the expected schema version and pass SQLite `quick_check`, and checkpoint/copy/validation failures warn then stop before migration DDL | `db-migration-backup.ts` |
+| Pre-migration backup: file-backed migrations checkpoint WAL, then copy the database to `.gsd/gsd.db.backup-vN`, or to the first free `.latest`, `.latest-2` name when that file exists; an existing backup is never overwritten; the copied database must have the expected schema version and pass SQLite `quick_check`, and checkpoint/copy/validation failures warn then stop before migration DDL | `db-migration-backup.ts` |
 | Prompt template vars: all `{{vars}}` must be provided before substitution | `prompt-loader.ts` pre-substitution validation |
 | Prompt cache stability: static sections always before dynamic | `prompt-ordering.ts` reorderForCaching |
 

@@ -318,9 +318,9 @@ Use app-specific directories unless you intentionally want interoperability with
 ```typescript
 import path from "node:path";
 import os from "node:os";
+import { createAgentSession } from "@gsd/agent-core";
 import {
   AuthStorage,
-  createAgentSession,
   ModelRegistry,
   SessionManager,
   SettingsManager,
@@ -331,7 +331,7 @@ const agentDir = path.join(appRoot, "agent");
 const sessionsDir = path.join(appRoot, "sessions");
 
 const authStorage = AuthStorage.create(path.join(agentDir, "auth.json"));
-const modelRegistry = new ModelRegistry(authStorage, path.join(agentDir, "models.json"));
+const modelRegistry = await ModelRegistry.create(authStorage, path.join(agentDir, "models.json"));
 const settingsManager = SettingsManager.create(process.cwd(), agentDir);
 const sessionManager = SessionManager.create(process.cwd(), sessionsDir);
 
@@ -725,7 +725,7 @@ const authStorage = AuthStorage.create("/path/to/gsd/auth.json");
 Use your own `models.json` location or register providers dynamically.
 
 ```typescript
-const modelRegistry = new ModelRegistry(authStorage, "/path/to/gsd/models.json");
+const modelRegistry = await ModelRegistry.create(authStorage, "/path/to/gsd/models.json");
 ```
 
 ### Custom provider strategy
@@ -784,9 +784,9 @@ my-gsd/
 ```typescript
 import path from "node:path";
 import os from "node:os";
+import { createAgentSession } from "@gsd/agent-core";
 import {
   AuthStorage,
-  createAgentSession,
   DefaultResourceLoader,
   ModelRegistry,
   SessionManager,
@@ -798,7 +798,7 @@ const agentDir = path.join(appRoot, "agent");
 const sessionsDir = path.join(appRoot, "sessions");
 
 const authStorage = AuthStorage.create(path.join(agentDir, "auth.json"));
-const modelRegistry = new ModelRegistry(authStorage, path.join(agentDir, "models.json"));
+const modelRegistry = await ModelRegistry.create(authStorage, path.join(agentDir, "models.json"));
 const settingsManager = SettingsManager.create(process.cwd(), agentDir);
 const sessionManager = SessionManager.create(process.cwd(), sessionsDir);
 

@@ -193,7 +193,7 @@ Verification commands must be simple executable commands. Shell piping (`|`) is 
 
 For task-level `verify` commands (`taskPlanVerify`), GSD splits checks on newlines. `&&` chains stay within a single shell invocation, so commands such as `cd path && npm test` preserve directory context.
 
-For the authoritative project-check discovery order and package-manager command forms, see [Configuration — Verification](../../docs/user-docs/configuration.md#verification).
+For the authoritative project-check discovery order and package-manager command forms, see [Configuration — Verification](https://github.com/open-gsd/gsd-pi/blob/main/docs/user-docs/configuration.md#verification).
 
 ### `workspace`
 

@@ -11,11 +11,11 @@ gsd headless
 # Run a single unit
 gsd headless next
 
-# With timeout for CI
-gsd headless --timeout 600000 auto
+# With a time limit of one hour per attempt
+gsd headless --timeout 3600000 auto
 
-# Auto shorthand with session-level model and thinking overrides
-gsd auto --model claude-code/sonnet --thinking medium
+# Choose the model and thinking level for this session
+gsd headless --model claude-code/claude-sonnet-5-6 --thinking medium auto
 
 # Force a specific phase
 gsd headless dispatch plan
@@ -23,6 +23,8 @@ gsd headless dispatch plan
 # Stream all events as JSONL
 gsd headless --json auto
 ```
+
+Use the full model name. `gsd --list-models` shows the names you can use. If a headless run cannot find the model, it ends with exit code `1`.
 
 ## Creating Milestones Headlessly
 
@@ -41,14 +43,16 @@ echo "Build a CLI tool" | gsd headless new-milestone --context -
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--timeout N` | See the [authoritative command reference](../../docs/user-docs/commands.md#headless-mode) | Overall timeout in milliseconds |
+| `--timeout N` | 300000 (5 minutes); none for auto mode; 600000 (10 minutes) for `new-milestone` | Time limit for each attempt in milliseconds; `0` means no limit. See the [command reference](https://github.com/open-gsd/gsd-pi/blob/main/docs/user-docs/commands.md#headless-mode) |
 | `--max-restarts N` | 3 | Auto-restart on crash (0 to disable) |
-| `--json` | — | Stream events and the terminal result as JSONL; see the [authoritative command reference](../../docs/user-docs/commands.md#headless-mode) |
+| `--json` | — | Stream events and the terminal result as JSONL; see the [authoritative command reference](https://github.com/open-gsd/gsd-pi/blob/main/docs/user-docs/commands.md#headless-mode) |
 | `--model ID` | — | Override model for this session |
 | `--thinking LEVEL` | — | Override thinking level for this session (`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`) |
 | `--context <file>` | — | Context file for `new-milestone` (use `-` for stdin) |
 | `--context-text <text>` | — | Inline context for `new-milestone` |
 | `--auto` | — | Chain into auto mode after milestone creation |
+
+The limit applies to each attempt: a restart after a crash starts it again. It does not apply to `migrate`, `query`, `discard-milestone`, `recover` and `doctor` (also `doctor rescue`). For `new-milestone`, `300000` counts as `600000`, and with `--auto` the limit ends when auto mode starts, even if you set one.
 
 ## Exit Codes
 

@@ -92,12 +92,13 @@ This finishes the retry part of part 4 and the verification budgets of part 1. I
 
 **Task Verify contract (#3089).** The nullable `verify_contract` column holds the full Task Verify field when its commands caused a host verification retry. The retry banner compares its stored contract with the current Verify field. The durable Task recovery prompt makes the same comparison for a verification failure using the retry row of that Attempt. When both fields have a value and differ after trimming surrounding whitespace, the recorded failure is historical evidence. Rows with a null contract keep the existing retry guidance. Check names, signatures, and rationale text remain diagnostic evidence.
 
-**Budget kinds.** `unit_dispatch_budgets` has four more kinds:
+**Budget kinds.** `unit_dispatch_budgets` has five more kinds:
 
 - `verification`: the count of verification retries of the unit (artifact verification, host verification, milestone validation). Dev-engine units no longer use `verificationRetryCount`; that map and `custom-verify-retries.json` now hold only the counts of custom-engine steps.
 - `git-commit`: the count of git-commit repair retries of a task. A soft git failure in a repair run (a transient failure that lets the loop continue) also counts, because the stored retry selects the task again. At the cap the row is released and auto-mode pauses.
 - `timeout-recovery`: the count of timeout recoveries of the unit (`unitRecoveryCount` is deleted). A start of auto-mode no longer resets it, so a restart keeps the backoff.
 - `exhausted`: a mark, not a count. It is set when the unit used all its artifact verification retries; the `verification` count is reset and the verification retry rows are released at the same time. `exhaustedVerificationUnits` is deleted, and `custom-verify-retries.json` no longer stores an exhausted list.
+- `validation-attention`: the one automatic retry after a milestone validation with the verdict `needs-attention`. It is separate from `verification`, because a passed artifact check resets that count.
 
 **Exhausted units.** `resolveDispatch` does not dispatch a unit that holds the `exhausted` mark, with or without a session, so a restart does not dispatch it again. Release rule: a reopen or a re-plan releases the mark of the unit and of every unit below it (`gsd_task_reopen`, `gsd_slice_reopen`, `gsd_milestone_reopen`, `gsd_replan_slice`, `gsd_replan_task`). A pass of the artifact verification of the unit also writes `0`. An exhausted list in a `custom-verify-retries.json` file that an older build wrote is not read.
 

@@ -27,7 +27,7 @@ description: "Every GSD command, keyboard shortcut, and CLI flag."
 | `/gsd debug list` | List persisted debug sessions |
 | `/gsd debug status <slug>` | Show status for one debug session slug |
 | `/gsd debug continue <slug>` | Resume an existing debug session slug |
-| `/gsd debug --diagnose` | Inspect malformed artifacts and session health (`--diagnose [<slug> | <issue text>]`) |
+| `/gsd debug --diagnose` | Inspect malformed artifacts and session health. You can add a slug or a description of the issue |
 | `/gsd dispatch` | Dispatch a specific phase directly |
 | `/gsd history` | View execution history (supports `--cost`, `--phase`, `--model` filters) |
 | `/gsd forensics` | Full-access debugger for auto-mode failures |
@@ -55,6 +55,8 @@ Quick-task right-sizing flags are composable. Use `--discuss` to surface design 
 | `/gsd config` | Re-run the provider setup wizard |
 | `/gsd keys` | API key manager — list, add, remove, test, rotate |
 | `/gsd doctor` | Runtime health checks with auto-fix |
+| `/gsd doctor rescue` | Repair a project that is stuck between two file layouts; shows a preview first |
+| `/gsd attention` | List what waits for you; changes nothing |
 | `/gsd inspect` | Show SQLite DB diagnostics |
 | `/gsd init` | Project init wizard; when `.gsd/` already exists, shows `Re-configure preferences`, `Suggest & install skills`, or `Cancel` |
 | `/gsd setup` | Global setup status and configuration |
@@ -83,7 +85,7 @@ The argument changes the recovery domain. Bare `/gsd recover` and its option-led
 
 ### Lifecycle safety
 
-See the [authoritative lifecycle safety contract](../../docs/user-docs/commands.md#lifecycle-safety) for completion, skip, reset, and projection-repair behavior.
+See the [authoritative lifecycle safety contract](https://github.com/open-gsd/gsd-pi/blob/main/docs/user-docs/commands.md#lifecycle-safety) for completion, skip, reset, and projection-repair behavior.
 
 ## Parallel orchestration
 
@@ -155,7 +157,7 @@ In terminals without Kitty keyboard protocol support (macOS Terminal.app, JetBra
 | `gsd --continue` (`-c`) | Resume the most recent session |
 | `gsd --session <path\|id>` | Resume a specific session file or session ID |
 | `gsd --session-dir <dir>` | Store and look up sessions in a custom directory |
-| `gsd --model <id>` | Override the default model |
+| `gsd --model <id>` | Set the model for this session |
 | `gsd --thinking <level>` | Override thinking level (`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`) |
 | `gsd --print "msg"` (`-p`) | Single-shot prompt mode (no TUI) |
 | `gsd --mode <text\|json\|rpc\|mcp>` | Output mode for non-interactive use |
@@ -183,14 +185,14 @@ gsd headless next         # run a single unit
 gsd quick --output-format json "fix typo"  # structured quick-task result
 gsd headless query        # instant JSON snapshot (~50ms, no LLM)
 gsd headless recover      # print the sealed recovery Preview; re-run with --preview=<sha256:...> to apply it
-gsd headless --timeout 600000 auto   # with timeout
+gsd headless --timeout 3600000 auto  # one hour per attempt
 gsd auto --thinking medium           # auto shorthand with thinking override
 gsd headless new-milestone --context brief.md --auto
 ```
 
 | Flag | Description |
 |------|-------------|
-| `--timeout N` | Overall timeout in milliseconds (default: 300000) |
+| `--timeout N` | Time limit for each attempt in milliseconds (default: 300000; no limit for auto mode; 600000 for `new-milestone`). `0` means no limit |
 | `--max-restarts N` | Auto-restart on crash (default: 3, set 0 to disable) |
 | `--json` | Stream events as JSONL to stdout |
 | `--model ID` | Override the model |
@@ -198,11 +200,13 @@ gsd headless new-milestone --context brief.md --auto
 | `--context <file>` | Context file for `new-milestone` (use `-` for stdin) |
 | `--auto` | Chain into auto-mode after milestone creation |
 
+The limit applies to each attempt: a restart after a crash starts it again. It does not apply to `migrate`, `query`, `discard-milestone`, `recover` and `doctor` (also `doctor rescue`). For `new-milestone`, `300000` counts as `600000`, and with `--auto` the limit ends when auto mode starts, even if you set one.
+
 **Exit codes:** `0` = complete, `1` = error/timeout, `10` = blocked, `11` = cancelled.
 
 ### `gsd headless recover`
 
-The first run prints the sealed Preview and exits without mutating state. Re-running with the recorded `--preview=<sha256:...>` hash selects and applies that recorded recovery. See the [authoritative commands reference](../../docs/user-docs/commands.md#gsd-headless-recover) for the sealed Preview approval flow, evidence-bound recovery flags, and exit behavior.
+The first run prints the sealed Preview and exits without mutating state. Re-running with the recorded `--preview=<sha256:...>` hash selects and applies that recorded recovery. See the [authoritative commands reference](https://github.com/open-gsd/gsd-pi/blob/main/docs/user-docs/commands.md#gsd-headless-recover) for the sealed Preview approval flow, evidence-bound recovery flags, and exit behavior.
 
 ### `gsd headless query`
 

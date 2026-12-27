@@ -116,7 +116,7 @@ If you restrict outbound network access in your sandbox, GSD needs these endpoin
 |---------|-----------|
 | LLM APIs | `api.anthropic.com`, `api.openai.com`, `generativelanguage.googleapis.com`, `openrouter.ai` |
 | Package registry | `registry.npmjs.org` |
-| Research tools | `api.search.brave.com`, `api.tavily.com`, `r.jina.ai` |
+| Research tools | `api.search.brave.com`, `api.tavily.com`, `api.specstream.ai` (only with SpecStream search), `r.jina.ai` |
 | GitHub | `api.github.com`, `github.com` |
 
 ## Customizing the Image

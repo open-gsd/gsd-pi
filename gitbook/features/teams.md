@@ -28,7 +28,7 @@ You can override individual settings on top of `mode: team`.
 
 ## Know What Is Shared
 
-The workflow database is never committed, and every checkout has its own. Committed `.gsd/` markdown is an export for review, not shared authority: it enters a database only through an explicit `/gsd recover` import. GSD keeps its runtime files out of git for you. See the [authoritative team guide](../../docs/user-docs/working-in-teams.md#2-know-what-is-shared) for the bound-checkout rules and the import flow after a clone or pull.
+The workflow database is never committed, and every checkout has its own. Committed `.gsd/` markdown is an export for review, not shared authority: it enters a database only through an explicit `/gsd recover` import. GSD keeps its runtime files out of git for you. See the [authoritative team guide](https://github.com/open-gsd/gsd-pi/blob/main/docs/user-docs/working-in-teams.md#2-know-what-is-shared) for the bound-checkout rules and the import flow after a clone or pull.
 
 ## Commit the Config
 
