@@ -649,6 +649,15 @@ function saveLostWorker(base: string, sliceId: string): void {
   }));
 }
 
+/** Points the worktree at `path` to a hand-made record that names this folder and this project, but has main checked out. */
+function plantRecord(base: string, path: string, record: string): void {
+  mkdirSync(record, { recursive: true });
+  writeFileSync(join(record, "gitdir"), `${join(path, ".git")}\n`);
+  writeFileSync(join(record, "commondir"), `${join(base, ".git")}\n`);
+  writeFileSync(join(record, "HEAD"), "ref: refs/heads/main\n");
+  writePointer(path, record);
+}
+
 /** Ways in which Git or gsd cannot read the record of the slice worktree at `path`. */
 const BROKEN_RECORDS: Record<string, (fixture: Fixture, path: string) => void> = {
   "a link loop": ({ base }, path) => {
@@ -669,6 +678,8 @@ const BROKEN_RECORDS: Record<string, (fixture: Fixture, path: string) => void> =
     git(dirname(beside), ["clone", base, "clone"]);
     writePointer(path, join(dirname(beside), "clone", ".git"));
   },
+  "a record outside the project": ({ base, beside }, path) => plantRecord(base, path, join(beside, "planted")),
+  "a record deeper in the folder of all records": ({ base }, path) => plantRecord(base, path, join(base, ".git", "worktrees", "M002", "planted")),
   "nothing, it has no .git file": (_fixture, path) => rmSync(join(path, ".git")),
   "nothing, .git is a folder": (_fixture, path) => {
     rmSync(join(path, ".git"));
@@ -747,6 +758,91 @@ for (const layout of ["an ordinary repository", "a linked worktree", "a reposito
     assert.equal(git(wtPath, ["branch", "--show-current"]), "slice/M001/S01");
   });
 }
+
+/** Projects whose slice worktree is reached through a link that lies at another depth than its target. */
+const LINKED_LAYOUTS: Record<string, (fixture: Fixture) => { project: string; alias: string }> = {
+  "a linked worktree": ({ cage, base, beside }) => {
+    const project = join(beside, "linked");
+    git(base, ["worktree", "add", "-b", "linked", project]);
+    return { project, alias: join(cage, "alias") };
+  },
+  "a repository with a separate Git folder": ({ cage, base }) => {
+    git(base, ["init", "--separate-git-dir", join(cage, "d1", "gitdata")]);
+    return { project: base, alias: join(cage, "alias") };
+  },
+  "a submodule": ({ cage, base, beside }) => {
+    const parent = join(beside, "super");
+    git(beside, ["init", "-b", "main", parent]);
+    git(parent, ["-c", "protocol.file.allow=always", "submodule", "add", base, "sub"]);
+    return { project: join(parent, "sub"), alias: join(cage, "alias") };
+  },
+};
+
+for (const [layout, prepare] of Object.entries(LINKED_LAYOUTS)) {
+  test(`a restart through a link uses the slice worktree with relative Git paths again: the project is ${layout}`, (t) => {
+    const fixture = makeFixture(t);
+    const { project, alias } = prepare(fixture);
+    git(project, ["config", "worktree.useRelativePaths", "true"]);
+    mkdirSync(join(project, ".gsd"), { recursive: true });
+    const wtPath = _createSliceWorktreeForTest(project, "M001", "S01");
+    writeFileSync(join(wtPath, "work.txt"), "keep\n");
+    linkFolder(fixture, project, alias);
+
+    _createSliceWorktreeForTest(alias, "M001", "S01");
+
+    assert.equal(readFileSync(join(wtPath, "work.txt"), "utf-8"), "keep\n");
+    assert.equal(git(wtPath, ["branch", "--show-current"]), "slice/M001/S01");
+  });
+}
+
+test("a restart uses a slice worktree with relative Git paths again when .gsd is a link", (t) => {
+  const fixture = makeFixture(t);
+  const { cage, base } = fixture;
+  const state = join(cage, "state");
+  renameSync(join(base, ".gsd"), state);
+  linkFolder(fixture, state, join(base, ".gsd"));
+  git(base, ["config", "worktree.useRelativePaths", "true"]);
+  const wtPath = join(base, ".gsd", "worktrees", "M001-S01");
+  git(base, ["worktree", "add", "-b", "slice/M001/S01", join(state, "worktrees", "M001-S01")]);
+  writeFileSync(join(wtPath, "work.txt"), "keep\n");
+
+  assert.equal(_createSliceWorktreeForTest(base, "M001", "S01"), wtPath);
+
+  assert.equal(readFileSync(join(wtPath, "work.txt"), "utf-8"), "keep\n");
+});
+
+test("inherited Git variables do not stop the restart of a slice", (t) => {
+  const { base } = makeFixture(t);
+  const wtPath = _createSliceWorktreeForTest(base, "M001", "S01");
+  writeFileSync(join(wtPath, "work.txt"), "keep\n");
+  setEnv(t, { GIT_DIR: undefined, GIT_COMMON_DIR: undefined });
+  for (const values of [
+    { GIT_DIR: join("..", ".git") },
+    { GIT_DIR: join(base, ".git"), GIT_COMMON_DIR: join(base, "missing") },
+  ]) {
+    Object.assign(process.env, values);
+    assert.equal(_createSliceWorktreeForTest(base, "M001", "S01"), wtPath);
+    assert.equal(readFileSync(join(wtPath, "work.txt"), "utf-8"), "keep\n");
+  }
+});
+
+test("inherited Git variables do not make the worktree of another repository a slice worktree", (t) => {
+  const { base, beside, container } = makeFixture(t);
+  const other = join(dirname(beside), "clone");
+  git(dirname(beside), ["clone", base, other]);
+  const wtPath = join(container, "M001-S01");
+  git(other, ["worktree", "add", "-b", "own", wtPath]);
+  mkdirSync(join(wtPath, "beside"));
+  writeFileSync(join(wtPath, "beside", "work.txt"), "keep\n");
+  saveLostWorker(base, "S01");
+  const before = snapshot(wtPath);
+
+  setEnv(t, { GIT_DIR: join(other, ".git") });
+  assert.equal(restoreSliceState(base), null, "the worker is gone");
+
+  assert.deepEqual(snapshot(wtPath), before);
+  assertSliceKept(base, wtPath);
+});
 
 test("a live slice worktree is kept when the project path is spelled another way", (t) => {
   const fixture = makeFixture(t);

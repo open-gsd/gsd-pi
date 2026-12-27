@@ -22,6 +22,7 @@ import {
   writeFileSync,
   readFileSync,
   mkdirSync,
+  realpathSync,
   renameSync,
   unlinkSync,
 } from "node:fs";
@@ -37,6 +38,7 @@ import { autoWorktreeBranch } from "./auto-worktree-branch-lifecycle.js";
 import { nativeDetectMainBranch, nativeIsAncestor } from "./native-git-bridge.js";
 import { syncGsdStateToWorktreeByScope } from "./auto-worktree-sync.js";
 import { runWorktreePostCreateHook } from "./worktree-post-create-hook.js";
+import { gitEnvironmentWithoutInheritedContext } from "./worktree-root.js";
 import { createWorkspace, scopeMilestone } from "./workspace.js";
 import {
   writeSessionStatus,
@@ -117,19 +119,25 @@ export function _buildSliceWorkerEnvForTest(
   };
 }
 
-function gitCommonDir(cwd: string): string {
-  return resolve(cwd, execFileSync("git", ["rev-parse", "--git-common-dir"], { cwd, stdio: ["ignore", "pipe", "ignore"], encoding: "utf-8" }).trim());
+function gitCommonDir(path: string): string {
+  const cwd = realpathSync.native(path);
+  const env = gitEnvironmentWithoutInheritedContext();
+  return resolve(cwd, execFileSync("git", ["rev-parse", "--git-common-dir"], { cwd, env, stdio: ["ignore", "pipe", "ignore"], encoding: "utf-8" }).trim());
 }
 
 /**
- * `valid`: a checkout of this project whose Git record leads back to it. `leftover`: only runtime entries.
+ * `valid`: a checkout whose record lies in the worktrees folder of this project and leads back to it. `leftover`: only runtime entries.
  * `kept`: everything else, also when Git or gsd cannot read it. Never remove that one.
  */
 function inspectSliceWorktree(basePath: string, wtPath: string): "valid" | "leftover" | "kept" {
   try {
-    const record = resolveGitDir(wtPath);
+    // Relative entries count from the real folders, so links are resolved first.
+    const realPath = realpathSync.native(wtPath);
+    const record = realpathSync.native(resolveGitDir(realPath));
     const checkout = resolve(record, readFileSync(join(record, "gitdir"), "utf-8").trim());
-    if (isSamePath(checkout, join(wtPath, ".git")) && isSamePath(gitCommonDir(wtPath), gitCommonDir(basePath))) return "valid";
+    const commonDir = gitCommonDir(basePath);
+    const isOwnRecord = isSamePath(dirname(record), join(commonDir, "worktrees")) && isSamePath(gitCommonDir(realPath), commonDir);
+    if (isOwnRecord && isSamePath(checkout, join(realPath, ".git"))) return "valid";
   } catch { /* no readable record: only the content can tell */ }
   return isEphemeralGhostWorktreeContents(wtPath) ? "leftover" : "kept";
 }
