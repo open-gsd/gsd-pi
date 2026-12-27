@@ -30,7 +30,7 @@ async function loadHooks(...factories: ExtensionFactory[]) {
   return { runtime, errors };
 }
 
-test("auto mode uses GSD's execute-task tools instead of advertising other units' tools", async (t) => {
+test("the runner returns GSD's adjustment for an active execute-task unit", async (t) => {
   const full = process.env.PI_GSD_FULL_TOOLS;
   delete process.env.PI_GSD_FULL_TOOLS;
   t.after(() => {
@@ -69,15 +69,34 @@ for (const [reason, handler] of [
   ["invalid list", () => ({ toolNames: ["read", 1] })],
   ["unknown field", () => ({ tools: ["read"] })],
 ] as const) {
-  test(`tool adjustments report the extension and fail closed on ${reason}`, async () => {
+  test(`tool adjustments report and ignore just the faulty listener (${reason})`, async () => {
     const { runtime, errors } = await loadHooks((pi) => {
+      pi.on("adjust_tool_set", () => ({ toolNames: ["read"] }));
       pi.on("adjust_tool_set", handler as never);
       pi.on("adjust_tool_set", () => ({ addTools: ["extra"] }));
     });
-    assert.deepEqual(await runtime.emitAdjustToolSet(tools), { toolNames: [] });
+    assert.deepEqual(await runtime.emitAdjustToolSet(tools), { toolNames: ["read", "extra"] });
     assert.deepEqual(errors, ["fixture-0: adjust_tool_set"]);
   });
 }
+
+test("a failed adjustment leaves provider filtering in effect", async () => {
+  const { runtime, errors } = await loadHooks((pi) => {
+    pi.on("adjust_tool_set", () => { throw new Error("failed"); });
+  });
+  assert.equal(await runtime.emitAdjustToolSet(tools), undefined);
+  assert.deepEqual(errors, ["fixture-0: adjust_tool_set"]);
+});
+
+test("null and false defer to other tool listeners without reporting errors", async () => {
+  const { runtime, errors } = await loadHooks((pi) => {
+    pi.on("adjust_tool_set", () => null as never);
+    pi.on("adjust_tool_set", () => false as never);
+    pi.on("adjust_tool_set", () => ({ toolNames: ["edit"] }));
+  });
+  assert.deepEqual(await runtime.emitAdjustToolSet(tools), { toolNames: ["edit"] });
+  assert.deepEqual(errors, []);
+});
 
 test("model routing skips failures and stops at the first valid choice", async () => {
   const { runtime, errors } = await loadHooks((pi) => {

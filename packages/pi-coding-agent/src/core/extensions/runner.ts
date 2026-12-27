@@ -1663,7 +1663,6 @@ export class ExtensionRunner {
 		const added = new Set<string>();
 		let override: string[] | undefined;
 		let sawResult = false;
-		let failed = false;
 		for (const { ext, handlers } of snapshotEventHandlers(this.extensions, type)) {
 			for (const handler of handlers) {
 				try {
@@ -1673,7 +1672,7 @@ export class ExtensionRunner {
 						activeToolNames: [...event.activeToolNames],
 						filteredTools: [...filtered],
 					}, ctx);
-					if (result === undefined) continue;
+					if (result == null || result === false) continue;
 					if (
 						!result || typeof result !== "object" || Array.isArray(result) ||
 						Object.keys(result).some((key) => !["toolNames", "removeTools", "addTools"].includes(key))
@@ -1692,7 +1691,6 @@ export class ExtensionRunner {
 					for (const name of removeTools ?? []) removed.add(name);
 					for (const name of addTools ?? []) added.add(name);
 				} catch (err) {
-					failed = true;
 					this.emitError({
 						extensionPath: ext.path,
 						event: type,
@@ -1702,8 +1700,6 @@ export class ExtensionRunner {
 			}
 		}
 
-		// Falling back to the active set could expose tools the failed handler was meant to restrict.
-		if (failed) return { toolNames: [] };
 		if (!sawResult) return undefined;
 		if (!override && !removed.size && !added.size) return {};
 		const names = new Set(override ?? event.activeToolNames);
