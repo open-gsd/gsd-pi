@@ -257,7 +257,8 @@ for (const route of ["inner", "preflight"]) {
         assert.match(git(repo, "ls-tree", `${id}^2`, "f.txt"), /^100755 /);
       }
       assert.deepEqual(others, []);
-      assert.match(messages.join("\n"), /the milestone changed a file you had staged.*git diff.*git stash list --format="%gd %H"/);
+      assert.match(messages.join("\n"), /the milestone changed a file you had staged.*git diff/);
+      assert.doesNotMatch(messages.join("\n"), /git stash list --format|git stash drop/);
     });
   }
 
@@ -298,7 +299,8 @@ for (const route of ["inner", "preflight"]) {
     assert.deepEqual(others, []);
     assert.equal(git(repo, "show", `${id}^2:f.txt`), lines("IDX").trimEnd());
     assert.equal(messages.filter(m => m.includes(`Git stash ${id}`)).length, 1);
-    assert.match(messages.join("\n"), /changed a file you had staged.*git diff.*git stash drop/);
+    assert.match(messages.join("\n"), /changed a file you had staged.*git diff/);
+    assert.doesNotMatch(messages.join("\n"), /git stash list --format|git stash drop/);
   });
 
   for (const conflict of [false, true]) {

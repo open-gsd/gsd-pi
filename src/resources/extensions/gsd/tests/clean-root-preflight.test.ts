@@ -283,12 +283,15 @@ test("preflight + merge + postflight round-trip preserves uncommitted changes", 
   }
 });
 
-test("postflightPopStash conflict warning names the exact stash ref", () => {
+test("postflightPopStash conflict warning gives the original stash ID after another push", () => {
   const repo = createTempRepo();
   try {
     writeFileSync(join(repo, "README.md"), "# local work\n");
     const preflight = preflightCleanRoot(repo, "M005C", () => {});
     assert.equal(preflight.stashPushed, true, "must have stashed");
+    const id = run("git rev-parse refs/stash", repo);
+    writeFileSync(join(repo, "README.md"), "# unrelated work\n");
+    run("git stash push -m unrelated", repo);
 
     writeFileSync(join(repo, "README.md"), "# merged work\n");
     run("git add README.md", repo);
@@ -303,8 +306,8 @@ test("postflightPopStash conflict warning names the exact stash ref", () => {
     assert.match(postflight.message, /failed after merge of milestone M005C/);
 
     const warning = notifications.find((n) => n.level === "warning")?.msg ?? "";
-    assert.match(warning, /git stash apply stash@\{\d+\}/);
-    assert.match(warning, /git stash drop stash@\{\d+\}/);
+    assert.ok(warning.includes(`Run git stash apply ${id} manually`), warning);
+    assert.doesNotMatch(warning, /git stash drop/);
   } finally {
     try { rmSync(repo, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); } catch { /* ignore */ }
   }
