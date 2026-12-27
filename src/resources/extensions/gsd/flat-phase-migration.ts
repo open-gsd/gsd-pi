@@ -44,6 +44,7 @@ import {
 } from "./atomic-write.js";
 
 const LEGACY_MIGRATING_SEGMENT = "milestones.migrating";
+const OLD_PLAN_FOLDER_NOT_REMOVED = `the old plan folder .gsd/${LEGACY_MIGRATING_SEGMENT} could not be removed`;
 /** Released versions kept phases/ under this name inside their copy of the old plan folder. */
 const OLDER_PHASES_COPY = "__phases";
 const EXPLICIT_RECOVERY_REQUIRED =
@@ -543,7 +544,7 @@ export async function migrateToFlatPhase(basePath: string): Promise<void> {
           if (!needsFlatPhaseMigration(basePath)) return;
           assertNotStuck(basePath, true);
           await asLayoutOwner(basePath, () => migrateToFlatPhaseLocked(basePath));
-          if (isFlatPhaseMigrationInFlight(basePath)) throw new Error(`the old plan folder .gsd/${LEGACY_MIGRATING_SEGMENT} could not be removed`);
+          if (isFlatPhaseMigrationInFlight(basePath)) throw new Error(OLD_PLAN_FOLDER_NOT_REMOVED);
         } catch (err) {
           if (!(err instanceof FlatPhaseRecoveryRequiredError)) failed = { error: (err as Error).message };
           throw err;
@@ -738,6 +739,10 @@ async function migrateToFlatPhaseLocked(basePath: string): Promise<void> {
   }
 
   // 7. Discard only files that are still covered by the verified backup.
-  retirePlanFolder(migratingPath, backupDir);
+  try {
+    retirePlanFolder(migratingPath, backupDir);
+  } catch (error) {
+    throw new Error(`${OLD_PLAN_FOLDER_NOT_REMOVED}: ${(error as Error).message}`, { cause: error });
+  }
   removeOwnCopy(moveRecordPath(basePath), null);
 }
