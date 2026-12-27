@@ -20,7 +20,7 @@ export default async function registerExtension(pi: ExtensionAPI) {
   // This ensures /gsd is available even if the full bootstrap (shortcuts,
   // tools, hooks) fails — e.g. due to a Windows-specific import error.
   const { registerGSDCommand } = await import("./commands/index.js");
-  registerGSDCommand(pi);
+  const moveSignal = registerGSDCommand(pi);
 
   // Explicit read-only observer survives full bootstrap failures. Registration is lightweight;
   // the SQLite inspection seam is loaded only when the tool/runtime read is invoked.
@@ -68,7 +68,7 @@ export default async function registerExtension(pi: ExtensionAPI) {
   // any platform-specific load failure doesn't take out the core command.
   try {
     const { registerGsdExtension } = await import("./bootstrap/register-extension.js");
-    registerGsdExtension(pi);
+    registerGsdExtension(pi, moveSignal);
   } catch (err) {
     const { logWarning } = await import("./workflow-logger.js");
     logWarning(

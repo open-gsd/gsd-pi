@@ -4,9 +4,11 @@ import { GSD_COMMAND_DESCRIPTION, getGsdArgumentCompletions } from "./catalog.js
 
 export type CommandAPI = ExtensionAPI & { onAutoStart?: (accepted: Promise<boolean>) => void };
 
-export function registerGSDCommand(pi: ExtensionAPI): void {
+export function registerGSDCommand(pi: ExtensionAPI): string | undefined {
   const signal = process.env.GSD_HEADLESS === "1" && process.env.GSD_HEADLESS_COMMAND;
+  const moveSignal = process.env.GSD_HEADLESS === "1" ? process.env.GSD_HEADLESS_MOVE : undefined;
   delete process.env.GSD_HEADLESS_COMMAND;
+  delete process.env.GSD_HEADLESS_MOVE;
   pi.registerCommand("gsd", {
     description: GSD_COMMAND_DESCRIPTION,
     getArgumentCompletions: getGsdArgumentCompletions,
@@ -72,4 +74,5 @@ export function registerGSDCommand(pi: ExtensionAPI): void {
       ctx.ui.setStatus(`${signal}:${failed ? "error" : refused ? "warning" : "complete"}`, undefined);
     },
   });
+  return moveSignal;
 }

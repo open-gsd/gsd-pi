@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { existsSync } from "node:fs";
 import lockfile from "proper-lockfile";
 
@@ -79,6 +80,9 @@ export function withFileLockSync<T>(
   }
 }
 
+/** Observe acquisition in one async operation, never while waiting for another owner. */
+export const fileLockAcquired = new AsyncLocalStorage<(path: string) => void>();
+
 export async function withFileLock<T>(
   filePath: string,
   fn: () => Promise<T> | T,
@@ -94,6 +98,7 @@ export async function withFileLock<T>(
   try {
     const release = await lockfile.lock(filePath, { realpath, retries, stale });
     try {
+      fileLockAcquired.getStore()?.(filePath);
       return await fn();
     } finally {
       await release();

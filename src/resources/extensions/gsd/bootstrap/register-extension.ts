@@ -228,7 +228,7 @@ function assertCriticalGsdWorkflowToolsRegistered(pi: ExtensionAPI): void {
   throw new Error(message);
 }
 
-export function registerGsdExtension(pi: ExtensionAPI): void {
+export function registerGsdExtension(pi: ExtensionAPI, moveSignal?: string): void {
   // Note: registerGSDCommand is called by index.ts before this function,
   // so we intentionally skip it here to avoid double-registration.
   registerLazyWorktreeCommands(pi);
@@ -287,7 +287,7 @@ export function registerGsdExtension(pi: ExtensionAPI): void {
     // behalf using the shared event channel contract. Registration is
     // synchronous — see the import comment above for the rationale.
     ["cmux-events", () => initCmuxEventListeners(pi.events)],
-    ["hooks", () => registerHooks(pi, ecosystemHandlers)],
+    ["hooks", () => registerHooks(pi, ecosystemHandlers, moveSignal)],
     ["ecosystem", () => {
       void import("../ecosystem/loader.js")
         .then(({ loadEcosystemExtensions }) => loadEcosystemExtensions(pi, ecosystemHandlers))
