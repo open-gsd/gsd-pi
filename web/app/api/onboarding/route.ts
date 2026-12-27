@@ -41,14 +41,12 @@ function isActionPayload(value: unknown): value is OnboardingAction {
 
 export async function GET(request: Request): Promise<Response> {
   requireProjectCwd(request);
-  return Response.json(
-    {
-      onboarding: await getOnboardingService().getState(),
-    },
-    {
-      headers: noStoreHeaders(),
-    },
-  );
+  try {
+    const onboarding = await getOnboardingService().getState();
+    return Response.json({ onboarding }, { headers: noStoreHeaders() });
+  } catch {
+    return errorResponse(500, "Could not read sign-in settings. Check auth.json and try again.");
+  }
 }
 
 export async function POST(request: Request): Promise<Response> {
@@ -56,8 +54,8 @@ export async function POST(request: Request): Promise<Response> {
   let payload: unknown;
   try {
     payload = await request.json();
-  } catch (error) {
-    return errorResponse(400, error);
+  } catch {
+    return errorResponse(400, "Invalid onboarding request.");
   }
 
   if (!isActionPayload(payload)) {
@@ -142,6 +140,11 @@ export async function POST(request: Request): Promise<Response> {
         return errorResponse(400, `Unsupported onboarding action: ${(payload as { action: string }).action}`);
     }
   } catch (error) {
-    return errorResponse(400, error, await onboardingService.getState());
+    if (["start_provider_flow", "continue_provider_flow", "cancel_provider_flow"].includes(payload.action)) {
+      return errorResponse(400, "Sign-in failed. Start again.");
+    }
+    const state = await onboardingService.getState().catch(() => undefined);
+    if (!state) return errorResponse(500, "Could not read sign-in settings. Check auth.json and try again.");
+    return errorResponse(400, error, state);
   }
 }

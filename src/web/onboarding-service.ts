@@ -1,9 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { spawnSync } from "node:child_process";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { spawn, spawnSync } from "node:child_process";
 
 import { getEnvApiKey } from "../../packages/pi-ai/src/env-api-keys.ts";
-import type { OAuthAuthInfo, OAuthPrompt, OAuthProviderInterface } from "../../packages/pi-ai/dist/oauth.js";
+import type { OAuthAuthInfo } from "../../packages/pi-ai/dist/oauth.js";
 import { authFilePath } from "../app-paths.ts";
+import { safePackageRootFromImportUrl } from "./safe-import-meta-resolve.ts";
 import { createOnboardingAuthStorage, type OnboardingAuthStorage as AuthStorageInstance } from "./web-auth-storage.ts";
 
 type RequiredProviderCatalogEntry = {
@@ -161,6 +164,7 @@ type ProviderFlowRuntime = {
   state: OnboardingProviderFlowState;
   awaitingInput: ((value: string) => void) | null;
   abortController: AbortController;
+  finished?: Promise<void>;
 };
 
 /**
@@ -623,8 +627,9 @@ export class OnboardingService {
       throw new Error(`OAuth provider not available for onboarding: ${providerId}`);
     }
 
-    if (this.activeFlow && ["running", "awaiting_browser_auth", "awaiting_input"].includes(this.activeFlow.state.status)) {
-      this.cancelActiveFlow();
+    // Another start can arrive while we wait for the old callback listener to close.
+    while (this.activeFlow?.finished) {
+      await this.cancelActiveFlow();
     }
 
     const runtime: ProviderFlowRuntime = {
@@ -644,7 +649,10 @@ export class OnboardingService {
     };
 
     this.activeFlow = runtime;
-    void this.runOAuthFlow(runtime, oauthProvider, authStorage);
+    this.lastValidation = null;
+    runtime.finished = this.runOAuthFlow(runtime, authStorage).finally(() => {
+      runtime.finished = undefined;
+    });
     return await this.buildState();
   }
 
@@ -673,7 +681,7 @@ export class OnboardingService {
       throw new Error(`Unknown onboarding flow: ${flowId}`);
     }
 
-    this.cancelActiveFlow();
+    await this.cancelActiveFlow();
     return await this.buildState();
   }
 
@@ -708,7 +716,7 @@ export class OnboardingService {
       this.activeFlow.state.providerId === resolvedProviderId &&
       ["running", "awaiting_browser_auth", "awaiting_input"].includes(this.activeFlow.state.status)
     ) {
-      this.cancelActiveFlow();
+      await this.cancelActiveFlow();
     }
 
     authStorage.logout(resolvedProviderId);
@@ -748,7 +756,7 @@ export class OnboardingService {
         strategy: "restart",
         startedAt,
         completedAt: nowIso(this.deps.now ?? (() => new Date())),
-        error: sanitizeMessage(error),
+        error: this.lastValidation?.method === "oauth" ? "Signed in. Restart GSD to see the models." : sanitizeMessage(error),
       };
     }
   }
@@ -873,96 +881,127 @@ export class OnboardingService {
     };
   }
 
-  private cancelActiveFlow(): void {
-    if (!this.activeFlow) return;
-    this.activeFlow.abortController.abort();
-    if (this.activeFlow.awaitingInput) {
-      this.activeFlow.awaitingInput("");
-      this.activeFlow.awaitingInput = null;
-    }
-    this.activeFlow.state.status = "cancelled";
-    this.activeFlow.state.prompt = null;
-    this.activeFlow.state.error = null;
-    this.activeFlow.state.updatedAt = nowIso(this.deps.now ?? (() => new Date()));
+  private async cancelActiveFlow(): Promise<void> {
+    const runtime = this.activeFlow;
+    if (!runtime?.finished) return;
+    runtime.awaitingInput = null;
+    runtime.abortController.abort();
+    await runtime.finished;
   }
 
-  private async runOAuthFlow(
-    runtime: ProviderFlowRuntime,
-    provider: OAuthProviderInterface,
-    authStorage: AuthStorageInstance,
-  ): Promise<void> {
+  private async runOAuthFlow(runtime: ProviderFlowRuntime, authStorage: AuthStorageInstance): Promise<void> {
+    const { state, abortController: { signal } } = runtime;
+    const env = this.deps.env ?? process.env;
+    const failure = "Sign-in could not start. Run gsd config in a terminal.";
+    let message = failure;
+    let saved = false;
+    let promptId: number | undefined;
     try {
-      await authStorage.login(provider.id, {
-        onAuth: (info) => {
-          runtime.state.auth = info;
-          runtime.state.status = "awaiting_browser_auth";
-          runtime.state.updatedAt = nowIso(this.deps.now ?? (() => new Date()));
-        },
-        onPrompt: async (prompt) => await this.waitForFlowInput(runtime, "text", prompt),
-        onProgress: (message) => {
-          runtime.state.progress = [...runtime.state.progress, sanitizeMessage(message)].slice(-20);
-          if (runtime.state.status !== "awaiting_input") {
-            runtime.state.status = "running";
-          }
-          runtime.state.updatedAt = nowIso(this.deps.now ?? (() => new Date()));
-        },
-        onManualCodeInput: async () =>
-          await this.waitForFlowInput(runtime, "manual_code", {
-            message: "Paste the redirect URL from your browser:",
-            placeholder: "http://localhost:...",
-          }),
-        signal: runtime.abortController.signal,
+      const packageRoot = env.GSD_WEB_PACKAGE_ROOT || safePackageRootFromImportUrl(import.meta.url);
+      if (!packageRoot) throw new Error();
+      const script = join(packageRoot, "packages/gsd-agent-core/dist/oauth-login-child.js");
+      const child = spawn(process.execPath, [script, state.providerId, this.deps.authPath ?? authFilePath], {
+        env, windowsHide: true, stdio: ["pipe", "pipe", "ignore"],
       });
-
-      runtime.state.status = "succeeded";
-      runtime.state.prompt = null;
-      runtime.state.error = null;
-      runtime.state.updatedAt = nowIso(this.deps.now ?? (() => new Date()));
-      this.lastValidation = {
-        status: "succeeded",
-        providerId: provider.id,
-        method: "oauth",
-        checkedAt: runtime.state.updatedAt,
-        message: `${provider.id} sign-in complete`,
-        persisted: true,
+      const closed = new Promise<number | null>((resolve) => child.once("close", resolve));
+      child.once("error", () => { child.kill(); });
+      child.stdin.on("error", () => { child.kill(); });
+      const cancel = () => {
+        child.stdin.end(JSON.stringify({ type: "cancel" }) + "\n");
+        const timer = setTimeout(() => child.kill(), 2000);
+        timer.unref();
+        child.once("close", () => clearTimeout(timer));
       };
-      await this.refreshBridgeAuth();
-    } catch (error) {
-      const cancelled = runtime.abortController.signal.aborted;
-      runtime.state.status = cancelled ? "cancelled" : "failed";
-      runtime.state.prompt = null;
-      runtime.state.error = cancelled ? null : sanitizeMessage(error);
-      runtime.state.updatedAt = nowIso(this.deps.now ?? (() => new Date()));
-      if (!cancelled) {
-        this.lastValidation = {
-          status: "failed",
-          providerId: provider.id,
-          method: "oauth",
-          checkedAt: runtime.state.updatedAt,
-          message: runtime.state.error || `${provider.id} sign-in failed`,
-          persisted: false,
-        };
+      signal.addEventListener("abort", cancel, { once: true });
+      const lines = createInterface({ input: child.stdout });
+      try {
+        for await (const line of lines) {
+          const event = JSON.parse(line);
+          if (signal.aborted && event.type !== "done") continue;
+          state.updatedAt = nowIso(this.deps.now ?? (() => new Date()));
+          switch (event.type) {
+            case "auth":
+            case "device_code":
+              state.auth = event.type === "auth"
+                ? { url: event.url, instructions: event.instructions }
+                : { url: event.verificationUri, instructions: `Enter code: ${event.userCode}` };
+              state.status = "awaiting_browser_auth";
+              break;
+            case "prompt": {
+              const answer = (value: string) => {
+                child.stdin.write(JSON.stringify({ type: "answer", id: event.id, value }) + "\n");
+              };
+              if (event.kind === "select") {
+                if (state.providerId !== "openai-codex" || !event.options.includes("browser")) throw new Error();
+                answer("browser");
+                break;
+              }
+              promptId = event.id;
+              runtime.awaitingInput = answer;
+              state.prompt = {
+                kind: event.kind, message: event.message, placeholder: event.placeholder, allowEmpty: event.allowEmpty,
+              };
+              state.status = "awaiting_input";
+              break;
+            }
+            case "prompt_closed":
+              if (event.id === promptId) {
+                state.prompt = null;
+                runtime.awaitingInput = null;
+                state.status = "running";
+              }
+              break;
+            case "progress":
+              state.progress = [...state.progress, sanitizeMessage(event.message)].slice(-20);
+              break;
+            case "done":
+              saved = true;
+              message = event.status === "saved_needs_restart" ? "Signed in. Restart GSD to see the models." : "Signed in.";
+              break;
+            case "error":
+              // The child only sends messages from the shared sign-in error translator.
+              message = event.message;
+              break;
+          }
+        }
+      } catch (error) {
+        child.kill();
+        await closed;
+        throw error;
+      } finally {
+        signal.removeEventListener("abort", cancel);
       }
+      if (await closed !== 0) throw new Error();
+    } catch {
+      saved = false;
+      message = failure;
     }
-  }
-
-  private async waitForFlowInput(
-    runtime: ProviderFlowRuntime,
-    kind: OnboardingFlowPromptState["kind"],
-    prompt: OAuthPrompt,
-  ): Promise<string> {
-    runtime.state.status = "awaiting_input";
-    runtime.state.prompt = {
-      kind,
-      message: prompt.message,
-      placeholder: prompt.placeholder,
-      allowEmpty: prompt.allowEmpty,
+    runtime.awaitingInput = null;
+    state.auth = null;
+    state.prompt = null;
+    state.updatedAt = nowIso(this.deps.now ?? (() => new Date()));
+    if (signal.aborted && !saved) {
+      state.status = "cancelled";
+      return;
+    }
+    state.status = saved ? "succeeded" : "failed";
+    state.error = saved ? null : message;
+    this.lastValidation = {
+      status: state.status,
+      providerId: state.providerId,
+      method: "oauth",
+      checkedAt: state.updatedAt,
+      message,
+      persisted: saved,
     };
-    runtime.state.updatedAt = nowIso(this.deps.now ?? (() => new Date()));
-
-    return await new Promise<string>((resolve) => {
-      runtime.awaitingInput = resolve;
-    });
+    if (saved) {
+      try {
+        authStorage.reload();
+      } catch {
+        this.lastValidation.message = "Signed in. Restart GSD to see the models.";
+      }
+      await this.refreshBridgeAuth();
+    }
   }
 }
 
