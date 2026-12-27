@@ -175,7 +175,7 @@ gsd.db schema is v52, newer than the v51 this gsd-pi supports. Update gsd-pi (np
 
 The file is not changed.
 
-**Way back.** There is no downgrade of the database. To return to 1.23.0, use the copy of the whole `.gsd/` folder from before the upgrade: see [Upgrading from 1.23.0 to 1.24.0](user-docs/troubleshooting.md#upgrading-from-1230-to-1240). `/gsd db restore-backup` lists the copies next to the database and restores one after approval. If you restore a version 51 copy while you run 1.24.0, the next open upgrades it to version 52 again.
+**Way back.** There is no downgrade of the database. To return to 1.23.0, use the copy of the whole `.gsd/` folder from before the upgrade: see [Upgrading from 1.23.0 to 1.24.0](user-docs/troubleshooting.md#upgrading-from-1230-to-1240). `/gsd db restore-backup` lists the copies next to the database and restores one after approval. In 1.24.0, the restore command tries to reopen the copy before it returns. If it succeeds, it upgrades version 51 to version 52 again.
 
 ---
 

@@ -57,7 +57,7 @@ This restores database records only. When 1.24.0 reopens the restored v51 copy, 
 
 If the project still has plans in `.gsd/milestones/`, the first start moves them to `.gsd/phases/`. Look in the backup under `.gsd-backups/migrate-*/` for personal notes you kept only in the old folders.
 
-On one Windows PC, the first start with this move took about 100 seconds for 60 milestones and 250 seconds for 150. The wait counts toward the [headless session time limit](./commands.md#headless-mode). For `gsd headless status`, the default is five minutes. Add `--timeout 0` to remove that limit.
+On one Windows PC, the first start with this move took about 100 seconds for 60 milestones and 250 seconds for 150. The wait counts toward the [time limit for each headless attempt](./commands.md#headless-mode). For `gsd headless status`, the default is five minutes. Add `--timeout 0` to remove that limit.
 
 A refused or failed headless command now exits with `1`, and a blocked command exits with `10`. Update scripts that relied on `0` in these cases.
 
@@ -429,7 +429,9 @@ If preferences combine `mode: team` with `workspace.mode: parent`, GSD also warn
 
 **Symptoms:** Auto mode won't start, says another session is running.
 
-**Fix:** Close other sessions for the project. If a session crashed, run `/gsd doctor fix` to clear stale runtime records and retry `/gsd auto`. Leave `.gsd/auto.lock` in place. GSD uses it to see which session is running.
+**Fix:** Let the other session finish or run `/gsd stop`. Use **Force start** from `/gsd auto` only if that session is stuck. After three seconds, GSD can forcibly stop the session and its child processes. You may lose unfinished work.
+
+If a session crashed, review `/gsd doctor` before running `/gsd doctor fix` to clear stale runtime records. Then retry `/gsd auto`. Leave `.gsd/auto.lock` in place. GSD uses it to see which session is running. If GSD prints a command to remove the lock, run it only after all other sessions for this project have stopped.
 
 ### Git merge conflicts
 
@@ -730,11 +732,7 @@ Native projection-root operations on Windows also identify `ERROR_SHARING_VIOLAT
 
 ### Reset auto mode state
 
-```bash
-rm .gsd/completed-units.json
-```
-
-Then run `/gsd doctor` to refresh projections and `/gsd auto` to restart from current DB-backed state.
+Follow the steps under [Auto mode says another session is running](#auto-mode-says-another-session-is-running).
 
 ### Reset routing history
 

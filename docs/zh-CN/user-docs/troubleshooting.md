@@ -53,7 +53,7 @@ GSD 1.24.0 需要 Node.js 22.19.0 或更高版本。版本过低时，GSD 无法
 
 如果项目的计划文件仍在 `.gsd/milestones/` 中，首次启动时 GSD 会将其迁移到 `.gsd/phases/`。只保存在旧目录中的个人笔记可在 `.gsd-backups/migrate-*/` 备份中找到。
 
-在一台 Windows 电脑上，需要迁移的项目首次启动时，60 个 milestone 约需 100 秒，150 个约需 250 秒。等待时间计入[无头会话的总时限](./commands.md#headless-模式)。`gsd headless status` 的默认时限为 5 分钟，加上 `--timeout 0` 可取消该时限。
+在一台 Windows 电脑上，需要迁移的项目首次启动时，60 个 milestone 约需 100 秒，150 个约需 250 秒。等待时间计入[无头模式下每次尝试的时限](./commands.md#headless-模式)。`gsd headless status` 的默认时限为 5 分钟，加上 `--timeout 0` 可取消该时限。
 
 现在，无头命令被拒绝或执行失败时，退出码为 `1`，被阻塞时为 `10`。如果脚本依赖这些情况下原先的退出码 `0`，请更新脚本。
 
@@ -183,7 +183,9 @@ models:
 
 ### 自动模式提示另一个会话正在运行
 
-先关闭此项目的其他会话。若会话已意外退出，请运行 `/gsd doctor fix` 清理过期的运行记录，再试 `/gsd auto`。请保留 `.gsd/auto.lock`，GSD 用它判断哪个会话正在运行。
+等待另一个会话结束，或运行 `/gsd stop`。仅当该会话卡住时，才在 `/gsd auto` 中选择 **Force start**。三秒后，GSD 可能会强制终止该会话及其子进程，未完成的工作可能会丢失。
+
+若会话已意外退出，请先查看 `/gsd doctor` 的报告，再运行 `/gsd doctor fix` 清理过期的运行记录。然后重试 `/gsd auto`。请保留 `.gsd/auto.lock`，GSD 用它判断哪个会话正在运行。如果 GSD 显示了移除锁的命令，请等此项目的其他会话全部停止后再执行。
 
 ### 自动模式提示 `gsd.db` 被锁定
 

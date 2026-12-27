@@ -298,7 +298,7 @@ All milestones are either complete or blocked by dependencies. Check `/gsd queue
 
 Workers now persist coordination state in the shared runtime DB. If a worker process dies, the coordinator detects heartbeat expiry, marks the worker as crashed, and releases stale coordination state so a replacement worker can resume safely.
 
-1. Run `/gsd doctor --fix` to clean up stale sessions
+1. Run `/gsd doctor fix` to clean up stale sessions
 2. Run `/gsd parallel status` to see current state
 3. Re-run `/gsd parallel start` to spawn new workers for remaining milestones
 

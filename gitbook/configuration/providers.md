@@ -164,7 +164,7 @@ export AZURE_OPENAI_API_KEY="..."
 
 ## Local Providers
 
-Local providers run on your machine. They require a `models.json` configuration file at `~/.gsd/agent/models.json` because GSD needs to know the endpoint URL and available models.
+Local providers run on your machine. GSD discovers models on a running Ollama server automatically. For other local servers, specify the endpoint and available models in `~/.gsd/agent/models.json`.
 
 The file reloads each time you open `/model` — no restart needed.
 
@@ -183,28 +183,7 @@ The file reloads each time you open `/model` — no restart needed.
    ollama pull llama3.1:8b
    ```
 
-3. Create `~/.gsd/agent/models.json`:
-
-   ```json
-   {
-     "providers": {
-       "ollama": {
-         "baseUrl": "http://localhost:11434/v1",
-         "api": "openai-completions",
-         "apiKey": "ollama",
-         "compat": {
-           "supportsDeveloperRole": false,
-           "supportsReasoningEffort": false
-         },
-         "models": [
-           { "id": "llama3.1:8b" }
-         ]
-       }
-     }
-   }
-   ```
-
-4. In GSD, type `/model` and select your Ollama model.
+3. In GSD, type `/model` and select your Ollama model. You don’t need a `models.json` entry.
 
 ### LM Studio
 

@@ -835,7 +835,7 @@ GSD checks a local ownership record created by the original run. Use the same ho
 
 ## Headless Mode
 
-Use `gsd headless` to run commands without a TUI. Session commands such as `status` and `auto` start an RPC child process. Direct commands such as `query`, `doctor` and `doctor rescue` skip the session timer and model check. For those, read the command’s own output and exit code.
+Use `gsd headless` to run commands without a TUI. Session commands such as `status` and `auto` start an RPC child process. The direct commands `migrate`, `query`, `discard-milestone`, `recover`, `doctor` and `doctor rescue` skip the session timer and model check. For those, read the command’s own output and exit code.
 
 ```bash
 # Run auto mode (default)
@@ -871,7 +871,7 @@ echo "Build a CLI tool" | gsd headless new-milestone --context -
 
 | Flag | Description |
 |------|-------------|
-| `--timeout N` | Overall session limit in milliseconds. Use `0` to disable it. Most sessions default to `300000` (5 minutes). `auto` has no overall limit unless you set one. For `new-milestone`, creation gets `600000` ms (10 minutes) by default, even if you pass `300000`. |
+| `--timeout N` | Time limit per attempt in milliseconds. If GSD restarts after a crash, the timer starts over. Use `0` to disable it. Most sessions default to `300000` (5 minutes). `auto` has no time limit per attempt unless you set one. For `new-milestone`, creation gets `600000` ms (10 minutes) by default, even if you pass `300000`. |
 | `--max-restarts N` | Auto-restart on crash with exponential backoff (default: 3). Set 0 to disable. Deterministic no-work failures are not restart-eligible. |
 | `--json` | Stream all events as JSONL to stdout |
 | `--model ID` | Override the model for the headless session. If the requested model is unknown, GSD exits with `1` before sending the prompt. |
@@ -889,7 +889,7 @@ Headless can return `status: "no-work-deterministic"` for repeatable no-progress
 tails (for example select → input → cancelled). This status exits with code `1`
 and suppresses automatic restart loops.
 
-A quiet stretch of 15 seconds alone doesn’t end `next` or `quick`. The session deadline still applies.
+A quiet stretch of 15 seconds alone doesn’t end `next` or `quick`. The time limit per attempt still applies.
 
 Any `/gsd` subcommand works as a positional argument — `gsd headless status`, `gsd headless doctor`, `gsd headless dispatch execute`, etc.
 

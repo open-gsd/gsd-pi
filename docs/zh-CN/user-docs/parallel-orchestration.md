@@ -293,7 +293,7 @@ Coordinator 会在 `refreshWorkerStatuses()` 中执行 stale detection，并自�
 
 Workers 会自动把状态持久化到磁盘。如果某个 worker 进程死亡，coordinator 会通过 heartbeat 超时检测到死掉的 PID，并把该 worker 标记为 crashed。重启后，worker 会从磁盘状态继续：崩溃恢复、worktree 重入和 completed-unit 跟踪都会延续之前的状态。
 
-1. 执行 `/gsd doctor --fix` 清理 stale sessions
+1. 执行 `/gsd doctor fix` 清理 stale sessions
 2. 执行 `/gsd parallel status` 查看当前状态
 3. 重新执行 `/gsd parallel start`，为剩余 milestones 启动新的 workers
 

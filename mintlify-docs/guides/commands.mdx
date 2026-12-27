@@ -183,7 +183,7 @@ In terminals without Kitty keyboard protocol support (macOS Terminal.app, JetBra
 gsd headless              # run auto mode
 gsd headless next         # run a single unit
 gsd quick --output-format json "fix typo"  # structured quick-task result
-gsd headless query        # instant JSON snapshot (~50ms, no LLM)
+gsd headless query        # JSON snapshot without a model session
 gsd headless recover      # print the sealed recovery Preview; re-run with --preview=<sha256:...> to apply it
 gsd headless --timeout 3600000 auto  # one hour per attempt
 gsd auto --thinking medium           # auto shorthand with thinking override
@@ -210,7 +210,7 @@ The first run prints the sealed Preview and exits without mutating state. Re-run
 
 ### `gsd headless query`
 
-Returns a JSON snapshot of the project state — no LLM session, instant response.
+Returns a JSON snapshot without a model session. Back up `.gsd/` before upgrading. The command opens the database and upgrades v51 to v52 in 1.24.0. If the schema is newer than GSD supports, it exits with `1`.
 
 ```bash
 gsd headless query | jq '.state.phase'      # "executing"

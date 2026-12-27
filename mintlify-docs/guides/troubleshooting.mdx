@@ -190,7 +190,7 @@ This check is not auto-fixable. `/gsd doctor fix` will not rewrite either side b
   <Accordion title="Milestone entry blocked by degraded worktree isolation">
     **Cause:** A previous worktree create or cleanup failure left worktree isolation degraded, often because an editor, terminal, antivirus tool, or Git client still holds the old worktree path.
 
-    **Fix:** Close tools using `.gsd/worktrees/*`. Merge salvageable work with `/gsd worktree merge <MID>` or remove a stale worktree with `/gsd worktree remove <MID>`, then run `/gsd doctor fix` and retry `/gsd auto`. If fallback already succeeded, work continues on `milestone/<MID>` in the project root for that milestone.
+    **Fix:** Close tools using `.gsd-worktrees/` or, for older worktrees, `.gsd/worktrees/`. Merge salvageable work with `/gsd worktree merge <MID>` or remove a stale worktree with `/gsd worktree remove <MID>`, then run `/gsd doctor fix` and retry `/gsd auto`. If fallback already succeeded, work continues on `milestone/<MID>` in the project root for that milestone.
   </Accordion>
 
   <Accordion title="The move of the plan files does not finish">
@@ -259,11 +259,13 @@ Use `/gsd mcp` to check MCP server status and connectivity at a glance.
 
 ### Reset auto mode state
 
-```bash
-rm .gsd/completed-units.json
+```text
+/gsd stop
+/gsd doctor
+/gsd doctor fix
 ```
 
-Then run `/gsd doctor` to refresh projections and `/gsd auto` to restart from current DB-backed state.
+Read what `/gsd doctor` reports before you run the fix. Then run `/gsd auto` to continue from the state in the database. Do not delete `.gsd/auto.lock`.
 
 ### Reset routing history
 

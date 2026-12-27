@@ -57,7 +57,7 @@
 | `gsd headless --context <file>` | Context file for `new-milestone` |
 | `gsd headless --context-text <text>` | Inline context for `new-milestone` |
 | `gsd headless --auto` | Chain into auto mode after milestone creation |
-| `gsd headless query` | Instant JSON state snapshot (~50ms) |
+| `gsd headless query` | JSON snapshot. In 1.24.0 this upgrades a v51 database to v52. A schema newer than GSD supports causes exit code `1`. |
 
 ## Web Interface
 

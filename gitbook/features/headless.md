@@ -63,9 +63,9 @@ The limit applies to each attempt: a restart after a crash starts it again. It d
 | `10` | Blocked |
 | `11` | Cancelled |
 
-## Instant State Query
+## State Query
 
-`gsd headless query` returns a JSON snapshot of project state — no AI session, instant response (~50ms):
+`gsd headless query` returns a JSON snapshot without a model session. Back up `.gsd/` before upgrading. The command opens the database and upgrades v51 to v52 in 1.24.0. If the schema is newer than GSD supports, it exits with `1`.
 
 ```bash
 gsd headless query | jq '.state.phase'

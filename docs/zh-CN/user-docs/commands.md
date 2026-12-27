@@ -301,7 +301,7 @@ Mac 桌面工具需要本机交互式终端。无头模式、RPC、打印模式�
 
 ## Headless 模式
 
-用 `gsd headless` 可在没有 TUI 的情况下执行命令。`status` 和 `auto` 等会话命令会启动 RPC 子进程。`query`、`doctor` 和 `doctor rescue` 等直接执行的命令不使用会话计时器，也不检查模型。请查看这些命令各自的输出和退出码。
+用 `gsd headless` 可在没有 TUI 的情况下执行命令。`status` 和 `auto` 等会话命令会启动 RPC 子进程。`migrate`、`query`、`discard-milestone`、`recover`、`doctor` 和 `doctor rescue` 这六个直接执行的命令不使用会话计时器，也不检查模型。请查看这些命令各自的输出和退出码。
 
 ```bash
 # 运行自动模式（默认）
@@ -334,20 +334,20 @@ echo "Build a CLI tool" | gsd headless new-milestone --context -
 
 | 参数 | 说明 |
 |------|------|
-| `--timeout N` | 会话总时限，单位为毫秒。设为 `0` 可取消。多数会话默认 `300000` 毫秒（5 分钟）。`auto` 仅在明确设置时才有总时限。`new-milestone` 的创建阶段默认 `600000` 毫秒（10 分钟），即使传入 `300000` 也按 10 分钟处理。 |
+| `--timeout N` | 每次尝试的时限，单位为毫秒。若 GSD 在崩溃后重启，计时会重新开始。设为 `0` 可取消时限。多数会话默认 `300000` 毫秒（5 分钟）。`auto` 仅在明确设置时才限制每次尝试的时长。`new-milestone` 的创建阶段默认 `600000` 毫秒（10 分钟），即使传入 `300000` 也按 10 分钟处理。 |
 | `--max-restarts N` | 崩溃时自动重启并指数退避（默认 3）。设为 0 可关闭 |
 | `--json` | 以 JSONL 形式把所有事件流式输出到 stdout |
 | `--model ID` | 指定 headless 会话使用的模型。如果找不到指定模型，GSD 会在发送提示前退出，退出码为 `1`。 |
 | `--thinking LEVEL` | 覆盖 headless 会话的 thinking level。有效值：`off`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max` |
 | `--context <file>` | 给 `new-milestone` 提供上下文文件（用 `-` 表示 stdin） |
 | `--context-text <text>` | 给 `new-milestone` 提供内联上下文文本 |
-| `--auto` | 使用 `new-milestone --auto` 时，总时限只适用于创建 milestone 的阶段。进入自动模式后，即使明确设置了 `--timeout`，GSD 也会取消该时限。每个单元仍有自己的时限。 |
+| `--auto` | 使用 `new-milestone --auto` 时，每次尝试的时限只适用于创建 milestone 的阶段。进入自动模式后，即使明确设置了 `--timeout`，GSD 也会取消该时限。每个单元仍有自己的时限。 |
 
 **会话退出码：** `0` 表示完成，`1` 表示拒绝执行、出错或超时，`10` 表示阻塞，`11` 表示取消。使用 `--json` 或 `--output-format stream-json` 时，请读取会话事件流末尾 `headless_result` 的 `status` 和 `exitCode`。反复没有进展时，`no-work-deterministic` 会以 `1` 退出，避免自动重启循环。
 
 任何 `/gsd` 子命令都可以作为位置参数使用，例如：`gsd headless status`、`gsd headless doctor`、`gsd headless dispatch execute` 等。
 
-`next` 和 `quick` 不会仅因 15 秒没有输出而结束，会话总时限仍生效。
+`next` 和 `quick` 不会仅因 15 秒没有输出而结束，每次尝试的时限仍然有效。
 
 - `gsd headless recover` 会先预览旧版 Markdown 导入。核对后使用输出中的 `--preview=...` 批准。它不能恢复指定的任务。
 - `gsd headless discard-milestone M015 --orphan-only` 只删除未使用且没有生命周期记录的数据库预留项。已有生命周期记录的 milestone 请用 `/gsd discard <milestone-id>` 取消并保留历史。

@@ -171,7 +171,7 @@ Worktree merge fails on `.gsd/` files.
 
 ### Work stranded in a worktree after an interrupted session
 
-Auto mode was paused, stopped, or crashed mid-milestone, and the work is still on the `milestone/<MID>` branch in `.gsd/worktrees/<MID>/` — never merged back to main. Next session reports the milestone as incomplete or behaving inconsistently.
+Auto mode was paused, stopped, or crashed mid-milestone, and the work is still on the `milestone/<MID>` branch in `.gsd-worktrees/<MID>/` (or `.gsd/worktrees/<MID>/` for older worktrees) — never merged back to main. Next session reports the milestone as incomplete or behaving inconsistently.
 
 **Fix:** As of GSD 2.78, `/gsd auto` bootstrap automatically detects this condition and surfaces a warning naming the branch, commit count, and worktree location. Run `/gsd auto` to re-enter the worktree and resume. If the worktree must be resolved manually, merge salvageable work with `/gsd worktree merge <MID>` or remove a stale worktree with `/gsd worktree remove <MID>`, then run `/gsd doctor fix`.
 
@@ -192,7 +192,7 @@ When `/gsd worktree remove <MID> --force` finds uncommitted files, GSD preserves
 
 Auto mode fails milestone entry with an isolation-degraded warning, often after a previous worktree cleanup or create problem on Windows.
 
-**Fix:** Close editors, terminals, antivirus tools, or Git clients that may be locking `.gsd/worktrees/*` paths. Merge salvageable work with `/gsd worktree merge <MID>` or remove a stale worktree with `/gsd worktree remove <MID>`, then run `/gsd doctor fix` and retry `/gsd auto`. If fallback already succeeded, work continues on `milestone/<MID>` in the project root for that milestone.
+**Fix:** Close editors, terminals, antivirus tools, or Git clients that may be locking files in `.gsd-worktrees/` or, for older worktrees, `.gsd/worktrees/`. Merge salvageable work with `/gsd worktree merge <MID>` or remove a stale worktree with `/gsd worktree remove <MID>`, then run `/gsd doctor fix` and retry `/gsd auto`. If fallback already succeeded, work continues on `milestone/<MID>` in the project root for that milestone.
 
 ### The move of the plan files does not finish
 
@@ -211,9 +211,9 @@ More detail: [the move does not finish](https://github.com/open-gsd/gsd-pi/blob/
 
 ### `orphan_milestone_dir` doctor warning
 
-`/gsd doctor` can report `orphan_milestone_dir` when `.gsd/milestones/<MID>/` exists on disk but has no DB row, no matching `.gsd/worktrees/<MID>/` worktree, and no milestone content files. This is a disk-only stub, not stranded work, and it can skew future milestone ID generation.
+`/gsd doctor` can report `orphan_milestone_dir` when `.gsd/milestones/<MID>/` exists on disk but has no DB row, no matching worktree in the older `.gsd/worktrees/<MID>/` location, and no milestone content files. An orphan stub can skew future milestone ID generation.
 
-**Fix:** Run `/gsd doctor fix` to remove the orphan stub directory automatically. The fix only removes these empty disk-only milestone stubs; populated milestone directories and in-flight worktree-only milestones are preserved.
+**Fix:** Check `.gsd-worktrees/<MID>/` for work in progress first. The orphan check only looks for worktrees in the older location. If the milestone directory is an unused stub, run `/gsd doctor fix` to remove it.
 
 ### Notifications not appearing on macOS
 
