@@ -39,7 +39,7 @@
 | Command | Description |
 |---------|-------------|
 | `gsd config` | Set up global API keys |
-| `gsd update` | See the [authoritative CLI reference](../../docs/user-docs/commands.md#cli-flags) for update targets |
+| `gsd update` | See the [authoritative CLI reference](https://github.com/open-gsd/gsd-pi/blob/main/docs/user-docs/commands.md#cli-flags) for update targets |
 | `gsd install <source> [-l\|--local]` | Install a package in user scope, or in the current project with `--local`; extension registry entries use the same scope |
 | `gsd remove <source> [-l\|--local]` | Remove a package and its registered extensions from the matching user or project scope |
 | `gsd list` | List user/project packages and separate user/project extension sections |
@@ -49,15 +49,15 @@
 | Flag | Description |
 |------|-------------|
 | `gsd headless` | Run without TUI |
-| `gsd headless --timeout N` | See the [authoritative command reference](../../docs/user-docs/commands.md#headless-mode) for timeout defaults |
+| `gsd headless --timeout N` | See the [authoritative command reference](https://github.com/open-gsd/gsd-pi/blob/main/docs/user-docs/commands.md#headless-mode) for timeout defaults |
 | `gsd headless --max-restarts N` | Auto-restart on crash (default: 3) |
-| `gsd headless --json` | Stream events and the terminal result as JSONL; see the [authoritative command reference](../../docs/user-docs/commands.md#headless-mode) |
+| `gsd headless --json` | Stream events and the terminal result as JSONL; see the [authoritative command reference](https://github.com/open-gsd/gsd-pi/blob/main/docs/user-docs/commands.md#headless-mode) |
 | `gsd headless --model ID` | Override model |
 | `gsd headless --thinking LEVEL` | Override thinking level (`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`) |
 | `gsd headless --context <file>` | Context file for `new-milestone` |
 | `gsd headless --context-text <text>` | Inline context for `new-milestone` |
 | `gsd headless --auto` | Chain into auto mode after milestone creation |
-| `gsd headless query` | Instant JSON state snapshot (~50ms) |
+| `gsd headless query` | JSON snapshot. In 1.24.0 this upgrades a v51 database to v52. A schema newer than GSD supports causes exit code `1`. |
 
 ## Web Interface
 

@@ -18,6 +18,8 @@ Work happens directly on your current branch. No worktree, no milestone branch. 
 
 Use this for hot-reload workflows where file isolation breaks dev tooling (e.g., file watchers that only see the project root), or for small projects where branch overhead isn't worth it.
 
+If a worktree is gone but GSD detects unmerged work on its `milestone/<MID>` branch, the milestone stays open even with isolation off. When prompted, merge the branch into its intended target, validate that checkout again and retry completion.
+
 ### `worktree` Mode
 
 Each milestone gets its own git worktree at `.gsd-worktrees/<MID>/` on a `milestone/<MID>` branch. All execution happens inside the worktree. On completion, the worktree is squash-merged to main as one clean commit. The worktree and branch are then cleaned up.
@@ -101,6 +103,8 @@ These features apply only in **worktree mode**.
 
 GSD refuses to create or remove a worktree when the folder that holds it is itself a symbolic link or Windows junction. That folder is `.gsd-worktrees` for new worktrees and may be `.gsd/worktrees` for older ones. Use a regular directory for the worktrees. If you keep project state elsewhere, you can link the entire `.gsd` directory.
 
+Choose a worktree name with letters A–Z or a–z, digits, hyphens or underscores. If Git can’t confirm a leftover or slice checkout, check the path GSD reports. It may leave the folder in place or move it to quarantine. Save or move the folder before retrying. Don’t run Git inside an unverified folder.
+
 ### Automatic (Auto Mode)
 
 Auto mode creates and manages worktrees automatically:
@@ -112,7 +116,13 @@ Auto mode creates and manages worktrees automatically:
 4. On milestone completion, the worktree is squash-merged to the integration branch
 5. The worktree and branch are removed
 
-Worktrees share the project database. GSD never merges a worktree-local `gsd.db` (left by an older release, a manual copy, or a tracked `gsd.db`) into the project database on its own. When a worktree holds such a file, GSD stops the merge, keeps the worktree on teardown, and changes no project row. Run `/worktree import-db <name>` to see a preview of the rows and of every milestone, slice and task status that would change, and to import them after you confirm. GSD first saves a copy of the project database as `gsd.db.before-worktree-import-<time>`. The import writes nothing if the result no longer equals the preview that you confirmed. The worktree file is then kept as `gsd.db.imported`. If the file contains canonical operations or lifecycle state that is missing from or ahead of the project database, the import is refused. A `gsd.db` that the worktree reaches through a `.gsd` link to external state is shared project state, not a worktree-local file: GSD does not stop on it and does not import it.
+If you merged outside GSD and the worktree is gone, GSD can finish the milestone once Git confirms the merge. If an automatic push fails after completion, check the warning and retry the push. The milestone stays complete.
+
+Update GSD, then restart every session, including those in worktrees. Linked worktrees share one database, so the [first open in any of them upgrades it for all of them](./troubleshooting.md#upgrading-from-1230-to-1240). A link to the project’s `.gsd` folder still uses that shared database.
+
+If a worktree has a separate `gsd.db`, GSD stops the merge and keeps the worktree. Run `/worktree import-db <name>` to preview the rows, status changes and any [UAT checks that must run again](./troubleshooting.md#gsd-says-that-it-moved-slice-artifacts-after-an-update). Check the preview before confirming. GSD refuses the import if the worktree has newer or conflicting workflow history or the proposed changes no longer match the preview.
+
+GSD saves `gsd.db.before-worktree-import-<time>` before importing. After success it keeps the local file as `gsd.db.imported`.
 
 ### Manual
 
@@ -136,6 +146,10 @@ Inside an active GSD TUI session, use `/gsd worktree` (or `/gsd wt`) for worktre
 ```
 
 `list` shows each worktree's branch, path, diff stats, commit count, and whether it is clean, unmerged, or has uncommitted changes. `merge` brings a worktree back into the detected main branch and removes it afterward; if the worktree has dirty files, GSD tries to auto-commit them before merging. `clean` removes only merged or empty worktrees and keeps anything with pending changes. `remove` refuses to discard unmerged or uncommitted work unless you pass `--force`.
+
+When there is work to merge, `gsd worktree merge <name>` stops if the main checkout has staged files or unresolved conflicts. Resolve any existing conflicts and commit or unstage the changes before retrying.
+
+If the merge hits a conflict, GSD keeps the worktree. In that worktree, merge the main branch into your branch (for example, `git merge main`), resolve the conflicts and commit. Return to the main checkout and retry `gsd worktree merge <name>`.
 
 When forced removal finds uncommitted work, GSD treats the worktree contents as recoverable data instead of deleting them. It moves the checkout to `.gsd/quarantine/worktrees/<name>-<timestamp>/`, writes `.gsd-quarantine.json` with the original path, branch, and `git status --porcelain` output, removes the quarantined `.git` pointer, and keeps the milestone branch. Inspect, copy, or merge any salvageable files from the quarantine before deleting it. If quarantine cannot be created, GSD leaves the original worktree in place.
 

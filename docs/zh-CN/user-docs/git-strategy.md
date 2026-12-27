@@ -18,6 +18,8 @@ GSD 支持三种隔离模式，通过 `git.isolation` 偏好设置：
 
 适用于热重载工作流中“文件隔离会破坏开发工具”的情况（例如只能监视项目根目录的文件监听器），或者很小的项目里不值得承担分支开销的情况。
 
+如果 worktree 已不存在，但 GSD 确认对应的 `milestone/<MID>` 分支仍有未合并的工作，即使关闭了隔离，milestone 也不会完成。收到合并提示后，将该分支合并到目标分支，在目标分支上重新验证，再尝试完成 milestone。
+
 ### `worktree` 模式
 
 每个 milestone 都会在 `.gsd-worktrees/<MID>/` 下拥有自己的 git worktree，对应一个 `milestone/<MID>` 分支。所有执行都发生在该 worktree 中。完成后，worktree 会被 squash merge 回主分支，形成一个干净的提交，然后清理对应 worktree 和分支。
@@ -95,6 +97,8 @@ GSD-Task: M001/S01/T02
 
 如果存放某个 worktree 的目录本身是符号链接或 Windows 目录联接，GSD 会拒绝创建或移除该 worktree。新 worktree 存放在 `.gsd-worktrees` 中，旧 worktree 可能存放在 `.gsd/worktrees` 中。请使用普通目录存放 worktree。如果项目状态保存在其他位置，可以链接整个 `.gsd` 目录。
 
+工作树名称请使用英文字母、数字、连字符或下划线。如果 Git 无法确认残留目录或 slice 工作树属于本项目，请查看 GSD 报告的路径。目录可能留在原处，也可能移入隔离区。请先保存或移走该目录，再重试。不要在未经确认的目录中运行 Git。
+
 ### 自动（自动模式）
 
 自动模式会自动创建并管理 worktrees：
@@ -106,7 +110,13 @@ GSD-Task: M001/S01/T02
 4. milestone 完成后，把该 worktree squash merge 回集成分支
 5. 删除 worktree 和对应分支
 
-合并或清理前，GSD 会在不替换层级身份的前提下协调旧 worktree 数据行。如果 worktree 包含项目数据库中缺失或更晚的规范操作或生命周期状态，GSD 会阻止合并或清理并保留 worktree 以供恢复，避免丢弃规范历史。如果项目数据库已经有更新的生命周期头，worktree 的规划元数据仍可合并，但不能覆盖更新的状态、完成摘要、验证结果或 blocker/escalation 证据。
+如果在 GSD 外合并且工作树已移除，Git 确认合并后 GSD 就能完成 milestone。若完成后自动推送失败，请查看警告并重试推送。该 milestone 仍为已完成状态。
+
+请先更新 GSD，再重启所有会话，包括各工作树中的会话。关联的工作树共用一个数据库，[首次在任一工作树中打开它都会升级整个项目的数据库](./troubleshooting.md#从-1230-升级到-1240)。链接到项目 `.gsd` 目录的工作树也使用该数据库。
+
+如果工作树有独立的 `gsd.db`，GSD 会停止合并并保留工作树。运行 `/worktree import-db <name>`，核对预览中的记录、状态变化和[需要重新运行的 UAT 检查](./troubleshooting.md#升级后提示已移动-slice-文件)，再决定是否确认。如果工作树的工作流历史较新或有冲突，或要导入的内容与预览不符，GSD 会拒绝导入。
+
+导入前，GSD 会备份项目数据库，文件名为 `gsd.db.before-worktree-import-<time>`。成功后，工作树原来的数据库会保留为 `gsd.db.imported`。
 
 ### 手动
 
@@ -118,6 +128,10 @@ GSD-Task: M001/S01/T02
 /worktree merge
 /worktree remove
 ```
+
+如果有内容需要合并，而主工作目录中有已暂存的文件或未解决的冲突，`gsd worktree merge <name>` 会停止。先解决已有的冲突，提交或取消暂存相关更改，再重试。
+
+如果合并时发生冲突，GSD 会保留 worktree。在该 worktree 中把主分支合并到当前分支（主分支为 `main` 时运行 `git merge main`），解决冲突并提交。然后回到主工作目录，重新运行 `gsd worktree merge <name>`。
 
 ## 工作流模式
 

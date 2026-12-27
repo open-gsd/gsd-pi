@@ -235,11 +235,11 @@ When `budget_ceiling` is set, the coordinator tracks aggregate cost across all w
 
 ### Doctor Integration
 
-`/gsd doctor` detects parallel session issues:
+Run `/gsd doctor` to check worker and lease problems. `/gsd doctor fix` can clear stale worker state. Don’t assume it released an expired lease.
 
-- **Stale workers or leases** — Worker process died without cleanup. Doctor inspects worker heartbeats and expired milestone leases in the database, then clears the stale coordination state.
+To release one expired lease, run `gsd coordination-maintenance --project /absolute/project/path --attended-same-machine` in a native terminal on the original Mac. Check all listed owners before confirming. Cancel if you can’t account for one of them. Only the selected lease is released.
 
-Run `/gsd doctor --fix` to clean up automatically.
+The separate `--json` mode expects newline-delimited `prepare`, `apply` or `receipt` requests.
 
 ### Stale Detection
 
@@ -298,7 +298,7 @@ All milestones are either complete or blocked by dependencies. Check `/gsd queue
 
 Workers now persist coordination state in the shared runtime DB. If a worker process dies, the coordinator detects heartbeat expiry, marks the worker as crashed, and releases stale coordination state so a replacement worker can resume safely.
 
-1. Run `/gsd doctor --fix` to clean up stale sessions
+1. Run `/gsd doctor fix` to clean up stale sessions
 2. Run `/gsd parallel status` to see current state
 3. Re-run `/gsd parallel start` to spawn new workers for remaining milestones
 

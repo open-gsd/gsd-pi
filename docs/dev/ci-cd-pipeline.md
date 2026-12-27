@@ -79,6 +79,8 @@ docker run --rm -v $(pwd):/workspace ghcr.io/open-gsd/gsd-pi:<version> --version
 | NPM Publish | `npm-publish.yml` | `workflow_dispatch` only | **The only workflow that publishes to npm.** Publishes `@dev` or `@next`; for `@latest`, publishes and verifies `@dev` first, then waits for `prod` approval |
 | Builder Image | `pipeline.yml` | After CI completes on `main`, or manual dispatch | Rebuilds `ghcr.io/open-gsd/gsd-ci-builder:latest` when `Dockerfile`, `package.json`, or `pipeline.yml` changed. Publishes nothing to npm |
 | Native Binaries | `build-native.yml` | `workflow_dispatch` only | Cross-compile platform binaries; optional token-auth bootstrap publish |
+| Model Catalog | `update-model-catalog.yml` | Weekly (Tuesday 09:17 UTC) + manual dispatch | Updates the generated model catalog and opens a PR for human review |
+| Dependabot Auto-merge | `dependabot-auto-merge.yml` | Dependabot PRs | Syncs the lockfile and turns on squash auto-merge for eligible updates; major updates stay manual |
 | Dev Cleanup | `cleanup-dev-versions.yml` | Weekly (Monday 06:00 UTC) | Unpublish `-dev.` versions older than 30 days |
 | Agent Workflow Guard | `agent-workflow-guard.yml` | PR changes to workflow files | Blocks workflow diffs that expand `allowed_non_write_users` |
 | AI Triage | `ai-triage.yml` | Issues: opened/edited/reopened; PRs: opened/reopened; trusted `issue_comment` with `/rerun-triage` | Automated classification (not on every push) |
@@ -108,6 +110,7 @@ See [Test confidence stack](./test-confidence-stack.md) for the code-area → ru
 | Fast gates | `fast-gates` | Every PR/push (secrets, docs injection, skill refs, PR policy, tier-map drift) | Yes |
 | Build | `build` | `heavy-code-changed=true` builds the native addon, core and web host | Yes |
 | Linux tests | `unit` (3 parts), `integration`, `package-e2e` | After a successful heavy build | Yes |
+| Oldest Node | `node22-smoke` | Heavy changes; starts the built CLI on Node 22.19.0 | Yes |
 | Aggregate | `ci-gate` | Always checks every job, including `workflow-lint` and `native-attended` | Yes |
 | Coverage | `Coverage report` workflow | Manual, weekly schedule, or PR labeled `coverage` | Separate workflow |
 | Platform | Docker e2e step in `package-e2e`, `windows-portability` | Path-gated; Docker runs only when `docker-changed=true`, Windows runs for portability or Windows smoke changes | Yes when triggered |
@@ -119,7 +122,7 @@ Each Linux test job installs dependencies with scripts enabled and restores both
 
 `ci-gate` requires successful fast gates and workflow lint. A conditional job may skip only when its classifier rules allow it. The gate checks each unit part's counts and warns when total skips exceed the 76 seen at `4f90df457`. Compare the other suite summaries against the same revision before accepting a change to test coverage.
 
-Before review, run `npm run verify:merge:needed -- --base upstream/main`. For heavy changes run `npm run verify:merge` and check the separate performance, daemon and G8 gates in CI. Otherwise run `verify:fast` and targeted checks.
+Before review, run `npm run verify:merge:needed`. For heavy changes run `npm run verify:merge` and check the separate performance, daemon and G8 gates in CI. Otherwise run `verify:fast` and targeted checks.
 
 ### Build-Relevant Change Detection
 

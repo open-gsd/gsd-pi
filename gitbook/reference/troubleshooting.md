@@ -43,10 +43,10 @@ If the old package was installed with `sudo npm install -g`, use `sudo npm unins
 GSD exits before startup with an error like:
 
 ```text
-gsd.db schema is v30, newer than the v29 this gsd-pi supports. Update gsd-pi (npm i -g @opengsd/gsd-pi) before opening this project.
+gsd.db schema is v52, newer than the v51 this gsd-pi supports. Update gsd-pi (npm i -g @opengsd/gsd-pi) before opening this project.
 ```
 
-The version numbers may differ. This means `.gsd/gsd.db` was already opened or migrated by a newer `gsd-pi` binary, and the running binary is too old to safely read or write that database.
+The version numbers may differ. This means `.gsd/gsd.db` was already opened or migrated by a newer `gsd-pi` binary, and the running binary is too old to safely read or write that database. Going from 1.23.0 to 1.24.0 raises the database from v51 to v52. If you want to go back to 1.23.0, see [Upgrading from 1.23.0 to 1.24.0](https://github.com/open-gsd/gsd-pi/blob/main/docs/user-docs/troubleshooting.md#upgrading-from-1230-to-1240).
 
 **Fix:** Upgrade the `gsd` binary that will open this project, then retry from the project root:
 
@@ -154,16 +154,14 @@ Auto mode pauses with "Budget ceiling reached."
 
 **Fix:** Increase `budget_ceiling` in preferences, or switch to `budget` token profile, then `/gsd auto`.
 
-### Stale lock file
+### Auto mode says another session is running
 
-Auto mode won't start, says another session is running.
+1. If the message shows a process number (PID), check that it belongs to a GSD session of this project. Let that session finish, or run `/gsd stop`.
+2. Use **Force start** from `/gsd auto` only if that session is stuck. It can end the session and everything it started after three seconds, so unfinished work can be lost.
+3. When no other session of this project runs, start `/gsd auto` again.
+4. If it is still blocked, run `/gsd doctor` and read what it wants to repair. Then run `/gsd doctor fix`.
 
-**Fix:** GSD auto-detects stale locks (dead PID = auto cleanup). If automatic recovery fails:
-
-```bash
-rm -f .gsd/auto.lock
-rm -rf "$(dirname .gsd)/.gsd.lock"
-```
+Do not delete `.gsd/auto.lock` yourself. GSD uses it to check which session is running. If GSD prints a command that removes the lock, run it only after every other session of this project has stopped.
 
 ### Git merge conflicts
 
@@ -173,7 +171,7 @@ Worktree merge fails on `.gsd/` files.
 
 ### Work stranded in a worktree after an interrupted session
 
-Auto mode was paused, stopped, or crashed mid-milestone, and the work is still on the `milestone/<MID>` branch in `.gsd/worktrees/<MID>/` — never merged back to main. Next session reports the milestone as incomplete or behaving inconsistently.
+Auto mode was paused, stopped, or crashed mid-milestone, and the work is still on the `milestone/<MID>` branch in `.gsd-worktrees/<MID>/` (or `.gsd/worktrees/<MID>/` for older worktrees) — never merged back to main. Next session reports the milestone as incomplete or behaving inconsistently.
 
 **Fix:** As of GSD 2.78, `/gsd auto` bootstrap automatically detects this condition and surfaces a warning naming the branch, commit count, and worktree location. Run `/gsd auto` to re-enter the worktree and resume. If the worktree must be resolved manually, merge salvageable work with `/gsd worktree merge <MID>` or remove a stale worktree with `/gsd worktree remove <MID>`, then run `/gsd doctor fix`.
 
@@ -194,21 +192,28 @@ When `/gsd worktree remove <MID> --force` finds uncommitted files, GSD preserves
 
 Auto mode fails milestone entry with an isolation-degraded warning, often after a previous worktree cleanup or create problem on Windows.
 
-**Fix:** Close editors, terminals, antivirus tools, or Git clients that may be locking `.gsd/worktrees/*` paths. Merge salvageable work with `/gsd worktree merge <MID>` or remove a stale worktree with `/gsd worktree remove <MID>`, then run `/gsd doctor fix` and retry `/gsd auto`. If fallback already succeeded, work continues on `milestone/<MID>` in the project root for that milestone.
+**Fix:** Close editors, terminals, antivirus tools, or Git clients that may be locking files in `.gsd-worktrees/` or, for older worktrees, `.gsd/worktrees/`. Merge salvageable work with `/gsd worktree merge <MID>` or remove a stale worktree with `/gsd worktree remove <MID>`, then run `/gsd doctor fix` and retry `/gsd auto`. If fallback already succeeded, work continues on `milestone/<MID>` in the project root for that milestone.
 
-### Startup fails during flat-phase migration
+### The move of the plan files does not finish
 
-GSD exits during startup with `flat-phase migration failed` or `flat-phase migration required but the workflow database could not be opened`.
+GSD could not finish the move of the plan files from `.gsd/milestones/` to `.gsd/phases/`. It keeps starting, shows `GSD did not finish the move of the plan files to .gsd/phases`, and tries again at every start.
 
-**Cause:** The project still has the legacy nested `.gsd/milestones/` layout. Startup must migrate it to flat `.gsd/phases/` before path resolvers and state checks run. If the SQLite database cannot be opened, filesystem backup/rename/delete work fails, or the rendered projection cannot be verified, GSD stops instead of continuing against mixed disk state.
+Do this:
 
-**Fix:** Start GSD from the project root and make sure `.gsd/gsd.db*`, `.gsd/`, and `.gsd-backups/` are readable and writable on local disk. Close editors, terminals, sync tools, antivirus/indexers, or other processes that may be locking `.gsd/milestones/`, `.gsd/milestones.migrating/`, `.gsd/phases/`, or `.gsd-backups/`. If the database is damaged or missing, restore it from backup when available; for explicit markdown import, follow the [authoritative recovery contract](../../docs/user-docs/migration.md#post-migration). Retry by starting GSD again; interrupted migrations resume from `.gsd/milestones.migrating/`, and `.gsd-backups/migrate-*` snapshots should be kept until startup succeeds and `/gsd doctor` passes.
+1. Save your work. Close editors and terminals that use these folders, and wait until scans and syncing are done: `.gsd/milestones/`, `.gsd/milestones.migrating/`, `.gsd/phases/` or `.gsd-backups/`.
+2. Start GSD again from the project root. It continues the move.
+3. If the message names `/gsd doctor rescue`, run that command. It shows a preview first and changes nothing until you approve it. The rescue writes the plan files again from the database. Look in the copy it makes for edits that you made only in the files.
+4. Keep the `.gsd-backups/migrate-*` folders until the message is gone and `/gsd doctor` passes.
+
+If you see `flat-phase migration required but the workflow database could not be opened`, GSD cannot read `.gsd/gsd.db`. Make sure the file is on a local disk and that you can read and write it. For a missing or damaged database, follow the [recovery steps](https://github.com/open-gsd/gsd-pi/blob/main/docs/user-docs/migration.md#post-migration).
+
+More detail: [the move does not finish](https://github.com/open-gsd/gsd-pi/blob/main/docs/user-docs/troubleshooting.md#flat-phase-migration-does-not-finish-during-startup) and [project is stuck between two file layouts](https://github.com/open-gsd/gsd-pi/blob/main/docs/user-docs/troubleshooting.md#project-is-stuck-between-two-file-layouts).
 
 ### `orphan_milestone_dir` doctor warning
 
-`/gsd doctor` can report `orphan_milestone_dir` when `.gsd/milestones/<MID>/` exists on disk but has no DB row, no matching `.gsd/worktrees/<MID>/` worktree, and no milestone content files. This is a disk-only stub, not stranded work, and it can skew future milestone ID generation.
+`/gsd doctor` can report `orphan_milestone_dir` when `.gsd/milestones/<MID>/` exists on disk but has no DB row, no matching worktree in the older `.gsd/worktrees/<MID>/` location, and no milestone content files. An orphan stub can skew future milestone ID generation.
 
-**Fix:** Run `/gsd doctor fix` to remove the orphan stub directory automatically. The fix only removes these empty disk-only milestone stubs; populated milestone directories and in-flight worktree-only milestones are preserved.
+**Fix:** Check `.gsd-worktrees/<MID>/` for work in progress first. The orphan check only looks for worktrees in the older location. If the milestone directory is an unused stub, run `/gsd doctor fix` to remove it.
 
 ### Notifications not appearing on macOS
 
@@ -242,12 +247,13 @@ See [Notifications](../configuration/notifications.md) for details.
 
 ### Reset auto mode state
 
-```bash
-rm .gsd/auto.lock
-rm .gsd/completed-units.json
+```text
+/gsd stop
+/gsd doctor
+/gsd doctor fix
 ```
 
-Then `/gsd auto` to restart from current state.
+Read what `/gsd doctor` reports before you run the fix. Then run `/gsd auto` to continue from the state in the database. Do not delete `.gsd/auto.lock`.
 
 ### Reset routing history
 
@@ -265,7 +271,7 @@ Checks the authoritative database, refreshes `STATE.md` from derived database st
 
 ### Recover database hierarchy from markdown
 
-Follow the [authoritative recovery contract](../../docs/user-docs/migration.md#post-migration) when markdown is the source you intentionally want to import into a missing or damaged database.
+Follow the [authoritative recovery contract](https://github.com/open-gsd/gsd-pi/blob/main/docs/user-docs/migration.md#post-migration) when markdown is the source you intentionally want to import into a missing or damaged database.
 
 ## Getting Help
 

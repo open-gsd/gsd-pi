@@ -50,10 +50,10 @@ This check is not auto-fixable. `/gsd doctor fix` will not rewrite either side b
     **Symptoms:** GSD exits before startup with an error like:
 
     ```text
-    gsd.db schema is v30, newer than the v29 this gsd-pi supports. Update gsd-pi (npm i -g @opengsd/gsd-pi) before opening this project.
+    gsd.db schema is v52, newer than the v51 this gsd-pi supports. Update gsd-pi (npm i -g @opengsd/gsd-pi) before opening this project.
     ```
 
-    The version numbers may differ. This means `.gsd/gsd.db` was already opened or migrated by a newer `gsd-pi` binary, and the running binary is too old to safely read or write that database.
+    The version numbers may differ. This means `.gsd/gsd.db` was already opened or migrated by a newer `gsd-pi` binary, and the running binary is too old to safely read or write that database. Going from 1.23.0 to 1.24.0 raises the database from v51 to v52. If you want to go back to 1.23.0, see [Upgrading from 1.23.0 to 1.24.0](https://github.com/open-gsd/gsd-pi/blob/main/docs/user-docs/troubleshooting.md#upgrading-from-1230-to-1240).
 
     **Fix:** Upgrade the `gsd` binary that will open this project, then retry from the project root:
 
@@ -100,7 +100,7 @@ This check is not auto-fixable. `/gsd doctor fix` will not rewrite either side b
   <Accordion title="Reactive execute writes S##-REACTIVE-BLOCKER.md">
     **Cause:** A parallel `reactive-execute` batch exhausted artifact retries while one or more dispatched tasks were still open in the database with no Attempt Result. GSD records a recovery block for the slice and writes `S##-REACTIVE-BLOCKER.md` as a diagnostic.
 
-    **Fix:** Inspect `S##-REACTIVE-BLOCKER.md` and `/gsd status`. The file does not change task status. See the [authoritative troubleshooting entry](../../docs/user-docs/troubleshooting.md#reactive-execute-writes-s-reactive-blockermd) for the recovery paths.
+    **Fix:** Inspect `S##-REACTIVE-BLOCKER.md` and `/gsd status`. The file does not change task status. See the [authoritative troubleshooting entry](https://github.com/open-gsd/gsd-pi/blob/main/docs/user-docs/troubleshooting.md#reactive-execute-writes-s-reactive-blockermd) for the recovery paths.
   </Accordion>
 
   <Accordion title="Auto mode stops with 'Loop detected'">
@@ -163,10 +163,12 @@ This check is not auto-fixable. `/gsd doctor fix` will not rewrite either side b
   </Accordion>
 
   <Accordion title="Auto mode says another session is running">
-    GSD now derives active-session ownership from DB-backed worker and dispatch state rather than `auto.lock`. In most cases `/gsd doctor fix` clears stale runtime rows and the next `/gsd auto` resumes normally:
-    ```bash
-    /gsd doctor fix
-    ```
+    1. If the message shows a process number (PID), check that it belongs to a GSD session of this project. Let that session finish, or run `/gsd stop`.
+    2. Use **Force start** from `/gsd auto` only if that session is stuck. It can end the session and everything it started after three seconds, so unfinished work can be lost.
+    3. When no other session of this project runs, start `/gsd auto` again.
+    4. If it is still blocked, run `/gsd doctor` and read what it wants to repair. Then run `/gsd doctor fix`.
+
+    Do not delete `.gsd/auto.lock` yourself. GSD uses it to check which session is running. If GSD prints a command that removes the lock, run it only after every other session of this project has stopped.
   </Accordion>
 
   <Accordion title="Git merge conflicts on .gsd/ files">
@@ -188,15 +190,22 @@ This check is not auto-fixable. `/gsd doctor fix` will not rewrite either side b
   <Accordion title="Milestone entry blocked by degraded worktree isolation">
     **Cause:** A previous worktree create or cleanup failure left worktree isolation degraded, often because an editor, terminal, antivirus tool, or Git client still holds the old worktree path.
 
-    **Fix:** Close tools using `.gsd/worktrees/*`. Merge salvageable work with `/gsd worktree merge <MID>` or remove a stale worktree with `/gsd worktree remove <MID>`, then run `/gsd doctor fix` and retry `/gsd auto`. If fallback already succeeded, work continues on `milestone/<MID>` in the project root for that milestone.
+    **Fix:** Close tools using `.gsd-worktrees/` or, for older worktrees, `.gsd/worktrees/`. Merge salvageable work with `/gsd worktree merge <MID>` or remove a stale worktree with `/gsd worktree remove <MID>`, then run `/gsd doctor fix` and retry `/gsd auto`. If fallback already succeeded, work continues on `milestone/<MID>` in the project root for that milestone.
   </Accordion>
 
-  <Accordion title="Startup fails during flat-phase migration">
-    **Symptoms:** GSD exits during startup with `flat-phase migration failed` or `flat-phase migration required but the workflow database could not be opened`.
+  <Accordion title="The move of the plan files does not finish">
+    GSD could not finish the move of the plan files from `.gsd/milestones/` to `.gsd/phases/`. It keeps starting, shows `GSD did not finish the move of the plan files to .gsd/phases`, and tries again at every start.
 
-    **Cause:** The project still has the legacy nested `.gsd/milestones/` layout. Startup must migrate it to flat `.gsd/phases/` before path resolvers and state checks run. If the SQLite database cannot be opened, filesystem backup/rename/delete work fails, or the rendered projection cannot be verified, GSD stops instead of continuing against mixed disk state.
+    Do this:
 
-    **Fix:** Start GSD from the project root and make sure `.gsd/gsd.db*`, `.gsd/`, and `.gsd-backups/` are readable and writable on local disk. Close editors, terminals, sync tools, antivirus/indexers, or other processes that may be locking `.gsd/milestones/`, `.gsd/milestones.migrating/`, `.gsd/phases/`, or `.gsd-backups/`. If the database is damaged or missing, follow the [authoritative recovery contract](../../docs/user-docs/migration.md#post-migration) after database access is restored. Retry by starting GSD again; interrupted migrations resume from `.gsd/milestones.migrating/`, and `.gsd-backups/migrate-*` snapshots should be kept until startup succeeds and `/gsd doctor` passes.
+    1. Save your work. Close editors and terminals that use these folders, and wait until scans and syncing are done: `.gsd/milestones/`, `.gsd/milestones.migrating/`, `.gsd/phases/` or `.gsd-backups/`.
+    2. Start GSD again from the project root. It continues the move.
+    3. If the message names `/gsd doctor rescue`, run that command. It shows a preview first and changes nothing until you approve it. The rescue writes the plan files again from the database. Look in the copy it makes for edits that you made only in the files.
+    4. Keep the `.gsd-backups/migrate-*` folders until the message is gone and `/gsd doctor` passes.
+
+    If you see `flat-phase migration required but the workflow database could not be opened`, GSD cannot read `.gsd/gsd.db`. Make sure the file is on a local disk and that you can read and write it. For a missing or damaged database, follow the [recovery steps](https://github.com/open-gsd/gsd-pi/blob/main/docs/user-docs/migration.md#post-migration).
+
+    More detail: [the move does not finish](https://github.com/open-gsd/gsd-pi/blob/main/docs/user-docs/troubleshooting.md#flat-phase-migration-does-not-finish-during-startup) and [project is stuck between two file layouts](https://github.com/open-gsd/gsd-pi/blob/main/docs/user-docs/troubleshooting.md#project-is-stuck-between-two-file-layouts).
   </Accordion>
 
   <Accordion title="Worktree isolation stopped working after upgrade to v2.45+">
@@ -212,9 +221,9 @@ This check is not auto-fixable. `/gsd doctor fix` will not rewrite either side b
   </Accordion>
 
   <Accordion title="Node.js version or git not found at startup">
-    **Cause:** GSD v2.45+ checks for Node.js >= 22.18.0 and git availability at startup.
+    **Cause:** GSD checks for Node.js 22.19.0 or newer and Git at startup.
 
-    **Fix:** Install Node.js 22.18+ (24 LTS recommended) and ensure `git` is in your PATH.
+    **Fix:** Install Node.js 22.19+ (24 LTS recommended) and ensure `git` is in your PATH.
   </Accordion>
 </AccordionGroup>
 
@@ -250,11 +259,13 @@ Use `/gsd mcp` to check MCP server status and connectivity at a glance.
 
 ### Reset auto mode state
 
-```bash
-rm .gsd/completed-units.json
+```text
+/gsd stop
+/gsd doctor
+/gsd doctor fix
 ```
 
-Then run `/gsd doctor` to refresh projections and `/gsd auto` to restart from current DB-backed state.
+Read what `/gsd doctor` reports before you run the fix. Then run `/gsd auto` to continue from the state in the database. Do not delete `.gsd/auto.lock`.
 
 ### Reset routing history
 
@@ -272,7 +283,7 @@ Re-renders markdown projections from the authoritative database. Do not use `/gs
 
 ### Explicit legacy markdown import
 
-Follow the [authoritative recovery contract](../../docs/user-docs/migration.md#post-migration) when markdown is the source you intentionally want to import into a missing or damaged database.
+Follow the [authoritative recovery contract](https://github.com/open-gsd/gsd-pi/blob/main/docs/user-docs/migration.md#post-migration) when markdown is the source you intentionally want to import into a missing or damaged database.
 
 ## Getting help
 

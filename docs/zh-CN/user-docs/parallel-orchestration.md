@@ -230,11 +230,11 @@ Workers 会在单元之间检查信号（位于 `handleAgentEnd`）。在 stop �
 
 ### Doctor 集成
 
-`/gsd doctor` 能检测并行会话相关问题：
+运行 `/gsd doctor` 检查工作进程和租约。`/gsd doctor fix` 可以清理失效的工作进程记录。清理后不要假定过期租约已释放。
 
-- **过期的并行会话**：worker 进程已经死亡，但没有清理干净。Doctor 会检查 `.gsd/parallel/*.status.json` 中记录的 PID 和 heartbeat，发现失效后自动清理。
+要释放一条过期租约，请在原来那台 Mac 的本机终端运行 `gsd coordination-maintenance --project /项目绝对路径 --attended-same-machine`。确认前请核对列出的所有持有者。若有任何一项无法确认，请取消。此操作只释放选中的租约。
 
-可以执行 `/gsd doctor --fix` 自动清理。
+单独使用 `--json` 模式时，需要逐行提供 `prepare`、`apply` 或 `receipt` 请求。
 
 ### 过期检测
 
@@ -269,7 +269,6 @@ Coordinator 会在 `refreshWorkerStatuses()` 中执行 stale detection，并自�
 ├── worktrees/                   # Git worktrees（每个 milestone 一个）
 │   ├── M002/                    # M002 的隔离 checkout
 │   │   ├── .gsd/                # M002 自己的状态文件
-│   │   │   ├── auto.lock
 │   │   │   ├── metrics.json
 │   │   │   └── milestones/
 │   │   └── src/                 # M002 的工作副本
@@ -294,7 +293,7 @@ Coordinator 会在 `refreshWorkerStatuses()` 中执行 stale detection，并自�
 
 Workers 会自动把状态持久化到磁盘。如果某个 worker 进程死亡，coordinator 会通过 heartbeat 超时检测到死掉的 PID，并把该 worker 标记为 crashed。重启后，worker 会从磁盘状态继续：崩溃恢复、worktree 重入和 completed-unit 跟踪都会延续之前的状态。
 
-1. 执行 `/gsd doctor --fix` 清理 stale sessions
+1. 执行 `/gsd doctor fix` 清理 stale sessions
 2. 执行 `/gsd parallel status` 查看当前状态
 3. 重新执行 `/gsd parallel start`，为剩余 milestones 启动新的 workers
 

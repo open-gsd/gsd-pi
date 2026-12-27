@@ -40,6 +40,14 @@
 | `/gsd remote` | 控制远程自动模式 |
 | `/gsd help` | 查看所有 GSD 子命令的分类参考及说明 |
 
+从 1.23.0 升级前，请先完成正在进行的 quick task。升级后请重启所有会话，因为旧会话仍可能合并正在执行的任务。
+
+崩溃后，GSD 不会自动合并 quick task 分支。确认原会话已停止后，在任务所在的工作目录中选择一种操作：
+
+- 如果 GSD 给出 `gsd --session "<会话文件>"`，可以用它恢复原会话。
+- 在 `/gsd` 中选择 **Merge quick task**，或运行 `gsd headless cleanup quick` 合并已提交的工作。合并受阻时，无头命令返回 `10`。如果发生冲突，先解决冲突并提交，再删除 quick 分支，之后才能开始下一项任务。
+- 如果无头进程被终止，任务尚无提交或摘要，可用原来的参数和描述重试，例如 `gsd headless quick --resume-task 3 --validate "fix login"`。正常报错退出的任务不能这样重试。请使用原机器、工作树、分支、提交和任务目录。隔离任务的原分支也不能移动。先检查并另存未提交的修改，保持 HEAD 不变。不要同时恢复原会话和重试。
+
 ## Visual Briefs
 
 `/gsd brief` 会让 agent 收集必要的证据，并生成一个响应式的自包含 HTML 文件，用于可视化审查、规划、回顾或演示。用法：
@@ -71,8 +79,12 @@
 | `/gsd mode` | 切换工作流模式（solo / team），同时应用与 milestone ID、git 提交行为和文档相关的协调默认值 |
 | `/gsd config` | （已弃用）设置工具 API key —— 请改用 `/gsd keys`（工具 key）或 `/gsd setup`（provider 配置向导） |
 | `/gsd keys` | API key 管理器：列出、添加、移除、测试、轮换、doctor |
-| `/gsd doctor` | 运行时健康检查与自动修复；问题会实时显示在 widget、visualizer 和 HTML reports 中 |
-| `/gsd inspect` | 查看 SQLite DB 诊断信息 |
+| `/gsd attention` | 在终端查看阻塞项、暂停和待答问题，不会处理这些事项。数据库不可用不代表没有问题。 |
+| `/configs` | 查看发现的 MCP 服务器，包括用户和项目 `.codex/config.toml` 中的 `mcp_servers`。报告不显示网址和命令参数。 |
+| `/gsd doctor` | 检查项目健康状况。若报告 `slice_copy_under_milestone_name`，请[核对旧副本](./troubleshooting.md#升级后提示已移动-slice-文件)。计划目录迁移卡住时，常规修复会暂停，请先预览救援方案。 |
+| `/gsd doctor rescue` | [预览计划文件修复](./troubleshooting.md#计划文件迁移中断)，同意后运行输出中的确认命令。 |
+| `/gsd doctor resolve-evidence` | 按 Doctor 给出的证据 ID、操作和确认参数处理保留的文件。 |
+| `/gsd inspect` | 查看打开数据库后的版本、记录数、最近的决策和需求。 |
 | `/gsd init` | 项目初始化向导：检测、配置并 bootstrap `.gsd/` |
 | `/gsd setup` | 查看全局 setup 状态和配置 |
 | `/gsd skill-health` | 技能生命周期仪表板：使用统计、成功率、token 趋势、过期告警 |
@@ -84,6 +96,12 @@
 | `/gsd migrate` | 将 v1 的 `.planning` 目录迁移到 `.gsd` 格式 |
 | `/gsd recover` | 预览一次显式的旧版 markdown 导入，然后使用 `/gsd recover --preview=<sha256>` 批准所显示的精确哈希 |
 | `/gsd recover <recoveryActionId>` | 提供修复说明和验证证据后，恢复一个已修复的 Task recovery abort 或 remediation |
+| `/gsd rebuild markdown` | 用数据库重建 Markdown，不导入文件中的修改。另行保留已编辑的生成文件。 |
+| `/gsd db bind` | 原工作目录已移动或删除时，将项目数据库绑定到当前工作目录。 |
+| `/gsd db start-empty` | 仅在出现 `authority-missing` 且确定要放弃旧记录时使用。从空数据库开始，不导入文件。 |
+| `/gsd db adopt` | 预览旧数据库中缺失的生命周期记录。先停止自动模式，加 `--apply` 会先备份，再补齐记录。 |
+| `/gsd db restore-backup` | 列出升级前的数据库副本及版本。替换数据库前请[核对恢复步骤](./troubleshooting.md#升级后恢复数据库)。 |
+| `/gsd db prune-quarantine` | 先停止自动模式，列出 `.gsd/quarantine/projections/` 中的副本。保存需要的修改后，加 `--apply` 可永久删除这些副本。 |
 
 两种 `/gsd recover` 形式用于不同的恢复域。无参数形式（及其 `--preview`、`--application` 等选项）仅用于基于证据绑定的旧版 markdown/数据库导入流程。当自动模式报告 terminal Task recovery abort，或 settled Task 带有当前 `remediate` Recovery Action 时，请先修复底层缺陷，再运行 `/gsd recover <recoveryActionId>`。GSD 会检查该操作是否仍符合恢复条件，并提示输入非空的修复说明和具体的验证证据；命令只授权一次新的、与原 lineage 关联的重试，并不会自行执行该重试，因此命令成功后还必须重新运行 `/gsd auto`。过期操作、重复授权、存在 open blocker，或已被后续 Attempt 取代的操作仍会被拒绝。
 
@@ -178,7 +196,7 @@
 | 命令 | 说明 |
 |------|------|
 | `/gsd workflow new` | 创建一个新的 workflow definition（通过 skill） |
-| `/gsd workflow run <name>` | 创建一个 run 并启动自动模式 |
+| `/gsd workflow run <name> [k=v]` | 运行 YAML 工作流。Markdown 插件请用 `/gsd workflow <name>`。 |
 | `/gsd workflow list` | 列出 workflow runs |
 | `/gsd workflow validate <name>` | 校验一个 workflow YAML definition |
 | `/gsd workflow pause` | 暂停自定义 workflow 的自动模式 |
@@ -195,6 +213,8 @@
 | `/gsd extensions disable <id>` | 禁用一个扩展 |
 | `/gsd extensions info <id>` | 查看扩展详情 |
 
+Mac 桌面工具需要本机交互式终端。无头模式、RPC、打印模式和子进程无法使用这些工具。
+
 ## cmux 集成
 
 | 命令 | 说明 |
@@ -205,6 +225,10 @@
 | `/gsd cmux notifications on/off` | 切换 cmux 桌面通知 |
 | `/gsd cmux sidebar on/off` | 切换 cmux 侧边栏元数据 |
 | `/gsd cmux splits on/off` | 切换 cmux subagent 可视化分屏 |
+| `/gsd cmux vault on/off` | 切换 Vault 元数据和会话登记，默认关闭。 |
+| `/gsd cmux resume on/off` | 单独允许 cmux 自动恢复原会话，默认关闭。 |
+
+设置 Vault 需要先在 cmux 中登记。自动恢复会使用原会话文件、会话 ID 和工作目录，请保留原文件和路径。
 
 ## GitHub Sync
 
@@ -255,8 +279,8 @@
 | `gsd --continue`（`-c`） | 恢复当前目录最近一次会话 |
 | `gsd --session <path\|id>` | 恢复指定的 session 文件或 session ID |
 | `gsd --session-dir <dir>` | 使用自定义目录存储和查找 sessions |
-| `gsd --model <id>` | 为当前会话覆盖默认模型 |
-| `gsd --thinking <level>` | 覆盖当前会话的 thinking level。有效值：`off`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max` |
+| `gsd --model <id>` | 仅为当前会话指定模型，不改变已保存的默认设置 |
+| `gsd --thinking <level>` | 仅为当前会话指定 thinking level，不改变已保存的默认设置。有效值为 `off`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`。Claude Code 的 Opus 5.6 和 Sonnet 5.6 会把 `off` 按 `low` 处理。 |
 | `gsd --print "msg"`（`-p`） | 单次 prompt 模式（无 TUI） |
 | `gsd --mode <text\|json\|rpc\|mcp>` | 非交互使用时的输出模式 |
 | `gsd --list-models [search]` | 列出可用模型并退出 |
@@ -273,10 +297,11 @@
 | `gsd config` | 配置搜索和文档工具所需的全局 API keys（保存到 `~/.gsd/agent/auth.json`，对所有项目生效）。见 [Global API Keys](./configuration.md#global-api-keys-gsd-config)。 |
 | `gsd update` | 更新到最新版本 |
 | `gsd headless new-milestone` | 根据上下文文件创建新的 milestone（headless，无需 TUI） |
+| `gsd read snapshot --json --project <path>` | 读取数据库快照，含 `data.authority.schemaVersion`。没有数据库时不会改读 Markdown。 |
 
 ## Headless 模式
 
-`gsd headless` 可在无 TUI 的情况下运行 `/gsd` 命令，适合 CI、cron job 和脚本自动化。它会在 RPC 模式下启动一个子进程，自动回应交互式提示、检测完成状态，并用有意义的退出码退出。
+用 `gsd headless` 可在没有 TUI 的情况下执行命令。`status` 和 `auto` 等会话命令会启动 RPC 子进程。`migrate`、`query`、`discard-milestone`、`recover`、`doctor` 和 `doctor rescue` 这六个直接执行的命令不使用会话计时器，也不检查模型。请查看这些命令各自的输出和退出码。
 
 ```bash
 # 运行自动模式（默认）
@@ -285,14 +310,14 @@ gsd headless
 # 运行一个单元
 gsd headless next
 
-# 即时 JSON 快照，无需 LLM，约 50ms
+# 获取 JSON 快照，无需模型会话
 gsd headless query
 
 # 用于 CI 的超时参数
 gsd headless --timeout 600000 auto
 
-# 带 model/thinking 覆盖的 auto 简写
-gsd auto --model claude-code/sonnet --thinking medium
+# 从 gsd --list-models 中选择可用的模型 ID
+gsd headless auto --model claude-code/claude-sonnet-5-6 --thinking medium
 
 # 强制指定一个 phase
 gsd headless dispatch plan
@@ -309,22 +334,28 @@ echo "Build a CLI tool" | gsd headless new-milestone --context -
 
 | 参数 | 说明 |
 |------|------|
-| `--timeout N` | 超时行为和默认值请参阅[英文命令参考](../../user-docs/commands.md#headless-mode) |
+| `--timeout N` | 每次尝试的时限，单位为毫秒。若 GSD 在崩溃后重启，计时会重新开始。设为 `0` 可取消时限。多数会话默认 `300000` 毫秒（5 分钟）。`auto` 仅在明确设置时才限制每次尝试的时长。`new-milestone` 的创建阶段默认 `600000` 毫秒（10 分钟），即使传入 `300000` 也按 10 分钟处理。 |
 | `--max-restarts N` | 崩溃时自动重启并指数退避（默认 3）。设为 0 可关闭 |
 | `--json` | 以 JSONL 形式把所有事件流式输出到 stdout |
-| `--model ID` | 覆盖 headless 会话使用的模型 |
+| `--model ID` | 指定 headless 会话使用的模型。如果找不到指定模型，GSD 会在发送提示前退出，退出码为 `1`。 |
 | `--thinking LEVEL` | 覆盖 headless 会话的 thinking level。有效值：`off`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max` |
 | `--context <file>` | 给 `new-milestone` 提供上下文文件（用 `-` 表示 stdin） |
 | `--context-text <text>` | 给 `new-milestone` 提供内联上下文文本 |
-| `--auto` | 在创建 milestone 后直接接续自动模式 |
+| `--auto` | 使用 `new-milestone --auto` 时，每次尝试的时限只适用于创建 milestone 的阶段。进入自动模式后，即使明确设置了 `--timeout`，GSD 也会取消该时限。每个单元仍有自己的时限。 |
 
-**退出码：** 请参阅[英文命令参考](../../user-docs/commands.md#headless-mode)。
+**会话退出码：** `0` 表示完成，`1` 表示拒绝执行、出错或超时，`10` 表示阻塞，`11` 表示取消。使用 `--json` 或 `--output-format stream-json` 时，请读取会话事件流末尾 `headless_result` 的 `status` 和 `exitCode`。反复没有进展时，`no-work-deterministic` 会以 `1` 退出，避免自动重启循环。
 
 任何 `/gsd` 子命令都可以作为位置参数使用，例如：`gsd headless status`、`gsd headless doctor`、`gsd headless dispatch execute` 等。
 
+`next` 和 `quick` 不会仅因 15 秒没有输出而结束，每次尝试的时限仍然有效。
+
+- `gsd headless recover` 会先预览旧版 Markdown 导入。核对后使用输出中的 `--preview=...` 批准。它不能恢复指定的任务。
+- `gsd headless discard-milestone M015 --orphan-only` 只删除未使用且没有生命周期记录的数据库预留项。已有生命周期记录的 milestone 请用 `/gsd discard <milestone-id>` 取消并保留历史。
+
 ### `gsd headless query`
 
-它会返回单个 JSON 对象，包含完整项目快照，无需 LLM 会话，也无需 RPC 子进程，响应几乎即时（约 50ms）。这是 orchestration 工具和脚本检查 GSD 状态的推荐方式。
+返回一个 JSON 项目快照，无需模型会话或 RPC 子进程。此命令会打开数据库，请在[升级前备份项目](./troubleshooting.md#从-1230-升级到-1240)。
+如果数据库版本高于当前 GSD 支持的版本，`query` 会向标准错误输出原因，并以 `1` 退出。
 
 ```bash
 gsd headless query | jq '.state.phase'

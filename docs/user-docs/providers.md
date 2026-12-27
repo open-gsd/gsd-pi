@@ -43,7 +43,7 @@ Step-by-step setup instructions for every LLM provider GSD supports. If you ran 
 | Amazon Bedrock | IAM credentials | `AWS_PROFILE` or `AWS_ACCESS_KEY_ID` | — |
 | Vertex AI | ADC | `GOOGLE_APPLICATION_CREDENTIALS` | — |
 | Azure OpenAI | API key | `AZURE_OPENAI_API_KEY` | — |
-| Ollama | None (local) | — | `models.json` required |
+| Ollama | None (local) | — | Automatic discovery |
 | LM Studio | None (local) | — | `models.json` required |
 | vLLM / SGLang | None (local) | — | `models.json` required |
 
@@ -316,6 +316,8 @@ gsd config
 
 Requires an active GitHub Copilot subscription.
 
+On Copilot, `gpt-6.1-terra` uses the Responses API with a 400,000-token context and up to 128,000 output tokens. Choose a thinking level other than `off`.
+
 ### Amazon Bedrock
 
 Bedrock uses AWS IAM credentials, not API keys. Any of these work:
@@ -334,6 +336,8 @@ export AWS_BEARER_TOKEN_BEDROCK="..."
 ```
 
 ECS task roles and IRSA (Kubernetes) are also detected automatically.
+
+Set `AWS_REGION` (or `AWS_DEFAULT_REGION` if unset) when a model is listed only under inference profiles. For an unprefixed model ID, GSD tries a matching regional profile first. In supported commercial regions it can fall back to a global profile, which can process requests in other regions. GovCloud never uses that fallback. To control the choice or if GSD can’t choose, select a listed profile explicitly with `/model`.
 
 ### Anthropic on Vertex AI
 
@@ -358,7 +362,7 @@ export AZURE_OPENAI_API_KEY="..."
 
 ## Local Providers
 
-Local providers run on your machine. They require a `models.json` configuration file because GSD needs to know the endpoint URL and which models are available.
+GSD discovers models on a running Ollama server. For other local servers, specify the endpoint and available models in `models.json`.
 
 **Config file location:** `~/.gsd/agent/models.json`
 
@@ -383,39 +387,11 @@ ollama pull llama3.1:8b
 ollama pull qwen2.5-coder:7b
 ```
 
-**Step 3 — Create `~/.gsd/agent/models.json`:**
+**Step 3 — Select the model**
 
-```json
-{
-  "providers": {
-    "ollama": {
-      "baseUrl": "http://localhost:11434/v1",
-      "api": "openai-completions",
-      "apiKey": "ollama",
-      "compat": {
-        "supportsDeveloperRole": false,
-        "supportsReasoningEffort": false
-      },
-      "models": [
-        { "id": "llama3.1:8b" },
-        { "id": "qwen2.5-coder:7b" }
-      ]
-    }
-  }
-}
-```
+Open `/model` in GSD and select your Ollama model. You don’t need a `models.json` entry. If the model is missing, check that `ollama serve` is running and that you pulled the model.
 
-The `apiKey` is required by the config schema but Ollama ignores it — any value works.
-
-**Step 4 — Select the model:**
-
-Inside GSD, type `/model` and pick your Ollama model.
-
-**Ollama tips:**
-
-- Ollama does not support the `developer` role or `reasoning_effort` — always set `compat.supportsDeveloperRole: false` and `compat.supportsReasoningEffort: false`.
-- If you get empty responses, check that `ollama serve` is running and the model is pulled.
-- Context window and max tokens default to 128K / 16K if not specified. Override these if your model has different limits.
+For `:cloud` and `-cloud` models, GSD estimates cost when it knows the price. If it warns that a price is missing, the displayed `$0` doesn’t mean the model is free.
 
 ### LM Studio
 
@@ -591,6 +567,10 @@ For the full reference on `compat` fields, `modelOverrides`, value resolution, a
 ---
 
 ## Common Pitfalls
+
+### A model stream stops responding
+
+OpenAI-compatible completions, OpenAI and Azure Responses, Codex SSE, Anthropic SSE, Google Interactions and Pi Messages stop after 10 minutes without stream data or events. Set `GSD_STREAM_IDLE_TIMEOUT_MS` in milliseconds to change the wait. Set it to `0` to disable this check. The headless session’s `--timeout` is separate.
 
 ### "Authentication failed" with a valid key
 

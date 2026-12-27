@@ -2,7 +2,7 @@
 
 如果你是通过 Homebrew 安装 Node.js（`brew install node`），那你跟踪的是**当前最新正式版本**，其中可能包含奇数版本的开发分支（例如 23.x、25.x）。这些版本并不是 LTS，可能带来破坏性变更或稳定性问题。
 
-GSD 要求 Node.js **v22.18.0 或更高版本**，并且在 **LTS（偶数版本）** 上运行效果最好。本指南展示如何用 Homebrew 固定到 Node 24 LTS。
+GSD 要求 Node.js **v22.19.0 或更高版本**，并且在 **LTS（偶数版本）** 上运行效果最好。本指南展示如何用 Homebrew 固定到 Node 24 LTS。
 
 ## 检查当前版本
 
@@ -33,6 +33,8 @@ brew link --overwrite node@24
 node --version
 # 应显示 v24.x.x
 ```
+
+启动工作流 MCP 和内置浏览器助手时，如果 Homebrew 的 `opt` 路径指向同一 Node 程序，或旧版本已移除，GSD 会优先使用该稳定路径。
 
 ## 为什么要固定到 LTS？
 

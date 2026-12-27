@@ -8,7 +8,7 @@ This document maps **what protects what** across local scripts and CI. Use it wh
 |------|-------------|---------------|---------------|
 | Every push | `npm run verify:fast` | `fast-gates` | Yes |
 | Fast iteration while editing | `npm run verify:pr` | Parts of `build`, `unit` and `package-e2e` | No — not sufficient alone |
-| Decide whether the heavy merge gate is needed | `npm run verify:merge:needed -- --base upstream/main` | `fast-gates` path classification | No — advisory |
+| Decide whether the heavy merge gate is needed | `npm run verify:merge:needed` | `fast-gates` path classification | No — advisory |
 | **Before requesting PR review on heavy-code changes** | **`npm run verify:merge`** | `build` and most of `unit`, `integration` and `package-e2e` | Yes (when `heavy-code-changed`) |
 | Full evaluation baseline | `npm run test:evaluation` | Partial (blocking tiers + auxiliary) | No |
 | Repo-wide coverage report | `npm run test:coverage:full` | `Coverage report` workflow | Separate workflow |
@@ -58,6 +58,8 @@ same-stem test file.
 
 When `heavy-code-changed=true`, `build` compiles the native addon, core and web host. CI keeps the portable and web archives for three days so failed jobs can reuse them. After they expire, rerun the full workflow to rebuild them.
 
+`node22-smoke` starts the built CLI on Node 22.19.0, the oldest supported version.
+
 Three Linux jobs restore the build and run in parallel.
 
 1. `unit` splits the compiled files across three runners. Part 1 runs the isolated performance baseline first. Each part checks the completed file list.
@@ -65,9 +67,10 @@ Three Linux jobs restore the build and run in parallel.
 3. `package-e2e` runs extension type checks, package validation, workspace and extension coverage checks, package tests, `@gsd/pi-ai`, daemon tests, e2e and G8. Docker e2e runs when `docker-changed=true`.
 
 For `portability-changed=true`, `package-e2e` sets up the same Rust toolchain and cache as `build` before running native package tests. Other changes skip those native tests.
-Compiled package tests use Node's `--test-force-exit` so leaked handles in one package do not idle until the CI watchdog fires after all assertions pass.
 
-Run `npm run verify:merge:needed -- --base upstream/main` first. For heavy changes, `npm run verify:merge` runs the main checks sequentially, including `verify:extension-coverage`. It needs Rust to build the native addon and stages it in `dist-test/native/addon/` for compiled tests. Check the separate performance, daemon and G8 results in CI.
+Each compiled package test file runs in its own process. A file fails when its final test summary is missing or reports a failure. `PACKAGE_TEST_CONCURRENCY` sets how many run at once. `PACKAGE_TEST_TIMEOUT_MS` (default `180000`) and `NATIVE_PACKAGE_TEST_TIMEOUT_MS` (default `600000`) set the time limit.
+
+Run `npm run verify:merge:needed` first. For heavy changes, `npm run verify:merge` runs the main checks sequentially, including `verify:extension-coverage`. It needs Rust to build the native addon and stages it in `dist-test/native/addon/` for compiled tests. Check the separate performance, daemon and G8 results in CI.
 
 `verify:fast` also runs:
 

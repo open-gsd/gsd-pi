@@ -100,6 +100,8 @@ This opens an interactive wizard showing which keys are configured and which are
 | Firecrawl Search | `FIRECRAWL_API_KEY` | Web search and page extraction for non-Anthropic models | [firecrawl.dev](https://firecrawl.dev) |
 | Context7 Docs | `CONTEXT7_API_KEY` | Library documentation lookup | [context7.com/dashboard](https://context7.com/dashboard) |
 
+To use SpecStream, set `SPECSTREAM_API_KEY` and run `/search-provider specstream`. Automatic selection skips it. If you select it without a key, search is unavailable. If your network restricts outbound requests, allow `api.specstream.ai`.
+
 ### How it works
 
 1. `/gsd config` saves keys to `~/.gsd/agent/auth.json`
@@ -736,6 +738,8 @@ For missing-command handling and the task-evidence exception, see [Auto Mode —
 
 Verification commands must be simple executable commands. Shell piping (`|`) is supported, but logical OR (`||`) is rejected. GSD also rejects redirects (`>` and `<`), semicolons, backticks, and command substitution (`$(...)`) because verification is run as a controlled command list, not as an arbitrary shell program.
 
+If your own prompts, hooks or extensions call the Bash tool, replace `timeout` in seconds with `timeout_ms` in milliseconds. For 30 seconds, pass `"timeout_ms": 30000`. This sets a limit for one command, independent of the headless `--timeout` flag.
+
 For `gsd_exec`, verification-oriented workloads include builds, tests, linting, type checks, and verification commands. An explicit `context_mode.exec_timeout_ms` takes precedence over `verification_timeout_ms`; unrelated `gsd_exec` workloads keep the sandbox's 30-second default when `context_mode.exec_timeout_ms` is unset.
 
 An explicit `timeout_ms` on a `gsd_exec` / `gsd_uat_exec` call, and `context_mode.exec_timeout_ms`, accept up to 3600000 ms (one hour), so a long verification command can run in the foreground inside the unit's process tree (bounded by the unit's `auto_supervisor.hard_timeout_minutes`). Note that when `gsd_exec` runs through the workflow MCP server, a silent call is still subject to that server's `GSD_MCP_WORKFLOW_TIMEOUT_MS` deadline for the steps around the command and to the MCP client's own limits (Claude Code ends a stdio MCP call that shows no result and no progress for 30 minutes).
@@ -1266,6 +1270,8 @@ context_management:
   compaction_threshold_percent: 0.60 # soft warning at 60% context usage (0.5-0.95, default: 0.60)
   tool_result_max_chars: 800         # cap individual tool result content (200-10000, default: 800)
 ```
+
+Leave `context_management.superseded_injections` at `keep` (default) to preserve the cached prompt prefix. Use `drop` to omit older copies of updated context from model requests. This can save input tokens but reduce cache reuse.
 
 ### `service_tier`
 

@@ -1,6 +1,6 @@
 # Environment Variables
 
-For `GSD_WEB_*` variables, see the authoritative [configuration reference](../../docs/user-docs/configuration.md#environment-variables).
+For `GSD_WEB_*` variables, see the authoritative [configuration reference](https://github.com/open-gsd/gsd-pi/blob/main/docs/user-docs/configuration.md#environment-variables).
 
 ## GSD Configuration
 
@@ -15,6 +15,7 @@ For `GSD_WEB_*` variables, see the authoritative [configuration reference](../..
 | `GSD_WORKFLOW_PROJECT_ROOT` | current working directory | Canonical project root for the packaged `gsd-workflow` MCP server. Used by workflow tools and by the stale-process registry key in `$GSD_HOME/mcp-instances.json`. |
 | `GSD_WORKFLOW_EXECUTORS_MODULE` | auto-discovered when possible | Optional absolute path or `file:` URL for the shared workflow executor module used by `gsd-workflow` mutation tools. |
 | `GSD_WORKFLOW_WRITE_GATE_MODULE` | auto-discovered when possible | Optional absolute path or `file:` URL for the shared write-gate module used by `gsd-workflow` mutation tools. |
+| `GSD_STREAM_IDLE_TIMEOUT_MS` | `600000` | How long GSD waits for the next data of a model answer, in milliseconds. `0` turns the limit off. |
 | `GSD_CURSOR_DISABLE` | (unset) | Set to literal `1` to disable the bundled `cursor-agent` model provider. |
 | `GSD_CURSOR_DEBUG` | (unset) | Set to any value to print Cursor Agent readiness probe diagnostics to stderr. |
 | `CURSOR_AGENT_BIN` | `cursor-agent` | Optional command or absolute path for the Cursor Agent CLI when it is not on `PATH`. |
@@ -62,6 +63,7 @@ For `GSD_WEB_*` variables, see the authoritative [configuration reference](../..
 |----------|---------|
 | `TAVILY_API_KEY` | Tavily web search |
 | `BRAVE_API_KEY` | Brave web search |
+| `SPECSTREAM_API_KEY` | SpecStream web search. Used only if you choose SpecStream, for example with `/search-provider specstream`. `auto` never picks it. |
 | `CONTEXT7_API_KEY` | Context7 documentation lookup |
 | `DISCORD_BOT_TOKEN` | Discord remote questions |
 | `TELEGRAM_BOT_TOKEN` | Telegram remote questions |

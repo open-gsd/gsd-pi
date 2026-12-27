@@ -47,13 +47,15 @@
 | `/gsd config` | Re-run provider setup wizard |
 | `/gsd keys` | API key manager |
 | `/gsd doctor` | Runtime health checks with auto-fix |
+| `/gsd doctor rescue` | Repair a project that is stuck between two file layouts; shows a preview first |
+| `/gsd attention` | List what waits for you; changes nothing |
 | `/gsd inspect` | Show database diagnostics |
 | `/gsd init` | Project init wizard |
 | `/gsd setup` | Global setup status |
 | `/gsd skill-health` | Skill lifecycle dashboard |
 | `/gsd hooks` | Show configured hooks |
 | `/gsd migrate` | Preview a v1 `.planning` migration to DB-backed `.gsd`; apply it with `--preview=<sha256>` |
-| `/gsd recover` | See the [authoritative commands reference](../../docs/user-docs/commands.md) for the evidence-bound Preview, verified Import Application, and recovery contract |
+| `/gsd recover` | See the [authoritative commands reference](https://github.com/open-gsd/gsd-pi/blob/main/docs/user-docs/commands.md) for the evidence-bound Preview, verified Import Application, and recovery contract |
 | `/gsd rebuild markdown` | Rebuild markdown projections from the canonical database; stale completion projections are quarantined, not imported |
 | `/gsd codebase [generate\|update\|stats]` | Manage `.gsd/CODEBASE.md`; parent workspaces include declared child repositories under repo-labeled sections |
 

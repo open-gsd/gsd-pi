@@ -22,6 +22,8 @@ Plan (with integrated research) → Execute (per task) → Complete → Reassess
 - **Reassess** — checks if the roadmap still makes sense
 - **Validate Milestone** — reconciliation gate after all slices complete; compares roadmap success criteria against actual results, catches gaps before sealing the milestone
 
+If milestone validation returns `needs-attention`, auto mode retries once. If it happens again, auto mode pauses for you. Check `/gsd status`, address the findings, then run `/gsd validate-milestone`.
+
 When progressive planning is enabled, GSD fully plans the first slice and may leave later slices as sketches. Those slices render in the milestone roadmap projection (`NN-ROADMAP.md` under `.gsd/phases/<NN-slug>/` for flat-phase projects) with a `` `[sketch]` `` badge, meaning the slice has an approved scope boundary but has not yet been expanded into task plans. Auto mode runs `refine-slice` just before execution to convert the sketch into a full slice plan using the current codebase and prior slice summaries.
 
 ### Idempotent Milestone Completion
@@ -43,6 +45,8 @@ When milestone history contains only `.gsd/` artifact changes (for example plann
 The SQLite database is the runtime source of truth for milestones, slices, tasks, requirements, summaries, and completion status. Durable decisions and project knowledge use the same database through the `memories` table: decisions are stored as `architecture` memories, and KNOWLEDGE patterns/lessons are stored as `pattern`/`gotcha` memories.
 
 Markdown files in `.gsd/` are rendered projections for review, prompts, and git-friendly history. `.gsd/DECISIONS.md` is projected from architecture memories, and `.gsd/KNOWLEDGE.md` is projected from memory rows; editing those projections does not override the database unless a command imports or saves the change through GSD.
+
+If you reopen a slice, look in `.gsd/quarantine/projections/` for edited summaries. Differences between files and database records in a parked milestone no longer block step mode for an active milestone.
 
 Execute-task units use durable Attempt records. Before the worker starts, auto mode must hold a milestone lease and coordination dispatch, move the canonical task lifecycle to `in_progress`, create a running Attempt, and append an `execute` Kernel checkpoint. If an old worker is replaced by a newer lease, the old Attempt is settled as `interrupted` and the replacement Attempt links back to it as retry history.
 
@@ -230,7 +234,7 @@ The command ran, but the host did not record this run: <reason>. This run is not
 
 The warning is about recording, not about the command's outcome: it can accompany a failed exit, a timeout, or a cancellation just the same. For older results with no `details` field, the standalone renderer recognizes a recording warning only when the complete historical footer appears at the end of the output; marker-like text remains ordinary output. Structured results use `details.run_not_recorded`; an explicitly present empty `details` object disables raw-text inference. When an external tool result omits `details`, the agent loop preserves that absence so the complete-footer fallback can handle older recording warnings. An ordinary legacy command that prints the exact full historical footer is indistinguishable from that footer in text-only history. Take the last line seriously — do not rerun a mutating or long-running command only to get its output into the record. `gsd_exec_search` lists previous runs from `.gsd/exec/*.meta.json` (with a short output preview) so a prior sandboxed run can be found and reused instead of repeated. Runs outside a GSD project (no `.gsd/` workflow database) still write their `.gsd/exec/` logs, but nothing records them in the database and they carry no verification evidence weight.
 
-Display boundaries: the transcript shows one compact row per completed tool call; press `ctrl+o` to expand tool output (the same toggle collapses it again). Expanded, a `gsd_exec`/`gsd_uat_exec` call renders as a small card — the tool label plus the purpose in muted italic text, or a runtime label such as `Bash script` when there is no purpose — and the result renders from the structured fields stored with the run: a status line with the exit label and duration, the `stdout`/`stderr` byte rows, the recording warning when present, and a short output preview labeled as the tail of the captured output, not the full log. A stream row is omitted, not zeroed, when its metadata is missing entirely, and `?B` marks a stored path without a byte count; `0B` in the result text means a genuinely empty capture. Long previews are elided (a trailing `…` for an overlong line, `… (N more lines hidden)` when whole lines are dropped) and display text is stripped of terminal escape sequences. A failed run renders expanded by default: runs that carry preview fields render as a structured failure card — status, the `stdout`/`stderr` log rows, a bounded stdout preview and a bounded labeled stderr-diagnostics preview sharing the error budget, and the recording warning, when present, kept visible below them — while other failures show bounded original error text with the warning kept visible below it. The renderer does not reopen `.gsd/exec/` metadata files to enrich a result, so an old session renders only what was stored at run time — results without structured fields fall back to bounded raw content and are not retroactively expanded. MCP and other remote clients receive the same raw text content plus additive structured fields (such as run id, `exit_code`, `duration_ms`, `signal`, byte counts and truncation flags, `stdout_path`/`stderr_path`, `meta_path`, `purpose` when one was given, `digest`, `stderr_excerpt` on failed runs that captured both streams, and `run_not_recorded` when the warning above fires) and control their own presentation; GSD does not promise that a remote client's styling matches the native TUI.
+A compact file read can include a second row with a preview. Press `Ctrl+O` to expand or collapse tool output. Expanded, a `gsd_exec`/`gsd_uat_exec` call renders as a small card — the tool label plus the purpose in muted italic text, or a runtime label such as `Bash script` when there is no purpose — and the result renders from the structured fields stored with the run: a status line with the exit label and duration, the `stdout`/`stderr` byte rows, the recording warning when present, and a short output preview labeled as the tail of the captured output, not the full log. A stream row is omitted, not zeroed, when its metadata is missing entirely, and `?B` marks a stored path without a byte count; `0B` in the result text means a genuinely empty capture. Long previews are elided (a trailing `…` for an overlong line, `… (N more lines hidden)` when whole lines are dropped) and display text is stripped of terminal escape sequences. A failed run renders expanded by default: runs that carry preview fields render as a structured failure card — status, the `stdout`/`stderr` log rows, a bounded stdout preview and a bounded labeled stderr-diagnostics preview sharing the error budget, and the recording warning, when present, kept visible below them — while other failures show bounded original error text with the warning kept visible below it. The renderer does not reopen `.gsd/exec/` metadata files to enrich a result, so an old session renders only what was stored at run time — results without structured fields fall back to bounded raw content and are not retroactively expanded. MCP and other remote clients receive the same raw text content plus additive structured fields (such as run id, `exit_code`, `duration_ms`, `signal`, byte counts and truncation flags, `stdout_path`/`stderr_path`, `meta_path`, `purpose` when one was given, `digest`, `stderr_excerpt` on failed runs that captured both streams, and `run_not_recorded` when the warning above fires) and control their own presentation; GSD does not promise that a remote client's styling matches the native TUI.
 
 Illustrative examples with synthetic ids and paths — these show shapes, not live evidence. A normal result is shown above (its `0B` stderr is also the empty-stderr case). A truncated capture marks the capped stream:
 
@@ -285,6 +289,8 @@ At the start of each unit, GSD injects the project Rules, read from the database
 ### Context Pressure Monitor
 
 When context usage reaches 70%, GSD sends a wrap-up signal to the agent, nudging it to finish durable output (commit, write summaries) before the context window fills. This prevents sessions from hitting the hard context limit mid-task with no artifacts written.
+
+When the provider supports prompt caching and caching is enabled, a compaction summary can reuse the session’s cached prompt prefix.
 
 ### Meaningful Commit Messages
 
@@ -410,6 +416,8 @@ See [Cost Management](./cost-management.md).
 After each slice completes, the roadmap is reassessed. If the work revealed new information that changes the plan, slices are reordered, added, or removed before continuing. Removed pending slices and tasks remain in database history as cancelled, disappear from the active roadmap or plan projection, and must be explicitly reopened before their IDs can be reused. This can be skipped with the `balanced` or `budget` token profiles.
 
 ### Verification Enforcement
+
+When you replace a task’s saved Verify command, the next retry uses the new command. The previous failure stays in the history.
 
 Configure shell commands that run automatically after every task execution:
 
@@ -563,6 +571,8 @@ GSD polls for incoming Telegram commands every ~5 seconds while auto-mode is act
 See [Remote Questions — Telegram Commands](./remote-questions.md#telegram-commands) for the full command reference and setup instructions.
 
 ## Dashboard
+
+In the terminal footer, an unavailable job or subagent count means GSD couldn’t read it. It doesn’t mean zero.
 
 `Ctrl+Alt+G` or `/gsd status` shows real-time progress:
 

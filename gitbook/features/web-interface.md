@@ -46,7 +46,7 @@ This exposes terminal and file APIs to any client that can reach the server unle
 
 ## Local Architecture
 
-See the authoritative [Web Interface architecture guide](../../docs/user-docs/web-interface.md#architecture).
+See the authoritative [Web Interface architecture guide](https://github.com/open-gsd/gsd-pi/blob/main/docs/user-docs/web-interface.md#architecture).
 
 ## Platform Notes
 

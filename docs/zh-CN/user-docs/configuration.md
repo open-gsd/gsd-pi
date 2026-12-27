@@ -73,6 +73,8 @@ token_profile: balanced
 | Firecrawl Search | `FIRECRAWL_API_KEY` | 为非 Anthropic models 提供 Web 搜索与页面提取 | [firecrawl.dev](https://firecrawl.dev) |
 | Context7 Docs | `CONTEXT7_API_KEY` | 库文档检索 | [context7.com/dashboard](https://context7.com/dashboard) |
 
+要使用 SpecStream，请设置 `SPECSTREAM_API_KEY` 并运行 `/search-provider specstream`。自动选择会跳过它。如果手动选中但没有设置密钥，搜索将不可用。若网络限制出站请求，请允许访问 `api.specstream.ai`。
+
 ### 工作方式
 
 1. `/gsd config` 会把 keys 保存到 `~/.gsd/agent/auth.json`
@@ -395,6 +397,10 @@ verification_max_retries: 2       # 最大重试次数（默认：2）
 | `verification_auto_fix` | boolean | `true` | 可运行的 verification 命令失败时是否自动重试 |
 | `verification_max_retries` | number | `2` | 对可运行但失败的命令自动修复重试的最大次数 |
 
+如果 slice 规划拒绝 Verify 字段，请改用可运行的命令，例如把复杂的命令链放入脚本并填写脚本路径。执行前检查发现有不支持的命令且没有可运行的命令时，即使字段里还有说明文字，也会停止执行。
+
+如果自定义提示、钩子或扩展调用 Bash 工具，请把以秒为单位的 `timeout` 改为以毫秒为单位的 `timeout_ms`。例如，30 秒应写成 `"timeout_ms": 30000`。这只限制单条命令，与无头会话的 `--timeout` 参数无关。
+
 缺少可执行文件时的处理方式及任务证据例外，参见[自动模式验证规则（英文）](../../user-docs/auto-mode.md#verification-enforcement)。
 
 <a id="url-blocking-fetch_page"></a>
@@ -632,6 +638,8 @@ post_unit_hooks:
 
 如果 `plan-slice` 或 `plan-milestone` 结束后，阻塞式 `retry-unit` 评审返回 `needs-rework`，自动模式会在执行任务前暂停，即使无人值守也会等待。请查看暂停提示中的原因，修改计划后在同一会话中运行 `/gsd auto` 重新评审。另开会话可能会跳过这次评审。如果决定接受原计划，请先让代理为提示中指定的 hook 和单元记录 `pass` 及你的理由，再恢复运行。
 
+钩子要求重试时，会移除当前工作目录中的钩子结果。如果重试的是任务，GSD 会先重新打开任务并移除项目中的任务摘要。若摘要位于链接目录中或只命名为 `tasks/SUMMARY.md`，请按提示处理，再运行 `/gsd auto`。
+
 ### `pre_dispatch_hooks`
 
 在 dispatch 前拦截某个单元。支持三种动作：
@@ -765,6 +773,8 @@ context_management:
   compaction_threshold_percent: 0.60 # 在 60% 上下文使用率处触发软警告（0.5-0.95，默认：0.60）
   tool_result_max_chars: 800         # 单个 tool result 的最大字符数（200-10000，默认：800）
 ```
+
+保留 `context_management.superseded_injections` 的默认值 `keep` 有助于复用缓存的提示前缀。设为 `drop` 可在发送模型请求时省略已更新上下文的旧副本，节省输入 token，但可能降低缓存复用率。
 
 ### `service_tier`
 

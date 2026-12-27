@@ -9,12 +9,12 @@ The file reloads each time you open `/model` — no restart needed.
 
 ## Minimal example
 
-For local models (Ollama, LM Studio, vLLM):
+GSD discovers models on a running Ollama server automatically. No `models.json` entry is needed. To add a separate provider for Ollama’s OpenAI-compatible endpoint, use this example.
 
 ```json
 {
   "providers": {
-    "ollama": {
+    "ollama-local": {
       "baseUrl": "http://localhost:11434/v1",
       "api": "openai-completions",
       "apiKey": "ollama",
@@ -27,7 +27,7 @@ For local models (Ollama, LM Studio, vLLM):
 }
 ```
 
-The `apiKey` is required but Ollama ignores it — any value works.
+The `apiKey` in this example is a placeholder. Local Ollama ignores it.
 
 Some OpenAI-compatible servers can return 400 errors when prior assistant `reasoning_content` is replayed (commonly seen on certain vLLM/TensorRT-LLM deployments). Set `compat.stripReasoningContent` to `true` to strip those replayed fields from outbound history.
 
