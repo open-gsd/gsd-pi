@@ -9,7 +9,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, execSync } from "node:child_process";
 import {
-  existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync,
+  chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync,
   renameSync, rmSync, symlinkSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -27,6 +27,7 @@ import {
 import {
   createWorktree,
   isInsideWorktreesDir,
+  KeptWorktreeFolderError,
   removeWorktree,
   removeWorktreeDetailed,
 } from "../worktree-manager.ts";
@@ -612,41 +613,140 @@ test("a link in place of a slice worktree is refused and kept", (t) => {
   assertRefused(fixture, "M001-S01", () => _createSliceWorktreeForTest(fixture.base, "M001", "S01"));
 });
 
-test("an unavailable Git record does not turn a slice worktree into a leftover", (t) => {
+/** Lets nobody read the file at `path`. Returns the call that allows it again. */
+function denyRead(path: string): () => void {
+  if (process.platform === "win32") {
+    const everyone = "*S-1-1-0";
+    execFileSync("icacls", [path, "/deny", `${everyone}:(R)`], { stdio: "ignore" });
+    return () => void execFileSync("icacls", [path, "/remove:d", everyone], { stdio: "ignore" });
+  }
+  const { mode } = lstatSync(path);
+  chmodSync(path, 0o000);
+  return () => chmodSync(path, mode);
+}
+
+/** The start of slice M001/S01 stops with the message for kept folders, and every byte of its folder stays. */
+function assertSliceKept(base: string, wtPath: string, prepare: () => (() => void) | void = () => {}): void {
+  const before = snapshot(wtPath);
+  const restore = prepare();
+  let error: unknown;
+  try { _createSliceWorktreeForTest(base, "M001", "S01"); } catch (thrown) { error = thrown; }
+  restore?.();
+  assert.deepEqual(snapshot(wtPath), before);
+  assert.ok(error instanceof KeptWorktreeFolderError, `stopped with: ${String(error)}`);
+  assert.ok(error.message.includes(`${wtPath} stays where it is`), error.message);
+}
+
+/** Leaves the state of a coordinator that ended while its worker for slice `sliceId` ran; the worker is gone too. */
+function saveLostWorker(base: string, sliceId: string): void {
+  writeFileSync(join(base, ".gsd", "slice-orchestrator.json"), JSON.stringify({
+    active: true,
+    workers: [{ milestoneId: "M001", sliceId, pid: 2147483646, worktreePath: "", startedAt: 1, state: "running", completedUnits: 0, cost: 0 }],
+    totalCost: 0,
+    maxWorkers: 1,
+    startedAt: 1,
+    basePath: base,
+  }));
+}
+
+/** Ways in which Git or gsd cannot read the record of the slice worktree at `path`. */
+const BROKEN_RECORDS: Record<string, (fixture: Fixture, path: string) => void> = {
+  "a link loop": ({ base }, path) => {
+    const [one, two] = ["loop1", "loop2"].map((name) => join(base, ".git", "worktrees", name)) as [string, string];
+    symlinkSync(two, one, "junction");
+    symlinkSync(one, two, "junction");
+    writePointer(path, one);
+  },
+  "a link to a missing folder": ({ base }, path) => {
+    const record = join(base, ".git", "worktrees", "offline");
+    symlinkSync(join(base, "unavailable"), record, "junction");
+    writePointer(path, record);
+  },
+  "a missing record": ({ base }, path) => writePointer(path, join(base, ".git", "worktrees", "gone")),
+  "the folder of all records": ({ base }, path) => writePointer(path, join(base, ".git", "worktrees")),
+  "the record of another worktree": ({ base }, path) => writePointer(path, join(base, ".git", "worktrees", "M002")),
+  "another repository": ({ base, beside }, path) => {
+    git(dirname(beside), ["clone", base, "clone"]);
+    writePointer(path, join(dirname(beside), "clone", ".git"));
+  },
+  "nothing, it has no .git file": (_fixture, path) => rmSync(join(path, ".git")),
+  "nothing, .git is a folder": (_fixture, path) => {
+    rmSync(join(path, ".git"));
+    git(path, ["init"]);
+  },
+};
+
+for (const [record, damage] of Object.entries(BROKEN_RECORDS)) {
+  test(`a slice worktree with work is kept: its .git leads to ${record}`, (t) => {
+    const fixture = makeFixture(t);
+    const wtPath = _createSliceWorktreeForTest(fixture.base, "M001", "S01");
+    writeFileSync(join(wtPath, "work.txt"), "keep\n");
+    damage(fixture, wtPath);
+    const before = snapshot(wtPath);
+
+    saveLostWorker(fixture.base, "S01");
+    assert.equal(restoreSliceState(fixture.base), null, "the worker is gone");
+
+    assert.deepEqual(snapshot(wtPath), before, "the clean-up after a lost worker keeps the folder");
+    assertSliceKept(fixture.base, wtPath);
+  });
+}
+
+test("a slice worktree whose only work is a file that Git ignores is kept when its .git leads to another repository", (t) => {
+  const fixture = makeFixture(t);
+  const wtPath = _createSliceWorktreeForTest(fixture.base, "M001", "S01");
+  mkdirSync(join(wtPath, "beside"));
+  writeFileSync(join(wtPath, "beside", "work.txt"), "keep\n");
+  BROKEN_RECORDS["another repository"]!(fixture, wtPath);
+  assert.equal(git(wtPath, ["status", "--porcelain"]), "", "Git sees no change");
+  assertSliceKept(fixture.base, wtPath);
+});
+
+test("a slice worktree with work is kept when its .git file or its record cannot be read", { skip: process.getuid?.() === 0 && "root reads every file" }, (t) => {
   const { base } = makeFixture(t);
-  const path = _createSliceWorktreeForTest(base, "M001", "S01");
-  const record = join(base, ".git", "worktrees", "offline");
-  symlinkSync(join(base, "unavailable"), record, "junction");
-  writePointer(path, record);
-  writeFileSync(join(path, "work.txt"), "keep\n");
-
-  assert.equal(_createSliceWorktreeForTest(base, "M001", "S01"), path);
-  assert.equal(readFileSync(join(path, "work.txt"), "utf8"), "keep\n");
-});
-
-test("a damaged slice worktree is replaced and the others are kept", (t) => {
-  const { base, container } = makeFixture(t);
   const wtPath = _createSliceWorktreeForTest(base, "M001", "S01");
-  rmSync(join(wtPath, ".git"));
-  writeFileSync(join(wtPath, "leftover.txt"), "leftover\n");
-  const kept = snapshot(join(container, "M002"));
+  writeFileSync(join(wtPath, "work.txt"), "keep\n");
 
-  assert.equal(_createSliceWorktreeForTest(base, "M001", "S01"), wtPath);
+  assertSliceKept(base, wtPath, () => denyRead(join(wtPath, ".git")));
+  assertSliceKept(base, wtPath, () => denyRead(join(base, ".git", "worktrees", "M001-S01", "gitdir")));
 
-  assert.equal(existsSync(join(wtPath, "leftover.txt")), false);
-  assert.equal(git(wtPath, ["branch", "--show-current"]), "slice/M001/S01");
-  assert.deepEqual(snapshot(join(container, "M002")), kept);
+  assert.equal(_createSliceWorktreeForTest(base, "M001", "S01"), wtPath, "it is used again once it can be read");
 });
 
-test("a slice worktree whose pointer names the record folder itself is replaced", (t) => {
-  const { base } = makeFixture(t);
-  const wtPath = _createSliceWorktreeForTest(base, "M001", "S01");
-  writePointer(wtPath, join(base, ".git", "worktrees"));
+for (const registered of [true, false]) {
+  for (const content of ["nothing", "only a dead .git file"]) {
+    test(`a ${registered ? "registered" : "leftover"} slice folder with ${content} becomes a new checkout`, (t) => {
+      const { base, container } = makeFixture(t);
+      const wtPath = join(container, "M001-S01");
+      if (registered) _createSliceWorktreeForTest(base, "M001", "S01");
+      rmSync(wtPath, { recursive: true, force: true });
+      mkdirSync(wtPath);
+      if (content !== "nothing") writeFileSync(join(wtPath, ".git"), `gitdir: ${join(base, ".git", "worktrees", "gone")}\n`);
 
-  _createSliceWorktreeForTest(base, "M001", "S01");
+      assert.equal(_createSliceWorktreeForTest(base, "M001", "S01"), wtPath);
 
-  assert.equal(git(wtPath, ["branch", "--show-current"]), "slice/M001/S01");
-});
+      assert.equal(existsSync(join(wtPath, ".gitignore")), true);
+      assert.equal(git(wtPath, ["branch", "--show-current"]), "slice/M001/S01");
+    });
+  }
+}
+
+for (const layout of ["an ordinary repository", "a linked worktree", "a repository with a separate Git folder"]) {
+  test(`a restart uses the slice worktree with its work again: the project is ${layout}`, (t) => {
+    const { cage, base, beside } = makeFixture(t);
+    const project = layout === "a linked worktree" ? join(beside, "linked") : base;
+    if (project !== base) git(base, ["worktree", "add", "-b", "linked", project]);
+    if (layout.endsWith("Git folder")) git(base, ["init", "--separate-git-dir", join(cage, "gitdata")]);
+    mkdirSync(join(project, ".gsd"), { recursive: true });
+    const wtPath = _createSliceWorktreeForTest(project, "M001", "S01");
+    writeFileSync(join(wtPath, "work.txt"), "keep\n");
+
+    assert.equal(_createSliceWorktreeForTest(project, "M001", "S01"), wtPath);
+
+    assert.equal(readFileSync(join(wtPath, "work.txt"), "utf-8"), "keep\n");
+    assert.equal(git(wtPath, ["branch", "--show-current"]), "slice/M001/S01");
+  });
+}
 
 test("a live slice worktree is kept when the project path is spelled another way", (t) => {
   const fixture = makeFixture(t);
@@ -693,14 +793,7 @@ test("a saved worker with an unusual id is dropped and every folder is kept", (t
   const fixture = makeFixture(t);
   for (const sliceId of ["S01/../../../beside", "S01\\..\\..\\..\\beside", "S01/..", "S01\\.."]) {
     assertStaysInCage(fixture, `M001-${sliceId}`);
-    writeFileSync(join(fixture.base, ".gsd", "slice-orchestrator.json"), JSON.stringify({
-      active: true,
-      workers: [{ milestoneId: "M001", sliceId, pid: 2147483646, worktreePath: "", startedAt: 1, state: "running", completedUnits: 0, cost: 0 }],
-      totalCost: 0,
-      maxWorkers: 1,
-      startedAt: 1,
-      basePath: fixture.base,
-    }));
+    saveLostWorker(fixture.base, sliceId);
     const kept = snapshotAround(fixture);
     assert.equal(restoreSliceState(fixture.base), null);
     assert.deepEqual(snapshotAround(fixture), kept);
