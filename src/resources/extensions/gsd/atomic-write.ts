@@ -13,6 +13,7 @@ import {
   isExhaustedTransientProjectionSharingError,
   removeLegacyProjectionTreeSync,
   retainManagedProjectionMutation,
+  shelterManagedProjectionTreeSync,
   type ManagedProjectionMutation,
 } from "./managed-projection-history.js";
 import { classifyGsdLogicalPath } from "./projection-path-policy.js";
@@ -555,6 +556,20 @@ function removeProjectionTreeWithoutDatabaseSync(directoryPath: string): void {
   } finally {
     handle.close();
   }
+}
+
+export function renameProjectionTreeSync(sourcePath: string, directoryPath: string, failureHint?: string): void {
+  withProjectionMutationSync(sourcePath, () => {
+    try {
+      shelterManagedProjectionTreeSync(dirname(dirname(sourcePath)), sourcePath, directoryPath);
+    } catch (error) {
+      if (!failureHint || !existsSync(sourcePath) || existsSync(directoryPath)) throw error;
+      const message = error instanceof Error ? error.message : String(error);
+      // Native errors can repeat two long paths before the system reason, beyond the startup message limit.
+      const reason = message.replace(/^projection root operation failed: .*?: /u, "");
+      throw new Error(`${failureHint} [${reason}]`, { cause: error });
+    }
+  });
 }
 
 export function copyProjectionTreeSync(

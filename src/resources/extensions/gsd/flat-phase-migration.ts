@@ -3,7 +3,7 @@
 // flat-phase .gsd/phases/. Used by startup and pre-reconciliation layout settlement.
 
 import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { isProjectionRootIdentityLockAvailable, isSqliteFileIdentityLockAvailable } from "@gsd/native/file-identity";
 
 import { renderAllFromDb, renderRoadmapFromDb } from "./markdown-renderer.js";
@@ -38,6 +38,7 @@ import {
   createProjectionDirectorySync,
   removeProjectionFileSync,
   removeProjectionTreeSync,
+  renameProjectionTreeSync,
 } from "./atomic-write.js";
 
 const LEGACY_MIGRATING_SEGMENT = "milestones.migrating";
@@ -144,8 +145,15 @@ function removeManagedPath(path: string): void {
 
 function moveManagedTree(src: string, dst: string): void {
   flatPhaseMigrationBoundaryForTest?.("before-move", src);
-  copyProjectionTreeSync(src, dst);
-  removeProjectionTreeSync(src);
+  if (isProjectionRootIdentityLockAvailable() && existsSync(join(dirname(src), "gsd.db"))) {
+    const hint = basename(src) === "milestones"
+      ? "Close programs that use .gsd/milestones and start GSD again. The plan files were not changed."
+      : undefined;
+    renameProjectionTreeSync(src, dst, hint);
+  } else {
+    copyProjectionTreeSync(src, dst);
+    removeProjectionTreeSync(src);
+  }
   flatPhaseMigrationBoundaryForTest?.("after-move", src);
 }
 
