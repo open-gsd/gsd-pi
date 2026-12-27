@@ -340,11 +340,11 @@ export class AgentSession implements AgentSessionHost {
 		return this._compaction.checkCompaction(assistantMessage, skipAbortedCheck);
 	}
 
-	getCompactionRequestAuth(model: Model<any>): Promise<{ apiKey?: string; headers?: Record<string, string> }> {
+	getCompactionRequestAuth(model: Model<any>): Promise<{ apiKey?: string; headers?: Record<string, string>; baseUrl?: string }> {
 		return this._model.getCompactionRequestAuth(model);
 	}
 
-	getRequiredRequestAuth(model: Model<any>): Promise<{ apiKey: string; headers?: Record<string, string> }> {
+	getRequiredRequestAuth(model: Model<any>): Promise<{ apiKey: string; headers?: Record<string, string>; baseUrl?: string }> {
 		return this._model.getRequiredRequestAuth(model);
 	}
 

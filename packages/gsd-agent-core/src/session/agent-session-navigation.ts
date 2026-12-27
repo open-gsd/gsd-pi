@@ -339,10 +339,10 @@ export class AgentSessionNavigationModule {
 			let summaryDetails: unknown;
 			if (options.summarize && entriesToSummarize.length > 0 && !extensionSummary) {
 				const model = this.host.model!;
-				const { apiKey, headers } = await this.host.getRequiredRequestAuth(model);
+				const { apiKey, headers, baseUrl } = await this.host.getRequiredRequestAuth(model);
 				const branchSummarySettings = this.host.settingsManager.getBranchSummarySettings();
 				const result = await generateBranchSummary(entriesToSummarize, {
-					model,
+					model: baseUrl ? { ...model, baseUrl } : model,
 					apiKey,
 					headers,
 					signal: this.host._branchSummaryAbortController.signal,

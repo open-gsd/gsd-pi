@@ -141,3 +141,11 @@ test("direct compaction uses the saved Copilot Enterprise domain", async (t) => 
 	await assert.rejects(session.compact());
 	assert.deepEqual(hosts, ["copilot-api.example.org"]);
 });
+
+test("branch summaries use the Copilot account host even with a model override", async (t) => {
+	const { session, sessionManager, hosts } = await copilotSession(t);
+	const target = sessionManager.appendMessage({ role: "user", content: "first turn", timestamp: Date.now() });
+	sessionManager.appendMessage({ role: "user", content: "last turn", timestamp: Date.now() });
+	await assert.rejects(session.navigateTree(target, { summarize: true }));
+	assert.deepEqual(hosts, ["api.business.githubcopilot.com"]);
+});
