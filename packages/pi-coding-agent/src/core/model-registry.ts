@@ -25,7 +25,9 @@ import type {
 	Provider,
 	ProviderHeaders,
 } from "@gsd/pi-ai";
+import { ModelsError } from "@gsd/pi-ai";
 import { registerApiProvider } from "@gsd/pi-ai/compat";
+import { getOAuthProvider } from "@gsd/pi-ai/oauth";
 import { gsdFakeInstall } from "@gsd/pi-ai/providers/gsd-fake";
 import type { AuthStorage } from "./auth-storage.js";
 import type { DiscoveryResult } from "./model-discovery.js";
@@ -158,12 +160,12 @@ export class ModelRegistry {
 	}
 
 	getProviderAuthMode(provider: string): ProviderAuthMode {
-		const mode = this.registeredProviders.get(provider)?.authMode;
-		if (mode) return mode;
+		// Login offers the provider's supported method even before the first credential exists.
 		if (provider === "gsd-fake") return "none";
-		if (this.runtime.isUsingOAuth(provider)) return "oauth";
-		if (this.runtime.hasConfiguredAuth(provider)) return "apiKey";
-		return "none";
+		const config = this.registeredProviders.get(provider);
+		if (config?.authMode) return config.authMode;
+		if (config?.oauth || getOAuthProvider(provider) || this.runtime.isUsingOAuth(provider)) return "oauth";
+		return "apiKey";
 	}
 
 	isAllLocalChain(): boolean {
@@ -229,6 +231,9 @@ export class ModelRegistry {
 				env: resolution.env,
 			};
 		} catch (error) {
+			if (error instanceof ModelsError && error.code === "oauth") {
+				return { ok: false, error: `Sign-in for ${model.provider} could not be renewed. Run /login.` };
+			}
 			const cause = error instanceof Error ? error.cause : undefined;
 			const message =
 				cause instanceof Error ? cause.message : error instanceof Error ? error.message : String(error);

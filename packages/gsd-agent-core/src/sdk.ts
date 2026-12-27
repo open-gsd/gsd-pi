@@ -324,10 +324,14 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 						Object.entries({ ...model.headers, ...auth.headers }).filter(([, value]) => value != null),
 					)
 				: undefined;
-			const requestModel =
-				mergedHeaders && Object.keys(mergedHeaders).length > 0
-					? { ...model, headers: mergedHeaders as Record<string, string> }
-					: model;
+			// Copilot derives the destination from the account. Never let a model override it.
+			const requestModel = {
+				...model,
+				baseUrl: auth.baseUrl ?? model.baseUrl,
+				headers: mergedHeaders && Object.keys(mergedHeaders).length > 0
+					? (mergedHeaders as Record<string, string>)
+					: model.headers,
+			};
 			return streamSimple(requestModel, context, {
 				...options,
 				apiKey: auth.apiKey,

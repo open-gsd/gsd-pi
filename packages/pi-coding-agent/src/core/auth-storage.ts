@@ -11,7 +11,8 @@ import type {
 	CredentialStore,
 	OAuthCredential,
 } from "@gsd/pi-ai";
-import { getOAuthProviders, type OAuthLoginCallbacks, type OAuthProviderInterface } from "@gsd/pi-ai/oauth";
+import { getEnvApiKey } from "@gsd/pi-ai";
+import { getOAuthProvider, getOAuthProviders, type OAuthLoginCallbacks, type OAuthProviderInterface } from "@gsd/pi-ai/oauth";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import { dirname, join } from "path";
 import lockfile from "proper-lockfile";
@@ -33,8 +34,11 @@ function asCredentialList(entry: Credential | Credential[] | undefined): Credent
 	return Array.isArray(entry) ? entry : [entry];
 }
 
-function primaryCredential(entry: Credential | Credential[] | undefined): Credential | undefined {
-	return asCredentialList(entry)[0];
+function primaryCredential(provider: string, entry: Credential | Credential[] | undefined): Credential | undefined {
+	if (!Array.isArray(entry)) return entry;
+	// Prefer the subscription over a metered key only for providers that support sign-in.
+	const preferred = getOAuthProvider(provider) ? "oauth" : "api_key";
+	return entry.find((credential) => credential.type === preferred) ?? entry[0];
 }
 
 function resolveStoredCredential(credential: Credential): Credential {
@@ -292,7 +296,7 @@ export class ReadOnlyAuthStorage implements CredentialStore {
 
 	async read(providerId: string, options?: AuthOperationOptions): Promise<Credential | undefined> {
 		options?.signal?.throwIfAborted();
-		const credential = primaryCredential(this.load()[providerId]);
+		const credential = primaryCredential(providerId, this.load()[providerId]);
 		options?.signal?.throwIfAborted();
 		if (!credential) return undefined;
 		return structuredClone(resolveStoredCredential(credential));
@@ -363,7 +367,7 @@ export class AuthStorage implements CredentialStore {
 	private authPath: string | undefined;
 	private readState: AuthFileReadState;
 	/** GSD: provider-level backoff for cross-provider fallback (in-memory). */
-	private readonly exhaustedProviders = new Set<string>();
+	private readonly exhaustedProviders = new Map<string, number>();
 
 	private constructor(storage: AuthStorageBackend, authPath?: string) {
 		this.storage = storage;
@@ -475,7 +479,7 @@ export class AuthStorage implements CredentialStore {
 	}
 
 	async read(provider: string, options?: AuthOperationOptions): Promise<Credential | undefined> {
-		const credential = primaryCredential((await this.readLatestData(options))[provider]);
+		const credential = primaryCredential(provider, (await this.readLatestData(options))[provider]);
 		options?.signal?.throwIfAborted();
 		if (!credential) return undefined;
 		return resolveStoredCredential(credential);
@@ -491,7 +495,7 @@ export class AuthStorage implements CredentialStore {
 		let written: Credential | undefined;
 		const result = await this.storage.withLockAsync(async (content) => {
 			const currentData = this.parseStorageData(content);
-			const current = primaryCredential(currentData[provider]);
+			const current = primaryCredential(provider, currentData[provider]);
 			const next = await fn(current);
 			if (next === undefined) {
 				latestData = currentData;
@@ -499,7 +503,11 @@ export class AuthStorage implements CredentialStore {
 				return { result: current };
 			}
 
-			const merged: AuthStorageData = { ...currentData, [provider]: next };
+			// A login can add a sign-in alongside existing keys. Refresh replaces it in place.
+			const entries = asCredentialList(currentData[provider]);
+			const index = entries.findIndex((entry) => entry.type === next.type);
+			entries[index < 0 ? entries.length : index] = next;
+			const merged: AuthStorageData = { ...currentData, [provider]: entries.length === 1 ? next : entries };
 			latestData = merged;
 			written = next;
 			return { result: next, next: JSON.stringify(merged, null, 2) };
@@ -524,12 +532,12 @@ export class AuthStorage implements CredentialStore {
 
 	/** GSD: mark a provider unavailable after quota/rate exhaustion. */
 	markProviderExhausted(provider: string, _errorType?: string): void {
-		this.exhaustedProviders.add(provider);
+		this.exhaustedProviders.set(provider, Date.now() + 60_000);
 	}
 
 	/** GSD: whether fallback routing may use this provider. */
 	isProviderAvailable(provider: string): boolean {
-		return !this.exhaustedProviders.has(provider);
+		return this.getProviderBackoffRemaining(provider) === 0;
 	}
 
 	/** List credential metadata without resolving configured key values. */
@@ -558,7 +566,7 @@ export class AuthStorage implements CredentialStore {
 
 	/** GSD host synchronous credential read from the in-memory cache. */
 	get(provider: string): Credential | undefined {
-		return this.getCredentialsForProvider(provider)[0];
+		return primaryCredential(provider, this.readState.data[provider]);
 	}
 
 	/** GSD host synchronous credential removal. */
@@ -572,7 +580,7 @@ export class AuthStorage implements CredentialStore {
 	}
 
 	hasAuth(provider: string): boolean {
-		return this.get(provider) !== undefined;
+		return this.get(provider) !== undefined || !!getEnvApiKey(provider);
 	}
 
 	set(provider: string, credential: Credential): void {
@@ -619,7 +627,12 @@ export class AuthStorage implements CredentialStore {
 
 	/** GSD: remaining backoff ms (0 when available). */
 	getProviderBackoffRemaining(provider: string): number {
-		return this.isProviderAvailable(provider) ? 0 : 60_000;
+		const until = this.exhaustedProviders.get(provider);
+		if (until === undefined) return 0;
+		const remaining = until - Date.now();
+		if (remaining > 0) return remaining;
+		this.exhaustedProviders.delete(provider);
+		return 0;
 	}
 
 	/** GSD: resolve a usable API key without OAuth refresh. */
@@ -642,7 +655,7 @@ export function readStoredCredential(
 ): Credential | undefined {
 	try {
 		const data = JSON.parse(stripBom(readFileSync(normalizePath(authPath), "utf-8"))) as AuthStorageData;
-		return primaryCredential(data[providerId]);
+		return primaryCredential(providerId, data[providerId]);
 	} catch {
 		return undefined;
 	}

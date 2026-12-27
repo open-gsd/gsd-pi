@@ -15,6 +15,8 @@ import {
 } from "../compaction/index.js";
 import type { AgentSessionHost } from "./agent-session-host.js";
 
+type CompactionAuth = { apiKey?: string; headers?: Record<string, string>; baseUrl?: string };
+
 export function resolveThresholdContextTokens(assistantMessage: AssistantMessage, messages: AgentMessage[]): number {
 	const estimate = estimateContextTokens(messages);
 	return Math.max(calculateContextTokens(assistantMessage.usage), estimate.tokens);
@@ -45,7 +47,7 @@ export class AgentSessionCompactionModule {
 				throw new Error(formatNoModelSelectedMessage());
 			}
 
-			const { apiKey, headers } = await this.host.getCompactionRequestAuth(this.host.model);
+			const { apiKey, headers, baseUrl }: CompactionAuth = await this.host.getCompactionRequestAuth(this.host.model);
 
 			const pathEntries = this.host.sessionManager.getBranch();
 			const settings = this.host.settingsManager.getCompactionSettings();
@@ -99,7 +101,7 @@ export class AgentSessionCompactionModule {
 				// Generate compaction result
 				const result = await compact(
 					preparation,
-					this.host.model,
+					baseUrl ? { ...this.host.model, baseUrl } : this.host.model,
 					apiKey,
 					headers,
 					customInstructions,
@@ -279,8 +281,7 @@ export class AgentSessionCompactionModule {
 				return false;
 			}
 
-			let apiKey: string | undefined;
-			let headers: Record<string, string> | undefined;
+			let auth: CompactionAuth;
 			if (this.host.agent.streamFunction === streamSimple) {
 				const authResult = await this.host.modelRegistry.getApiKeyAndHeaders(this.host.model);
 				if (!authResult.ok || !authResult.apiKey) {
@@ -293,11 +294,11 @@ export class AgentSessionCompactionModule {
 					});
 					return false;
 				}
-				apiKey = authResult.apiKey;
-				headers = toRecordHeaders(authResult.headers);
+				auth = { apiKey: authResult.apiKey, headers: toRecordHeaders(authResult.headers), baseUrl: authResult.baseUrl };
 			} else {
-				({ apiKey, headers } = await this.host.getCompactionRequestAuth(this.host.model));
+				auth = await this.host.getCompactionRequestAuth(this.host.model);
 			}
+			const { apiKey, headers, baseUrl } = auth;
 
 			const pathEntries = this.host.sessionManager.getBranch();
 
@@ -363,7 +364,7 @@ export class AgentSessionCompactionModule {
 				// Generate compaction result
 				const compactResult = await compact(
 					preparation,
-					this.host.model,
+					baseUrl ? { ...this.host.model, baseUrl } : this.host.model,
 					apiKey,
 					headers,
 					undefined,
