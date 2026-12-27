@@ -1029,6 +1029,19 @@ export async function selectAndApplyModel(
       }
     }
 
+    // A hook that names its own model never runs on a model outside that list (#3230).
+    if (!appliedModel && modelConfig.source === "explicit" && unitType.startsWith("hook/")) {
+      throw new ModelPolicyDispatchBlockedError(
+        unitType,
+        unitId,
+        modelsToTry.map((entry) => ({
+          provider: "(hook config)",
+          modelId: entry.id,
+          reason: "listed hook model is not available",
+        })),
+      );
+    }
+
     if (uokFlags.modelPolicy && policyAllowedModelKeys && !attemptedPolicyEligible) {
       for (const model of buildPolicyEligibleFallbackOrder(ctx, routingEligibleModels, autoModeStartModel)) {
         const key = `${model.provider.toLowerCase()}/${model.id.toLowerCase()}`;

@@ -473,7 +473,7 @@ models:
     provider: bedrock    # optional: target a specific provider
 ```
 
-When a model fails to switch (provider unavailable, rate limited, credits exhausted), GSD automatically tries the next model in the `fallbacks` list.
+When a model fails to switch (provider unavailable, rate limited, credits exhausted), GSD automatically tries the next model in the `fallbacks` list. A post-unit hook with its own model uses only its primary model and listed fallbacks. If none is available at startup, the hook pauses before sending its prompt.
 
 ### Community Provider Extensions
 

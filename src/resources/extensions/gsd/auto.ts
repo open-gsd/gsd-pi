@@ -4065,12 +4065,13 @@ export async function dispatchHookUnit(
       }
     }
     if (!applied) {
-      ctx.ui.notify(
-        `Hook model${modelCandidates.length > 1 ? "s" : ""} "${modelCandidates.map(fallbackModelId).join(", ")}" not available. ` +
-        `Falling back to current session model. ` +
-        `Ensure the model is defined in models.json and has auth configured.`,
-        "warning",
-      );
+      const message = `Hook ${hookName} not started: none of its listed models is available ` +
+        `(${modelCandidates.map(fallbackModelId).join(", ")}).`;
+      ctx.ui.notify(message, "error");
+      resetHookState();
+      // Stopping would also clear saved hook state, including any gate block.
+      await pauseAuto(ctx, pi, "missing_access", { message, category: "provider", isTransient: false });
+      return false;
     }
   }
 

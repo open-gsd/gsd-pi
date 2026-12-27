@@ -24,7 +24,8 @@ import {
   setCurrentDispatchedModelId,
   setCurrentUnitModelForRecovery,
 } from "../auto.js";
-import { getNextFallbackModel, resolveModelWithFallbacksForUnit } from "../preferences.js";
+import { resolveModelWithFallbacksForUnit } from "../preferences.js";
+import { fallbackCandidate } from "../preferences-types.js";
 import { pauseAutoForProviderError } from "../provider-error-pause.js";
 import {
   isSessionSwitchAbortGraceActive,
@@ -34,7 +35,7 @@ import {
 } from "../auto/resolve.js";
 import { shouldIgnoreAgentEndForActiveUnit } from "../auto/unit-runner-events.js";
 import { isTaskExecutionReadyForHostVerification } from "../auto/task-execution-cutover.js";
-import { applyThinkingLevelForModel, resolveModelId } from "../auto-model-selection.js";
+import { applyThinkingLevelForModel, isModelUnavailable, resolveModelId } from "../auto-model-selection.js";
 import { resolveProjectRoot } from "../worktree.js";
 import { clearDiscussionFlowState } from "./write-gate.js";
 import { scheduleFallbackContinuation } from "./fallback-continuation.js";
@@ -47,7 +48,7 @@ import {
   isTransient,
   type ErrorClass,
 } from "../error-classifier.js";
-import { blockModel, blockModelUntil, isModelBlocked, isModelTemporarilyUnavailable } from "../blocked-models.js";
+import { blockModel, blockModelUntil } from "../blocked-models.js";
 import { getProjectGSDPreferencesPath } from "../preferences.js";
 import { resolveProviderErrorGuidance } from "../provider-error-guidance.js";
 import { formatGuidance } from "../guidance.js";
@@ -142,26 +143,35 @@ type ProviderModelFallbackParams = {
   switchedNotify: (label: string) => void;
 };
 
-/** Try configured fallbacks, then the auto-mode start model. Returns true if switched. */
+/** Try configured fallbacks, then the start model unless the hook has its own list. Returns true if switched. */
 async function tryProviderModelFallback(params: ProviderModelFallbackParams): Promise<boolean> {
   const { ctx, pi, rejectedProvider, rejectedId, basePath, unitType, switchedNotify } = params;
   if (!basePath || !unitType) return false;
 
-  const modelConfig = resolveModelWithFallbacksForUnit(unitType);
+  const modelConfig = resolveModelWithFallbacksForUnit(unitType, basePath);
   const availableModels = ctx.modelRegistry.getAvailable();
 
   if (modelConfig && modelConfig.fallbacks.length > 0) {
-    let cursorModelId: string | undefined = rejectedId;
-    while (true) {
-      const next = getNextFallbackModel(cursorModelId, modelConfig);
-      if (!next) break;
-      const candidate = resolveModelId(next.id, availableModels, rejectedProvider);
+    const entries = [fallbackCandidate(modelConfig.primary), ...modelConfig.fallbacks.map(fallbackCandidate)]
+      .map(entry => ({ ...entry, model: resolveModelId(entry.id, availableModels, rejectedProvider) }));
+    // Advance by position. Looking up each successive id can loop on duplicate entries.
+    const failed = entries.findIndex(({ id, model }) => model
+      ? model.provider === rejectedProvider && model.id === rejectedId
+      : id === rejectedId || id === `${rejectedProvider}/${rejectedId}`);
+    for (const next of entries.slice(failed + 1)) {
+      const candidate = next.model;
       if (
         candidate &&
-        !isModelBlocked(basePath, candidate.provider, candidate.id) &&
-        !isModelTemporarilyUnavailable(basePath, candidate.provider, candidate.id)
+        !(candidate.provider === rejectedProvider && candidate.id === rejectedId) &&
+        !isModelUnavailable(basePath, candidate.provider, candidate.id)
       ) {
-        const ok = await pi.setModel(candidate, { persist: false });
+        let ok: boolean;
+        try {
+          ok = await pi.setModel(candidate, { persist: false });
+        } catch (err) {
+          logWarning("bootstrap", `fallback model set failed for ${next.id}: ${err instanceof Error ? err.message : String(err)}`);
+          continue;
+        }
         if (ok) {
           // Only an object entry's per-entry `thinking` changes behavior
           // (#1270) — plain-string fallbacks keep the pre-#1270 behavior of
@@ -178,16 +188,16 @@ async function tryProviderModelFallback(params: ProviderModelFallbackParams): Pr
           return true;
         }
       }
-      cursorModelId = next.id;
     }
   }
+
+  if (unitType.startsWith("hook/") && modelConfig) return false;
 
   const sessionModel = getAutoModeStartModel();
   if (
     sessionModel &&
     !(sessionModel.provider === rejectedProvider && sessionModel.id === rejectedId) &&
-    !isModelBlocked(basePath, sessionModel.provider, sessionModel.id) &&
-    !isModelTemporarilyUnavailable(basePath, sessionModel.provider, sessionModel.id)
+    !isModelUnavailable(basePath, sessionModel.provider, sessionModel.id)
   ) {
     const startModel = availableModels.find(
       (m) => m.provider === sessionModel.provider && m.id === sessionModel.id,
