@@ -6,7 +6,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, test } from "node:test";
+import { afterEach, test, type TestContext } from "node:test";
 
 import { verifyExpectedArtifact } from "../auto-recovery.ts";
 import { mergeMilestoneToMain } from "../auto-worktree-merge.ts";
@@ -52,7 +52,7 @@ import {
   completeMilestone,
   reopenMilestone,
 } from "../milestone-lifecycle-domain-operation.ts";
-import { hasPendingCloseoutEffect } from "../milestone-closeout-effects.ts";
+import { hasPendingCloseoutEffect, hasPendingIntegrationPush, settleIntegrationPush } from "../milestone-closeout-effects.ts";
 import { runMilestoneCloseoutGitHub } from "../milestone-closeout.ts";
 import { grantMilestoneValidationWaiver } from "../milestone-validation-waiver-domain-operation.ts";
 import { evaluateAllCompleteSettlement } from "../milestone-settlement.ts";
@@ -60,6 +60,7 @@ import { _resetHasChangesCache } from "../native-git-bridge.ts";
 import { _clearGsdRootCache, clearPathCache } from "../paths.ts";
 import { publishMilestone } from "../publication.ts";
 import { deriveState, invalidateStateCache } from "../state.ts";
+import { describeLeftoverMilestoneWork } from "../auto-worktree-merge-already-merged.ts";
 import { handleCompleteMilestone } from "../tools/complete-milestone.ts";
 import { handleValidateMilestone } from "../tools/validate-milestone.ts";
 import { executeCompleteMilestone } from "../tools/workflow-tool-executors.ts";
@@ -1916,7 +1917,7 @@ test("with isolation none, a call from the project root keeps the merge of the l
   assert.equal(readMilestoneLifecycleStatus("M001"), "completed");
 });
 
-test("with isolation none and the worktree removed, the root completes only on a validation of its own source", async () => {
+test("with isolation none and the worktree removed, the root completes only on its own validation and without unmerged work", async () => {
   const { repo, worktree } = await milestoneInWorktree();
   process.chdir(repo);
   git(["worktree", "remove", "--force", worktree], repo);
@@ -1940,14 +1941,416 @@ test("with isolation none and the worktree removed, the root completes only on a
     verdictRationale: "The source at the project root passes.",
   }, repo, { invocation: invocation("fixture/validate-root") });
   assert.ok(!("error" in validated), `validation failed: ${"error" in validated ? validated.error : ""}`);
+  await assertPending(repo, "tool/complete-root-unmerged", LEFTOVER);
+
+  // The way to say that the work is not needed. It keeps the commits.
+  git(["branch", "-m", "milestone/M001", "unneeded/M001"], repo);
   const completed = await handleCompleteMilestone(completionParams, repo, invocation("tool/complete-root"));
 
   assert.ok(!("error" in completed), `completion failed: ${"error" in completed ? completed.error : ""}`);
   assert.equal(completed.pendingCloseoutEffects, undefined);
   assert.deepEqual(readMilestoneCloseoutPlan("M001")?.effects, []);
   assert.equal(readMilestoneLifecycleStatus("M001"), "completed");
-  assert.equal(git(["rev-parse", "milestone/M001"], repo), branchTip);
+  assert.equal(git(["rev-parse", "unneeded/M001"], repo), branchTip);
   assert.equal(git(["rev-parse", "main"], repo), mainHead);
+});
+
+// ─── Isolation is off, but a milestone branch is left over ───────────────────
+
+/** No worktree and no isolation preference. `land` changes the repository before its root is validated. */
+async function leftoverBranch(land: (repo: string) => void = () => {}): Promise<string> {
+  const { repo, worktree } = await milestoneInWorktree({ skipPrepare: true });
+  process.chdir(repo);
+  git(["worktree", "remove", "--force", worktree], repo);
+  land(repo);
+  assert.equal(getIsolationMode(repo), "none");
+  await recordValidation(repo, "passed", "fixture/validate-root");
+  return repo;
+}
+
+const LEFTOVER = /milestone\/M001 has unmerged work against main\. Merge the branch.*git branch -m milestone\/M001 unneeded\/M001/;
+
+test("with isolation none, a leftover branch with the only copy of the work keeps the Milestone open until it is merged", async () => {
+  const repo = await leftoverBranch();
+  const [mainHead, tip] = [git(["rev-parse", "main"], repo), git(["rev-parse", "milestone/M001"], repo)];
+
+  await assertPending(repo, "tool/leftover", LEFTOVER);
+
+  assert.equal(git(["rev-parse", "main"], repo), mainHead);
+  assert.equal(git(["rev-parse", "milestone/M001"], repo), tip);
+  git(["merge", "--ff-only", "milestone/M001"], repo);
+  await recordValidation(repo, "passed", "fixture/validate-merged");
+  await assertCompletes(repo, "tool/leftover-merged");
+});
+
+/** An active auto session at the project root. The test gets its worktree lifecycle. */
+function activeAuto(t: TestContext, repo: string): WorktreeLifecycle {
+  const previous = {
+    active: autoSession.active, basePath: autoSession.basePath, originalBasePath: autoSession.originalBasePath,
+    currentMilestoneId: autoSession.currentMilestoneId, strandedRecoveryIsolationMode: autoSession.strandedRecoveryIsolationMode,
+  };
+  t.after(() => { Object.assign(autoSession, previous); });
+  Object.assign(autoSession, { active: true, basePath: repo, originalBasePath: repo });
+  return new WorktreeLifecycle(autoSession, {
+    gitServiceFactory: () => ({}) as never,
+    worktreeProjection: new WorktreeStateProjection(),
+    mergeMilestone: mergeMilestoneToMain,
+  });
+}
+
+test("with isolation none, auto that adopted the leftover branch merges it and completes the Milestone", async (t) => {
+  const repo = await leftoverBranch();
+  const lifecycle = activeAuto(t, repo);
+  const ctx = { notify: () => {} };
+  const adopted = lifecycle.adoptStrandedMilestone("M001", repo, ctx, { mode: "branch" });
+  assert.equal(adopted.ok, true, JSON.stringify(adopted));
+  assert.equal(git(["branch", "--show-current"], repo), "milestone/M001");
+  await recordValidation(repo, "passed", "fixture/validate-adopted");
+
+  await assertPending(repo, "tool/adopted", /Auto-mode will check the milestone branch when it ends and may ask the user to merge it/);
+  mkdirSync(join(repo, ".gsd", "milestones", "M001"), { recursive: true });
+  writeFileSync(join(repo, ".gsd", "milestones", "M001", "M001-ROADMAP.md"), ROADMAP);
+  const exit = lifecycle.exitMilestone("M001", { merge: true }, ctx);
+
+  assert.equal(exit.ok, true, JSON.stringify(exit));
+  assert.equal(git(["show", "main:feature.txt"], repo), "milestone work");
+  assert.equal(readMilestoneLifecycleStatus("M001"), "completed");
+});
+
+test("with isolation none, a tag named like the milestone branch does not let auto settle the merge", async (t) => {
+  const repo = await leftoverBranch((root) => git(["tag", "milestone/M001", "main"], root));
+  const lifecycle = activeAuto(t, repo);
+  await assertPending(repo, "tool/leftover-auto-tag", /Auto-mode will check/);
+
+  const exit = lifecycle.exitMilestone("M001", { merge: true }, { notify: () => {} });
+
+  assert.equal(exit.ok, false, JSON.stringify(exit));
+  assert.equal(readMilestoneLifecycleStatus("M001"), "ready");
+  assert.equal(git(["show", "refs/heads/milestone/M001:feature.txt"], repo), "milestone work");
+});
+
+for (const step of ["reopen", "validate again", "reuse validation", "validate again with GitHub"] as const) {
+  test(`with isolation none, a leftover merge leaves another milestone's push receipt usable: ${step}`, async (t) => {
+    const repo = await leftoverBranch((root) => git(["merge", "--ff-only", "milestone/M001"], root));
+    const preferences = join(repo, ".gsd", "PREFERENCES.md");
+    writeFileSync(preferences, "---\nversion: 1\ngit:\n  isolation: worktree\n  auto_push: true\n---\n");
+    const head = git(["rev-parse", "main"], repo);
+    const merge = {
+      effectKind: "milestone-merge", outcome: "recognized", externalRef: head,
+      proof: { commitSha: head, integrationBranch: "main", milestoneBranchSha: head, codeFilesChanged: true },
+    } as const;
+    if (step === "reopen") {
+      assert.match(await completionText(repo, "tool/first"), /integration-push still open/);
+      reopenMilestone({ invocation: invocation("fixture/reopen"), milestoneId: "M001", reason: "more work" });
+      for (const lifecycleStatus of ["in_progress", "completed"] as const) {
+        atFence(`fixture/redo-${lifecycleStatus}`, (context) => {
+          adoptOrTransitionLifecycle(context, { itemKind: "slice", milestoneId: "M001", sliceId: "S01", lifecycleStatus });
+          adoptOrTransitionLifecycle(context, { itemKind: "task", milestoneId: "M001", sliceId: "S01", taskId: "T01", lifecycleStatus });
+        });
+      }
+      _getAdapter()!.prepare("UPDATE slices SET status='complete' WHERE milestone_id='M001'").run();
+      _getAdapter()!.prepare("UPDATE tasks SET status='complete' WHERE milestone_id='M001'").run();
+    } else {
+      activeAuto(t, repo);
+      await assertPending(repo, "tool/receipt", /Auto-mode will check/);
+      recordSettlementReceipt({ milestoneId: "M001", ...merge });
+      autoSession.active = step === "reuse validation";
+    }
+    const sync = step === "validate again with GitHub";
+    const closes = countGitHubCloses();
+    if (sync) mapGitHubMilestone(repo);
+    writeFileSync(preferences, "---\nversion: 1\ngit:\n  isolation: none\n  auto_push: true\n" +
+      (sync ? "github:\n  enabled: true\n  repo: owner/repo\n" : "") + "---\n");
+    onMilestoneBranch(repo, () => commitFile(repo, "newer.txt", "newer work\n"));
+    if (step === "reuse validation") {
+      await assertPending(repo, "tool/receipt-newer-work", /Auto-mode will check/);
+    } else {
+      await recordValidation(repo, "passed", "fixture/validate-again");
+      await assertPending(repo, "tool/receipt-newer-work", LEFTOVER);
+    }
+
+    insertMilestone({ id: "M003", title: "Independent", status: "active" });
+    insertSlice({ id: "S01", milestoneId: "M003", status: "complete" });
+    insertTask({ id: "T01", sliceId: "S01", milestoneId: "M003", status: "complete" });
+    atFence("fixture/independent", (context) => {
+      adoptOrTransitionLifecycle(context, { itemKind: "milestone", milestoneId: "M003", lifecycleStatus: "ready" });
+      adoptOrTransitionLifecycle(context, { itemKind: "slice", milestoneId: "M003", sliceId: "S01", lifecycleStatus: "completed" });
+      adoptOrTransitionLifecycle(context, { itemKind: "task", milestoneId: "M003", sliceId: "S01", taskId: "T01", lifecycleStatus: "completed" });
+    });
+    const revision = sourceRevision(repo);
+    grantMilestoneValidationWaiver({
+      invocation: invocation("fixture/waive-independent"), milestoneId: "M003", testedSourceRevision: revision,
+      reason: "preference", policyId: "milestone-validation-waiver", policyVersion: "1",
+    });
+    prepareCloseout({
+      invocation: invocation("fixture/prepare-independent"), milestoneId: "M003",
+      sourceRevision: revision, closeout, effects: [MERGE_EFFECT, PUSH_EFFECT],
+    });
+    recordSettlementReceipt({ milestoneId: "M003", ...merge });
+    assert.equal(settleCloseout("M003")?.canonicalStatus, "completed");
+    assert.equal(hasPendingIntegrationPush("main"), true);
+    settleIntegrationPush({ projectRoot: repo, remote: "origin", integrationBranch: "main" });
+    assert.equal(hasPendingIntegrationPush("main"), false);
+    assert.equal(readMilestoneCloseoutPlan("M003")?.effects[1]?.receipt?.externalRef, "origin/main");
+    assert.equal(closes.calls, 0);
+    assert.deepEqual(readMilestoneCloseoutPlan("M001")?.effects.map((effect) => effect.effectKind),
+      sync ? ["milestone-merge", "integration-push", "github-milestone-close"] : ["milestone-merge"]);
+    assert.equal(readMilestoneLifecycleStatus("M001"), "ready");
+  });
+}
+
+async function leftoverWithGitHub() {
+  const repo = await leftoverBranch();
+  writeFileSync(join(repo, ".gsd", "PREFERENCES.md"),
+    "---\nversion: 1\ngit:\n  isolation: none\n  auto_push: true\ngithub:\n  enabled: true\n  repo: owner/repo\n---\n");
+  mapGitHubMilestone(repo);
+  const closes = countGitHubCloses();
+  await recordValidation(repo, "passed", "fixture/validate-again");
+  const remote = git(["remote", "get-url", "origin"], repo);
+  return { repo, closes, remote, before: git(["rev-parse", "main"], remote) };
+}
+
+test("with isolation none, revalidating a hand merge keeps an unpublished GitHub close open", async () => {
+  const { repo, closes, remote, before } = await leftoverWithGitHub();
+  await assertPending(repo, "tool/leftover-sync", LEFTOVER);
+  git(["merge", "--ff-only", "milestone/M001"], repo);
+  await recordValidation(repo, "passed", "fixture/validate-merged");
+  assert.match(await completionText(repo, "tool/after-merge"), /github-milestone-close still open/);
+  assert.equal(git(["rev-parse", "main"], remote), before);
+  assert.equal(closes.calls, 0);
+  assert.equal(githubCloseReceipt(), null);
+});
+
+test("with isolation none, a leftover merge waits for publication before closing GitHub", async (t) => {
+  const { repo, closes, remote, before } = await leftoverWithGitHub();
+  const lifecycle = activeAuto(t, repo);
+  await assertPending(repo, "tool/leftover-sync", /Auto-mode will check/);
+  git(["merge", "--ff-only", "milestone/M001"], repo);
+  git(["remote", "set-url", "origin", join(remote, "missing")], repo);
+  const exit = lifecycle.exitMilestone("M001", { merge: true }, { notify: () => {} });
+  assert.equal(exit.ok, true, JSON.stringify(exit));
+  assert.equal(readMilestoneLifecycleStatus("M001"), "completed");
+  assert.equal(git(["rev-parse", "main"], remote), before);
+  assert.equal(closes.calls, 0);
+  assert.equal(githubCloseReceipt(), null);
+
+  git(["remote", "set-url", "origin", remote], repo);
+  publishMilestone({
+    basePath: repo, milestoneId: "M001", milestoneTitle: "Closeout Plan", integrationBranch: "main",
+    milestoneBranch: "milestone/M001", sliceSummaries: [], nothingToCommit: false,
+    prefs: { autoPush: true, autoPr: false },
+  });
+  assert.equal(git(["rev-parse", "main"], remote), git(["rev-parse", "main"], repo));
+  assert.equal(closes.calls, 2);
+  assert.equal(githubCloseReceipt()?.outcome, "performed");
+});
+
+function commitFile(repo: string, path: string, content: string): void {
+  writeFileSync(join(repo, path), content);
+  git(["add", "-f", path], repo);
+  git(["commit", "-m", path], repo);
+}
+
+/** Runs `work` on the milestone branch and goes back to main. `start` moves the branch first. */
+function onMilestoneBranch(repo: string, work: () => void, start?: string): void {
+  git(start ? ["switch", "-C", "milestone/M001", start] : ["switch", "milestone/M001"], repo);
+  work();
+  git(["switch", "main"], repo);
+}
+
+/** `milestone/M001` is checked out and holds one commit with only a file in .gsd. */
+function onlyMetadataCheckedOut(repo: string): void {
+  git(["switch", "-C", "milestone/M001", "main"], repo);
+  commitFile(repo, ".gsd/NOTE.md", "note\n");
+}
+
+/** Product work that only the leftover branch has. */
+const ONLY_COPY: Record<string, (repo: string) => void> = {
+  "a leading space before .gsd": (repo) => {
+    onMilestoneBranch(repo, () => {
+      mkdirSync(join(repo, " .gsd"));
+      commitFile(repo, " .gsd/code.ts", "export {};\n");
+    }, "main");
+  },
+  "a branch list larger than the Git output buffer": (repo) => {
+    const head = git(["rev-parse", "main"], repo);
+    const refs = Array.from({ length: 10000 }, (_, i) => head + " refs/heads/" + String(i).padStart(110, "a"));
+    writeFileSync(join(repo, ".git", "packed-refs"), refs.sort().join("\n") + "\n");
+  },
+  "a tag named like the integration branch": (repo) => git(["tag", "main", "milestone/M001"], repo),
+  "the milestone branch is checked out": (repo) => git(["switch", "milestone/M001"], repo),
+  "a detached HEAD on the milestone branch": (repo) => git(["switch", "--detach", "milestone/M001"], repo),
+  "the milestone branch as git.main_branch": (repo) => {
+    writeFileSync(join(repo, ".gsd", "PREFERENCES.md"), "---\nversion: 1\ngit:\n  main_branch: milestone/M001\n---\n");
+  },
+  "a submodule change that the diff settings hide": (repo) => {
+    onMilestoneBranch(repo, () => {
+      git(["update-index", "--add", "--cacheinfo", `160000,${git(["rev-parse", "main"], repo)},vendor`], repo);
+      git(["commit", "-m", "vendor"], repo);
+    }, "main");
+    git(["config", "diff.ignoreSubmodules", "all"], repo);
+  },
+  "a deleted file that main edited": (repo) => {
+    onMilestoneBranch(repo, () => { git(["rm", "feature.txt"], repo); git(["commit", "-m", "delete"], repo); }, "main");
+    commitOnMain(repo, "edited on main\n");
+  },
+};
+
+for (const [name, land] of Object.entries(ONLY_COPY)) {
+  test(`with isolation none, the leftover branch keeps the Milestone open: ${name}`, async () => {
+    const repo = await leftoverBranch(land);
+    await assertPending(repo, "tool/only-copy", LEFTOVER);
+  });
+}
+
+test("the answer names a command only for a Milestone id of the normal form", async () => {
+  const repo = await leftoverBranch((root) => git(["branch", "milestone/M001$(id)", "milestone/M001"], root));
+  assert.match(describeLeftoverMilestoneWork(repo, "M001").pending ?? "", LEFTOVER);
+  assert.match(describeLeftoverMilestoneWork(repo, "M001$(id)").pending ?? "", /^(?!.*git branch -m).*rename the branch, which keeps the commits/);
+});
+
+test("with isolation none, both named targets need the work", async () => {
+  const repo = await leftoverBranch((root) => git(["switch", "-c", "feature"], root));
+  await assertPending(repo, "tool/both-targets", /unmerged work against main and feature\. Merge the branch into the intended destination/);
+});
+
+const UNCERTAIN: Record<string, (repo: string) => void> = {
+  "a branch without a common commit": (repo) => {
+    git(["update-ref", "refs/heads/milestone/M001", git(["commit-tree", "-m", "old work", "milestone/M001^{tree}"], repo)], repo);
+  },
+  "main needs work but the checked-out target is unrelated": (repo) => {
+    git(["switch", "-c", "other", git(["commit-tree", "-m", "other", "main^{tree}"], repo)], repo);
+  },
+  "no known integration branch": (repo) => {
+    git(["branch", "-m", "main", "develop"], repo);
+    git(["switch", "milestone/M001"], repo);
+  },
+  "no other branch": (repo) => {
+    git(["switch", "milestone/M001"], repo);
+    git(["branch", "-D", "main"], repo);
+  },
+  "a failed merge test with an ignored submodule": (repo) => {
+    ONLY_COPY["a submodule change that the diff settings hide"]!(repo);
+    git(["config", "merge.renames", "not-a-boolean"], repo);
+  },
+  "a shallow history with only a note on the branch": (repo) => {
+    onMilestoneBranch(repo, () => commitFile(repo, ".gsd/n", "note\n"), "main");
+    commitOnMain(repo, "edited on main\n");
+    writeFileSync(join(repo, ".git", "shallow"), git(["rev-parse", "main", "milestone/M001"], repo) + "\n");
+  },
+  "a metadata diff larger than the Git output buffer": (repo) => {
+    const blob = git(["rev-parse", "main:feature.txt"], repo);
+    const entries = Array.from({ length: 11000 }, (_, i) => "100644 blob " + blob + "\t" + String(i).padStart(110, "a"));
+    const tree = (input: string) => execFileSync("git", ["mktree"], { cwd: repo, encoding: "utf8", input }).trim();
+    const notes = tree(entries.join("\n") + "\n");
+    const root = tree(git(["ls-tree", "main"], repo) + "\n040000 tree " + notes + "\t.gsd\n");
+    git(["update-ref", "refs/heads/milestone/M001", git(["commit-tree", "-p", "main", "-m", "notes", root], repo)], repo);
+  },
+  "a squash merge when Git cannot run the merge test": (repo) => {
+    git(["merge", "--squash", "milestone/M001"], repo);
+    git(["commit", "-m", "squash by hand"], repo);
+    git(["config", "merge.renames", "not-a-boolean"], repo);
+  },
+  "commits only in .gsd and no known integration branch": (repo) => {
+    onlyMetadataCheckedOut(repo);
+    git(["branch", "-m", "main", "develop"], repo);
+  },
+  "commits only in .gsd and a recorded integration branch that is gone": (repo) => {
+    git(["branch", "release", "main"], repo);
+    writeIntegrationBranch(repo, "M001", "release");
+    git(["branch", "-D", "release"], repo);
+    onlyMetadataCheckedOut(repo);
+  },
+  "commits only in .gsd without a common commit": (repo) => {
+    onMilestoneBranch(repo, () => commitFile(repo, ".gsd/NOTE.md", "note\n"), "main");
+    const input = `040000 tree ${git(["rev-parse", "milestone/M001:.gsd"], repo)}\t.gsd\n`;
+    const tree = execFileSync("git", ["mktree"], { cwd: repo, input, encoding: "utf-8" }).trim();
+    git(["update-ref", "refs/heads/milestone/M001", git(["commit-tree", "-m", "notes", tree], repo)], repo);
+  },
+};
+
+for (const [name, land] of Object.entries(UNCERTAIN)) {
+  test(`with isolation none, the Milestone completes with a warning: ${name}`, async () => {
+    const repo = await leftoverBranch(land);
+    const result = await executeCompleteMilestone(completionParams, repo, invocation("tool/uncertain"));
+    assert.equal(readMilestoneLifecycleStatus("M001"), "completed", JSON.stringify(result));
+    assert.equal(readMilestoneCloseoutPlan("M001"), null);
+    assert.match(result.content[0]!.text, /GSD could not check whether milestone\/M001 has unmerged work \([^)]+\), so compare it before deleting the branch\./);
+  });
+}
+
+/** Work of the leftover branch that has arrived, or that is not product work. */
+const LANDED: Record<string, (repo: string) => void> = {
+  "a fast-forward": (repo) => git(["merge", "--ff-only", "milestone/M001"], repo),
+  "a merge commit and a later edit of the same file": (repo) => mergeThenFollowUp(repo),
+  "a squash merge and later work on main": (repo) => {
+    git(["merge", "--squash", "milestone/M001"], repo);
+    git(["commit", "-m", "squash by hand"], repo);
+    writeFileSync(join(repo, "later.txt"), "later work\n");
+    git(["add", "later.txt"], repo);
+    git(["commit", "-m", "later work"], repo);
+  },
+  "a squash merge with another change of the same file on main": (repo) => {
+    commitFile(repo, "feature.txt", "first\n2\n3\n4\n5\n6\nlast\n");
+    onMilestoneBranch(repo, () => commitFile(repo, "feature.txt", "milestone work\n2\n3\n4\n5\n6\nlast\n"), "main");
+    commitFile(repo, "feature.txt", "first\n2\n3\n4\n5\n6\nchanged on main\n");
+    git(["merge", "--squash", "milestone/M001"], repo);
+    git(["commit", "-m", "squash by hand"], repo);
+  },
+  "a fast-forward while a branch without a common commit is checked out": (repo) => {
+    git(["merge", "--ff-only", "milestone/M001"], repo);
+    git(["switch", "-c", "other", git(["commit-tree", "-m", "other", "main~1^{tree}"], repo)], repo);
+  },
+  "a fast-forward on the checkout when the integration branch is unrelated": (repo) => {
+    git(["switch", "-c", "feature", "milestone/M001"], repo);
+    git(["branch", "-f", "main", git(["commit-tree", "-m", "other", "main^{tree}"], repo)], repo);
+  },
+  "a fast-forward and a file named HEAD": (repo) => {
+    git(["merge", "--ff-only", "milestone/M001"], repo);
+    writeFileSync(join(repo, "HEAD"), "a file\n");
+  },
+  "commits only in .gsd": (repo) => onMilestoneBranch(repo, () => commitFile(repo, ".gsd/NOTES.md", "notes\n"), "main"),
+  "a milestone branch without a commit": (repo) => {
+    rmSync(join(repo, ".git"), { recursive: true, force: true });
+    git(["init", "-b", "milestone/M001"], repo);
+  },
+  "a merge into the feature branch that is checked out": (repo) => {
+    git(["switch", "-c", "feature"], repo);
+    git(["merge", "--ff-only", "milestone/M001"], repo);
+  },
+  "no milestone branch at all": (repo) => git(["branch", "-D", "milestone/M001"], repo),
+};
+
+for (const [landed, land] of Object.entries(LANDED)) {
+  test(`with isolation none, the Milestone completes without a merge effect: ${landed}`, async () => {
+    const repo = await leftoverBranch(land);
+    const result = await executeCompleteMilestone(completionParams, repo, invocation("tool/landed"));
+    assert.equal(readMilestoneLifecycleStatus("M001"), "completed", JSON.stringify(result));
+    assert.doesNotMatch(result.content[0]!.text, /could not check/);
+    assert.equal(readMilestoneCloseoutPlan("M001"), null);
+  });
+}
+
+test("with isolation none, a recorded squash of GSD lets the Milestone complete after a later edit of the same file", async () => {
+  const repo = await leftoverBranch();
+  // Isolation is on when GSD prepares and merges, and off afterwards.
+  const preferences = join(repo, ".gsd", "PREFERENCES.md");
+  writeFileSync(preferences, "---\nversion: 1\ngit:\n  isolation: worktree\n---\n");
+  await assertPending(repo, "tool/isolated", /not on main/);
+  rmSync(preferences);
+  git(["merge", "--squash", "milestone/M001"], repo);
+  git(["commit", "-m", "squash"], repo);
+  const head = git(["rev-parse", "main"], repo);
+  recordSettlementReceipt({
+    milestoneId: "M001", effectKind: "milestone-merge", outcome: "performed", externalRef: head,
+    proof: {
+      commitSha: head, integrationBranch: "main",
+      milestoneBranchSha: git(["rev-parse", "milestone/M001"], repo), codeFilesChanged: true,
+    },
+  });
+  commitOnMain(repo, "edited later\n");
+  await recordValidation(repo, "waived");
+  await assertCompletes(repo, "tool/leftover-settled");
 });
 
 test("after a conflict resolved by hand, a new validation lets the tool complete the Milestone", async () => {

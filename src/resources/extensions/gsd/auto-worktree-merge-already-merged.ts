@@ -4,7 +4,7 @@
 // integration branch: skip the squash merge only when milestone-touched code is
 // still anchored on the current integration branch, then run normal cleanup.
 
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 
 import { debugLog } from "./debug-logger.js";
@@ -20,6 +20,7 @@ import {
 import { cleanupMergedMilestoneWorktree } from "./auto-worktree-merge-cleanup.js";
 import { autoWorktreeBranch } from "./auto-worktree-branch-lifecycle.js";
 import { getAutoWorktreePath } from "./auto-worktree-entry.js";
+import { GIT_NO_PROMPT_ENV } from "./git-constants.js";
 import { hasUnreadableIntegrationBranchRecord, resolveMilestoneIntegrationBranch } from "./git-service.js";
 import { supersedeCloseoutPlan } from "./closeout-domain-operation.js";
 import {
@@ -29,7 +30,8 @@ import {
   recordMilestoneMergeReceipt,
   settleMilestoneMerge,
 } from "./milestone-closeout-effects.js";
-import { loadEffectiveGSDPreferences } from "./preferences.js";
+import { MILESTONE_ID_RE } from "./milestone-ids.js";
+import { getIsolationMode, loadEffectiveGSDPreferences } from "./preferences.js";
 import { pushIntegrationBranchIfAhead } from "./publication.js";
 import { hasUncommittedVerificationSource, verificationSourceSnapshotOptions } from "./verification-source-integrity.js";
 import { logWarning } from "./workflow-logger.js";
@@ -84,6 +86,30 @@ function knownIntegrationBranch(projectRoot: string, milestoneId: string): strin
   if (hasUnreadableIntegrationBranchRecord(projectRoot, milestoneId)) return null;
   const branch = prefs.main_branch || nativeDetectMainBranch(projectRoot, { allowCurrentBranchFallback: false });
   return branch && nativeBranchExists(projectRoot, branch) ? branch : null;
+}
+
+export function describeLeftoverMilestoneWork(root: string, id: string): { pending?: string; note?: string } {
+  const branch = autoWorktreeBranch(id);
+  const git = (...args: string[]) => spawnSync("git", args, { cwd: root, encoding: "utf8", env: GIT_NO_PROMPT_ENV });
+  const missing = (name: string) => git("show-ref", "--verify", "--quiet", `refs/heads/${name}`).status === 1;
+  if (getIsolationMode(root) !== "none" || getAutoWorktreePath(root, id) || missing(branch) ||
+      milestoneBranchMergeState(root, id, branch) === "settled") return {};
+  const unknown = (why: string) => ({ note: `GSD could not check whether ${branch} has unmerged work (${why}), so compare it before deleting the branch.` });
+  if (git("rev-parse", "--is-shallow-repository").stdout !== "false\n") return unknown("shallow or unreadable history");
+  const targets = [...new Set([knownIntegrationBranch(root, id), nativeGetCurrentBranch(root)])]
+    .filter((name): name is string => !!name && name !== branch && !missing(name));
+  let reason = targets.length ? "" : "no known target";
+  for (const target of targets.map((name) => `refs/heads/${name}`)) {
+    const merge = git("merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", target, `refs/heads/${branch}`);
+    if (merge.error || (merge.status !== 0 && merge.status !== 1)) { reason = "merge-tree failed"; continue; }
+    const [tree = "", ...conflicts] = merge.stdout.split("\0");
+    const diff = git("diff-tree", "-r", "--name-only", "--no-renames", "--ignore-submodules=none", "-z", target, tree, "--");
+    if (diff.error || diff.status !== 0) { reason = diff.error ? "diff-tree output unavailable" : "diff-tree failed"; continue; }
+    if (![...conflicts, ...diff.stdout.split("\0")].some((path) => path && !path.startsWith(".gsd/"))) return {};
+  }
+  if (reason) return unknown(reason);
+  return { pending: `${branch} has unmerged work against ${targets.join(" and ")}. Merge the branch into the intended destination, validate that checkout and call gsd_complete_milestone again. ` +
+    `Only if the user says that this work is not needed or was squash-merged, ${MILESTONE_ID_RE.test(id) ? `run \`git branch -m ${branch} unneeded/${id}\`` : "rename the branch"}, which keeps the commits, then call gsd_complete_milestone again.` };
 }
 
 /**

@@ -1422,8 +1422,8 @@ function recognizeSkippedMilestoneMerge(
     (integrationBranch === milestoneBranch ||
       !isMilestoneBranchMerged({
         projectRoot: basePath,
-        milestoneBranch,
-        mainBranch: integrationBranch,
+        milestoneBranch: `refs/heads/${milestoneBranch}`,
+        mainBranch: `refs/heads/${integrationBranch}`,
         previousCwd: process.cwd(),
       }))
   ) {

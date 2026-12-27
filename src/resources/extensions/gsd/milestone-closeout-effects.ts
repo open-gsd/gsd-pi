@@ -40,7 +40,7 @@ function githubMilestoneCloseEffect(basePath: string, milestoneId: string, needs
   const mapping = loadSyncMapping(basePath);
   const record = mapping ? getMilestoneRecord(mapping, milestoneId) : null;
   if (record?.state === "closed") return [];
-  if (!mapping || !record) {
+  if (!mapping || !record || (!needsMerge && previous && previous.spec["afterPush"])) {
     return previous ? [{ effectKind: previous.effectKind, required: false, spec: previous.spec }] : [];
   }
   return [{
@@ -61,18 +61,20 @@ function githubMilestoneCloseEffect(basePath: string, milestoneId: string, needs
  * must follow it, so the push comes before the GitHub close that can fail
  * without the push.
  */
-export function milestoneCloseoutEffects(basePath: string, milestoneId: string): CloseoutEffectInput[] {
+export function milestoneCloseoutEffects(basePath: string, milestoneId: string, leftoverWork: boolean): CloseoutEffectInput[] {
   const milestoneBranch = autoWorktreeBranch(milestoneId);
   const needsMerge = nativeBranchExists(basePath, milestoneBranch) &&
-    (getIsolationMode(basePath) !== "none" || isInAutoWorktree(basePath) || getAutoWorktreePath(basePath, milestoneId) !== null);
+    (leftoverWork || getIsolationMode(basePath) !== "none" || isInAutoWorktree(basePath) || getAutoWorktreePath(basePath, milestoneId) !== null);
   const git = loadEffectiveGSDPreferences(basePath)?.preferences?.git ?? {};
   const effects: CloseoutEffectInput[] = needsMerge
     ? [{ effectKind: MILESTONE_MERGE_EFFECT, required: true, spec: { milestoneBranch } }]
     : [];
-  if (needsMerge && git.auto_push === true && git.auto_pr !== true) {
+  const githubClose = githubMilestoneCloseEffect(basePath, milestoneId, needsMerge);
+  if (needsMerge && (!leftoverWork || githubClose.length > 0) && git.auto_push === true && git.auto_pr !== true) {
     effects.push({ effectKind: INTEGRATION_PUSH_EFFECT, required: false });
+    if (leftoverWork && githubClose[0]) githubClose[0].spec = { ...githubClose[0].spec, afterPush: true };
   }
-  effects.push(...githubMilestoneCloseEffect(basePath, milestoneId, needsMerge));
+  effects.push(...githubClose);
   return effects;
 }
 
@@ -250,6 +252,8 @@ function settleGitHubMilestoneClose(projectRoot: string, milestoneId: string): G
   const plan = readMilestoneCloseoutPlan(milestoneId);
   const effect = plan?.effects.find((candidate) => candidate.effectKind === GITHUB_MILESTONE_CLOSE_EFFECT);
   if (plan?.lifecycleStatus !== "completed" || !effect || effect.receipt) return;
+  // A manual merge and fresh validation can remove the push from a retained close's plan.
+  if (effect.spec["afterPush"] && !plan.effects.some((item) => item.effectKind === INTEGRATION_PUSH_EFFECT && item.receipt)) return;
   if (plan.effects.some((earlier) => earlier.ordinal < effect.ordinal && !earlier.receipt)) return;
   let result: GitHubCloseResult | undefined;
   try {
@@ -316,12 +320,12 @@ export function completeSettledCloseout(projectRoot: string, milestoneId: string
 
 function pendingIntegrationPushes(integrationBranch: string): Array<{ milestoneId: string; commitSha: string }> {
   if (!isDbAvailable()) return [];
-  return readUnsettledEffectsBehind(INTEGRATION_PUSH_EFFECT, MILESTONE_MERGE_EFFECT)
-    .filter((pending) => pending.settledProof["integrationBranch"] === integrationBranch)
-    .map((pending) => ({
-      milestoneId: pending.milestoneId,
-      commitSha: String(pending.settledProof["commitSha"]),
-    }));
+  // Superseded plans can also have open pushes. Use only the live plan's merge proof.
+  const pending = readUnsettledEffectsBehind(INTEGRATION_PUSH_EFFECT, MILESTONE_MERGE_EFFECT);
+  return [...new Set(pending.map((row) => row.milestoneId))].flatMap((milestoneId) => {
+    const merge = readSettledMilestoneMerge(milestoneId);
+    return merge?.integrationBranch === integrationBranch ? [{ milestoneId, commitSha: merge.commitSha }] : [];
+  });
 }
 
 /** True when a merged Milestone on this branch still waits for its push. */
