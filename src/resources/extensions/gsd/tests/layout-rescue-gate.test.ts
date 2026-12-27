@@ -14,7 +14,6 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
 import { atomicWriteSync } from "../atomic-write.ts";
-import { registerHooks } from "../bootstrap/register-hooks.ts";
 import { handleDoctor } from "../commands-handlers.ts";
 import { formatDoctorReport } from "../doctor-format.ts";
 import { runGSDDoctor } from "../doctor.ts";
@@ -24,6 +23,7 @@ import * as gate from "../layout-rescue-gate.ts";
 import { beginManagedProjectionMutation } from "../managed-projection-history.ts";
 import { repairProjectionDrift } from "../projection-worker.ts";
 import { reconcileBeforeDispatch } from "../state-reconciliation/index.ts";
+import { startSession } from "./helpers/start-session.ts";
 import { fileBytes, makeProject, put, putEqualTrees } from "./helpers/stuck-project.ts";
 
 const { layoutRescueReason } = gate;
@@ -194,7 +194,7 @@ for (const [name, mark] of [["U+2028", "\u2028"], ["U+2029", "\u2029"]] as const
     writeFileSync(`${folder}:one`, "only-value");
     const before = planFiles(base);
 
-    await assert.rejects(migrateToFlatPhase(base), (error: Error) => error.message === `${folder} has a line break in its name; rename it first`);
+    await assert.rejects(migrateToFlatPhase(base), (error: Error) => error.message.includes(`(${folder.replace(mark, " ")} has a line break in its name; rename it first)`));
 
     assert.equal(readFileSync(`${folder}:one`, "utf8"), "only-value");
     assert.deepEqual(planFiles(base), before);
@@ -215,7 +215,7 @@ test("a line break in the name of a stream stops the move, and every stream is s
   const before = planFiles(base);
 
   await assert.rejects(migrateToFlatPhase(base), (error: Error) =>
-    error.message.startsWith(`the named streams in ${join(base, ".gsd/phases")} cannot all be listed; rename what has a line break in its name there`));
+    error.message.includes(`(the named streams in ${join(base, ".gsd/phases")} cannot all be listed; rename what has a line break in its name there`));
 
   for (const stream of streams) assert.equal(readFileSync(`${folder}:${stream}`, "utf8"), `value of ${stream}`);
   assert.deepEqual(planFiles(base), before);
@@ -240,7 +240,7 @@ test("a plan folder that gets another spelling during the backup stops the move,
   syncBuiltinESMExports();
 
   await assert.rejects(migrateToFlatPhase(base), (error: Error) =>
-    error.message.startsWith(`${join(base, ".gsd/phases")} is not there under exactly this name`) && /try again/u.test(error.message));
+    error.message.includes(`(${join(base, ".gsd/phases")} is not there under exactly this name`) && /try again/u.test(error.message));
 
   assert.ok(readdirSync(join(base, ".gsd")).includes("Phases"), "the folder was renamed during the backup");
   assert.equal(readFileSync(join(base, ".gsd/Phases:only"), "utf8"), "only-value");
@@ -892,21 +892,6 @@ test("a stuck project refuses managed writes and typed resolutions, and doctor n
   for (const path of Object.keys(before)) assert.equal(after[path], before[path], path);
   assert.equal(existsSync(join(base, ".gsd/phases")), false);
 });
-
-/** Run GSD's own session start, and return what it shows. */
-async function startSession(base: string): Promise<string[]> {
-  const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<void>>();
-  registerHooks({ on: (event: string, handler: never) => handlers.set(event, handler) } as never, []);
-  const shown: string[] = [];
-  const nothing = () => {};
-  await handlers.get("session_start")!({}, {
-    cwd: base, hasUI: false, model: null, setCompactionThresholdOverride: nothing,
-    ui: { notify: (message: string) => shown.push(message), setStatus: nothing, setWidget: nothing, setWorkingMessage: nothing, onTerminalInput: () => nothing },
-    modelRegistry: { setDisabledModelProviders: nothing },
-    sessionManager: { getSessionId: () => null },
-  });
-  return shown;
-}
 
 test("doctor heal does not hand a stuck project to a model", async (t) => {
   const base = makeProject(t);

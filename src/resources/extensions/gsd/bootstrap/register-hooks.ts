@@ -1328,6 +1328,7 @@ export function registerHooks(
           const { ensureDbOpen } = await import("./dynamic-tools.js");
           const { migrateToFlatPhase, FlatPhaseRecoveryRequiredError } = await import("../flat-phase-migration.js");
           const { isAuthorityMissingError } = await import("../db-workspace.js");
+          const { isLayoutMigrationRunning, LAYOUT_WRITE_WAITS } = await import("../layout-rescue-gate.js");
           try {
             if (!(await ensureDbOpen(basePath))) {
               safetyLogWarning(
@@ -1338,7 +1339,8 @@ export function registerHooks(
                 "flat-phase migration required but the workflow database could not be opened; fix database access before starting GSD",
               );
             }
-            await migrateToFlatPhase(basePath);
+            const waiting = isLayoutMigrationRunning(basePath) ? setTimeout(() => ctx.ui.notify(LAYOUT_WRITE_WAITS, "warning"), 5_000) : undefined;
+            await migrateToFlatPhase(basePath).finally(() => clearTimeout(waiting));
           } catch (err) {
             // Legacy markdown holds state the DB lacks, or the DB is missing or
             // empty beside it. That is not a broken migration: the session must

@@ -1363,8 +1363,8 @@ test("when phases/ cannot be written back, the next start does it", async (t) =>
   assert.equal(existsSync(join(base, ".gsd/milestones")), false);
   assert.equal(layoutStuckReason(base), null);
   let text = "";
-  assert.equal(await handleDoctorRescue({ ui: { notify: (message: string) => { text = message; } } }, base, ""), true);
-  assert.match(text, /does not need a rescue/u);
+  assert.equal(await handleDoctorRescue({ ui: { notify: (message: string) => { text = message; } } }, base, ""), false);
+  assert.match(text, /did not finish the move of the plan files.*disk full/u);
 
   await startAndRollBack(base);
   assertBothFolders(base, before);
@@ -1388,7 +1388,7 @@ for (const [name, tree, path] of [
     const link = join(base, ".gsd", tree, path);
     mkdirSync(join(link, ".."), { recursive: true });
     symlinkSync(target, link, DIRECTORY_SYMLINK_TYPE);
-    // GSD's own log of the stop is no plan file.
+    // GSD's own notes of the stop are no plan files.
     const planFiles = () => Object.entries(fileBytes(join(base, ".gsd"))).filter(([file]) => !file.startsWith("audit/"));
     const before = planFiles();
 

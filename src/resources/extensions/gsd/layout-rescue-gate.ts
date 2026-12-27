@@ -7,8 +7,9 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
-  closeSync, existsSync, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync, writeFileSync, type Dirent,
+  closeSync, existsSync, lstatSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, rmSync, statSync, writeFileSync, type Dirent,
 } from "node:fs";
+import { hostname } from "node:os";
 import { basename, dirname, join } from "node:path";
 
 import { isProjectionRootIdentityLockAvailable } from "@gsd/native/file-identity";
@@ -16,8 +17,11 @@ import { isProjectionRootIdentityLockAvailable } from "@gsd/native/file-identity
 // Not from db-workspace.js: the engine loads this module, and that file would load the whole import code with it.
 import { getDbPath, isDbAvailable } from "./db/engine.js";
 import { getAllMilestones, getMilestoneSlices } from "./gsd-db.js";
+import { gsdHome } from "./gsd-home.js";
+import { loadJsonFileOrNull, writeJsonFileAtomic } from "./json-persistence.js";
 import type { MilestoneRow } from "./db-milestone-artifact-rows.js";
 import { dirIsContentBearingLegacyMilestone, resolveMilestonePath } from "./paths.js";
+import { processStartIdentity } from "./process-start-identity.js";
 import { isDiscardedMilestoneStatus, isHiddenFromRoadmap } from "./status-guards.js";
 
 export const RESCUE_RECEIPT = "rescue-receipt.json";
@@ -241,10 +245,62 @@ export function classifyNestedTrees(root: string): { readonly source: typeof NES
   }
 }
 
-/** Another process is migrating now, or stopped less than ten minutes ago. */
-export function isLayoutMigrationRunning(basePath: string): boolean {
-  const lock = lstatSync(join(basePath, ".gsd", "migration", "flat-phase-migration.lock"), { throwIfNoEntry: false });
-  return lock !== undefined && Date.now() - lock.mtimeMs < MIGRATION_LOCK_STALE_MS;
+const MIGRATION_LOCK = join(".gsd", "migration", "flat-phase-migration.lock");
+const sha256 = (...parts: unknown[]): string => `sha256:${createHash("sha256").update(parts.join("\n")).digest("hex")}`;
+
+/** What a move notes about itself: who runs it, then why it failed. */
+type MoveRecord = { readonly pid: number; readonly lock: string; readonly started: string } | { readonly error: string };
+function isMoveRecord(value: unknown): value is MoveRecord {
+  const { pid, lock, started, error } = Object(value) as Record<string, unknown>;
+  const isHash = (text: unknown) => typeof text === "string" && /^sha256:[0-9a-f]{64}$/u.test(text);
+  return typeof error === "string" || (Number.isSafeInteger(pid) && Number(pid) > 0 && isHash(lock) && isHash(started));
+}
+
+/** Not in the project, so no copy or clone brings one; and not in externalGsdRoot(), which two clones share. */
+export function moveRecordPath(basePath: string): string {
+  const root = projectKey(basePath);
+  return join(gsdHome(), "moves", `${sha256(root, statSync(root, { bigint: true, throwIfNoEntry: false })?.ino).slice(7)}.json`);
+}
+
+/** Call this only with the migration lock of the project held. Without a record a stopped move costs ten minutes. */
+export function recordMove(basePath: string, record: "running" | { readonly error: string } | null): void {
+  try {
+    if (record === null) rmSync(moveRecordPath(basePath), { force: true });
+    else writeJsonFileAtomic(moveRecordPath(basePath), record === "running" ? { pid: process.pid, lock: moveLockIdentity(basePath), started: processStartIdentity(process.pid) } : record);
+  } catch { /* The move itself does not need it. */ }
+}
+
+/** Exactly this lock. A process number means something only on one computer, and on Linux only in one container. */
+export function moveLockIdentity(basePath: string): string {
+  const { dev, ino, birthtimeNs, mtimeNs } = lstatSync(join(basePath, MIGRATION_LOCK), { bigint: true });
+  return sha256(hostname(), process.platform === "linux" ? readlinkSync("/proc/self/ns/pid") : process.platform, dev, ino, birthtimeNs, mtimeNs);
+}
+
+/** "ended": the process that made exactly this lock is certainly gone. "none": no lock, or one that is too old to count. */
+export function moveLockState(basePath: string): "none" | "running" | "ended" {
+  const lock = lstatSync(join(basePath, MIGRATION_LOCK), { throwIfNoEntry: false });
+  if (!lock || Date.now() - lock.mtimeMs >= MIGRATION_LOCK_STALE_MS) return "none";
+  const record = loadJsonFileOrNull(moveRecordPath(basePath), isMoveRecord);
+  try {
+    if (!record || "error" in record || record.lock !== moveLockIdentity(basePath)) return "running";
+    const started = processStartIdentity(record.pid);
+    process.kill(record.pid, 0);
+    return started !== null && started !== record.started ? "ended" : "running"; // Another process can have the number now.
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ESRCH" ? "ended" : "running";
+  }
+}
+/** Another process is migrating now, or stopped less than ten minutes ago and nobody can prove that it ended. */
+export const isLayoutMigrationRunning = (basePath: string): boolean => moveLockState(basePath) === "running";
+/** One line without control characters, because the text can hold names of files. */
+export const unfinishedMove = (why: string): string =>
+  `GSD did not finish the move of the plan files to .gsd/phases (${why.replace(/[\p{C}\p{Z}]+/gu, " ").slice(0, 500)}). It tries again at every start`;
+
+/** The last try to move the plan files on this computer did not end well. Null when no database can tell what to move. */
+export function unfinishedReason(basePath: string, options: LayoutCheckOptions = {}): string | null {
+  const record = loadJsonFileOrNull(moveRecordPath(basePath), isMoveRecord);
+  if (!record || !hasNestedLayout(basePath, options) || !(options.planned || databaseMilestones(basePath)?.length)) return null;
+  return unfinishedMove("error" in record ? record.error : "it was stopped");
 }
 
 export function readRescueReceipt(basePath: string): RescueReceipt | "damaged" | "foreign" | null {
@@ -403,11 +459,11 @@ export function layoutStuckReason(basePath: string, options: LayoutCheckOptions 
   return reason;
 }
 
-/** Why `/gsd doctor rescue` has work here: also for lost plan files, which are only a warning and stop nothing. */
+/** Why `/gsd doctor rescue` has work here: also for an unfinished move and for lost plan files, which stop nothing. */
 export function layoutRescueReason(basePath: string, options: LayoutCheckOptions = {}): string | null {
   const reason = layoutStuckReason(basePath, options);
   if (reason !== null || (!options.duringMigrationLock && isLayoutMigrationRunning(basePath))) return reason;
-  return lostReason(basePath, options);
+  return unfinishedReason(basePath, options) ?? lostReason(basePath, options);
 }
 
 export const LAYOUT_WRITE_REFUSED =

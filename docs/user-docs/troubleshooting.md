@@ -223,18 +223,18 @@ If auto mode then stops with `Task recovery stopped for Attempt <id>`, a differe
 - Close apps that might hold file locks (editors, shells in old worktree paths, antivirus/indexers).
 - Retry the command after a short delay.
 
-### Startup fails during flat-phase migration
+### Flat-phase migration does not finish during startup
 
-**Symptoms:** GSD exits during startup with a message like `flat-phase migration failed` or `flat-phase migration required but the workflow database could not be opened`.
+**Symptoms:** Startup shows `GSD did not finish the move of the plan files to .gsd/phases` with the reason, or fails with `flat-phase migration required but the workflow database could not be opened`.
 
-**Cause:** The project still has the legacy nested `.gsd/milestones/` layout. On startup, GSD must migrate it to the flat `.gsd/phases/` layout before path resolvers and state checks run. Markdown for milestone, slice, and task identities already known to the database is archived in the migration backup and re-rendered from database authority; it is not imported during startup. A database that cannot be opened, a backup/rename/delete failure, or an unverifiable flat-phase render stops startup before GSD can continue against mixed or invented state. When the database is missing or empty beside planned legacy markdown, GSD still starts, changes nothing on disk, and shows an `authority-missing` warning. Commands that need the workflow database are refused until you choose what to do: restore a backup with `/gsd db restore-backup`, or review the import with `/gsd recover`. Use `/gsd db start-empty` only if you intend to start without the earlier history. If a populated database lacks an identity found in the legacy markdown, GSD leaves the layout in place and warns you to run `/gsd recover`.
+**Cause:** The project still has the legacy nested `.gsd/milestones/` layout. On startup, GSD must migrate it to the flat `.gsd/phases/` layout before path resolvers and state checks run. Markdown for milestone, slice, and task identities already known to the database is archived in the migration backup and re-rendered from database authority; it is not imported during startup. A backup, rename, delete, or flat-phase verification failure stops the migration: GSD keeps starting, tries again at every start, and `/gsd doctor` names the same reason when the failure could be recorded, until the migration finishes. If the workflow database itself cannot be opened, startup throws before the migration begins (in headless mode this error is logged rather than printed at startup). When the database is missing or empty beside planned legacy markdown, GSD still starts, changes nothing on disk, and shows an `authority-missing` warning. Commands that need the workflow database are refused until you choose what to do: restore a backup with `/gsd db restore-backup`, or review the import with `/gsd recover`. Use `/gsd db start-empty` only if you intend to start without the earlier history. If a populated database lacks an identity found in the legacy markdown, GSD leaves the layout in place and warns you to run `/gsd recover`.
 
 **Fix:**
 
 - Make sure you are starting GSD from the project root and that `.gsd/gsd.db*`, `.gsd/`, and `.gsd-backups/` are readable and writable on local disk.
 - Close editors, shells, sync tools, antivirus/indexers, or other processes that may be locking `.gsd/milestones/`, `.gsd/milestones.migrating/`, `.gsd/phases/`, or `.gsd-backups/`.
 - If the database is damaged or missing and rendered markdown is the state you intentionally want to import, use `/gsd recover` after database access is restored, then approve its exact Preview hash. It preserves existing rows absent from markdown and retains a verified pre-import backup; see [Migration from v1](./migration.md#post-migration) for the recovery contract.
-- Start GSD again after fixing the underlying issue. The migration retries on the next startup and can resume an interrupted run from `.gsd/milestones.migrating/`; keep `.gsd-backups/migrate-*` snapshots until the project starts successfully and `/gsd doctor` passes.
+- Start GSD again after fixing the underlying issue. The migration retries on the next startup and resumes an interrupted run from `.gsd/milestones.migrating/`. If the message names `/gsd doctor rescue`, that command repairs the project too. It refuses links, invalid file names, and missing, empty, or damaged databases; the message then gives only the reason, which you fix first. Keep `.gsd-backups/migrate-*` snapshots until the project starts successfully and `/gsd doctor` passes.
 
 ### Project is stuck between two file layouts
 
@@ -278,7 +278,7 @@ Keep the copy until you are sure that nothing is missing. GSD never removes it.
 - `the first copy ... is not complete`: put the file that the message names back into that copy.
 - `rescue-receipt.json is damaged or belongs to another project`: leave the file where it is. GSD cannot tell which copy the earlier rescue made. The message names possible copies that GSD did not check, so compare them with your project before you change anything.
 - `__phases has a name that is reserved for compatibility with older backups`: run `/gsd doctor rescue`. It keeps the file or folder in the copy and in `.gsd/quarantine/`.
-- `Try again in a moment`: another GSD process is moving the plan files. After a hard stop this can take 10 minutes.
+- `Try again in a moment`: another GSD process is moving the plan files. After a hard stop this can take 10 minutes, if GSD cannot prove that the process ended (for example, it ran on another computer, for another user, or was an older version).
 - `The native part of GSD is missing`: install GSD again, then repeat the command.
 
 ### `command not found: gsd` after install

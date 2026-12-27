@@ -2,7 +2,7 @@
 // File Purpose: One-time migration from legacy nested .gsd/milestones/ to
 // flat-phase .gsd/phases/. Used by startup and pre-reconciliation layout settlement.
 
-import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync } from "node:fs";
 import { basename, join } from "node:path";
 import { isProjectionRootIdentityLockAvailable, isSqliteFileIdentityLockAvailable } from "@gsd/native/file-identity";
 
@@ -10,6 +10,7 @@ import { renderAllFromDb, renderRoadmapFromDb } from "./markdown-renderer.js";
 import { isDiscardedMilestoneStatus } from "./status-guards.js";
 import {
   getAllMilestones,
+  immediateTransaction,
   getArtifactsByPathPrefix,
   getMilestoneSlices,
   getSliceTasks,
@@ -22,7 +23,7 @@ import { logWarning } from "./workflow-logger.js";
 import { LAYOUT_SEGMENTS } from "./layout-policy.js";
 import {
   asLayoutOwner, classifyNestedTrees, copyFolderStreams, earlierCopies, firstMissing, hasLegacyMilestoneSubdirs, inventory,
-  holdsContent, layoutStuckReason, MIGRATION_LOCK_STALE_MS, treeContent, type TreeEntry,
+  holdsContent, layoutStuckReason, MIGRATION_LOCK_STALE_MS, moveLockState, recordMove, treeContent, unfinishedMove, type TreeEntry,
 } from "./layout-rescue-gate.js";
 import {
   canonicalPhaseDirName,
@@ -78,6 +79,14 @@ export class LayoutRescueRequiredError extends FlatPhaseRecoveryRequiredError {
   }
 }
 
+/** What start and doctor say about an unfinished move. They name the rescue only when it takes this project. */
+export async function unfinishedMoveError(basePath: string, reason: string): Promise<LayoutRescueRequiredError> {
+  const error = new LayoutRescueRequiredError(reason);
+  const { handleDoctorRescue } = await import("./doctor-rescue.js");
+  await handleDoctorRescue({ ui: { notify: (_plan, kind) => { if (kind !== "warning") error.message = `${reason}.`; } } }, basePath, "");
+  return error;
+}
+
 function assertNotStuck(basePath: string, duringMigrationLock: boolean): void {
   const reason = layoutStuckReason(basePath, { duringMigrationLock });
   if (reason !== null) throw new LayoutRescueRequiredError(reason);
@@ -115,6 +124,13 @@ export function flatPhaseMigrationLockTarget(basePath: string): string {
   ensureMigrationLockDirectory(migrationRoot);
   const lockTarget = join(migrationRoot, "flat-phase-migration");
   ensureMigrationLockDirectory(lockTarget);
+  // One process at a time takes the lock of an ended one away, and it looks again: a newer lock must stay.
+  // The turn is a write transaction, because that ends with its process.
+  if (moveLockState(basePath) === "ended") immediateTransaction(() => {
+    flatPhaseMigrationBoundaryForTest?.("before-remove", lockTarget);
+    if (moveLockState(basePath) === "ended") rmdirSync(`${lockTarget}.lock`);
+    flatPhaseMigrationBoundaryForTest?.("after-remove", lockTarget);
+  });
   return lockTarget;
 }
 
@@ -475,8 +491,6 @@ export async function migrateToFlatPhase(basePath: string): Promise<void> {
     throw new FlatPhaseRecoveryRequiredError();
   }
 
-  const migrationLockTarget = flatPhaseMigrationLockTarget(basePath);
-
   // Headless runs the gsd extension in two processes (host + RPC child) and both
   // fire session_start, so two migrations race over the same tree: one moves
   // milestones/ aside or clears phases/ while the other is mid-render, and the
@@ -486,14 +500,22 @@ export async function migrateToFlatPhase(basePath: string): Promise<void> {
   // entire projection and can legitimately run for minutes on a large project.
   try {
     await withFileLock(
-      migrationLockTarget,
+      flatPhaseMigrationLockTarget(basePath),
       async () => {
         // Re-check under the lock: the winner may have completed the migration
         // while this process was waiting, which makes the loser a clean no-op
         // rather than a second destructive pass.
-        if (!needsFlatPhaseMigration(basePath)) return;
-        assertNotStuck(basePath, true);
-        await asLayoutOwner(basePath, () => migrateToFlatPhaseLocked(basePath));
+        recordMove(basePath, "running");
+        let failed: { error: string } | null = null;
+        try {
+          if (!needsFlatPhaseMigration(basePath)) return;
+          assertNotStuck(basePath, true);
+          await asLayoutOwner(basePath, () => migrateToFlatPhaseLocked(basePath));
+          if (isFlatPhaseMigrationInFlight(basePath)) throw new Error(`the old plan folder .gsd/${LEGACY_MIGRATING_SEGMENT} could not be removed`);
+        } catch (err) {
+          if (!(err instanceof FlatPhaseRecoveryRequiredError)) failed = { error: (err as Error).message };
+          throw err;
+        } finally { recordMove(basePath, failed); }
       },
       // Migration is mostly synchronous fs work, so it blocks the event loop and
       // proper-lockfile's mtime keepalive timer cannot fire while it runs. The
@@ -507,7 +529,8 @@ export async function migrateToFlatPhase(basePath: string): Promise<void> {
     // its migration finished. Outcome decides: a completed migration makes that
     // release error noise, an incomplete one is a real failure.
     const message = (err as Error)?.message ?? "";
-    if (!/already released|compromised/i.test(message) || needsFlatPhaseMigration(basePath)) throw err;
+    if (err instanceof FlatPhaseRecoveryRequiredError) throw err;
+    if (!/already released|compromised/i.test(message) || needsFlatPhaseMigration(basePath)) throw await unfinishedMoveError(basePath, unfinishedMove(message));
     logWarning("migration", `flat-phase migration lock released early but migration completed: ${message}`);
   }
 }
