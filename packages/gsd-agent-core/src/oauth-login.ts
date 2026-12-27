@@ -27,6 +27,18 @@ function cancelled(): OAuthLoginError {
 	return new InteractionError("cancelled", "Sign-in cancelled.");
 }
 
+function displayText(value: string): string {
+	return value.replace(/[\p{Cc}\p{Bidi_Control}]/gu, "");
+}
+
+function signInUrl(value: string): string {
+	if (value !== displayText(value) || !/^https?:\/\//i.test(value)) throw new Error();
+	const url = new URL(value);
+	const local = url.hostname === "localhost" || url.hostname === "[::1]" || /^127(?:\.\d+){3}$/.test(url.hostname);
+	if (url.protocol !== "https:" && !(url.protocol === "http:" && local)) throw new Error();
+	return value;
+}
+
 function interaction(ui: LoginUI, signal: AbortSignal): AuthInteraction {
 	return {
 		signal,
@@ -35,14 +47,21 @@ function interaction(ui: LoginUI, signal: AbortSignal): AuthInteraction {
 			switch (event.type) {
 				case "auth_url":
 					if (!ui.onAuth) throw new InteractionError("failed", "Sign-in requires a browser link.");
-					ui.onAuth({ url: event.url, instructions: event.instructions });
+					ui.onAuth({
+						url: signInUrl(event.url),
+						instructions: event.instructions && displayText(event.instructions),
+					});
 					break;
 				case "device_code":
 					if (!ui.onDeviceCode) throw new InteractionError("failed", "Sign-in requires a device code.");
-					ui.onDeviceCode(event);
+					ui.onDeviceCode({
+						...event,
+						userCode: displayText(event.userCode),
+						verificationUri: signInUrl(event.verificationUri),
+					});
 					break;
 				default:
-					ui.onProgress?.(event.message);
+					ui.onProgress?.(displayText(event.message));
 			}
 		},
 		async prompt(prompt) {
@@ -54,15 +73,18 @@ function interaction(ui: LoginUI, signal: AbortSignal): AuthInteraction {
 					return ui.onManualCodeInput(step);
 				case "select": {
 					if (!ui.onSelect) throw new InteractionError("failed", "Sign-in requires a choice.");
-					const id = await ui.onSelect({ message: prompt.message, options: [...prompt.options] }, step);
+					const id = await ui.onSelect({
+						message: displayText(prompt.message),
+						options: prompt.options.map(({ id, label }) => ({ id, label: displayText(label) })),
+					}, step);
 					if (id === undefined) throw cancelled();
 					return id;
 				}
 				default:
 					if (!ui.onPrompt) throw new InteractionError("failed", "Sign-in requires an input prompt.");
 					return ui.onPrompt({
-						message: prompt.message,
-						placeholder: prompt.placeholder,
+						message: displayText(prompt.message),
+						placeholder: prompt.placeholder && displayText(prompt.placeholder),
 						allowEmpty: prompt.type === "text",
 					}, step);
 			}
@@ -88,7 +110,7 @@ function safeFailure(provider: string, error: unknown): OAuthLoginError {
 	}
 	// Copilot starts with the status line. Other providers include it after "failed".
 	const status = /^([45]\d\d) [^:\n]*:/.exec(message)?.[1]
-		?? /^(?:OpenAI Codex|xAI OAuth|Kimi Code) [^:\n]*?failed (?:\((?:HTTP )?|with status )([45]\d\d)\b/.exec(message)?.[1];
+		?? /^(?:OpenAI Codex|xAI OAuth|Kimi Code) [^:\n]*?failed (?:\((?:HTTP |status )?|with status )([45]\d\d)\b/.exec(message)?.[1];
 	if (status || /^fetch failed|^network error/i.test(message)) {
 		return new OAuthLoginError("network", `Could not reach ${provider}${status ? ` (HTTP ${status})` : ""}.`);
 	}

@@ -98,3 +98,53 @@ test("a committed sign-in with a failed model update needs a restart", async () 
 	});
 	assert.deepEqual(await loginWithBrowser(modelRuntime, "openai-codex", {}), { status: "saved_needs_restart" });
 });
+
+test("provider text is cleaned before display without changing ordinary device codes", async () => {
+	const { loginWithBrowser } = await import("./oauth-login.js");
+	const seen: string[] = [];
+	const printable = ["", ["a", "B!?/9"].join(" "), ["カナ", "★"].join(" ")];
+	const controls = String.fromCharCode(0, 7, 10, 13, 27, 127, 155);
+	const dirty = "a" + controls + "b";
+	const modelRuntime = runtime(async ({ notify, prompt }) => {
+		notify({ type: "auth_url", url: "https://example.org", instructions: dirty });
+		notify({ type: "progress", message: dirty });
+		notify({ type: "info", message: dirty });
+		await prompt({ type: "text", message: dirty, placeholder: dirty });
+		await prompt({ type: "secret", message: dirty, placeholder: dirty });
+		await prompt({ type: "select", message: dirty, options: [{ id: "first", label: dirty }] });
+		for (const userCode of [dirty, ...printable]) {
+			notify({ type: "device_code", userCode, verificationUri: "http://localhost:1455/device" });
+		}
+	});
+	await loginWithBrowser(modelRuntime, "openai-codex", {
+		onAuth: ({ instructions }) => seen.push(instructions!),
+		onProgress: (message) => seen.push(message),
+		onPrompt: async ({ message, placeholder }) => { seen.push(message, placeholder!); return ""; },
+		onSelect: async ({ message, options }) => { seen.push(message, options[0].label); return options[0].id; },
+		onDeviceCode: ({ userCode }) => seen.push(userCode),
+	});
+	assert.ok(JSON.stringify(seen) === JSON.stringify([...Array(10).fill("ab"), ...printable]));
+});
+
+for (const type of ["auth_url", "device_code"] as const) {
+	test(`${type} accepts HTTPS or local HTTP and rejects other addresses before display`, async () => {
+		const { loginWithBrowser } = await import("./oauth-login.js");
+		const shown: string[] = [];
+		function run(url: string) {
+			const modelRuntime = runtime(async ({ notify }) => {
+				if (type === "auth_url") notify({ type, url });
+				else notify({ type, userCode: "", verificationUri: url });
+			});
+			return loginWithBrowser(modelRuntime, "openai-codex", {
+				onAuth: (info) => shown.push(info.url),
+				onDeviceCode: (info) => shown.push(info.verificationUri),
+			});
+		}
+		const allowed = ["https://example.org/device", "http://127.0.0.1:1455", "http://[::1]/", "http://localhost/"];
+		for (const url of allowed) await run(url);
+		for (const url of ["http://example.org", "http://localhost.example.org", "file:///tmp/item", "bad", "https://example.org/\n"]) {
+			await assert.rejects(run(url), { kind: "failed", message: "Sign-in failed. Start again." });
+		}
+		assert.deepEqual(shown, allowed);
+	});
+}

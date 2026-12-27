@@ -31,7 +31,7 @@ after(() => {
   rmSync(dir, { recursive: true, force: true })
 })
 
-const { runOnboarding } = await import("../onboarding.js")
+const { runOnboarding, runLlmStep } = await import("../onboarding.js")
 const { AuthStorage } = await import("@gsd/pi-coding-agent/core/auth-storage.js")
 const { ModelRuntime } = await import("@gsd/pi-coding-agent/core/model-runtime.js")
 
@@ -58,7 +58,7 @@ Reflect.set(globalThis, "setupPrompts", {
   log: { info: check, step: check, warn: (text: string) => messages.push(text), success: check },
 })
 
-for (const scenario of ["first run", "config", "cancel prompt", "malformed reply"]) {
+for (const scenario of ["first run", "config", "cancel prompt", "malformed reply", "browser unavailable"]) {
   test(`browser sign-in during setup: ${scenario}`, { timeout: 30000 }, async (t) => {
     const cancelled = scenario === "cancel prompt"
     const provider = cancelled ? "github-copilot" : "xai"
@@ -71,8 +71,12 @@ for (const scenario of ["first run", "config", "cancel prompt", "malformed reply
     const runtime = scenario === "first run"
       ? await ModelRuntime.create({ credentials: storage, modelsPath: null, allowModelNetwork: false })
       : undefined
+    t.mock.method(process.stderr, "write", (chunk: string) => { notes.push(chunk); return true })
     const login = runtime && t.mock.method(runtime, "login")
-    const open = t.mock.method(childProcess, "execFile", () => ({}))
+    const open = t.mock.method(childProcess, "execFile", () => {
+      if (scenario === "browser unavailable") throw new Error("Browser unavailable")
+      return {}
+    })
     syncBuiltinESMExports()
     t.after(() => { open.mock.restore(); syncBuiltinESMExports() })
     const secret = (part: string) => ["private", part, "fixture"].join("-")
@@ -104,3 +108,38 @@ for (const scenario of ["first run", "config", "cancel prompt", "malformed reply
     }
   })
 }
+
+test("the browser address is printed as a single copyable line during setup", async (t) => {
+  answers = ["browser", "openai-codex"]
+  messages = []
+  notes = []
+  const url = "https://example.org/" + "long/".repeat(110)
+  const open = t.mock.method(childProcess, "execFile", () => ({}))
+  syncBuiltinESMExports()
+  t.after(() => { open.mock.restore(); syncBuiltinESMExports() })
+  let output = ""
+  t.mock.method(process.stderr, "write", (chunk: string) => { output += chunk; return true })
+  const runtime = await ModelRuntime.create({ credentials: AuthStorage.inMemory(), modelsPath: null, allowModelNetwork: false })
+  t.mock.method(runtime, "login", async (_id, _method, ui) => {
+    ui.notify({ type: "auth_url", url })
+  })
+  await runOnboarding(AuthStorage.inMemory(), { showIntro: false, runtime })
+  assert.equal(open.mock.callCount(), 1)
+  assert.ok(output.split("\n").includes(url))
+  assert.ok(!notes.includes(url))
+})
+
+test("setup offers to keep the existing Kimi Code sign-in", async () => {
+  const storage = AuthStorage.inMemory()
+  const value = ["local", "fixture"].join("-")
+  storage.set("kimi-coding", { type: "oauth", access: value, refresh: value, expires: Date.now() + 3600000 })
+  const prompts = {
+    spinner: () => ({ start() {}, stop() {} }),
+    isCancel: () => false,
+    select: async ({ options }: { options: { value: string; label: string }[] }) => {
+      assert.ok(options.some(({ value, label }) => value === "keep" && label.includes("kimi-coding")))
+      return "keep"
+    },
+  }
+  assert.ok(await runLlmStep(prompts as never, {} as never, storage))
+})

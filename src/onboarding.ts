@@ -90,11 +90,11 @@ const TOOL_KEYS: ToolKeyConfig[] = [
 /**
  * Known LLM provider IDs that, if authed, mean the user doesn't need onboarding.
  * Sourced from the shared setup-catalog so adding a provider lands in one place.
- * 'anthropic-vertex' and 'ollama' aren't in PROVIDER_REGISTRY but are still
- * treated as "authed = no onboarding needed" for back-compat.
+ * Include browser and local providers that aren't in the catalog.
  */
 const LLM_PROVIDER_IDS = Array.from(new Set([
   ...getLlmProviderIds(),
+  'kimi-coding',
   'anthropic-vertex',
   'ollama',
 ]))
@@ -159,12 +159,16 @@ async function loadPico(): Promise<PicoModule> {
 
 /** Open a URL in the system browser (best-effort, non-blocking) */
 function openBrowser(url: string): void {
-  if (process.platform === 'win32') {
-    // PowerShell's Start-Process handles URLs with '&' safely; cmd /c start does not.
-    execFile('powershell', ['-c', `Start-Process '${url.replace(/'/g, "''")}'`], () => {})
-  } else {
-    const cmd = process.platform === 'darwin' ? 'open' : 'xdg-open'
-    execFile(cmd, [url], () => {})
+  try {
+    if (process.platform === 'win32') {
+      // PowerShell's Start-Process handles URLs with '&' safely; cmd /c start does not.
+      execFile('powershell', ['-c', `Start-Process '${url.replace(/'/g, "''")}'`], () => {})
+    } else {
+      const cmd = process.platform === 'darwin' ? 'open' : 'xdg-open'
+      execFile(cmd, [url], () => {})
+    }
+  } catch {
+    // The printed address is still usable when no browser can be launched.
   }
 }
 
@@ -559,6 +563,13 @@ async function runOAuthFlow(
     spinner.stop('Sign in with ' + providerName)
   }
 
+  function showBrowserLink(url: string, instructions: string) {
+    stopSpinner()
+    // A boxed note inserts line breaks and borders into long addresses.
+    process.stderr.write(instructions + '\n' + url + '\n')
+    openBrowser(url)
+  }
+
   async function answer(pending: Promise<string | symbol>, signal: AbortSignal): Promise<string> {
     const result = await pending
     // The browser can win while the paste prompt is open.
@@ -579,9 +590,7 @@ async function runOAuthFlow(
     const result = await loginWithBrowser(runtime, providerId, {
       signal: controller.signal,
       onAuth: ({ url, instructions }) => {
-        stopSpinner()
-        p.note(url, instructions ?? 'Open this address in your browser')
-        openBrowser(url)
+        showBrowserLink(url, instructions ?? 'Open this address in your browser')
       },
       onPrompt: ({ message, placeholder, allowEmpty }, signal) => {
         stopSpinner()
@@ -599,9 +608,7 @@ async function runOAuthFlow(
         }), signal)
       },
       onDeviceCode: ({ verificationUri, userCode }) => {
-        stopSpinner()
-        p.note(verificationUri, 'Enter code ' + userCode)
-        openBrowser(verificationUri)
+        showBrowserLink(verificationUri, 'Enter code ' + userCode)
       },
       onSelect: ({ message, options }, signal) => {
         stopSpinner()

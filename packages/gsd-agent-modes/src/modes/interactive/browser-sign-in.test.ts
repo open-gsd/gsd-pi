@@ -184,6 +184,7 @@ test("escape during method selection cancels without opening a browser", async (
 for (const [reason, expected] of [
 	["access_denied", "Sign-in was refused. Nothing was changed."],
 	["expired_token", "The sign-in code expired. Start again."],
+	["rate_limit", "Could not reach kimi-coding (HTTP 429)."],
 	["store", "Signed in, but the sign-in could not be saved. Check that auth.json can be written."],
 ]) {
 	test(`terminal keeps the previous account on ${reason}`, async (t) => {
@@ -197,7 +198,7 @@ for (const [reason, expected] of [
 		}
 		t.mock.method(globalThis, "fetch", async (url: string) => {
 			if (url.endsWith("/device_authorization")) return device();
-			if (reason !== "store") return Response.json({ error: reason }, { status: 400 });
+			if (reason !== "store") return Response.json({ error: reason }, { status: reason === "rate_limit" ? 429 : 400 });
 			return Response.json({ access_token: value("access"), refresh_token: value("refresh"), expires_in: 3600 });
 		});
 		await showLoginDialog(host, "kimi-coding");
