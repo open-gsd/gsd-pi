@@ -38,6 +38,8 @@ Milestone completion 可以安全重试。如果 `complete-milestone` 单元在�
 
 GSD 数据库是 milestone、slice、task、需求、summary 和 completion status 的运行时事实来源。`.gsd/` 中的 markdown 文件是用于审阅、prompt 上下文和 git 历史的投影；除非通过显式 import、recover 或 GSD 写入命令，否则编辑这些投影不会覆盖数据库。
 
+重新打开 slice 后，可在 `.gsd/quarantine/projections/` 找到编辑过的摘要。搁置的 milestone 中，文件与数据库记录的差异不会再阻塞当前 milestone 的单步模式。
+
 Task recovery 的 Attempt、Result、host verification、blocker 和 one-use resume 详细契约以英文 [Auto Mode guide](../../user-docs/auto-mode.md#state-authority) 为唯一权威说明；本地化页面不复制这些会随数据库 schema 演进的约束。
 
 agent-owned recovery abort 在重试预算耗尽后会保持 fail-closed；已 settled 且带有当前 agent-owned `remediate` 操作的 Attempt，也可以在修复完成后要求显式、带证据的 continuation。对于这两种情况，请使用当前 Recovery Action 的精确 ID 运行面向 operator 的 `/gsd recover <recoveryActionId>` 命令。GSD 会先检查该 Recovery Action 是否仍符合恢复条件，再提示输入非空的修复说明和具体的验证证据；命令成功后会要求你重新运行 `/gsd auto`。等价的 control-plane 操作是 `gsd_task_recovery_resume`，自定义客户端同样必须提供修复说明和非空的结构化证据。恢复会保留前一个 Attempt、它的 Result、Recovery Action 及其预算，同时仅授权一次新的、与原 lineage 直接关联的 Attempt。已派发的 worker 不能恢复自己的操作；过期操作、重复授权、open blocker 或后续 Attempt 都会导致恢复请求被拒绝。
@@ -113,6 +115,8 @@ GSD 会在 `memories` 表中维护项目持久记忆，并把其中一部分知�
 
 当上下文使用达到 70% 时，GSD 会向 agent 发送收尾信号，提醒它优先完成可持久化的输出（例如提交、写 summary），避免在 task 中途因为上下文打满而什么都没来得及落盘。
 
+如果模型提供方支持提示缓存且缓存已启用，压缩上下文时生成的摘要可以复用会话中已缓存的提示前缀。
+
 ### 有意义的提交信息
 
 提交信息不是通用的 “complete task”，而是从 task summary 生成的。每条提交消息都反映了真正完成了什么，因此 `git log` 看起来更像一份高质量的变更日志。
@@ -167,7 +171,11 @@ auto_supervisor:
 
 每完成一个 slice，roadmap 都会重新评估。如果最新工作暴露出会改变计划的新信息，后续 slices 就会在继续前被重新排序、添加或删除。被移除的待处理 slice 和 task 会以已取消状态保留在数据库历史中，并从当前 roadmap 或 plan 投影中消失；要重新使用其 ID，必须先显式 reopen。`balanced` 和 `budget` token profile 可以跳过这一阶段。
 
+如果任务报告计划无法按原样执行，自动模式会重新规划并重试一次。重启不会重置该次数。如果再次受阻、有问题需要你决定或需要超出任务范围的工具，自动模式会暂停。处理原因后，请按暂停提示的顺序操作。如果提示中有 `/gsd recover <recoveryActionId>`，请先运行一次 `/gsd auto`（它会再次停止），再运行提示中的恢复命令，最后再运行 `/gsd auto`。
+
 ### 验证强制执行
+
+更换任务已保存的 Verify 命令后，下次重试会使用新命令。旧的失败记录保留在历史中。
 
 你可以配置 shell 命令，让它们在每个 task 执行后自动运行：
 
@@ -218,6 +226,8 @@ auto_report: true    # 默认开启
 这种线性流程更容易调试，占用更少内存（没有递归调用栈），也使错误恢复更清晰，因为每个阶段都有明确的入口和出口条件。
 
 ### 实时健康可见性
+
+终端底栏中，后台任务或子代理数量不可用表示 GSD 无法读取该数值，不代表数量为零。紧凑视图中的文件读取结果有时会多显示一行预览。按 `Ctrl+O` 可展开或收起工具输出。
 
 `/gsd doctor` 发现的问题现在会实时出现在三个地方：
 

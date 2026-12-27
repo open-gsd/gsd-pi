@@ -22,7 +22,25 @@
 
 GSD 1.24.0 需要 Node.js 22.19.0 或更高版本。版本过低时，GSD 无法启动。
 
-**如果可能要回退，请在升级前关闭所有 GSD 会话，复制项目的整个 `.gsd/` 目录。** 如果 `.gsd` 是链接，请复制它所指向目录的全部内容。确认副本中有项目数据库 `gsd.db`。一旦 1.24.0 升级了数据库，1.23.0 就无法再打开该项目。
+**先关闭此项目的所有 GSD 会话，包括各工作树中的会话。如果可能要回退，请在运行 1.24.0 之前复制整个 `.gsd/` 目录。** 如果它是链接，请复制目标目录的全部内容。确认副本中有 `gsd.db`。
+
+首次打开项目数据库的命令会将其从 v51 升级到 v52。`gsd headless status`、`gsd headless query` 和 `gsd read progress --project .` 等读取命令也会触发升级。此后，1.23.0 会拒绝打开数据库，并提示 `gsd.db schema is v52, newer than the v51 this gsd-pi supports. Update gsd-pi (npm i -g @opengsd/gsd-pi) before opening this project.`
+
+如果安装了 SQLite，可在启动 GSD 前到主工作目录运行 `sqlite3 -readonly .gsd/gsd.db "PRAGMA user_version;"` 查看版本。GSD 中的 `/gsd inspect` 显示的是打开数据库**之后**的版本。
+
+#### 升级后恢复数据库
+
+升级 v51 前，GSD 会在数据库旁保存一份副本。旧版本可能已保存过较早的 `gsd.db.backup-v51`，因此升级时的副本可能名为 `gsd.db.backup-v51.latest`。
+
+如果文件被锁定，请关闭其他会话和占用该目录的程序。数据库被锁定时，也可能显示 `DB unavailable` 或超时。不要运行 `/gsd migrate` 来解锁。如果磁盘已满，请在数据库所在的磁盘上腾出空间。然后重试原命令。
+
+要恢复以前的项目记录，请停止自动模式，关闭其他会话。
+
+1. 在主工作目录运行 `/gsd db restore-backup`，选择显示 `quick_check ok` 的最新 v51 副本。原文件名已被占用时，GSD 依次添加 `.latest`、`.latest-2`、`.latest-3` 等后缀。
+2. 核对恢复时将替换的内容。例如，如果选中了 `.latest` 副本，请运行 `/gsd db restore-backup --backup .gsd/gsd.db.backup-v51.latest`。如果提示恢复窗口已关闭，请先确认选的是最新副本。
+3. 只有在同意替换数据库并放弃备份后的数据库更改时，才继续操作。再次运行上一步的命令，在末尾原样加上输出中的 `--consent=...` 参数。如果项目路径中有空格，请保留以 `.gsd/` 开头的相对路径。
+
+这只能恢复数据库中的记录。1.24.0 重新打开恢复的 v51 副本时就会再次升级它，即使是在恢复过程中。要回退到 1.23.0，请使用升级前保存的整个目录。
 
 #### 回退到 1.23.0
 
@@ -35,19 +53,33 @@ GSD 1.24.0 需要 Node.js 22.19.0 或更高版本。版本过低时，GSD 无法
 
 如果项目的计划文件仍在 `.gsd/milestones/` 中，首次启动时 GSD 会将其迁移到 `.gsd/phases/`。只保存在旧目录中的个人笔记可在 `.gsd-backups/migrate-*/` 备份中找到。
 
-在一台 Windows 电脑上，需要迁移的项目首次启动时，60 个 milestone 约需 100 秒，150 个约需 250 秒。无头命令会等待迁移完成，等待时间计入命令的总时限。`gsd headless status` 的默认时限为 5 分钟，加上 `--timeout 0` 可取消该时限。
+在一台 Windows 电脑上，需要迁移的项目首次启动时，60 个 milestone 约需 100 秒，150 个约需 250 秒。等待时间计入[无头会话的总时限](./commands.md#headless-模式)。`gsd headless status` 的默认时限为 5 分钟，加上 `--timeout 0` 可取消该时限。
 
 现在，无头命令被拒绝或执行失败时，退出码为 `1`，被阻塞时为 `10`。如果脚本依赖这些情况下原先的退出码 `0`，请更新脚本。
 
 ### 计划文件迁移中断
 
-如果启动时显示 `GSD did not finish the move of the plan files to .gsd/phases`，请查看后面的原因。如果无法打开工作流数据库，启动也会失败。
+如果启动时显示 `GSD did not finish the move of the plan files to .gsd/phases`，请查看后面的原因。迁移中断时，GSD 会继续启动并在下次启动时重试。如果无法打开工作流数据库，启动也可能失败。
 
 项目仍在使用旧的 `.gsd/milestones/` 目录结构。GSD 会备份旧文件，再根据数据库重新生成计划文件。只在文件中做的修改不会导入数据库。
+
+如果提示 `authority-missing`，请先[检查可恢复的数据库备份](#升级后恢复数据库)，或运行 `/gsd recover` 预览旧版 Markdown 导入。只有明确要从空数据库开始、不保留原有历史时，才使用 `/gsd db start-empty`。如果有其他程序打开了数据库，请关闭它和项目的其他 GSD 窗口，再重试。
 
 关闭占用项目目录的程序，然后从项目根目录重新启动 GSD。如果 GSD 提示运行 `/gsd doctor rescue`，请停止自动模式，关闭此项目的其他 GSD 窗口。
 
 在项目根目录运行 `/gsd doctor rescue` 预览修复方案，这一步不会更改项目文件。也可以运行 `gsd headless doctor rescue`，显示待确认的方案后，命令会返回 `1`。核对方案后，如果同意修复，请原样运行输出中带有 `--consent=...` 的命令。如果方案有变，请重新核对。
+
+如果迁移被强制中止且 GSD 提示迁移仍在进行，请在中止满 10 分钟后重新预览。修复会把旧计划目录移到 `.gsd/quarantine/rescue-*/`，并根据数据库重写文件。只存在于文件中的计划和笔记不会自动合并，请到 `.gsd-backups/rescue-*/` 里找回。该备份不包含 `.gsd/worktrees/` 或 `gsd.db-shm`。
+
+不要把旧目录复制回 `.gsd/`，否则项目可能再次卡住。请把需要的文件复制到 `.gsd/` 和 `.gsd-backups/` 之外的新目录，与 `.gsd/phases/` 中的文件对比，再通过 GSD 补录缺少的内容。
+
+### 升级后提示已移动 slice 文件
+
+只有实际移动了文件时，GSD 才会提示。旧版本可能用 milestone 的文件名保存了同编号 slice 的内容。请先更新 GSD，重启所有会话（包括各工作树中的会话），再运行 `/gsd rebuild markdown` 重新生成文件。文件名含 `PRE3237` 的是保留的旧文本，正常文件名对应当前文本。
+
+如果验收结论与评估记录无法明确对应，或 UAT 文本有冲突，GSD 会撤销旧结论并列出需要重新验收的 slice。`/worktree import-db <name>` 的预览也会列出这些项。要让可选的验收检查也重新运行，请在 `PREFERENCES.md` 中将 `uat_dispatch` 设为 `true`。
+
+如果 `/gsd doctor` 报告 `slice_copy_under_milestone_name`，运行 `/gsd doctor fix` 将旧副本移至 `.gsd/quarantine/artifacts/`。若 milestone 的原文已被覆盖，请从 Git 历史中找回，并为该 milestone 重新保存到数据库。
 
 ### 移动或复制中断后如何恢复
 
@@ -113,6 +145,7 @@ source ~/.zshrc
 - 缺少 workspace packages：已在近期版本 修复
 - Linux 上 `postinstall` 卡住（Playwright `--with-deps` 触发 sudo）：已在近期版本 修复
 - Node.js 版本过低：要求 ≥ 22.19.0
+- 如果 RTK 解压失败，请检查系统的 `tar` 是否可用（Windows 上为 `System32\tar.exe`）。
 
 如果 `gsd-browser` 无法从 GitHub 下载对应版本的文件，或无法验证文件的校验和，npm 就会停止整个 `gsd-pi` 的安装。浏览器助手的安装程序不会尝试其他版本。请确认可以从 GitHub 下载该版本的文件，然后重试安装。
 
@@ -148,16 +181,18 @@ models:
 
 **解决：** 提高偏好设置中的 `budget_ceiling`，或者切换到 `budget` token profile 降低每个工作单元成本，然后再执行 `/gsd auto` 恢复。
 
-### 过期锁文件
+### 自动模式提示另一个会话正在运行
 
-**症状：** 自动模式无法启动，提示另一个会话正在运行。
+先关闭此项目的其他会话。若会话已意外退出，请运行 `/gsd doctor fix` 清理过期的运行记录，再试 `/gsd auto`。请保留 `.gsd/auto.lock`，GSD 用它判断哪个会话正在运行。
 
-**解决：** GSD 会自动检测过期锁：如果持有锁的 PID 已死亡，则在下次 `/gsd auto` 时清理并重新获取锁。它也会处理 `proper-lockfile` 崩溃后遗留的 `.gsd.lock/` 目录。如果自动恢复失败，可手动删除 `.gsd/auto.lock` 和 `.gsd.lock/`：
+### 自动模式提示 `gsd.db` 被锁定
 
-```bash
-rm -f .gsd/auto.lock
-rm -rf "$(dirname .gsd)/.gsd.lock"
-```
+关闭此项目的其他会话后，重试 `/gsd doctor`。切勿删除 `gsd.db`、`gsd.db-wal` 或 `gsd.db-shm` 来解锁。
+
+- **Windows** — 在资源监视器的“关联的句柄”中搜索 `gsd.db`。确认可以安全停止后，关闭占用它的程序。Doctor 无法在 Windows 上替你停止该程序。
+- **macOS 和 Linux** — 核对 `db_locked` 列出的进程。请先关闭自己的其他会话，再运行 `/gsd doctor fix`。它可能会停止仍打开、正在等待你输入的 GSD 会话。Doctor 必须能读取数据库。它只会停止属于你、已启动至少 5 分钟、当前处于休眠或空闲状态且仍是 Doctor 检查过的那个 GSD 进程。即使没有对应的工作进程记录，也可能修复。如果进程 ID 已被重用，Doctor 会跳过它。如果运行中或正在停止的工作进程在最近 5 分钟内有心跳，或心跳无法读取，Doctor 会跳过它。
+
+如果 Doctor 跳过了某个进程，请查看原因，在原终端关闭残留的会话。再次运行 `/gsd doctor` 后再试 `/gsd auto`。
 
 ### Git merge 冲突
 
@@ -359,12 +394,7 @@ rm -rf "$(dirname .gsd)/.gsd.lock"
 
 ### 重置自动模式状态
 
-```bash
-rm .gsd/auto.lock
-rm .gsd/completed-units.json
-```
-
-然后执行 `/gsd auto`，从当前磁盘状态重新开始。
+请按[自动模式提示另一个会话正在运行](#自动模式提示另一个会话正在运行)中的步骤处理。
 
 ### 重置路由历史
 

@@ -26,7 +26,25 @@ It checks:
 
 GSD 1.24.0 requires Node.js 22.19.0 or newer. It won't start on older versions.
 
-**If you might go back, close all GSD sessions and copy the entire project `.gsd/` folder before upgrading.** If `.gsd` is a link, copy the contents of the folder it points to. Check that the copy contains the project database, `gsd.db`. Once 1.24.0 upgrades that database, 1.23.0 can no longer open the project.
+**Close all GSD sessions for the project, including those in worktrees. If you might go back, copy the whole `.gsd/` folder before running 1.24.0.** If it’s a link, copy the contents of its target. Check that the copy includes `gsd.db`.
+
+The first command that opens the project database upgrades it from v51 to v52. This includes read commands such as `gsd headless status`, `gsd headless query` or `gsd read progress --project .`. Afterward, 1.23.0 refuses to open it with `gsd.db schema is v52, newer than the v51 this gsd-pi supports. Update gsd-pi (npm i -g @opengsd/gsd-pi) before opening this project.`
+
+If you have SQLite installed, check the version without opening GSD by running `sqlite3 -readonly .gsd/gsd.db "PRAGMA user_version;"` in the main checkout. In GSD, `/gsd inspect` shows the version **after** opening the database.
+
+#### Restoring the database after an upgrade
+
+Before upgrading v51, GSD saves a copy beside the database. An earlier version may already have saved `gsd.db.backup-v51`, so the upgrade copy may be `gsd.db.backup-v51.latest`.
+
+If a file is locked, close other sessions and programs using the folder. A lock can also cause a `DB unavailable` message or a timeout. Don’t run `/gsd migrate` to clear a lock. If the disk is full, free space on the drive holding the database. Then retry the original command.
+
+To recover earlier project records, stop auto mode and close other sessions.
+
+1. In the main checkout, run `/gsd db restore-backup`. Choose the newest v51 copy marked `quick_check ok`. GSD uses `.latest` after the original name, then `.latest-2`, `.latest-3` and so on.
+2. Check what the restore would replace. For example, if you chose the `.latest` copy, run `/gsd db restore-backup --backup .gsd/gsd.db.backup-v51.latest`. If GSD says the restore window is closed, first check that you chose the newest copy.
+3. Continue only if you agree to replace the database and lose later changes to it. Run the same command again and append the exact `--consent=...` argument GSD printed. If your project path contains a space, keep the relative path starting with `.gsd/`.
+
+This restores database records only. When 1.24.0 reopens the restored v51 copy, even during the restore itself, it upgrades it again. To return to 1.23.0, use the whole folder you saved before upgrading.
 
 #### Going back to 1.23.0
 
@@ -39,7 +57,7 @@ GSD 1.24.0 requires Node.js 22.19.0 or newer. It won't start on older versions.
 
 If the project still has plans in `.gsd/milestones/`, the first start moves them to `.gsd/phases/`. Look in the backup under `.gsd-backups/migrate-*/` for personal notes you kept only in the old folders.
 
-On one Windows PC, the first start with this move took about 100 seconds for 60 milestones and 250 seconds for 150. Headless commands wait for the move within their overall time limit. For `gsd headless status`, the default is five minutes. Add `--timeout 0` to remove that limit.
+On one Windows PC, the first start with this move took about 100 seconds for 60 milestones and 250 seconds for 150. The wait counts toward the [headless session time limit](./commands.md#headless-mode). For `gsd headless status`, the default is five minutes. Add `--timeout 0` to remove that limit.
 
 A refused or failed headless command now exits with `1`, and a blocked command exits with `10`. Update scripts that relied on `0` in these cases.
 
@@ -137,25 +155,12 @@ Replace the path with the exact global bin directory from your pnpm error messag
 
 ### Auto mode reports that `gsd.db` is locked
 
-**Symptoms:** Auto mode stops before dispatch with a message that the workflow database is locked by another GSD process, possibly including one or more PIDs. `/gsd doctor` reports the `db_locked` error instead of the general `db_unavailable` warning.
+Close other sessions for this project and retry `/gsd doctor`. Never delete `gsd.db`, `gsd.db-wal` or `gsd.db-shm` to clear a lock.
 
-**Cause:** Another process still holds `.gsd/gsd.db`, its write-ahead log, or its shared-memory file. This is commonly an orphaned GSD process left behind after a crash. GSD blocks auto mode because the database-backed liveness checks are unavailable while the lock remains.
+- **Windows** — Open Resource Monitor and search **Associated Handles** for `gsd.db`. Close the program holding it after checking that it’s safe to stop. Doctor can’t stop it for you on Windows.
+- **macOS and Linux** — Review the processes listed for `db_locked`. Close your other sessions before running `/gsd doctor fix`. It can stop a GSD session that’s still open and waiting for input. Doctor must be able to read the database. It only stops a GSD process you own that started at least five minutes ago, is sleeping or idle now and is still the same process that Doctor checked. A matching worker record isn’t required. Doctor skips a reused process ID. It also skips an active or stopping worker if its heartbeat is at most five minutes old or unreadable.
 
-**Automatic recovery on macOS and Linux:** Run `/gsd doctor --fix` from the project root. Doctor sends `SIGTERM` only when it can prove that a holder is safe to terminate: the process belongs to the current user, is a recognized GSD process, has been sleeping or idle for at least five minutes, matches a stale local worker record whose heartbeat is at least five minutes old, and still has the same process-start identity immediately before signaling. Doctor must also be able to open the database read-only. It then retries the database open and reports the PIDs it released.
-
-If any of those checks fail, doctor leaves the process running and continues to report `db_locked`. This protects active GSD sessions, processes owned by other users, and unrelated processes from automatic termination.
-
-**Manual PID recovery on macOS and Linux:** Inspect every PID printed by auto mode or doctor before stopping it:
-
-```bash
-ps -p <PID> -o pid,etime,state,command
-kill <PID>
-/gsd doctor
-```
-
-Stop the process through its terminal or service manager when possible. Use `kill <PID>` only after confirming it is the stale holder, then rerun `/gsd doctor` and `/gsd auto`. If doctor cannot discover a PID, use `lsof` (macOS/Linux) or `fuser` (Linux) against `.gsd/gsd.db`, `.gsd/gsd.db-wal`, and `.gsd/gsd.db-shm`. Do not delete these database files to clear the lock.
-
-**Windows limitation:** Automatic holder discovery and termination are unavailable, so `/gsd doctor --fix` cannot release `db_locked`. Open Resource Monitor, search **Associated Handles** for `gsd.db`, confirm the owning process is a stale GSD instance, and stop that process manually. Then rerun `/gsd doctor` and `/gsd auto`.
+If Doctor skips a process, check the reason and close the stale session from its own terminal. Run `/gsd doctor` again before retrying `/gsd auto`.
 
 ### Reactive execute writes `S##-REACTIVE-BLOCKER.md`
 
@@ -339,6 +344,7 @@ source ~/.zshrc
 - Missing workspace packages — fixed in a recent release
 - `postinstall` hangs on Linux (Playwright `--with-deps` triggering sudo) — fixed in a recent release
 - Node.js version too old — requires ≥ 22.19.0
+- If RTK extraction fails, check that the system `tar` is available (`System32\tar.exe` on Windows).
 - `ETARGET: No matching version found` / `notarget` — the `@opengsd/gsd-pi` package has not been published to the npm registry yet for the requested version (see below)
 
 If `gsd-browser` cannot download the release file from GitHub or verify its checksum, npm stops the entire `gsd-pi` installation. The browser installer does not try another version. Check that you can reach the GitHub release download, then retry the installation.
@@ -423,13 +429,7 @@ If preferences combine `mode: team` with `workspace.mode: parent`, GSD also warn
 
 **Symptoms:** Auto mode won't start, says another session is running.
 
-**Fix:** GSD now derives active-session ownership from DB-backed worker and dispatch state, not from `auto.lock` or `runtime/paused-session.json`. In most cases `/gsd doctor fix` clears stale runtime rows and the next `/gsd auto` re-acquires ownership automatically.
-
-If recovery still fails, repair runtime state instead of manually deleting individual lock files:
-
-```bash
-/gsd doctor fix
-```
+**Fix:** Close other sessions for the project. If a session crashed, run `/gsd doctor fix` to clear stale runtime records and retry `/gsd auto`. Leave `.gsd/auto.lock` in place. GSD uses it to see which session is running.
 
 ### Git merge conflicts
 
@@ -524,21 +524,19 @@ In these states GSD does not auto-stash and does not auto-fix; it stops so you c
 
 ### GSD says that it moved slice artifacts after an update
 
-**Symptoms:** The first start after an update shows `Moved 3 slice artifact(s) that an older release stored under a milestone file name: 02-RESEARCH.md → 02-02-RESEARCH.md, ... Backup: gsd.db.backup-v51.`
+GSD reports a move and names the backup only if it moved slice artifacts. The database upgrade can succeed without this message.
 
 **What it means:** An older release saved a slice under the file name of its milestone when both had the same number (`S02` of `M002`). GSD now stores the text under the name of the slice. This happens once for each database. If the milestone had its own file of that type, the older release overwrote it. GSD cannot bring that text back.
 
 A file such as `02-02-RESEARCH-PRE3237-1A2B3C4D.md` appears when the slice had two different texts of one type. The file with the normal name, if there is one, is the current one. The `PRE3237` file is an older text. GSD keeps it, does not use it, and never removes it. If you delete the file, the next render writes it again from the database.
 
-**When a UAT check runs again:** the update keeps the UAT verdict of such a slice when it is clear: the slice has one verdict, with its own `ASSESSMENT` text, and one UAT text. In every other case the update removes the verdict and the check runs again. You see one line for each slice:
+**When a UAT check runs again:** If GSD can’t match a verdict to a single clear assessment, or finds conflicting UAT texts, it sets the old verdict aside and names the slice that needs another check.
 
-`M002/S02 had more than one UAT text or verdict from an older release. Its UAT check runs again. The old texts are kept as *-PRE3237-*.md.`
+Even a change in the generated header can make two UAT texts differ. A leftover `ASSESSMENT` file does not count as a verdict. To include optional checks when GSD runs UAT again, set `uat_dispatch` to `true` in `PREFERENCES.md`.
 
-This can also happen when the check was correct, for example when the two UAT texts differ only in the header that GSD writes at slice completion. No text is lost, and the new check replaces the old verdict. The `ASSESSMENT` file of the removed verdict can stay on disk until then. GSD does not count it as evidence. If `uat_dispatch` is off, GSD starts only the UAT checks that it always starts. Set it to `true` when you want the other checks to run again too.
+`/worktree import-db` follows the same rule. Its preview names these slices before you confirm the import.
 
-`/worktree import-db` follows the same rule. Its preview shows this line before you confirm the import.
-
-**Before you import or render:** update GSD everywhere, for the main project and for all worktrees. An older version that imports the database of an updated worktree can write slice text under the name of the milestone again, and its next render can then lose text.
+**Before you import or render:** update GSD and restart every session, including those in worktrees. An older version that imports the database of an updated worktree can write slice text under the name of the milestone again, and its next render can then lose text.
 
 **Fix:** Run `/gsd rebuild markdown` to write the files now. If the milestone had its own text, restore it from Git history and save it again for the milestone. It is not enough to put the file back, because the database is the authority.
 

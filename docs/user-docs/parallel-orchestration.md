@@ -235,11 +235,11 @@ When `budget_ceiling` is set, the coordinator tracks aggregate cost across all w
 
 ### Doctor Integration
 
-`/gsd doctor` detects parallel session issues:
+Run `/gsd doctor` to check worker and lease problems. `/gsd doctor fix` can clear stale worker state. Don’t assume it released an expired lease.
 
-- **Stale workers or leases** — Worker process died without cleanup. Doctor inspects worker heartbeats and expired milestone leases in the database, then clears the stale coordination state.
+To release one expired lease, run `gsd coordination-maintenance --project /absolute/project/path --attended-same-machine` in a native terminal on the original Mac. Check all listed owners before confirming. Cancel if you can’t account for one of them. Only the selected lease is released.
 
-Run `/gsd doctor --fix` to clean up automatically.
+The separate `--json` mode expects newline-delimited `prepare`, `apply` or `receipt` requests.
 
 ### Stale Detection
 

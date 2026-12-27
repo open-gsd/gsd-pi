@@ -43,7 +43,7 @@
 | Amazon Bedrock | IAM credentials | `AWS_PROFILE` 或 `AWS_ACCESS_KEY_ID` | — |
 | Vertex AI | ADC | `GOOGLE_APPLICATION_CREDENTIALS` | — |
 | Azure OpenAI | API key | `AZURE_OPENAI_API_KEY` | — |
-| Ollama | 无（本地） | — | 需要 `models.json` |
+| Ollama | 无（本地） | — | 自动发现 |
 | LM Studio | 无（本地） | — | 需要 `models.json` |
 | vLLM / SGLang | 无（本地） | — | 需要 `models.json` |
 
@@ -286,6 +286,8 @@ gsd config
 
 要求你拥有有效的 GitHub Copilot 订阅。
 
+在 Copilot 上，`gpt-6.1-terra` 使用 Responses API，上下文窗口为 400,000 个 token，最多输出 128,000 个 token。请选择 `off` 以外的思考级别。
+
 <a id="amazon-bedrock"></a>
 
 ### Amazon Bedrock
@@ -306,6 +308,8 @@ export AWS_BEARER_TOKEN_BEDROCK="..."
 ```
 
 ECS task roles 和 IRSA（Kubernetes）也会被自动检测。
+
+如果模型只列在推理配置文件（inference profile）下，请设置 `AWS_REGION`（未设置时使用 `AWS_DEFAULT_REGION`）。对于不带区域前缀的模型 ID，GSD 优先选择匹配的区域配置。在支持的商业区域中，若没有匹配项，GSD 可能改用全球配置，请求可能在其他区域处理。GovCloud 不会这样回退。如果要指定配置或 GSD 无法选择，请用 `/model` 明确选择列表中的配置。
 
 <a id="anthropic-on-vertex-ai"></a>
 
@@ -336,7 +340,7 @@ export AZURE_OPENAI_API_KEY="..."
 
 ## 本地 Providers
 
-本地 providers 运行在你的机器上。因为 GSD 需要知道 endpoint URL 和可用 models，所以它们都要求配置 `models.json`。
+GSD 会自动发现运行中的 Ollama 服务器上的模型。其他本地服务器请在 `models.json` 中指定地址和可用模型。
 
 **配置文件位置：** `~/.gsd/agent/models.json`
 
@@ -363,39 +367,11 @@ ollama pull llama3.1:8b
 ollama pull qwen2.5-coder:7b
 ```
 
-**第 3 步：创建 `~/.gsd/agent/models.json`**
+**第 3 步：选择模型**
 
-```json
-{
-  "providers": {
-    "ollama": {
-      "baseUrl": "http://localhost:11434/v1",
-      "api": "openai-completions",
-      "apiKey": "ollama",
-      "compat": {
-        "supportsDeveloperRole": false,
-        "supportsReasoningEffort": false
-      },
-      "models": [
-        { "id": "llama3.1:8b" },
-        { "id": "qwen2.5-coder:7b" }
-      ]
-    }
-  }
-}
-```
+在 GSD 中打开 `/model`，选择 Ollama 模型。无需在 `models.json` 中添加条目。若找不到模型，请确认 `ollama serve` 正在运行并且已拉取该模型。
 
-`apiKey` 是 schema 的必填字段，但 Ollama 会忽略它，因此任意值都可以。
-
-**第 4 步：选择 model**
-
-在 GSD 里输入 `/model`，然后选择你的 Ollama model。
-
-**Ollama 提示：**
-
-- Ollama 不支持 `developer` role，也不支持 `reasoning_effort`，因此请始终设置 `compat.supportsDeveloperRole: false` 和 `compat.supportsReasoningEffort: false`
-- 如果得到空响应，先检查 `ollama serve` 是否正在运行，以及 model 是否已经 pull 下来
-- 如果未显式指定，`contextWindow` 和 `maxTokens` 默认分别为 128K / 16K。若模型能力不同，请手动覆盖
+对于以 `:cloud` 或 `-cloud` 结尾的模型，GSD 会按已知价格估算费用。如果收到缺少价格的警告，显示的 `$0` 不代表免费。
 
 <a id="lm-studio"></a>
 
@@ -581,6 +557,10 @@ gsd config
 <a id="common-pitfalls"></a>
 
 ## 常见坑点
+
+### 模型流停止响应
+
+OpenAI 兼容的补全接口、OpenAI 和 Azure Responses、Codex SSE、Anthropic SSE、Google Interactions 和 Pi Messages 在连续 10 分钟未收到流数据或事件时会超时。用 `GSD_STREAM_IDLE_TIMEOUT_MS` 设置等待毫秒数，设为 `0` 可关闭此检查。无头会话的 `--timeout` 单独生效。
 
 ### 使用有效 key 仍提示 “Authentication failed”
 

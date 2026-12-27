@@ -34,6 +34,8 @@ node --version
 # Should show v24.x.x
 ```
 
+For workflow MCP and the bundled browser helper, GSD prefers Homebrew’s stable `opt` path when it points to the same Node binary or the old version is gone.
+
 ## Why pin to LTS?
 
 - **Stability** — LTS releases receive bug fixes and security patches for 30 months

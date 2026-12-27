@@ -104,10 +104,12 @@ After writing the file, GSD attempts to open it in a browser using the local pla
 | `/gsd mode` | Switch workflow mode (solo/team) with coordinated defaults for milestone IDs, git commit behavior, and documentation |
 | `/gsd config` | (deprecated) Set tool API keys — use `/gsd keys` (tool keys) or `/gsd setup` (provider wizard) instead |
 | `/gsd keys` | API key manager — list, add, remove, test, rotate, doctor |
-| `/gsd doctor` | Runtime health checks with auto-fix — issues surface in real time across widget, visualizer, and HTML reports |
+| `/gsd attention` | Review blockers, pauses and open questions in the terminal without resolving them. An unavailable database doesn’t mean everything is clear. |
+| `/configs` | See discovered MCP servers, including `mcp_servers` in user and project `.codex/config.toml` files. The report omits URLs and command arguments. |
+| `/gsd doctor` | Check project health. If you see `slice_copy_under_milestone_name`, [check the old copy](./troubleshooting.md#gsd-doctor-reports-slice_copy_under_milestone_name). If the plan layout is stuck, preview `/gsd doctor rescue` first. Regular fixes are disabled until it’s resolved. |
 | `/gsd doctor resolve-evidence <evidence-id> --action=<discard\|preserve\|restore> --consent=<printed-consent>` | Resolve retained projection evidence using the exact ID and action-specific consent printed by `/gsd doctor` |
 | `/gsd doctor rescue` | Repair a project that is stuck between the old and the new file layout. The first run changes no project file and prints a plan and a command with `--consent=`; that exact command does the repair. In headless mode use `gsd headless doctor rescue` with the same option. See [Troubleshooting](./troubleshooting.md#project-is-stuck-between-two-file-layouts) |
-| `/gsd inspect` | Show SQLite DB diagnostics |
+| `/gsd inspect` | See the schema version after opening the database, row counts, recent decisions and requirements. |
 | `/gsd show-config` | Show effective configuration, including models, routing, and toggles |
 | `/gsd init` | Project init wizard — detect, configure, bootstrap `.gsd/`; if `.gsd/` already exists, opens an "Already Initialized" menu with `Re-configure preferences`, `Suggest & install skills`, or `Cancel` |
 | `/gsd setup` | Global setup status and configuration |
@@ -128,6 +130,8 @@ After writing the file, GSD attempts to open it in a browser using the local pla
 | `/gsd db start-empty` | Start from an empty database on purpose, when GSD refuses a fresh clone with `authority-missing` and you do not want to import the tracked markdown with `/gsd recover`. The choice is stored in the database. No file is changed; see [Working in Teams](working-in-teams.md#importing-committed-planning-changes) |
 | `/gsd db adopt` | Preview the one-time lifecycle backfill for a database made by an older GSD: each milestone, slice and task row with no lifecycle row, and the rule that will adopt it. Unknown statuses are listed and block the run. Rows that are open work under a milestone or slice that is already completed are listed and will be adopted as cancelled. Rows already adopted as cancelled with no Waiver are counted, and so are completions that an import adopted and that have no stored `unverified-legacy` evidence marker yet. While the Restore Window of the last import is open, the markers wait: when they are the only pending work, the preview says so, and `--apply` writes nothing, so the import can still be restored. When rows with no lifecycle row or adopted cancellations with no Waiver are also pending, the preview states that `--apply` closes the Restore Window of the import. GSD runs this backfill by itself the first time it opens a database made by an older GSD, and then advances the Authority Epoch. It writes a verified backup beside the database first. Set the environment variable `GSD_AUTHORITY_CUTOVER=0` to turn this off; the opt-out is kept for one release. That run changes nothing and lists the rows when a row has an unknown status, when a completion has no evidence, or when open work is under a completed or skipped milestone or slice. Use the command then: fix each unknown status, read the preview, and run `--apply`. The next open advances the Authority Epoch. |
 | `/gsd db adopt --apply` | Write a verified backup beside the database, then adopt every such row in one operation. Skipped and deferred rows, and open rows under a completed parent, become cancelled with a Waiver; a row already adopted as cancelled with no Waiver gets one; a completion that an import adopted gets its `unverified-legacy` evidence marker and stays completed; while the Restore Window of the last import is open and the markers are the only pending work, nothing is written; with other pending work the operation runs and closes that Restore Window; a completion with no evidence becomes open work again, except under a completed parent, where it stays completed as unverified legacy and is listed. Roll back with `/gsd db restore-backup`; a backup taken before the Authority Epoch advanced is refused |
+| `/gsd db restore-backup` | List pre-upgrade database copies and their versions. [Review the restore steps](./troubleshooting.md#restoring-the-database-after-an-upgrade) before replacing the database. |
+| `/gsd db prune-quarantine` | Stop auto mode first. List copies in `.gsd/quarantine/projections/`. Save any edits you need before adding `--apply` to permanently delete those copies. |
 | `/gsd language <language\|off\|clear>` | Set or clear the global response language |
 
 Use `/gsd run-hook <hook-name> <unit-type> <unit-id>` to trigger a configured hook. Run `/gsd run-hook` without arguments for the supported unit types. The ID must match the selected type's scope: for example, `review complete-milestone M001`, `review plan-slice M001/S01`, or `review execute-task M001/S01/T01` after `/gsd run-hook`. Unique milestone IDs such as `M001-abc123` also work, including within slice and task IDs. Unsupported unit types are rejected with the supported-type list; an invalid ID reports the expected format for its type before the hook is triggered.
@@ -306,7 +310,7 @@ backwards compatibility.
 | `/gsd workflow new` | Create a new workflow definition (via the `create-workflow` skill) |
 | `/gsd workflow install <source>` | Install a plugin from `https://...`, `gist:<id>`, or `gh:owner/repo/path[@ref]` |
 | `/gsd workflow uninstall <name>` | Remove an installed plugin and its provenance record |
-| `/gsd workflow run <name> [k=v]` | Explicit YAML run form (same as `/gsd workflow <name>` for yaml-step plugins) |
+| `/gsd workflow run <name> [k=v]` | Run a YAML workflow. For a Markdown plugin use `/gsd workflow <name>`. |
 | `/gsd workflow list` | List YAML workflow runs (history) |
 | `/gsd workflow validate <name>` | Validate a YAML definition |
 | `/gsd workflow pause` | Pause custom workflow auto-mode |
@@ -360,6 +364,8 @@ Plugins are plain YAML (`.yaml`) or markdown (`.md`) files. See
 Install sources are auto-detected: starts with `http(s)://` or ends with `.git` → git clone; contains `/` or `.` and exists on disk → local copy; otherwise → `npm pack`. Installed extensions land in `~/.gsd/extensions/<id>/` and the registry records the source so `update` can re-fetch.
 
 Shell package commands use the same extension registry. A successful `gsd install <source>` registers extension manifests from that package as user entries; adding `--local` registers them as project entries for the current project. `gsd remove` unregisters the matching entries from the same scope. This keeps `gsd list` and `/gsd extensions list` in sync regardless of which install route you use.
+
+Use a local interactive terminal for Mac desktop tools. They’re unavailable in headless, RPC, print and child processes.
 
 ## cmux Integration
 
@@ -829,7 +835,7 @@ GSD checks a local ownership record created by the original run. Use the same ho
 
 ## Headless Mode
 
-`gsd headless` runs `/gsd` commands without a TUI — designed for CI, cron jobs, and scripted automation. It spawns a child process in RPC mode, auto-responds to interactive prompts, detects completion, and exits with meaningful exit codes.
+Use `gsd headless` to run commands without a TUI. Session commands such as `status` and `auto` start an RPC child process. Direct commands such as `query`, `doctor` and `doctor rescue` skip the session timer and model check. For those, read the command’s own output and exit code.
 
 ```bash
 # Run auto mode (default)
@@ -841,14 +847,14 @@ gsd headless next
 # Execute a quick task and return task, branch, artifact, commit, and exit details
 gsd quick --output-format json "fix the login button on mobile"
 
-# Instant JSON snapshot — no LLM, ~50ms
+# JSON snapshot without a model session
 gsd headless query
 
 # With timeout for CI
 gsd headless --timeout 600000 auto
 
-# Auto shorthand with session-level model and thinking overrides
-gsd auto --model claude-code/sonnet --thinking medium
+# Choose an available ID from gsd --list-models
+gsd headless auto --model claude-code/claude-sonnet-5-6 --thinking medium
 
 # Force a specific phase
 gsd headless dispatch plan
@@ -865,23 +871,25 @@ echo "Build a CLI tool" | gsd headless new-milestone --context -
 
 | Flag | Description |
 |------|-------------|
-| `--timeout N` | Overall timeout in milliseconds. The default is 300000 (5 min), except `auto`, whose overall timeout is disabled unless this flag is set. Use `0` to disable explicitly. |
+| `--timeout N` | Overall session limit in milliseconds. Use `0` to disable it. Most sessions default to `300000` (5 minutes). `auto` has no overall limit unless you set one. For `new-milestone`, creation gets `600000` ms (10 minutes) by default, even if you pass `300000`. |
 | `--max-restarts N` | Auto-restart on crash with exponential backoff (default: 3). Set 0 to disable. Deterministic no-work failures are not restart-eligible. |
 | `--json` | Stream all events as JSONL to stdout |
 | `--model ID` | Override the model for the headless session. If the requested model is unknown, GSD exits with `1` before sending the prompt. |
 | `--thinking LEVEL` | Override the thinking level for the headless session. Valid levels: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. |
 | `--context <file>` | Context file for `new-milestone` (use `-` for stdin) |
 | `--context-text <text>` | Inline context text for `new-milestone` |
-| `--auto` | Chain into auto-mode after milestone creation |
+| `--auto` | With `new-milestone --auto`, the timer covers milestone creation only. When auto mode starts, GSD clears even an explicit `--timeout`. Per-unit limits still apply. |
 
-**Exit codes:** `0` = complete, `1` = error or timeout, `10` = blocked, `11` = cancelled.
+**Session exit codes:** `0` = complete, `1` = refusal, error or timeout, `10` = blocked, `11` = cancelled.
 
-With `--json` or `--output-format stream-json`, the event stream ends with a
+With `--json` or `--output-format stream-json`, the session event stream ends with a
 `headless_result` object. Its `status` and `exitCode` are the authoritative
 terminal result for automation; human-readable output is diagnostic only.
 Headless can return `status: "no-work-deterministic"` for repeatable no-progress
 tails (for example select → input → cancelled). This status exits with code `1`
 and suppresses automatic restart loops.
+
+A quiet stretch of 15 seconds alone doesn’t end `next` or `quick`. The session deadline still applies.
 
 Any `/gsd` subcommand works as a positional argument — `gsd headless status`, `gsd headless doctor`, `gsd headless dispatch execute`, etc.
 
@@ -914,7 +922,8 @@ Exit codes key on the assessment decision: `restore-consent-required`, `forward-
 
 ### `gsd headless query`
 
-Returns a single JSON object with the full project snapshot — no LLM session, no RPC child, instant response (~50ms). This is the recommended way for orchestrators and scripts to inspect GSD state.
+Returns one JSON snapshot without a model session or RPC child. This command opens the database, so [back it up before upgrading](./troubleshooting.md#upgrading-from-1230-to-1240).
+If the database schema is newer than this GSD supports, `query` prints an error to standard error and exits with `1`.
 
 ```bash
 gsd headless query | jq '.state.phase'
@@ -974,6 +983,8 @@ MCP mode also exposes the GSD workflow adapter tools used by headless runtimes:
 For an auto-mode run, call `gsd_execute` first with an absolute `projectDir`. It returns a `sessionId`; poll `gsd_status` with that `sessionId` until the run finishes, then call `gsd_result` for accumulated output or `gsd_cancel` to stop it. If a client loses the `sessionId`, `gsd_status` can fall back to `projectDir`, or omit both fields only when this MCP server tracks exactly one session. Read-only project tools do not require an active session. With the GSD runtime bridge available, `gsd_progress` reads the project-root database and may run pending migrations and synchronize milestone queue order, matching `gsd headless status`. It uses the `STATE.md` projection only when the database is missing or cannot be opened; failures after a successful open are returned as errors. Without the bridge, the standalone MCP package keeps its projection-reader behavior. `gsd_query`, `gsd_roadmap`, `gsd_doctor`, `gsd_captures`, `gsd_knowledge`, `gsd_history` and the `gsd_graph` build follow the same database-first rule, and a result from the projection fallback says so in `readMetadata`. The graph build still reads LEARNINGS files for learning nodes.
 
 The integration CLI commands `gsd read progress --json --project <path>` and `gsd read roadmap --json --project <path>` follow the same database-first and projection-fallback contract as `gsd_progress` and `gsd_roadmap`.
+
+Use `gsd read snapshot --json --project <path>` for a database snapshot including `data.authority.schemaVersion`. It requires a database and never falls back to Markdown.
 
 ## In-Session Update
 
