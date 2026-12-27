@@ -34,11 +34,32 @@ function asCredentialList(entry: Credential | Credential[] | undefined): Credent
 	return Array.isArray(entry) ? entry : [entry];
 }
 
-function primaryCredential(provider: string, entry: Credential | Credential[] | undefined): Credential | undefined {
-	if (!Array.isArray(entry)) return entry;
-	// Prefer the subscription over a metered key only for providers that support sign-in.
-	const preferred = getOAuthProvider(provider) ? "oauth" : "api_key";
-	return entry.find((credential) => credential.type === preferred) ?? entry[0];
+function primaryCredential(
+	provider: string,
+	entry: Credential | Credential[] | undefined,
+	extensionOAuth?: ReadonlySet<string>,
+): Credential | undefined {
+	const credentials = asCredentialList(entry);
+	const signIn = credentials.find((credential) => credential.type === "oauth");
+	if (signIn && (getOAuthProvider(provider) || extensionOAuth?.has(provider))) return signIn;
+	// A key may be absent for credentials that carry provider-specific environment settings.
+	return credentials.find((credential) =>
+		credential.type === "api_key" && (credential.key === undefined || credential.key.trim().length > 0),
+	) ?? signIn;
+}
+
+const INVALID_AUTH_FILE = "Could not read auth.json. Check the file format.";
+
+function parseAuthFile(content: string): AuthStorageData {
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(stripBom(content));
+	} catch {
+		// SyntaxError messages can include text from the credential file.
+		throw new Error(INVALID_AUTH_FILE);
+	}
+	if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error(INVALID_AUTH_FILE);
+	return parsed as AuthStorageData;
 }
 
 function resolveStoredCredential(credential: Credential): Credential {
@@ -269,9 +290,9 @@ export class ReadOnlyAuthStorage implements CredentialStore {
 	private load(): AuthStorageData {
 		if (this.data) return this.data;
 
-		let parsed: unknown;
+		let content: string;
 		try {
-			parsed = JSON.parse(stripBom(readFileSync(this.authPath, "utf-8")));
+			content = readFileSync(this.authPath, "utf-8");
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code === "ENOENT") {
 				this.data = {};
@@ -280,17 +301,15 @@ export class ReadOnlyAuthStorage implements CredentialStore {
 			throw new Error(`Failed to read auth.json: ${error instanceof Error ? error.message : String(error)}`);
 		}
 
-		if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-			throw new Error("Invalid auth.json: expected an object");
-		}
-		for (const [providerId, credential] of Object.entries(parsed)) {
+		const parsed = parseAuthFile(content);
+		for (const credential of Object.values(parsed)) {
 			const entries = Array.isArray(credential) ? credential : [credential];
 			if (entries.length === 0 || !entries.every(isValidStoredCredential)) {
-				throw new Error(`Invalid auth.json credential for provider "${providerId}"`);
+				throw new Error(INVALID_AUTH_FILE);
 			}
 		}
 
-		this.data = parsed as AuthStorageData;
+		this.data = parsed;
 		return this.data;
 	}
 
@@ -368,6 +387,13 @@ export class AuthStorage implements CredentialStore {
 	private readState: AuthFileReadState;
 	/** GSD: provider-level backoff for cross-provider fallback (in-memory). */
 	private readonly exhaustedProviders = new Map<string, number>();
+	private readonly extensionOAuth = new Set<string>();
+
+	/** Keep extension sign-in support scoped to this store. */
+	setExtensionOAuth(provider: string, enabled: boolean): void {
+		if (enabled) this.extensionOAuth.add(provider);
+		else this.extensionOAuth.delete(provider);
+	}
 
 	private constructor(storage: AuthStorageBackend, authPath?: string) {
 		this.storage = storage;
@@ -403,7 +429,7 @@ export class AuthStorage implements CredentialStore {
 		if (!content) {
 			return {};
 		}
-		return JSON.parse(stripBom(content)) as AuthStorageData;
+		return parseAuthFile(content);
 	}
 
 	private updateReadState(data: AuthStorageData, revision?: string): void {
@@ -479,7 +505,7 @@ export class AuthStorage implements CredentialStore {
 	}
 
 	async read(provider: string, options?: AuthOperationOptions): Promise<Credential | undefined> {
-		const credential = primaryCredential(provider, (await this.readLatestData(options))[provider]);
+		const credential = primaryCredential(provider, (await this.readLatestData(options))[provider], this.extensionOAuth);
 		options?.signal?.throwIfAborted();
 		if (!credential) return undefined;
 		return resolveStoredCredential(credential);
@@ -495,7 +521,7 @@ export class AuthStorage implements CredentialStore {
 		let written: Credential | undefined;
 		const result = await this.storage.withLockAsync(async (content) => {
 			const currentData = this.parseStorageData(content);
-			const current = primaryCredential(provider, currentData[provider]);
+			const current = primaryCredential(provider, currentData[provider], this.extensionOAuth);
 			const next = await fn(current);
 			if (next === undefined) {
 				latestData = currentData;
@@ -505,7 +531,9 @@ export class AuthStorage implements CredentialStore {
 
 			// A login can add a sign-in alongside existing keys. Refresh replaces it in place.
 			const entries = asCredentialList(currentData[provider]);
-			const index = entries.findIndex((entry) => entry.type === next.type);
+			const index = current?.type === next.type
+				? entries.indexOf(current)
+				: entries.findIndex((entry) => entry.type === next.type);
 			entries[index < 0 ? entries.length : index] = next;
 			const merged: AuthStorageData = { ...currentData, [provider]: entries.length === 1 ? next : entries };
 			latestData = merged;
@@ -566,7 +594,7 @@ export class AuthStorage implements CredentialStore {
 
 	/** GSD host synchronous credential read from the in-memory cache. */
 	get(provider: string): Credential | undefined {
-		return primaryCredential(provider, this.readState.data[provider]);
+		return primaryCredential(provider, this.readState.data[provider], this.extensionOAuth);
 	}
 
 	/** GSD host synchronous credential removal. */
@@ -615,9 +643,9 @@ export class AuthStorage implements CredentialStore {
 		return asCredentialList(this.readState.data[provider]);
 	}
 
-	/** GSD: alias for hasAuth. */
+	/** Migration checks saved entries only. An environment key must not suppress import. */
 	has(provider: string): boolean {
-		return this.hasAuth(provider);
+		return this.getCredentialsForProvider(provider).length > 0;
 	}
 
 	/** GSD: whether every credential for the provider is in backoff. */

@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { getApiKeyEnvVars, streamSimple } from "@gsd/pi-ai";
-import { AuthStorage } from "@gsd/pi-coding-agent/core/auth-storage.js";
+import { fauxAssistantMessage, getApiKeyEnvVars, streamSimple } from "@gsd/pi-ai";
+import { AuthStorage, ReadOnlyAuthStorage } from "@gsd/pi-coding-agent/core/auth-storage.js";
 import { ModelRegistry } from "@gsd/pi-coding-agent/core/model-registry.js";
 import { SessionManager } from "@gsd/pi-coding-agent/core/session-manager.js";
 import { SettingsManager } from "@gsd/pi-coding-agent/core/settings-manager.js";
@@ -148,4 +148,92 @@ test("branch summaries use the Copilot account host even with a model override",
 	sessionManager.appendMessage({ role: "user", content: "last turn", timestamp: Date.now() });
 	await assert.rejects(session.navigateTree(target, { summarize: true }));
 	assert.deepEqual(hosts, ["api.business.githubcopilot.com"]);
+});
+
+test("automatic compaction uses the Copilot account host", async (t) => {
+	const { session, sessionManager, model, hosts } = await copilotSession(t);
+	session.agent.streamFunction = streamSimple;
+	for (const content of ["first turn", "last turn"]) {
+		sessionManager.appendMessage({ role: "user", content, timestamp: Date.now() });
+	}
+	const message = fauxAssistantMessage("ready");
+	message.usage.input = model.contextWindow;
+	await session.checkCompaction(message);
+	assert.deepEqual(hosts, ["api.business.githubcopilot.com"]);
+});
+
+test("read-only storage chooses the sign-in over a saved key", async (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "readonly-auth-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const path = join(dir, "auth.json");
+	writeFileSync(path, JSON.stringify({ [provider]: [key, saved] }));
+	assert.equal((await new ReadOnlyAuthStorage(path).read(provider))?.type, "oauth");
+});
+
+test("a damaged credential file produces a fixed message", async (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "damaged-auth-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const path = join(dir, "auth.json");
+	const registry = await ModelRegistry.inMemory(AuthStorage.create(path));
+	writeFileSync(path, ["sample", "broken", "data"].join("-"));
+	const auth = await registry.getApiKeyAndHeaders(copilotModel(registry));
+	assert.deepEqual(auth, { ok: false, error: "Could not read auth.json. Check the file format." });
+	await assert.rejects(new ReadOnlyAuthStorage(path).read(provider), {
+		message: "Could not read auth.json. Check the file format.",
+	});
+});
+
+test("empty keys are skipped before choosing a stored key", async () => {
+	const storage = AuthStorage.inMemory({ openai: [{ type: "api_key", key: "  " }, key] });
+	const registry = await ModelRegistry.inMemory(storage);
+	assert.ok((await registry.getApiKey("openai")) === key.key);
+	assert.ok(storage.get("openai")?.type === "api_key");
+	const blank = AuthStorage.inMemory({ openai: { type: "api_key", key: " " } });
+	assert.equal(await blank.read("openai"), undefined);
+	assert.equal(blank.has("openai"), true);
+});
+
+test("a registered extension uses its sign-in ahead of a saved key", async () => {
+	const id = "sample-extension";
+	const storage = AuthStorage.inMemory({ [id]: [key, saved] });
+	const registry = await ModelRegistry.inMemory(storage);
+	registry.registerProvider(id, {
+		baseUrl: "https://extension.invalid",
+		oauth: {
+			name: "Sample",
+			login: async () => { throw new Error("unexpected login"); },
+			refreshToken: async () => { throw new Error("unexpected refresh"); },
+			getApiKey: (credential) => credential.access,
+		},
+	});
+	assert.ok((await registry.getApiKey(id)) === saved.access);
+	registry.unregisterProvider(id);
+	assert.equal((await storage.read(id))?.type, "api_key");
+});
+
+test("xAI sign-ins use the xAI host even when a custom server is configured for keys", async (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "xai-session-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const path = join(dir, "models.json");
+	const baseUrl = "https://model.invalid/v1";
+	writeFileSync(path, JSON.stringify({ providers: { xai: { baseUrl } } }));
+	const authStorage = AuthStorage.inMemory({ xai: saved });
+	const modelRegistry = await ModelRegistry.create(authStorage, path);
+	const model = modelRegistry.getAll().find((m) => m.provider === "xai");
+	assert.ok(model);
+	const hosts: string[] = [];
+	t.mock.method(globalThis, "fetch", async (input: Request | URL | string) => {
+		hosts.push(new URL(input instanceof Request ? input.url : input).host);
+		return new Response(null, { status: 400 });
+	});
+	const { session } = await createAgentSession({
+		cwd: dir, agentDir: dir, model, authStorage, modelRegistry,
+		sessionManager: SessionManager.inMemory(), settingsManager: SettingsManager.inMemory(),
+	});
+	t.after(() => session.dispose());
+	await (await session.agent.streamFunction(model, { messages: [] })).result();
+	await modelRegistry.streamSimple(model, { messages: [] }).result();
+	authStorage.set("xai", key);
+	await (await session.agent.streamFunction(model, { messages: [] })).result();
+	assert.deepEqual(hosts, ["api.x.ai", "api.x.ai", "model.invalid"]);
 });

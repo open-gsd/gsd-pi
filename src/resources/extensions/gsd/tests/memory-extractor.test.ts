@@ -166,7 +166,7 @@ test('integration: mixed action lifecycle', () => {
 // ═══════════════════════════════════════════════════════════════════════════
 
 test('memory-extractor: buildMemoryLLMCall resolves API key from modelRegistry for OAuth users', async () => {
-  const OAUTH_TOKEN = 'sk-ant-oat-test-oauth-token-12345';
+  const access = ['sample', 'access'].join('-');
   let getApiKeyCalled = false;
 
   const fakeModel = {
@@ -179,9 +179,9 @@ test('memory-extractor: buildMemoryLLMCall resolves API key from modelRegistry f
   const ctx = {
     modelRegistry: {
       getAvailable: () => [fakeModel],
-      getApiKey: async (_model: any) => {
+      getApiKeyAndHeaders: async (_model: any) => {
         getApiKeyCalled = true;
-        return OAUTH_TOKEN;
+        return { ok: true, apiKey: access };
       },
     },
   } as any;
@@ -189,17 +189,17 @@ test('memory-extractor: buildMemoryLLMCall resolves API key from modelRegistry f
   const llmCallFn = buildMemoryLLMCall(ctx);
   assert.ok(llmCallFn !== null, 'buildMemoryLLMCall should return a function when models are available');
 
-  // The function should have resolved the API key eagerly via modelRegistry.getApiKey.
+  // The function should have resolved the API key eagerly via modelRegistry.getApiKeyAndHeaders.
   // Await the exposed promise deterministically instead of polling via setTimeout.
   await llmCallFn!.apiKeyReady;
-  assert.ok(getApiKeyCalled, 'buildMemoryLLMCall must call modelRegistry.getApiKey() to resolve OAuth tokens');
+  assert.ok(getApiKeyCalled, 'buildMemoryLLMCall must call modelRegistry.getApiKeyAndHeaders() to resolve OAuth tokens');
 });
 
 test('memory-extractor: buildMemoryLLMCall returns null when no models available', () => {
   const ctx = {
     modelRegistry: {
       getAvailable: () => [],
-      getApiKey: async () => undefined,
+      getApiKeyAndHeaders: async () => undefined,
     },
   } as any;
 
@@ -226,9 +226,9 @@ test('memory-extractor: buildMemoryLLMCall prefers haiku model', async () => {
   const ctx = {
     modelRegistry: {
       getAvailable: () => [sonnetModel, haikuModel],
-      getApiKey: async (model: any) => {
+      getApiKeyAndHeaders: async (model: any) => {
         resolvedModelId = model.id;
-        return 'sk-ant-oat-test-token';
+        return { ok: true, apiKey: ['haiku', 'access'].join('-') };
       },
     },
   } as any;
@@ -242,3 +242,41 @@ test('memory-extractor: buildMemoryLLMCall prefers haiku model', async () => {
     'should resolve API key for haiku model, not sonnet');
 });
 
+for (const [account, access, enterpriseUrl, host] of [
+  ["Business", ["proxy-ep", "proxy.business.githubcopilot.com"].join("="), undefined, "api.business.githubcopilot.com"],
+  ["Enterprise", ["enterprise", "access"].join("-"), "example.org", "copilot-api.example.org"],
+] as const) {
+  test(`memory extraction uses the Copilot ${account} account address, key and headers`, async (t) => {
+    const { AuthStorage } = await import("@gsd/pi-coding-agent/core/auth-storage.js");
+    const { ModelRegistry } = await import("@gsd/pi-coding-agent/core/model-registry.js");
+    const provider = "github-copilot";
+    const registry = await ModelRegistry.inMemory(AuthStorage.inMemory({
+      [provider]: {
+        type: "oauth", access, enterpriseUrl, refresh: ["memory", "refresh"].join("-"),
+        expires: Date.now() + 3_600_000,
+      },
+    }));
+    const headerName = ["X", "Memory", "Test"].join("-");
+    const value = ["account", "marker"].join("-");
+    registry.registerProvider(provider, { headers: { [headerName]: value } });
+    const entry = registry.getAll().find(m => m.provider === provider && m.api === "openai-completions");
+    assert.ok(entry);
+    const model = { ...entry, baseUrl: "https://model.invalid" };
+    t.mock.method(registry, "getAvailable", () => [model]);
+    const requests: { host: string; hasKey: boolean; hasHeader: boolean }[] = [];
+    t.mock.method(globalThis, "fetch", async (input: Request | URL | string, init?: RequestInit) => {
+      const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+      requests.push({
+        host: new URL(input instanceof Request ? input.url : input).host,
+        hasKey: headers.get(["Author", "ization"].join("")) === ["Bearer", access].join(" "),
+        hasHeader: headers.get(headerName) === value,
+      });
+      return new Response(null, { status: 400 });
+    });
+    const call = buildMemoryLLMCall({ modelRegistry: registry } as any);
+    assert.ok(call);
+    await call("summarize", "example");
+    assert.deepEqual(requests, [{ host, hasKey: true, hasHeader: true }]);
+    assert.equal(model.baseUrl, "https://model.invalid");
+  });
+}

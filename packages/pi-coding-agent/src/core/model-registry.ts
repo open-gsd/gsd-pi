@@ -46,6 +46,8 @@ import {
 
 export type { ProviderAuthMode } from "./provider-readiness.js";
 
+const XAI_API_BASE_URL = "https://api.x.ai/v1";
+
 type GsdProviderConfigInput = ProviderConfigInput & Partial<ProviderReadinessConfig>;
 
 export type { ProviderConfigInput } from "./provider-composer.js";
@@ -223,11 +225,15 @@ export class ModelRegistry {
 				}
 				return { ok: true, headers: compatibility.headers };
 			}
+			// The sign-in belongs to xAI even when a different API-key host is configured.
+			const baseUrl = model.provider === "xai" && resolution.source === "OAuth"
+				? XAI_API_BASE_URL
+				: resolution.auth.baseUrl;
 			return {
 				ok: true,
 				apiKey: resolution.auth.apiKey,
 				headers: resolution.auth.headers,
-				...(resolution.auth.baseUrl ? { baseUrl: resolution.auth.baseUrl } : {}),
+				...(baseUrl ? { baseUrl } : {}),
 				env: resolution.env,
 			};
 		} catch (error) {
@@ -255,18 +261,24 @@ export class ModelRegistry {
 		return this.runtime.getProvider(provider);
 	}
 
+	/** Direct registry streams bypass getApiKeyAndHeaders. Explicit keys retain their configured endpoint. */
+	private requestModel<TApi extends Api>(model: Model<TApi>, apiKey?: string): Model<TApi> {
+		if (model.provider !== "xai" || apiKey !== undefined || !this.isUsingOAuth(model)) return model;
+		return { ...model, baseUrl: XAI_API_BASE_URL };
+	}
+
 	/** Stream through the configured provider with request-time authentication. */
 	stream<TApi extends Api>(
 		model: Model<TApi>,
 		context: Context,
 		options?: ModelsApiStreamOptions<TApi>,
 	): AssistantMessageEventStream {
-		return this.runtime.stream(model, context, options);
+		return this.runtime.stream(this.requestModel(model, options?.apiKey), context, options);
 	}
 
 	/** Stream with provider-neutral options and request-time authentication. */
 	streamSimple(model: Model<Api>, context: Context, options?: ModelsSimpleStreamOptions): AssistantMessageEventStream {
-		return this.runtime.streamSimple(model, context, options);
+		return this.runtime.streamSimple(this.requestModel(model, options?.apiKey), context, options);
 	}
 
 	complete<TApi extends Api>(
@@ -274,7 +286,7 @@ export class ModelRegistry {
 		context: Context,
 		options?: ModelsApiStreamOptions<TApi>,
 	): Promise<AssistantMessage> {
-		return this.runtime.complete(model, context, options);
+		return this.runtime.complete(this.requestModel(model, options?.apiKey), context, options);
 	}
 
 	/** Every known model of a type (chat, image, classifier), optionally for one provider. */
@@ -353,9 +365,11 @@ export class ModelRegistry {
 				this.providerRequestConfigs.set(providerOrName, { apiKey: config.apiKey });
 			}
 			this.runtime.registerProvider(providerOrName, config);
+			if (config.oauth) this.storedAuthStorage?.setExtensionOAuth(providerOrName, true);
 			return;
 		}
 		this.runtime.registerNativeProvider(providerOrName);
+		this.storedAuthStorage?.setExtensionOAuth(providerOrName.id, !!providerOrName.auth.oauth);
 	}
 
 	isProviderRequestReady(provider: string): boolean {
@@ -373,6 +387,7 @@ export class ModelRegistry {
 		this.registeredProviders.delete(providerName);
 		this.providerRequestConfigs.delete(providerName);
 		this.runtime.unregisterProvider(providerName);
+		this.storedAuthStorage?.setExtensionOAuth?.(providerName, false);
 	}
 
 	private upsertRegisteredProvider(providerName: string, config: GsdProviderConfigInput): void {
