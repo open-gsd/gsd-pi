@@ -11,6 +11,7 @@ import { existsSync } from "node:fs";
 import { projectRoot } from "./commands/context.js";
 import {
   listWorktrees,
+  checkWorktreeMerge,
   mergeWorktreeToMain,
   diffWorktreeAll,
   diffWorktreeNumstat,
@@ -28,7 +29,7 @@ import {
 } from "./native-git-bridge.js";
 import { inferCommitType } from "./git-service.js";
 import { autoCommitCurrentBranch } from "./worktree.js";
-import { GSDError, GSD_GIT_ERROR } from "./errors.js";
+import { GSDError, GSD_GIT_ERROR, GSD_MERGE_CONFLICT, GSD_STALE_STATE } from "./errors.js";
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
@@ -183,7 +184,12 @@ async function handleMerge(args: string, ctx: ExtensionCommandContext): Promise<
 
   const mainBranch = nativeDetectMainBranch(basePath);
   const status = getStatus(basePath, wt, mainBranch);
-  if (status.filesChanged === 0 && !status.uncommitted) {
+  const check = checkWorktreeMerge(basePath, status, mainBranch);
+  if (check.error) {
+    ctx.ui.notify(check.error, "error");
+    return;
+  }
+  if (check.empty) {
     try {
       const removal = removeWorktreeGuarded(basePath, wt, { ignoreLiveSession: true });
       const unremoved = formatUnremovedWorktreeReason(removal);
@@ -223,7 +229,7 @@ async function handleMerge(args: string, ctx: ExtensionCommandContext): Promise<
   const commitMessage = `${commitType}: merge worktree ${target}\n\nGSD-Worktree: ${target}`;
 
   try {
-    mergeWorktreeToMain(basePath, target, commitMessage, wt.branch);
+    mergeWorktreeToMain(basePath, target, commitMessage, wt.branch, undefined, check);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     if (err instanceof GSDError && err.code === GSD_GIT_ERROR) {
@@ -231,11 +237,13 @@ async function handleMerge(args: string, ctx: ExtensionCommandContext): Promise<
         `Merge requires the main branch to be checked out: ${msg}\n\nSwitch to ${mainBranch} (e.g. 'git checkout ${mainBranch}'), then re-run /gsd worktree merge ${target}.`,
         "error",
       );
+    } else if (err instanceof GSDError && err.code === GSD_STALE_STATE) {
+      ctx.ui.notify(`Merge failed: ${msg}`, "error");
     } else {
-      ctx.ui.notify(
-        `Merge failed: ${msg}\n\nResolve conflicts manually, then run /gsd worktree merge ${target} again.`,
-        "error",
-      );
+      const hint = err instanceof GSDError && err.code === GSD_MERGE_CONFLICT && !msg.includes("__dirty_working_tree__")
+        ? `In the worktree, merge ${mainBranch} into ${wt.branch}, resolve conflicts and commit there, then retry /gsd worktree merge ${target}.`
+        : `Resolve conflicts manually, then run /gsd worktree merge ${target} again.`;
+      ctx.ui.notify(`Merge failed: ${msg}\n\n${hint}`, "error");
     }
     return;
   }

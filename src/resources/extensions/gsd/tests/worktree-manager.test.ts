@@ -551,12 +551,31 @@ describe("mergeWorktreeToMain", () => {
     base = makeBaseRepo();
     wtPath = worktreePath(base, "M900");
     mkdirSync(join(base, ".gsd-worktrees"), { recursive: true });
+    writeFileSync(join(base, ".git", "info", "exclude"), ".gsd-worktrees/\n");
     run(`git worktree add -b milestone/M900 "${wtPath}"`, base);
   });
 
   afterEach(() => { rmSync(base, { recursive: true, force: true }); });
 
-  test("cleans failed milestone squash state and deletes orphan branch", () => {
+  test("does not recommend resetting the index without the manual merge check", () => {
+    writeFileSync(join(wtPath, "feature"), "work\n");
+    run("git add feature", wtPath);
+    run('git commit -m "feature"', wtPath);
+    const hooks = join(base, ".git", "hooks");
+    mkdirSync(hooks, { recursive: true });
+    writeFileSync(join(hooks, "pre-commit"), "#!/bin/sh\necho refused >&2\nexit 1\n", { mode: 0o755 });
+
+    assert.throws(
+      () => mergeWorktreeToMain(base, "M900", "merge", "milestone/M900", "main"),
+      (error: Error) => {
+        assert.match(error.message, /refused/);
+        assert.doesNotMatch(error.message, /git reset/);
+        return true;
+      },
+    );
+  });
+
+  test("cleans failed milestone squash state and keeps the worktree and branch", () => {
     writeFileSync(join(wtPath, "README.md"), "# Milestone change\n", "utf-8");
     run("git add README.md", wtPath);
     run('git commit -m "feat: milestone change"', wtPath);
@@ -571,11 +590,8 @@ describe("mergeWorktreeToMain", () => {
     );
 
     assert.equal(run("git status --porcelain", base), "", "failed squash cleanup should leave main clean");
-    assert.ok(!existsSync(wtPath), "failed milestone worktree should be removed");
-    assert.ok(
-      !run("git branch", base).includes("milestone/M900"),
-      "failed milestone branch should be deleted after worktree removal",
-    );
+    assert.ok(existsSync(wtPath));
+    assert.equal(run("git branch --show-current", wtPath), "milestone/M900");
   });
 });
 

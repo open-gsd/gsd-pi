@@ -37,6 +37,7 @@ import {
   nativeDiffNameStatus,
   nativeDiffNumstat,
   nativeGetCurrentBranch,
+  nativeHasStagedChanges,
   nativeHeadIsOnNoBranch,
   nativeIsAncestor,
   nativeLogOneline,
@@ -1702,6 +1703,51 @@ export function getWorktreeLog(basePath: string, name: string, mainBranchOverrid
   return entries.map(e => `${e.sha} ${e.message}`).join("\n");
 }
 
+// The displayed diff filters paths such as .gsd/STATE.md. Never use it alone to authorize removal.
+function isWorktreeMerged(basePath: string, branch: string, mainBranch: string): boolean {
+  const source = `refs/heads/${branch}`;
+  const target = `refs/heads/${mainBranch}`;
+  if (nativeIsAncestor(basePath, source, target)) return true;
+  const [from, to] = execFileSync("git", ["rev-parse", `${source}^{tree}`, `${target}^{tree}`], {
+    cwd: basePath, env: GIT_NO_PROMPT_ENV, encoding: "utf8", stdio: "pipe",
+  }).trim().split(/\r?\n/);
+  return !!from && from === to;
+}
+
+interface WorktreeMergeCheck {
+  empty: boolean;
+  error?: string;
+}
+
+/** Check the main index before either command auto-commits work in the source. */
+export function checkWorktreeMerge(
+  basePath: string,
+  status: { branch: string; filesChanged: number; uncommitted: boolean },
+  mainBranch: string,
+): WorktreeMergeCheck {
+  const staged = execFileSync("git", ["diff", "--cached", "--name-only", "--ignore-submodules=none", "--"], {
+    cwd: basePath, env: GIT_NO_PROMPT_ENV, encoding: "utf8", stdio: "pipe",
+  }).split(/\r?\n/).filter(Boolean);
+  if (!status.uncommitted && (status.filesChanged === 0 || staged.length > 0)) {
+    try {
+      if (isWorktreeMerged(basePath, status.branch, mainBranch)) return { empty: true };
+    } catch (error) {
+      if (nativeBranchExists(basePath, mainBranch)) throw error;
+      return {
+        empty: false,
+        error: `There is no local ${mainBranch} branch. Create it from origin/${mainBranch} and check it out, then run the same command again.`,
+      };
+    }
+  }
+  if (staged.length) {
+    return {
+      empty: false,
+      error: `Staged or unmerged files in the main checkout: ${staged.slice(0, 5).join(", ")}. Commit or unstage them, then run the same command again.`,
+    };
+  }
+  return { empty: false };
+}
+
 /**
  * Merge the worktree branch into main using squash merge.
  * Must be called from the main working tree (not the worktree itself).
@@ -1713,6 +1759,7 @@ export function mergeWorktreeToMain(
   commitMessage: string,
   branchOverride?: string,
   mainBranchOverride?: string,
+  check?: WorktreeMergeCheck,
 ): string {
   basePath = normalizeBasePathForWorktreeOps(basePath);
 
@@ -1730,17 +1777,28 @@ export function mergeWorktreeToMain(
     if (!dirtyWorkingTree) {
       cleanupFailedSquashMergeState(basePath);
     }
-    if (!dirtyWorkingTree && branch.startsWith("milestone/")) {
-      try {
-        removeWorktree(basePath, name, { branch, deleteBranch: true, force: true });
-      } catch (e) {
-        logWarning("worktree", `failed milestone branch cleanup after squash merge failure: ${(e as Error).message}`);
-      }
-    }
     throw new GSDError(GSD_MERGE_CONFLICT, `Merge conflicts detected in: ${result.conflicts.join(", ")}`);
   }
 
-  nativeCommit(basePath, commitMessage);
+  let commit: string | null;
+  try {
+    commit = nativeCommit(basePath, commitMessage);
+  } catch (error) {
+    // Only the two manual commands checked the index before starting this squash.
+    if (!check || check.error || check.empty) throw error;
+    const detail = error instanceof Error ? error.message : String(error);
+    const hint = nativeHasStagedChanges(basePath)
+      ? "\n\nThe merge result is still staged in the main checkout. Fix the cause. If a merged file needs a change, make and commit it in the worktree, not in the main checkout. Unstage any file there that is not part of the merge, run `git reset --merge` in the main checkout, then run the same command again."
+      : "";
+    throw new GSDError(GSD_STALE_STATE, detail + hint, { cause: error });
+  }
+
+  if (commit === null && !isWorktreeMerged(basePath, branch, mainBranch)) {
+    throw new GSDError(GSD_STALE_STATE,
+      `No squash commit was made. Kept worktree ${name} and branch ${branch}.\n\n` +
+      `In the worktree, merge ${mainBranch} into ${branch}, check the result, then run the same command again.`,
+    );
+  }
 
   return commitMessage;
 }
