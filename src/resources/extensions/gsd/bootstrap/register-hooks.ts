@@ -2,7 +2,7 @@
 // File Purpose: Registers GSD extension runtime hooks and token-saving tool policies.
 
 import { existsSync, mkdirSync, readdirSync, statSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import type { ExtensionAPI, ExtensionContext } from "@gsd/pi-coding-agent";
@@ -1273,6 +1273,7 @@ async function prepareWorkflowMcpForHookContext(
 export function registerHooks(
   pi: ExtensionAPI,
   ecosystemHandlers: GSDEcosystemBeforeAgentStartHandler[],
+  initialMoveSignal?: string,
 ): void {
   // ADR-005 Phase 3b: surface pi-ai ProviderSwitchReport via audit, notification, and counter.
   // Idempotent — only the first registerHooks call installs.
@@ -1293,6 +1294,10 @@ export function registerHooks(
   };
 
   pi.on("session_start", async (_event, ctx) => {
+    // Capture the RPC channel before the notification store wraps notify.
+    const moveSignal = initialMoveSignal;
+    initialMoveSignal = undefined;
+    const reportMove = moveSignal && ctx.ui.notify.bind(ctx.ui);
     retry = undefined;
     const basePath = contextBasePath(ctx);
     await refreshQuickOwner(ctx, basePath);
@@ -1339,8 +1344,19 @@ export function registerHooks(
                 "flat-phase migration required but the workflow database could not be opened; fix database access before starting GSD",
               );
             }
+            const { fileLockAcquired } = await import("../file-lock.js");
             const waiting = isLayoutMigrationRunning(basePath) ? setTimeout(() => ctx.ui.notify(LAYOUT_WRITE_WAITS, "warning"), 5_000) : undefined;
-            await migrateToFlatPhase(basePath).finally(() => clearTimeout(waiting));
+            let moving = false;
+            try {
+              await fileLockAcquired.run(path => {
+                if (!reportMove || basename(path) !== "flat-phase-migration") return;
+                moving = true;
+                reportMove(`${moveSignal}:start`);
+              }, migrateToFlatPhase, basePath);
+            } finally {
+              clearTimeout(waiting);
+              if (moving && reportMove) reportMove(`${moveSignal}:end`);
+            }
           } catch (err) {
             // Legacy markdown holds state the DB lacks, or the DB is missing or
             // empty beside it. That is not a broken migration: the session must

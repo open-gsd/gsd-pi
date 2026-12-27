@@ -577,7 +577,8 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): 
   }
   // Signal headless mode to the GSD extension (skips UAT human pause, etc.)
   const commandSignal = `gsd-headless-command-${randomUUID()}`
-  clientOptions.env = { ...(clientOptions.env as Record<string, string> || {}), GSD_HEADLESS: '1', GSD_HEADLESS_COMMAND: commandSignal }
+  const moveSignal = `gsd-headless-move-${randomUUID()}`
+  clientOptions.env = { ...(clientOptions.env as Record<string, string> || {}), GSD_HEADLESS: '1', GSD_HEADLESS_COMMAND: commandSignal, GSD_HEADLESS_MOVE: moveSignal }
   if (answerFilePath) {
     clientOptions.env = { ...(clientOptions.env as Record<string, string> || {}), GSD_HEADLESS_ANSWERS_PATH: answerFilePath }
   }
@@ -751,10 +752,21 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): 
       }, options.timeout)
     : null
 
+  let moving = false
+  let finishMove: (() => void) | undefined
   // Event handler
   client.onEvent((event) => {
     if (commandSettled) return
     const eventObj = event as unknown as Record<string, unknown>
+    // Readiness also ends the wait if the move's end notice never arrives.
+    if (eventObj.type === 'extensions_ready') finishMove?.()
+    // Keep the child's private startup signals out of the event stream and counts.
+    if (eventObj.type === 'extension_ui_request' && eventObj.method === 'notify' &&
+        (eventObj.message === `${moveSignal}:start` || eventObj.message === `${moveSignal}:end`)) {
+      moving = eventObj.message === `${moveSignal}:start`
+      if (!moving) finishMove?.()
+      return
+    }
     // The prompt acknowledgement precedes dispatch. Only this private status
     // clear follows the handler, including its final notification.
     if (eventObj.type === 'extension_ui_request' && eventObj.method === 'setStatus' &&
@@ -1162,7 +1174,10 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): 
   // for a readiness timeout.
   const internalProcess = Reflect.get(client as object, 'process') as ChildProcess | undefined
   if (internalProcess) {
-    internalProcess.on('exit', (code: number | null) => {
+    // A child lost during initialization never had a chance to answer the command.
+    const alreadyExited = internalProcess.exitCode != null || internalProcess.signalCode != null
+    const onExit = (code: number | null) => {
+      moving = false
       if (!completed) {
         if (code === 0 && timedOut) {
           // The overall --timeout fired and cleanup SIGTERMed the child; its
@@ -1173,10 +1188,12 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): 
         } else {
           process.stderr.write(`[headless] Child process exited unexpectedly with code ${code ?? 'null'}\n`)
         }
-        exitCode = classifyChildExitWithoutTerminal(code, timedOut)
+        exitCode = alreadyExited ? EXIT_ERROR : classifyChildExitWithoutTerminal(code, timedOut)
         resolveCompletion()
       }
-    })
+    }
+    if (alreadyExited) onExit(internalProcess.exitCode)
+    else internalProcess.on('exit', onExit)
   }
 
   // Build injector adapter — wraps client.sendUIResponse for AnswerInjector's writeToStdin interface.
@@ -1215,7 +1232,14 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): 
   const EXTENSIONS_READY_WAIT_MS = 10_000
   async function awaitExtensionReadiness(termination: Promise<void>): Promise<ExtensionReadiness> {
     return waitForExtensionReadiness({
-      waitForEvent: (ms, signal) => client.waitForEvent('extensions_ready', ms, { signal }),
+      waitForEvent: async (ms, signal) => {
+        const ready = await client.waitForEvent('extensions_ready', ms, { signal })
+        if (ready || !moving || signal.aborted) return ready
+        process.stderr.write('[headless] Waiting for startup to finish moving the plan files to .gsd/phases/\n')
+        await new Promise<void>(resolve => { finishMove = resolve })
+        // Later startup hooks can still be registering providers.
+        return !signal.aborted && client.waitForEvent('extensions_ready', ms, { signal })
+      },
       termination,
       isTerminated: () => completed || timedOut,
       waitMs: EXTENSIONS_READY_WAIT_MS,
