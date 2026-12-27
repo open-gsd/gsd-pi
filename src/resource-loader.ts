@@ -1,5 +1,6 @@
 import type { DefaultResourceLoader as DefaultResourceLoaderType } from '@gsd/pi-coding-agent'
 import { createHash } from 'node:crypto'
+import { DatabaseSync } from 'node:sqlite'
 import { homedir } from 'node:os'
 import { chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -723,6 +724,20 @@ function pruneRemovedBundledExtensions(
 export function initResources(agentDir: string, skillsDir: string = join(agentDir, 'skills')): void {
   mkdirSync(agentDir, { recursive: true })
 
+  // Hash the independent source tree before waiting. SQLite's file lock is
+  // released by the OS even on process death. Never unlink the lock file:
+  // another session may already have it open. No database rows are needed.
+  const currentHash = computeResourceFingerprint()
+  const lock = new DatabaseSync(join(agentDir, '.managed-resources.lock'))
+  try {
+    lock.exec('PRAGMA busy_timeout = 10000; BEGIN IMMEDIATE')
+    initResourcesLocked(agentDir, skillsDir, currentHash)
+  } finally {
+    lock.close()
+  }
+}
+
+function initResourcesLocked(agentDir: string, skillsDir: string, currentHash: string): void {
   const currentVersion = getBundledGsdVersion()
   const manifest = readManagedResourceManifest(agentDir)
   const extensionsDir = join(agentDir, 'extensions')
@@ -752,7 +767,6 @@ export function initResources(agentDir: string, skillsDir: string = join(agentDi
   // hotfixes within a release). The hash must be computed LIVE against the
   // bundled tree (#2106): the shipped precomputed file is immutable after
   // install, so comparing against it can never detect same-version edits.
-  const currentHash = computeResourceFingerprint()
   if (manifest && isCurrentPackageManifest(manifest) && manifest.gsdVersion === currentVersion) {
     // Version matches — check content fingerprint for same-version staleness.
     if (manifest.contentHash && manifest.contentHash === currentHash
@@ -761,7 +775,10 @@ export function initResources(agentDir: string, skillsDir: string = join(agentDi
     }
   }
 
-  // Sync bundled resources — overwrite so updates land on next launch.
+  // A repair can start with a matching manifest and a missing extension.
+  // Once that extension is restored, a crash during the remaining copies
+  // must still force the next launch to repeat the entire sync.
+  rmSync(getManagedResourceManifestPath(agentDir), { force: true })
 
   syncResourceDir(bundledExtensionsDir, join(agentDir, 'extensions'))
   syncResourceDir(join(resourcesDir, 'shared'), join(agentDir, 'shared'))
