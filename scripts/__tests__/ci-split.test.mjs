@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -76,10 +76,14 @@ test('portable archive carries both themes and Linux checks all required outputs
   };
   const files = ['dist/loader.js', 'native/addon/test.node', 'packages/example/dist/index.js', server, ...themes];
   for (const file of files) writeFileSync(join(cwd, file), 'fixture');
+  const entry = join(cwd, 'packages/example/dist/index.js');
+  const oldBuild = new Date('2000-01-01T00:00:00Z');
+  utimesSync(entry, oldBuild, oldBuild);
   const packed = run('bash ' + pack);
   assert.equal(packed.status, 0, packed.stderr);
   for (const file of files) rmSync(join(cwd, file));
   assert.equal(run('bash ' + unpack).status, 0);
+  assert.ok(statSync(entry).mtime > oldBuild, 'restoring the build should refresh package timestamps');
   for (const file of themes) assert.equal(readFileSync(join(cwd, file), 'utf8'), 'fixture');
   assert.throws(() => readFileSync(join(cwd, server)), { code: 'ENOENT' });
   assert.equal(run('bash ' + unpack, true).status, 0);

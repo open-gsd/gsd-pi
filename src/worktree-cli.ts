@@ -12,18 +12,16 @@
  * On session exit (via session_shutdown event), auto-commits dirty work
  * so nothing is lost. The GSD extension reads GSD_CLI_WORKTREE to know
  * when a session was launched via -w.
- *
- * Note: Extension modules are .ts files loaded via jiti (not compiled to .js).
- * We use createJiti() here because this module is compiled by tsc but imports
- * from resources/extensions/gsd/ which are shipped as raw .ts (#1283).
  */
 
 import chalk from 'chalk'
 import { bannerLines, name as styledName, warn } from './cli-style.js'
 import { createJiti } from '@mariozechner/jiti'
+import { existsSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { generateWorktreeName } from './worktree-name-gen.js'
-import { resolveBundledGsdExtensionModule } from './bundled-resource-path.js'
+import { resolveBundledGsdExtensionModule, resolvePackageRoot } from './bundled-resource-path.js'
 import { getJitiWorkspaceAliases } from './jiti-workspace-aliases.js'
 import { formatMultipleWorktreesPrompt, formatStatus } from './worktree-cli-format.js'
 import { planWorktreeFlag } from './worktree-cli-plan.js'
@@ -37,15 +35,33 @@ import {
   type WorktreeStatusDependencies,
 } from './worktree-cli-status.js'
 
-const jiti = createJiti(fileURLToPath(import.meta.url), {
+// Source mode already resolves .js imports to .ts. For a linked build, use
+// the dev preflight to avoid importing stale compiled code after edits.
+export function needsSourceLoader(importUrl: string): boolean {
+  const preflight = fileURLToPath(new URL('../scripts/ensure-workspace-builds.cjs', importUrl))
+  if (fileURLToPath(importUrl).endsWith('.ts') || !existsSync(preflight)) return false
+  try {
+    const { isDistResourcesStale, detectStalePackages } = createRequire(importUrl)(preflight)
+    const root = resolvePackageRoot(importUrl)
+    return !existsSync(new URL('./resources/extensions/gsd/worktree-manager.js', importUrl)) ||
+      isDistResourcesStale(root) ||
+      detectStalePackages(root, ['pi-ai', 'pi-agent-core', 'pi-tui', 'pi-coding-agent', 'native']).length > 0
+  } catch {
+    // A branch switch can leave a newer CLI with an older or broken check script.
+    return true
+  }
+}
+
+const jiti = needsSourceLoader(import.meta.url) ? createJiti(fileURLToPath(import.meta.url), {
   interopDefault: true,
   debug: false,
   alias: getJitiWorkspaceAliases(import.meta.url),
-})
-const gsdExtensionPath = (...segments: string[]) =>
-  resolveBundledGsdExtensionModule(import.meta.url, segments.join('/'))
+}) : null
 
-// Lazily-loaded extension modules (loaded once on first use via jiti)
+const loadGsdModule = (name: string) => jiti
+  ? jiti.import(resolveBundledGsdExtensionModule(import.meta.url, name + '.ts'))
+  : import('./resources/extensions/gsd/' + name + '.js')
+
 let _ext: ExtensionModules | null = null
 let _mergeExt: MergeModules | null = null
 
@@ -149,12 +165,12 @@ function logDebugFailure(scope: string, error: unknown): void {
 async function loadExtensionModules(): Promise<ExtensionModules> {
   if (_ext) return _ext
   const [wtMgr, guarded, liveSession, hook, gitBridge, wtRoot] = await Promise.all([
-    jiti.import(gsdExtensionPath('worktree-manager.ts'), {}) as Promise<WorktreeManagerModule>,
-    jiti.import(gsdExtensionPath('worktree-guarded-removal.ts'), {}) as Promise<WorktreeGuardedRemovalModule>,
-    jiti.import(gsdExtensionPath('worktree-live-session.ts'), {}) as Promise<WorktreeLiveSessionModule>,
-    jiti.import(gsdExtensionPath('worktree-post-create-hook.ts'), {}) as Promise<WorktreePostCreateHookModule>,
-    jiti.import(gsdExtensionPath('native-git-bridge.ts'), {}) as Promise<NativeGitBridgeModule>,
-    jiti.import(gsdExtensionPath('worktree-root.ts'), {}) as Promise<WorktreeRootModule>,
+    loadGsdModule('worktree-manager') as Promise<WorktreeManagerModule>,
+    loadGsdModule('worktree-guarded-removal') as Promise<WorktreeGuardedRemovalModule>,
+    loadGsdModule('worktree-live-session') as Promise<WorktreeLiveSessionModule>,
+    loadGsdModule('worktree-post-create-hook') as Promise<WorktreePostCreateHookModule>,
+    loadGsdModule('native-git-bridge') as Promise<NativeGitBridgeModule>,
+    loadGsdModule('worktree-root') as Promise<WorktreeRootModule>,
   ])
   _ext = {
     createWorktree: wtMgr.createWorktree,
@@ -180,8 +196,8 @@ async function loadExtensionModules(): Promise<ExtensionModules> {
 async function loadMergeModules(): Promise<MergeModules> {
   if (_mergeExt) return _mergeExt
   const [gitSvc, wt] = await Promise.all([
-    jiti.import(gsdExtensionPath('git-service.ts'), {}) as Promise<GitServiceModule>,
-    jiti.import(gsdExtensionPath('worktree.ts'), {}) as Promise<WorktreeModule>,
+    loadGsdModule('git-service') as Promise<GitServiceModule>,
+    loadGsdModule('worktree') as Promise<WorktreeModule>,
   ])
   _mergeExt = {
     inferCommitType: gitSvc.inferCommitType,

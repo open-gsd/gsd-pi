@@ -11,7 +11,8 @@ if [ ! -f "$ARCHIVE" ]; then
   exit 1
 fi
 
-tar xzf "$ARCHIVE"
+# Use extraction times so the later checkout does not make this build look stale.
+tar xzmf "$ARCHIVE"
 echo "ci-unpack-build-artifacts: restored from ${ARCHIVE}"
 
 if [ ! -f dist/loader.js ]; then
