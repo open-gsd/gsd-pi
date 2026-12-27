@@ -1,8 +1,8 @@
 // Project/App: gsd-pi
 // File Purpose: Extracted from interactive-selectors-session.ts (Phase E2 seam remediation).
-// @ts-nocheck
 
-import type { OAuthProviderId } from "@gsd/pi-ai";
+import { loginWithBrowser, OAuthLoginError } from "@gsd/agent-core/oauth-login.js";
+import type { ModelRegistry } from "@gsd/pi-coding-agent/core/model-registry.js";
 import { getApiKeyEnvVars } from "@gsd/pi-ai";
 import { getAuthPath } from "@gsd/pi-coding-agent/config.js";
 import { BUILT_IN_PROVIDER_DISPLAY_NAMES } from "@gsd/pi-coding-agent/core/provider-display-names.js";
@@ -70,7 +70,7 @@ function getApiKeyProviderDisplayName(host: InteractiveModeDelegateHost, provide
 }
 
 export function buildLoginProviderOptions(host: InteractiveModeDelegateHost): AuthSelectorProvider[] {
-	const modelRegistry = host.session.modelRegistry;
+	const modelRegistry: ModelRegistry = host.session.modelRegistry;
 	const allOAuthProviders = modelRegistry.authStorage.getOAuthProviders();
 	const oauthProviders = allOAuthProviders.filter((provider) => isBrowserOAuthProviderAllowed(provider.id));
 	const oauthProviderIds = new Set(oauthProviders.map((provider) => provider.id));
@@ -121,23 +121,26 @@ export function buildLoginProviderOptions(host: InteractiveModeDelegateHost): Au
 }
 
 export async function showOAuthSelector(host: InteractiveModeDelegateHost, mode: "login" | "logout"): Promise<void> {
-	const loginProviders = mode === "login" ? buildLoginProviderOptions(host) : undefined;
-
-	if (mode === "logout") {
-		const providers = host.session.modelRegistry.authStorage.list();
-		const loggedInProviders = providers.filter(
-			(p) => host.session.modelRegistry.authStorage.get(p)?.type === "oauth",
-		);
-		if (loggedInProviders.length === 0) {
+	const registry: ModelRegistry = host.session.modelRegistry;
+	const storage = registry.authStorage;
+	let providers: AuthSelectorProvider[];
+	if (mode === "login") {
+		providers = buildLoginProviderOptions(host);
+	} else {
+		const known = storage.getOAuthProviders();
+		providers = storage.listProviders()
+			.filter((id) => storage.getCredentialsForProvider(id).some((entry) => entry.type === "oauth"))
+			.map((id) => known.find((provider) => provider.id === id) ?? { id, name: id });
+		if (providers.length === 0) {
 			host.showStatus("No OAuth providers logged in. Use /login first.");
 			return;
 		}
 	}
 
-	host.showSelector((done) => {
+	host.showSelector((done: () => void) => {
 		const selector = new OAuthSelectorComponent(
 			mode,
-			host.session.modelRegistry.authStorage,
+			storage,
 			(providerId: string) => {
 				done();
 
@@ -145,20 +148,16 @@ export async function showOAuthSelector(host: InteractiveModeDelegateHost, mode:
 					if (mode === "login") {
 						await handleLoginProviderSelection(host, providerId);
 					} else {
-						const providerInfo = host.session.modelRegistry.authStorage
-							.getOAuthProviders()
-							.find((p) => p.id === providerId);
-						const providerName = providerInfo?.name || providerId;
-
+						const providerName = providers.find((p) => p.id === providerId)?.name ?? providerId;
 						try {
-							host.session.modelRegistry.authStorage.logout(providerId);
-							host.session.modelRegistry.refresh();
+							await registry.getModelRuntime().logout(providerId);
+							await registry.refresh({ allowNetwork: false });
 							await host.updateAvailableProviderCount();
 
 							const currentModel = host.session.model;
 							if (currentModel?.provider === providerId) {
 								try {
-									const available = host.session.modelRegistry.getAvailable();
+									const available = registry.getAvailable();
 									const fallback = available.find((m) => m.provider !== providerId);
 									if (fallback) {
 										await host.session.setModel(fallback);
@@ -169,8 +168,8 @@ export async function showOAuthSelector(host: InteractiveModeDelegateHost, mode:
 							}
 
 							host.showStatus(`Logged out of ${providerName}`);
-						} catch (error: unknown) {
-							host.showError(`Logout failed: ${error instanceof Error ? error.message : String(error)}`);
+						} catch {
+							host.showError("Could not sign out. Check auth.json and try again.");
 						}
 					}
 				};
@@ -182,14 +181,14 @@ export async function showOAuthSelector(host: InteractiveModeDelegateHost, mode:
 				done();
 				host.ui.requestRender();
 			},
-			loginProviders,
+			providers,
 		);
 		return { component: selector, focus: selector };
 	});
 }
 
 export async function handleLoginProviderSelection(host: InteractiveModeDelegateHost, providerId: string): Promise<void> {
-	const modelRegistry = host.session.modelRegistry;
+	const modelRegistry: ModelRegistry = host.session.modelRegistry;
 	const authMode = modelRegistry.getProviderAuthMode(providerId);
 
 	if (authMode === "externalCli") {
@@ -207,7 +206,7 @@ export async function handleLoginProviderSelection(host: InteractiveModeDelegate
 }
 
 async function activateExternalCliProvider(host: InteractiveModeDelegateHost, providerId: string): Promise<void> {
-	const modelRegistry = host.session.modelRegistry;
+	const modelRegistry: ModelRegistry = host.session.modelRegistry;
 	const providerName = modelRegistry.getProviderDisplayName(providerId);
 
 	// The user typically arrives here right after running the CLI's own login,
@@ -232,7 +231,8 @@ async function activateExternalCliProvider(host: InteractiveModeDelegateHost, pr
 }
 
 async function showApiKeyLoginDialog(host: InteractiveModeDelegateHost, providerId: string): Promise<void> {
-	const providerName = host.session.modelRegistry.getProviderDisplayName(providerId);
+	const registry: ModelRegistry = host.session.modelRegistry;
+	const providerName = registry.getProviderDisplayName(providerId);
 	const dialog = new LoginDialogComponent(host.ui, providerId, (_success, _message) => {}, providerName);
 
 	host.editorContainer.clear();
@@ -255,12 +255,12 @@ async function showApiKeyLoginDialog(host: InteractiveModeDelegateHost, provider
 			throw new Error("API key is required");
 		}
 
-		host.session.modelRegistry.authStorage.set(providerId, { type: "api_key", key: apiKey });
+		registry.authStorage.set(providerId, { type: "api_key", key: apiKey });
 		restoreEditor();
-		host.session.modelRegistry.refresh();
+		registry.refresh();
 		await host.updateAvailableProviderCount();
 
-		const targetModel = host.session.modelRegistry.getAvailable().find((model) => model.provider === providerId);
+		const targetModel = registry.getAvailable().find((model) => model.provider === providerId);
 		if (targetModel) {
 			await host.session.setModel(targetModel);
 		}
@@ -281,10 +281,7 @@ export async function showLoginDialog(host: InteractiveModeDelegateHost, provide
 		return;
 	}
 
-	const providerInfo = host.session.modelRegistry.authStorage.getOAuthProviders().find((p) => p.id === providerId);
-	const providerName = providerInfo?.name || providerId;
-	const usesCallbackServer = providerInfo?.usesCallbackServer ?? false;
-
+	const registry: ModelRegistry = host.session.modelRegistry;
 	const dialog = new LoginDialogComponent(host.ui, providerId, (_success, _message) => {});
 
 	host.editorContainer.clear();
@@ -300,65 +297,56 @@ export async function showLoginDialog(host: InteractiveModeDelegateHost, provide
 		host.ui.requestRender();
 	};
 
+	let result;
 	try {
-		await host.session.modelRegistry.authStorage.login(providerId as OAuthProviderId, {
-			onAuth: (info: { url: string; instructions?: string }) => {
-				dialog.showAuth(info.url, info.instructions);
-
-				if (!usesCallbackServer && providerId === "github-copilot") {
-					dialog.showWaiting("Waiting for browser authentication...");
-				}
-			},
-
-			onPrompt: async (prompt: { message: string; placeholder?: string; allowEmpty?: boolean }) => {
-				return dialog.showPrompt(prompt.message, prompt.placeholder, { allowEmpty: prompt.allowEmpty });
-			},
-
-			onProgress: (message: string) => {
-				dialog.showProgress(message);
-			},
-
-			onManualCodeInput: usesCallbackServer
-				? () => dialog.showManualInput("Paste redirect URL below, or complete login in browser:")
-				: undefined,
-
+		result = await loginWithBrowser(registry.getModelRuntime(), providerId, {
+			signal: dialog.signal,
+			onAuth: ({ url, instructions }) => dialog.showAuth(url, instructions),
+			onPrompt: ({ message, placeholder, allowEmpty }) => dialog.showPrompt(message, placeholder, { allowEmpty }),
+			onProgress: (message) => dialog.showProgress(message),
+			onManualCodeInput: (signal) => dialog.showManualInput(
+				"If the browser cannot connect, paste the full address from the browser here.", signal,
+			),
 			onDeviceCode: (info) => {
 				dialog.showDeviceCode(info);
 				dialog.showWaiting("Waiting for browser authentication...");
 			},
-			onSelect: async (prompt) => prompt.options[0]?.id,
-
-			signal: dialog.signal,
+			onSelect: (prompt) => dialog.showSelect(prompt),
 		});
-
+	} catch (error) {
+		if (error instanceof OAuthLoginError && error.kind === "cancelled") host.showStatus(error.message);
+		else host.showError(error instanceof OAuthLoginError ? error.message : "Sign-in failed. Start again.");
+		return;
+	} finally {
 		restoreEditor();
-		host.session.modelRegistry.refresh();
+	}
+
+	const restart = "Signed in. Restart GSD to see the models.";
+	if (result.status === "saved_needs_restart") {
+		host.showStatus(restart);
+		return;
+	}
+	try {
+		await registry.refresh({ allowNetwork: false });
 		await host.updateAvailableProviderCount();
 
 		try {
 			const currentModel = host.session.model;
-			if (currentModel) {
-				const currentKey = await host.session.modelRegistry.getApiKey(currentModel);
-				if (!currentKey) {
-					const available = host.session.modelRegistry.getAvailable();
-					const newProviderModel = available.find((m) => m.provider === providerId);
-					if (newProviderModel) {
-						await host.session.setModel(newProviderModel);
-					} else if (available.length > 0) {
-						await host.session.setModel(available[0]);
-					}
+			if (currentModel && !registry.isProviderRequestReady(currentModel.provider)) {
+				const available = registry.getAvailable();
+				const newProviderModel = available.find((m) => m.provider === providerId);
+				if (newProviderModel) {
+					await host.session.setModel(newProviderModel);
+				} else if (available.length > 0) {
+					await host.session.setModel(available[0]);
 				}
 			}
 		} catch {
 			// Model switch failed — user can manually switch via /model
 		}
 
-		host.showStatus(`Logged in to ${providerName}. Credentials saved to ${getAuthPath()}`);
-	} catch (error: unknown) {
-		restoreEditor();
-		const errorMsg = error instanceof Error ? error.message : String(error);
-		if (errorMsg !== "Login cancelled" && !errorMsg.includes("Superseded") && !errorMsg.includes("disposed")) {
-			host.showError(`Failed to login to ${providerName}: ${errorMsg}`);
-		}
+		host.showStatus("Signed in.");
+	} catch {
+		host.showStatus(restart);
 	}
 }
