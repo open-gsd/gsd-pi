@@ -332,7 +332,7 @@ test("/gsd debug --diagnose (zero-arg) with no pi still reports malformed artifa
   }
 });
 
-test("/gsd debug negative: continue unknown slug emits warning, continue resolved session emits warning", async () => {
+test("/gsd debug warns for an unknown session and reports a missing status slug as an error", async () => {
   const base = makeBase();
   const saved = process.cwd();
   process.chdir(base);
@@ -348,10 +348,9 @@ test("/gsd debug negative: continue unknown slug emits warning, continue resolve
     assert.match(notFound.message, /Unknown debug session slug 'totally-nonexistent-slug'/);
     assert.equal(calls.length, 0, "no dispatch for unknown slug");
 
-    // Start and manually check that invalid 2-token status (missing slug) emits error, not usage.
     await handleDebug("status", ctx as any, {} as any);
     const noSlug = lastNotification(ctx);
-    assert.equal(noSlug.level, "warning");
+    assert.equal(noSlug.level, "error");
     assert.match(noSlug.message, /Missing slug/);
   } finally {
     process.chdir(saved);

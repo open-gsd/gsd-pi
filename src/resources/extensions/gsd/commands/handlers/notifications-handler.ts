@@ -79,7 +79,7 @@ export async function handleNotificationsCommand(
   if (args.startsWith("filter ")) {
     const severity = args.replace(/^filter\s+/, "").trim().toLowerCase();
     if (!["error", "warning", "info", "success"].includes(severity)) {
-      ctx.ui.notify("Usage: /gsd notifications filter <error|warning|info|success>", "warning");
+      ctx.ui.notify("Usage: /gsd notifications filter <error|warning|info|success>", "error");
       return true;
     }
     const entries = readNotifications().filter((e) => e.severity === severity);
@@ -138,7 +138,7 @@ export async function handleNotificationsCommand(
   // Unknown subcommand
   ctx.ui.notify(
     "Usage: /gsd notifications [clear|tail [N]|filter <severity>]",
-    "warning",
+    "error",
   );
   return true;
 }

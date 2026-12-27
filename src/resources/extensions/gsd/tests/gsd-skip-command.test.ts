@@ -121,7 +121,7 @@ describe("/gsd skip", () => {
 
       await handleSkip(unit, ctx, base);
 
-      assert.equal(notes.at(-1)?.level, "warning");
+      assert.equal(notes.at(-1)?.level, "error");
       assert.ok(notes.at(-1)?.message.includes(`"${unit}" is not a slice or task path`), notes.at(-1)?.message);
       assert.equal(getSlice("M001", "S01")?.status, "active");
       assert.equal(_getAdapter()!.prepare("SELECT COUNT(*) AS count FROM workflow_operations").get()!["count"], before);

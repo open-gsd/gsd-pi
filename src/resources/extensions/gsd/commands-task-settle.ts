@@ -70,7 +70,7 @@ export async function handleTaskSettle(
       "Dry-run by default: prints the exact Attempt, lifecycle, or blocker-accepted rows it would change. " +
       "--apply performs the settle. --blocker-accepted closes a Task whose latest Attempt failed as " +
       "blocker-discovered at the route stage (no rerun; then replan the slice).",
-      "warning",
+      "error",
     );
     return;
   }

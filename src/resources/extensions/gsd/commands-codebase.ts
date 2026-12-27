@@ -120,7 +120,7 @@ export async function handleCodebase(
     default:
       ctx.ui.notify(
         `Unknown subcommand "${sub}".\n\n${USAGE}`,
-        "warning",
+        "error",
       );
   }
 }

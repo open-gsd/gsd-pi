@@ -53,14 +53,14 @@ export async function handleInspect(ctx: ExtensionCommandContext): Promise<void>
 
     if (!isWorkflowDatabaseOpen()) {
       if (!openExistingWorkflowDatabase(process.cwd()).ok) {
-        ctx.ui.notify("No GSD database available. Run /gsd auto to create one.", "info");
+        ctx.ui.notify("No GSD database available. Run /gsd auto to create one.", "error");
         return;
       }
     }
 
     const adapter = _getAdapter();
     if (!adapter) {
-      ctx.ui.notify("No GSD database available. Run /gsd auto to create one.", "info");
+      ctx.ui.notify("No GSD database available. Run /gsd auto to create one.", "error");
       return;
     }
 

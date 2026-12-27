@@ -40,7 +40,7 @@ export async function handleTaskRecoveryResume(
   if (!recoveryActionId || /\s/u.test(recoveryActionId) || recoveryActionId.startsWith("--")) {
     ctx.ui.notify(
       "Usage: /gsd recover <recoveryActionId>",
-      "warning",
+      "error",
     );
     return;
   }

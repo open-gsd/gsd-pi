@@ -94,7 +94,7 @@ export async function handleBlocker(
   const [action, blockerId, disposition, ...reasonParts] = parts;
   if (!blockerId || (action === "inspect" ? parts.length !== 2 :
     action !== "resolve" || disposition !== "resolved" || reasonParts.length === 0)) {
-    ctx.ui.notify(USAGE, "warning");
+    ctx.ui.notify(USAGE, "error");
     return;
   }
 
@@ -118,7 +118,7 @@ export async function handleBlocker(
       return;
     }
     if (!snapshot.eligible || !snapshot.blocker || !snapshot.pause) {
-      ctx.ui.notify(`gsd blocker: Cannot resolve ${blockerId}: ${snapshot.failure ?? "ineligible blocker"}.`, "warning");
+      ctx.ui.notify(`gsd blocker: Cannot resolve ${blockerId}: ${snapshot.failure ?? "ineligible blocker"}.`, "error");
       return;
     }
     // Read existing host state only. No opener/probe that writes is permitted,
@@ -149,7 +149,7 @@ export async function handleBlocker(
     };
     const evidence = await ctx.ui.input("Evidence for clearing this exact auto-pause blocker", "Required: verified evidence, not a plan to investigate");
     if (!evidence?.trim()) {
-      ctx.ui.notify("gsd blocker: Cancelled; nonblank evidence is required. Nothing changed.", "warning");
+      ctx.ui.notify("gsd blocker: Cancelled; nonblank evidence is required. Nothing changed.", "error");
       return;
     }
     assertCurrent();
@@ -159,7 +159,7 @@ export async function handleBlocker(
       "This atomically closes only the named blocker and associated pause, never a Task.",
     ].join("\n\n"));
     if (!approved) {
-      ctx.ui.notify("gsd blocker: No native human terminal approval; cancelled. RPC/headless callers may only inspect.", "warning");
+      ctx.ui.notify("gsd blocker: No native human terminal approval; cancelled. RPC/headless callers may only inspect.", "error");
       return;
     }
     assertCurrent();
@@ -176,11 +176,11 @@ export async function handleBlocker(
       },
     });
     if (!result.resolved) {
-      ctx.ui.notify(`gsd blocker: Not resolved: ${result.failure ?? "refused"}. Inspect again.`, "warning");
+      ctx.ui.notify(`gsd blocker: Not resolved: ${result.failure ?? "refused"}. Inspect again.`, "error");
       return;
     }
     ctx.ui.notify(`gsd blocker: Resolved ${blockerId} and its associated auto pause. No work was resumed or dispatched.`, "info");
   } catch (error) {
-    ctx.ui.notify(`gsd blocker: ${error instanceof Error ? error.message : String(error)}`, "warning");
+    ctx.ui.notify(`gsd blocker: ${error instanceof Error ? error.message : String(error)}`, "error");
   }
 }

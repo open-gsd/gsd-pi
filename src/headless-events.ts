@@ -103,29 +103,16 @@ export function canonicalHeadlessToolName(toolName: string | undefined): string 
   return canonicalToolName(String(toolName ?? ''))
 }
 
-function getCommandBlockContent(event: Record<string, unknown>): string | null {
+export function getCommandBlockContent(event: Record<string, unknown>): string | null {
   if (event.type !== 'message_start' && event.type !== 'message_end') return null
   const message = event.message as Record<string, unknown> | undefined
   if (message?.customType !== 'gsd-command-block') return null
-  return String(message.content ?? '').toLowerCase()
-}
-
-function isBlockingCommandBlock(event: Record<string, unknown>): boolean {
-  const content = getCommandBlockContent(event)
-  if (!content) return false
-
-  return (
-    (
-      content.includes('cannot start new workflow work') &&
-      content.includes('complete but not merged')
-    ) ||
-    content.includes('cannot run because the active milestone is blocked by validation')
-  )
+  return String(message.content ?? '')
 }
 
 export function isTerminalNotification(event: Record<string, unknown>): boolean {
   if (isOrchestratorPausedEvent(event)) return true
-  if (isBlockingCommandBlock(event)) return true
+  if (getCommandBlockContent(event) !== null) return true
   if (event.type !== 'extension_ui_request' || event.method !== 'notify') return false
   const message = String(event.message ?? '').toLowerCase()
   // A menu that could not render headlessly is a terminal dead-end: the
@@ -142,7 +129,7 @@ export function isTerminalNotification(event: Record<string, unknown>): boolean 
 
 export function isBlockedNotification(event: Record<string, unknown>): boolean {
   if (isOrchestratorPausedEvent(event)) return true
-  if (isBlockingCommandBlock(event)) return true
+  if (getCommandBlockContent(event) !== null) return true
   if (event.type !== 'extension_ui_request' || event.method !== 'notify') return false
   // Recoverable pauses need operator intervention in headless mode.
   return isBlockedNoticeMessage(String(event.message ?? '').toLowerCase())

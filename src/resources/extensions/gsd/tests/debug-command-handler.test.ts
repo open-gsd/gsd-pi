@@ -230,7 +230,7 @@ describe("handleDebug lifecycle", () => {
     try {
       const missingSlugCtx = createMockCtx();
       await handleDebug("status", missingSlugCtx as any);
-      assert.equal(missingSlugCtx.notifications[0].level, "warning");
+      assert.equal(missingSlugCtx.notifications[0].level, "error");
       assert.match(missingSlugCtx.notifications[0].message, /Missing slug/);
 
       const unknownSlugCtx = createMockCtx();
@@ -402,7 +402,7 @@ describe("handleDebug lifecycle", () => {
     try {
       const ctx = createMockCtx();
       await handleDebug("--unknown-flag some text", ctx as any);
-      assert.equal(ctx.notifications[0].level, "warning");
+      assert.equal(ctx.notifications[0].level, "error");
       assert.match(ctx.notifications[0].message, /Unknown debug flag/);
     } finally {
       process.chdir(saved);

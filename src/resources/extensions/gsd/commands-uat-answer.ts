@@ -62,7 +62,7 @@ export async function handleUatAnswer(
 ): Promise<void> {
   const parsed = parseArgs(args);
   if (!parsed) {
-    ctx.ui.notify(USAGE, "warning");
+    ctx.ui.notify(USAGE, "error");
     return;
   }
   // An RPC or headless session (gsd_execute, gsd headless) takes its commands
@@ -100,7 +100,7 @@ export async function handleUatAnswer(
     return;
   }
   if (!parsed.rationale?.trim()) {
-    ctx.ui.notify(`gsd uat-answer: --rationale is required.\n${USAGE}`, "warning");
+    ctx.ui.notify(`gsd uat-answer: --rationale is required.\n${USAGE}`, "error");
     return;
   }
   const question = matches[0]!;

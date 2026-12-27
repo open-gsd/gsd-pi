@@ -708,7 +708,7 @@ async function handleLogsExec(basePath: string, ctx: ExtensionCommandContext, re
     return;
   }
 
-  ctx.ui.notify("Usage: /gsd logs exec [<N>|<run-id>] [copy stdout|stderr]", "warning");
+  ctx.ui.notify("Usage: /gsd logs exec [<N>|<run-id>] [copy stdout|stderr]", "error");
 }
 
 async function handleLogsClear(basePath: string, ctx: ExtensionCommandContext): Promise<void> {

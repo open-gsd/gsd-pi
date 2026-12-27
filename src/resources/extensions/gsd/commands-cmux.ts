@@ -185,6 +185,6 @@ export async function handleCmux(args: string, ctx: ExtensionCommandContext): Pr
 
   ctx.ui.notify(
     "Usage: /gsd cmux <status|on|off|notifications on|notifications off|sidebar on|sidebar off|splits on|splits off|browser on|browser off|vault on|vault off|resume on|resume off>",
-    "info",
+    "error",
   );
 }

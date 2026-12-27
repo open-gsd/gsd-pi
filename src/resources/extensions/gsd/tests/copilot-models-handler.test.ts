@@ -356,7 +356,7 @@ test("handleCopilotModels: why with no model argument reports usage and never to
   assert.equal(apiKeyCalled, false);
   assert.equal(notifications.length, 2);
   assert.equal(notifications[0].message, "Usage: /gsd copilot-models why <model>");
-  assert.equal(notifications[0].level, "warning");
+  assert.equal(notifications[0].level, "error");
   assert.equal(notifications[1].message, "Usage: /gsd copilot-models why <model>");
 });
 
@@ -425,14 +425,14 @@ test("handleCopilotModels: help subcommand prints usage without auth or network"
   }
 });
 
-test("handleCopilotModels: unknown subcommand now includes full usage in warning", async () => {
+test("handleCopilotModels: unknown subcommand now includes full usage in error", async () => {
   _resetCopilotModelsSessionStateForTests();
   const { ctx, notifications } = createFakeCtx({ models: [], apiKey: undefined });
 
   await handleCopilotModels("unknown", ctx, {});
 
   assert.equal(notifications.length, 1);
-  assert.equal(notifications[0].level, "warning");
+  assert.equal(notifications[0].level, "error");
   assert.match(notifications[0].message, /Unknown \/gsd copilot-models subcommand "unknown"/);
   assert.match(notifications[0].message, /sync/);
   assert.match(notifications[0].message, /why/);

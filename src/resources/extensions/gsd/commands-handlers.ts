@@ -370,7 +370,7 @@ export async function handleCapture(args: string, ctx: ExtensionCommandContext):
   // Strip surrounding quotes from the argument
   let text = args.trim();
   if (!text) {
-    ctx.ui.notify('Usage: /gsd capture "your thought here"', "warning");
+    ctx.ui.notify('Usage: /gsd capture "your thought here"', "error");
     return;
   }
   // Remove wrapping quotes (single or double)
@@ -378,7 +378,7 @@ export async function handleCapture(args: string, ctx: ExtensionCommandContext):
     text = text.slice(1, -1);
   }
   if (!text) {
-    ctx.ui.notify('Usage: /gsd capture "your thought here"', "warning");
+    ctx.ui.notify('Usage: /gsd capture "your thought here"', "error");
     return;
   }
 
@@ -514,14 +514,14 @@ export async function handleKnowledge(args: string, ctx: ExtensionCommandContext
   if (!typeArg || !["rule", "pattern", "lesson"].includes(typeArg)) {
     ctx.ui.notify(
       "Usage: /gsd knowledge <rule|pattern|lesson> <description>\nExample: /gsd knowledge rule Use real DB for integration tests",
-      "warning",
+      "error",
     );
     return;
   }
 
   const entryText = parts.slice(1).join(" ").trim();
   if (!entryText) {
-    ctx.ui.notify(`Usage: /gsd knowledge ${typeArg} <description>`, "warning");
+    ctx.ui.notify(`Usage: /gsd knowledge ${typeArg} <description>`, "error");
     return;
   }
 
@@ -609,7 +609,7 @@ Unit types:
 
 Examples:
   /gsd run-hook code-review execute-task M001/S01/T01
-  /gsd run-hook lint-check plan-slice M001/S01`, "warning");
+  /gsd run-hook lint-check plan-slice M001/S01`, "error");
     return;
   }
 

@@ -38,7 +38,7 @@ export async function handleRate(
       "  ok    — model was appropriate\n" +
       "  under — model was too weak (encourage stronger)\n" +
       "  reset — clear the routing history",
-      "info",
+      "error",
     );
     return;
   }

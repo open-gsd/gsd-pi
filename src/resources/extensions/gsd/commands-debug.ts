@@ -107,12 +107,12 @@ export async function handleDebug(args: string, ctx: ExtensionCommandContext, pi
   const basePath = process.cwd();
 
   if (parsed.type === "usage") {
-    ctx.ui.notify(usageText(), "info");
+    ctx.ui.notify(usageText(), "error");
     return;
   }
 
   if (parsed.type === "error") {
-    ctx.ui.notify(parsed.message, "warning");
+    ctx.ui.notify(parsed.message, "error");
     return;
   }
 
@@ -131,7 +131,7 @@ export async function handleDebug(args: string, ctx: ExtensionCommandContext, pi
   if (parsed.type === "issue-start") {
     const issue = parsed.issue.trim();
     if (!issue) {
-      ctx.ui.notify(`Issue text is required.\n${usageText()}`, "warning");
+      ctx.ui.notify(`Issue text is required.\n${usageText()}`, "error");
       return;
     }
 
@@ -426,7 +426,7 @@ export async function handleDebug(args: string, ctx: ExtensionCommandContext, pi
   if (parsed.type === "diagnose-issue") {
     const issue = parsed.issue.trim();
     if (!issue) {
-      ctx.ui.notify(`Issue text is required.\n${usageText()}`, "warning");
+      ctx.ui.notify(`Issue text is required.\n${usageText()}`, "error");
       return;
     }
 

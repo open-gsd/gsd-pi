@@ -102,7 +102,7 @@ export async function handleGSDCommand(
     if (err instanceof GSDNoProjectError) {
       ctx.ui.notify(
         `${err.message} \`cd\` into a project directory first.`,
-        "warning",
+        "error",
       );
       return;
     }
@@ -117,5 +117,5 @@ export async function handleGSDCommand(
     return;
   }
 
-  ctx.ui.notify(`Unknown: /gsd ${trimmed}. Run /gsd help for available commands.`, "warning");
+  ctx.ui.notify(`Unknown: /gsd ${trimmed}. Run /gsd help for available commands.`, "error");
 }

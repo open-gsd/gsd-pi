@@ -268,7 +268,7 @@ export async function handleCleanupWorktrees(ctx: ExtensionCommandContext, baseP
 export async function handleSkip(unitArg: string, ctx: ExtensionCommandContext, basePath: string): Promise<void> {
   const usage = "Usage: /gsd skip <unit-id>  (e.g., /gsd skip M001/S01/T03, /gsd skip M001/S02, or /gsd skip T03)";
   if (!unitArg) {
-    ctx.ui.notify(usage, "info");
+    ctx.ui.notify(usage, "error");
     return;
   }
   const { ensureDbOpen } = await import("./bootstrap/dynamic-tools.js");
@@ -295,7 +295,7 @@ export async function handleSkip(unitArg: string, ctx: ExtensionCommandContext, 
     || !/^S\d+$/.test(sliceId)
     || (taskId !== undefined && !/^T\d+$/.test(taskId))
   ) {
-    ctx.ui.notify(`gsd skip: "${unitArg.trim()}" is not a slice or task path. ${usage}`, "warning");
+    ctx.ui.notify(`gsd skip: "${unitArg.trim()}" is not a slice or task path. ${usage}`, "error");
     return;
   }
 
@@ -1098,7 +1098,7 @@ export async function handleRebuild(ctx: ExtensionCommandContext, basePath: stri
         "Usage:",
         "  /gsd rebuild markdown   Rebuild markdown projections from the canonical DB",
       ].join("\n"),
-      "warning",
+      "error",
     );
     return;
   }

@@ -317,12 +317,14 @@ test("undo preview reports an unreadable database instead of an empty ledger", a
 
     await assert.rejects(describeLastCompletedUnit(base), /GSD database is not available/);
 
-    const { notifications, ctx } = makeCtx();
-    await handleUndo("", ctx, {} as any, base);
-    assert.equal(notifications.length, 1);
-    assert.equal(notifications[0]?.level, "warning");
-    assert.match(notifications[0]?.message ?? "", /GSD database is not available/);
-    assert.doesNotMatch(notifications[0]?.message ?? "", /no completed unit is recorded/);
+    for (const args of ["", "--force"]) {
+      const { notifications, ctx } = makeCtx();
+      await handleUndo(args, ctx, {} as any, base);
+      assert.equal(notifications.length, 1);
+      assert.equal(notifications[0]?.level, "error");
+      assert.match(notifications[0]?.message ?? "", /GSD database is not available/);
+      assert.doesNotMatch(notifications[0]?.message ?? "", /no completed unit is recorded/);
+    }
   } finally {
     closeDatabase();
     rmSync(base, { recursive: true, force: true });
@@ -573,7 +575,7 @@ test("handleUndoTask without args shows usage", async () => {
   try {
     await handleUndoTask("", ctx, {} as any, base);
     assert.equal(notifications.length, 1);
-    assert.equal(notifications[0]?.level, "warning");
+    assert.equal(notifications[0]?.level, "error");
     assert.match(notifications[0]?.message ?? "", /Usage:/);
   } finally {
     rmSync(base, { recursive: true, force: true });
@@ -587,7 +589,7 @@ test("handleUndoTask without --force shows confirmation", async () => {
     const { notifications, ctx } = makeCtx();
     await handleUndoTask("M001/S01/T01", ctx, {} as any, base);
     assert.equal(notifications.length, 1);
-    assert.equal(notifications[0]?.level, "warning");
+    assert.equal(notifications[0]?.level, "error");
     assert.match(notifications[0]?.message ?? "", /--force to confirm/);
     // Verify state was NOT modified
     const task = getTask("M001", "S01", "T01");
@@ -845,7 +847,7 @@ test("handleResetSlice without args shows usage", async () => {
   try {
     await handleResetSlice("", ctx, {} as any, base);
     assert.equal(notifications.length, 1);
-    assert.equal(notifications[0]?.level, "warning");
+    assert.equal(notifications[0]?.level, "error");
     assert.match(notifications[0]?.message ?? "", /Usage:/);
   } finally {
     rmSync(base, { recursive: true, force: true });
@@ -858,7 +860,7 @@ test("handleResetSlice without --force shows confirmation", async () => {
     setupSliceFixture(base);
     const { notifications, ctx } = makeCtx();
     await handleResetSlice("M001/S01", ctx, {} as any, base);
-    assert.equal(notifications[0]?.level, "warning");
+    assert.equal(notifications[0]?.level, "error");
     assert.match(notifications[0]?.message ?? "", /--force to confirm/);
     // State not modified
     const slice = getSlice("M001", "S01");

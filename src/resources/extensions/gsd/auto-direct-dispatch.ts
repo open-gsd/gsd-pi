@@ -71,7 +71,7 @@ export async function dispatchDirectPhase(
   const midTitle = state.activeMilestone?.title ?? "";
 
   if (!mid) {
-    ctx.ui.notify("Cannot dispatch: no active milestone.", "warning");
+    ctx.ui.notify("Cannot dispatch: no active milestone.", "error");
     return;
   }
 
@@ -97,7 +97,7 @@ export async function dispatchDirectPhase(
         const sid = state.activeSlice?.id;
         const sTitle = state.activeSlice?.title ?? "";
         if (!sid) {
-          ctx.ui.notify("Cannot dispatch research-slice: no active slice.", "warning");
+          ctx.ui.notify("Cannot dispatch research-slice: no active slice.", "error");
           return;
         }
 
@@ -135,7 +135,7 @@ export async function dispatchDirectPhase(
         const sid = state.activeSlice?.id;
         const sTitle = state.activeSlice?.title ?? "";
         if (!sid) {
-          ctx.ui.notify("Cannot dispatch plan-slice: no active slice.", "warning");
+          ctx.ui.notify("Cannot dispatch plan-slice: no active slice.", "error");
           return;
         }
         unitType = "plan-slice";
@@ -168,11 +168,11 @@ export async function dispatchDirectPhase(
       const tid = state.activeTask?.id;
       const tTitle = state.activeTask?.title ?? "";
       if (!sid) {
-        ctx.ui.notify("Cannot dispatch execute-task: no active slice.", "warning");
+        ctx.ui.notify("Cannot dispatch execute-task: no active slice.", "error");
         return;
       }
       if (!tid) {
-        ctx.ui.notify("Cannot dispatch execute-task: no active task.", "warning");
+        ctx.ui.notify("Cannot dispatch execute-task: no active task.", "error");
         return;
       }
       unitType = "execute-task";
@@ -196,7 +196,7 @@ export async function dispatchDirectPhase(
         const sid = state.activeSlice?.id;
         const sTitle = state.activeSlice?.title ?? "";
         if (!sid) {
-          ctx.ui.notify("Cannot dispatch complete-slice: no active slice.", "warning");
+          ctx.ui.notify("Cannot dispatch complete-slice: no active slice.", "error");
           return;
         }
         unitType = "complete-slice";
@@ -216,7 +216,7 @@ export async function dispatchDirectPhase(
       // consulted for dispatch decisions. No DB rows means no completed slices.
       const completedSliceIds = isDbAvailable() ? readClosedSliceIds(mid) : [];
       if (completedSliceIds.length === 0) {
-        ctx.ui.notify("Cannot dispatch reassess-roadmap: no completed slices.", "warning");
+        ctx.ui.notify("Cannot dispatch reassess-roadmap: no completed slices.", "error");
         return;
       }
       const completedSliceId = completedSliceIds[completedSliceIds.length - 1];
@@ -244,18 +244,18 @@ export async function dispatchDirectPhase(
       // decisions.
       const uatCompletedSliceIds = isDbAvailable() ? readClosedSliceIds(mid) : [];
       if (uatCompletedSliceIds.length === 0) {
-        ctx.ui.notify("Cannot dispatch run-uat: no completed slices.", "warning");
+        ctx.ui.notify("Cannot dispatch run-uat: no completed slices.", "error");
         return;
       }
       const sid = uatCompletedSliceIds[uatCompletedSliceIds.length - 1];
       const uatFile = resolveSliceFile(dispatchBase, mid, sid, "UAT");
       if (!uatFile) {
-        ctx.ui.notify("Cannot dispatch run-uat: no UAT file found.", "warning");
+        ctx.ui.notify("Cannot dispatch run-uat: no UAT file found.", "error");
         return;
       }
       const uatContent = await loadFile(uatFile);
       if (!uatContent) {
-        ctx.ui.notify("Cannot dispatch run-uat: UAT file is empty.", "warning");
+        ctx.ui.notify("Cannot dispatch run-uat: UAT file is empty.", "error");
         return;
       }
       const uatPath = relSliceFile(dispatchBase, mid, sid, "UAT");
@@ -270,7 +270,7 @@ export async function dispatchDirectPhase(
       const sid = state.activeSlice?.id;
       const sTitle = state.activeSlice?.title ?? "";
       if (!sid) {
-        ctx.ui.notify("Cannot dispatch replan-slice: no active slice.", "warning");
+        ctx.ui.notify("Cannot dispatch replan-slice: no active slice.", "error");
         return;
       }
       unitType = "replan-slice";
@@ -282,7 +282,7 @@ export async function dispatchDirectPhase(
     default:
       ctx.ui.notify(
         `Unknown phase "${phase}". Valid phases: research, plan, execute, complete, validate, reassess, uat, replan.`,
-        "warning",
+        "error",
       );
       return;
   }
@@ -323,7 +323,7 @@ export async function dispatchDirectPhase(
     traceId: `dispatch-${randomUUID().slice(0, 8)}`,
   });
   if (claim.kind === "refused") {
-    ctx.ui.notify(`Cannot dispatch ${unitType} ${unitId}: ${claim.reason}.`, "warning");
+    ctx.ui.notify(`Cannot dispatch ${unitType} ${unitId}: ${claim.reason}.`, "error");
     return;
   }
 
