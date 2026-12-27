@@ -73,8 +73,8 @@ export function createPreMergeStash(
             `gsd: pre-merge stash for ${milestoneId} [${marker}]`,
             "--",
             ".",
-            ":(exclude).gsd/.milestone-shelter",
-            ":(exclude,glob).gsd/.milestone-shelter/**",
+            // Git stops half way when an exclusion names an ignored path.
+            ...(options.excludeGsdState || gitOutput(basePath, "ls-files", "-z", "-co", "--exclude-standard", "--", ".gsd/.milestone-shelter") ? [":(exclude).gsd/.milestone-shelter", ":(exclude,glob).gsd/.milestone-shelter/**"] : []),
             ...(options.excludeGsdState
               ? [":(exclude).gsd", ":(exclude,glob).gsd/**"]
               : []),
@@ -82,7 +82,10 @@ export function createPreMergeStash(
           { cwd: basePath, stdio: ["ignore", "pipe", "pipe"], encoding: "utf-8" },
         );
         stashed = stashOutput.includes(marker);
+        // Exit status 1 means that something is still staged. That and every other failure stops the merge.
+        if (!options.excludeGsdState) gitOutput(basePath, "diff-index", "--cached", "--quiet", "--ignore-submodules=none", "HEAD");
       } catch (err) {
+        if (!options.excludeGsdState) throw mergeStop(basePath, marker, err as Error);
         // Stash failure is non-fatal — proceed without stash and let the merge
         // report the dirty tree if it fails.
         logWarning("worktree", `git stash failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -162,6 +165,20 @@ function removeCheckpointedSqliteSidecars(databasePath: string): void {
     }
     unlinkSync(path);
   }
+}
+
+/** Git's output as it is: a file name can be white space only, so nothing is trimmed here. */
+function gitOutput(basePath: string, ...args: string[]): string {
+  return execFileSync("git", args, { cwd: basePath, stdio: ["ignore", "pipe", "pipe"], encoding: "utf-8" });
+}
+
+/** The merge would commit what is still in the index, so it stops and leaves everything as Git left it. */
+function mergeStop(basePath: string, marker: string | null, err: Error & { status?: number; stderr?: string; stdout?: string }): Error {
+  let id: string | undefined;
+  try { id = gitOutput(basePath, "stash", "list", "--format=%H %s").split("\n").find((line) => marker && line.includes(marker))?.split(" ")[0]; } catch (listErr) { const { status } = listErr as { status?: unknown }; logWarning("worktree", `git stash list failed${typeof status === "number" ? ` (exit ${status})` : ""}, so the stop message names no stash`); }
+  const reason = ([err.stderr, err.stdout].join("") || (err.status === 1 ? "something is still staged after git stash" : err.message)).replace(/^(?:hint:|warning: in the working copy of ).*\n?/gm, "").trim();
+  return new Error(`Merge not started: Git could not set aside the uncommitted files in ${basePath}: ${reason}\n${id ? `Your files may be partly in Git stash ${id}. ` : ""}Before you try again, in that folder, check with:\ngit status${id ? `\ngit stash show --include-untracked ${id}` : ""}`
+    .replace(/(?!\r?\n|\t)[\p{Cc}\p{Bidi_Control}\p{Zl}\p{Zp}]/gu, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`));
 }
 
 function createStashMarker(milestoneId: string): string {
@@ -266,6 +283,9 @@ function dropRecordedStash(basePath: string, stashRefForDrop: string | null): vo
     return;
   }
   try {
+    // The stash commits themselves tell whether it has staged, edited or untracked files outside `.gsd/`.
+    const userFiles = gitOutput(basePath, "-c", "log.showRoot=true", "log", "-z", "--format=", "--name-only", "--full-history", "--diff-merges=first-parent", "--ignore-submodules=none", stashRefForDrop, `^${stashRefForDrop}^1`, "--", ".", ":(exclude).gsd");
+    if (userFiles) return logWarning("worktree", `Git stash ${gitOutput(basePath, "rev-parse", stashRefForDrop).trim()} stays in the list, because it has your own files.`);
     execFileSync("git", ["stash", "drop", stashRefForDrop], {
       cwd: basePath,
       stdio: ["ignore", "pipe", "pipe"],
