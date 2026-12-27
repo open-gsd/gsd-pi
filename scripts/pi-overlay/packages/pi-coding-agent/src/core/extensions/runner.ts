@@ -14,6 +14,12 @@ import type { KeyId } from "@gsd/pi-tui";
 import { type Theme, theme } from "../../theme/theme.js";
 import type { CacheWarmingAction } from "../cache-warmer.js";
 import type { ResourceDiagnostic } from "../diagnostics.js";
+import type {
+	AdjustToolSetEvent,
+	AdjustToolSetResult,
+	BeforeModelSelectEvent,
+	BeforeModelSelectResult,
+} from "../gsd-extension-types.js";
 import type { KeybindingsConfig } from "../keybindings.js";
 import type { ModelRegistry } from "../model-registry.js";
 import type { ScopedModel } from "../model-resolver.js";
@@ -274,7 +280,10 @@ export async function emitSessionShutdownEvent(
 	return false;
 }
 
-function snapshotEventHandlers(extensions: Extension[], event: ExtensionEvent["type"]) {
+function snapshotEventHandlers(
+	extensions: Extension[],
+	event: ExtensionEvent["type"] | BeforeModelSelectEvent["type"] | AdjustToolSetEvent["type"],
+) {
 	return extensions.map((ext) => ({ ext, handlers: ext.handlers.get(event)?.slice() ?? [] }));
 }
 
@@ -1619,14 +1628,89 @@ export class ExtensionRunner {
 		this.localInteractiveDesktop = isLocalInteractiveDesktop && this.hasUI();
 	}
 
-	/** GSD: extension hooks for model routing — no-op when unhandled. */
-	async emitBeforeModelSelect(_event: unknown): Promise<undefined> {
+	/** GSD: the first model override wins. A broken listener leaves routing to the next one. */
+	async emitBeforeModelSelect(event: Omit<BeforeModelSelectEvent, "type">): Promise<BeforeModelSelectResult | undefined> {
+		const type = "before_model_select";
+		const ctx = this.createContext();
+		for (const { ext, handlers } of snapshotEventHandlers(this.extensions, type)) {
+			for (const handler of handlers) {
+				try {
+					const result = await handler({ ...event, type, eligibleModels: [...event.eligibleModels] }, ctx);
+					if (result === undefined) continue;
+					const modelId = (result as BeforeModelSelectResult)?.modelId;
+					if (typeof modelId !== "string" || !modelId.trim()) {
+						throw new Error("Expected a non-empty modelId");
+					}
+					return { modelId };
+				} catch (err) {
+					this.emitError({
+						extensionPath: ext.path,
+						event: type,
+						error: err instanceof Error ? err.message : String(err),
+					});
+				}
+			}
+		}
 		return undefined;
 	}
 
-	/** GSD: extension hooks for tool set adjustments — no-op when unhandled. */
-	async emitAdjustToolSet(_event: unknown): Promise<undefined> {
-		return undefined;
+	/** GSD: combine the first override with every listener's removals and additions. */
+	async emitAdjustToolSet(event: Omit<AdjustToolSetEvent, "type">): Promise<AdjustToolSetResult | undefined> {
+		const type = "adjust_tool_set";
+		const ctx = this.createContext();
+		const filtered = new Set(event.filteredTools);
+		const removed = new Set<string>();
+		const added = new Set<string>();
+		let override: string[] | undefined;
+		let sawResult = false;
+		let failed = false;
+		for (const { ext, handlers } of snapshotEventHandlers(this.extensions, type)) {
+			for (const handler of handlers) {
+				try {
+					const result = await handler({
+						...event,
+						type,
+						activeToolNames: [...event.activeToolNames],
+						filteredTools: [...filtered],
+					}, ctx);
+					if (result === undefined) continue;
+					if (
+						!result || typeof result !== "object" || Array.isArray(result) ||
+						Object.keys(result).some((key) => !["toolNames", "removeTools", "addTools"].includes(key))
+					) {
+						throw new Error("Expected a tool adjustment object");
+					}
+					const { toolNames, removeTools, addTools } = result as AdjustToolSetResult;
+					for (const names of [toolNames, removeTools, addTools]) {
+						if (names === undefined) continue;
+						if (!Array.isArray(names) || !names.every((name) => typeof name === "string" && name.trim())) {
+							throw new Error("Expected an array of non-empty tool names");
+						}
+					}
+					sawResult = true;
+					override ??= toolNames;
+					for (const name of removeTools ?? []) removed.add(name);
+					for (const name of addTools ?? []) added.add(name);
+				} catch (err) {
+					failed = true;
+					this.emitError({
+						extensionPath: ext.path,
+						event: type,
+						error: err instanceof Error ? err.message : String(err),
+					});
+				}
+			}
+		}
+
+		// Falling back to the active set could expose tools the failed handler was meant to restrict.
+		if (failed) return { toolNames: [] };
+		if (!sawResult) return undefined;
+		if (!override && !removed.size && !added.size) return {};
+		const names = new Set(override ?? event.activeToolNames);
+		for (const name of removed) names.delete(name);
+		for (const name of added) names.add(name);
+		for (const name of filtered) names.delete(name);
+		return { toolNames: [...names] };
 	}
 
 	/** GSD: forward dynamic extension events through the generic emitter when recognized. */

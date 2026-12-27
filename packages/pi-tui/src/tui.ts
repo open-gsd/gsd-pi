@@ -2,9 +2,10 @@
  * Minimal TUI implementation with differential rendering
  */
 
+import { errorMonitor, type EventEmitter } from "node:events";
 import { performance } from "node:perf_hooks";
 import { isKeyRelease, matchesKey } from "./keys.js";
-import type { Terminal } from "./terminal.js";
+import { ProcessTerminal, type Terminal } from "./terminal.js";
 import {
 	parseOscColorResponse,
 	parseTerminalColorSchemeReport,
@@ -556,7 +557,7 @@ export interface TUI extends Component {
 	setFullscreen?(enabled: boolean): void;
 	/** GSD: pin boundary row for fullscreen scroll anchoring. */
 	setFullscreenPinBoundary?(boundary: import("./tui.js").Component | number | undefined): void;
-	/** GSD: handler invoked when overlay/output panel closes. */
+	/** GSD: notify the host when the process terminal loses stdout. */
 	onOutputClosed?: () => void;
 	readonly mode: TuiMode;
 	children: Component[];
@@ -648,6 +649,39 @@ export abstract class TuiBase extends Container implements TUI {
 	private focusOrderCounter = 0;
 	private overlayStack: OverlayStackEntry[] = [];
 	private renderedOverlayLayouts: RenderedOverlayLayout[] = [];
+
+	// Interactive mode installs its shutdown callback just after start(), which itself writes to stdout.
+	private outputClosed = false;
+	private outputClosedHandler?: () => void;
+
+	get onOutputClosed(): (() => void) | undefined {
+		return this.outputClosedHandler;
+	}
+
+	set onOutputClosed(handler: (() => void) | undefined) {
+		this.outputClosedHandler = handler;
+		if (this.outputClosed) handler?.();
+	}
+
+	private readonly handleOutputClosed = (): void => {
+		if (this.outputClosed) return;
+		this.outputClosed = true;
+		this.stopped = true;
+		this.cancelRenderTimer();
+		this.outputClosedHandler?.();
+	};
+
+	// Observe failures without consuming unrelated stdout errors or replacing the host's error policy.
+	private readonly handleOutputError = (error: NodeJS.ErrnoException): void => {
+		if (
+			error.code === "EPIPE" ||
+			(error.code === "EIO" && error.syscall === "write") ||
+			error.message === "write EOF" ||
+			error.message === "write EIO"
+		) {
+			this.handleOutputClosed();
+		}
+	};
 
 	get hasOverlayEntries(): boolean {
 		return this.overlayStack.length > 0;
@@ -1076,6 +1110,12 @@ export abstract class TuiBase extends Container implements TUI {
 		process.off("exit", this.exitRestoreHandler);
 		process.on("exit", this.exitRestoreHandler);
 		this.ownsTerminal = true;
+		if (this.terminal instanceof ProcessTerminal) {
+			process.stdout.off(errorMonitor, this.handleOutputError);
+			process.stdout.off("close", this.handleOutputClosed);
+			(process.stdout as EventEmitter).on(errorMonitor, this.handleOutputError);
+			process.stdout.on("close", this.handleOutputClosed);
+		}
 		this.updateSuspendSignalListener();
 		this.beforeTerminalStart();
 		this.terminal.start(
@@ -1148,6 +1188,8 @@ export abstract class TuiBase extends Container implements TUI {
 
 	stop(options: TuiStopOptions = {}): void {
 		this.stopped = true;
+		process.stdout.off(errorMonitor, this.handleOutputError);
+		process.stdout.off("close", this.handleOutputClosed);
 		process.off("exit", this.exitRestoreHandler);
 		this.cancelRenderTimer();
 		if (this.terminalColorSchemeNotificationsEnabled) {
