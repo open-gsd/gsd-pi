@@ -1179,3 +1179,91 @@ test("#3011: equal-timestamp labeled runs decide by recording order, not match-s
 
   assert.deepEqual(mismatches, [], "the newer exact pass must win the equal-timestamp tie");
 });
+
+function failedRecording(claim: string, recorded: string) {
+  const [mismatch] = crossReferenceEvidence(
+    [{ command: claim, exitCode: 0, verdict: "passed" }],
+    [{ kind: "bash", toolCallId: "lint", command: recorded, exitCode: 1, outputSnippet: "", timestamp: 1 }],
+  );
+  assert.equal(mismatch?.severity, "error");
+  return mismatch;
+}
+
+test("#3397 a shorter lint run did not check the extra file", () => {
+  const run = "bin/lint app/a.rb app/b.rb test/a_test.rb";
+  const mismatch = failedRecording(run + " test/never_checked_test.rb", run);
+  assert.equal(mismatch.notRun, true);
+  assert.doesNotMatch(mismatch.reason, /never_checked_test/);
+  assert.match(mismatch.reason, /Closest recorded command \(exit code 1\): bin\/lint/);
+  assert.doesNotMatch(mismatch.reason, /actual exitCode/);
+});
+
+test("#3397 the reason identifies the recorded run by its beginning", () => {
+  const run = "bin/lint " + Array.from({ length: 9 }, (_, i) => "app/services/billing/component_" + i + ".rb").join(" ");
+  const { reason } = failedRecording(run + " test/never_test.rb", run);
+  assert.ok(reason.includes(run.slice(0, 157) + "..."));
+  assert.doesNotMatch(reason, /component_8|never_test/);
+});
+
+test("#3397 a script sharing words need not contain the claimed command", () => {
+  const { reason } = failedRecording("npm run lint missing.js", "npm run lint other.js && echo done");
+  assert.match(reason, /no run of exactly this command/);
+  assert.doesNotMatch(reason, /compound script/);
+});
+
+test("#3397 quoting and shell wrappers still report the recorded failure", () => {
+  for (const command of ["node 'check.js'", "cd x && node check.js", "node check.js > out.log", 'cd "a && b" && node check.js']) {
+    const mismatch = failedRecording(command, "node check.js");
+    assert.equal(mismatch.notRun, undefined);
+    assert.match(mismatch.reason, /Claimed exitCode=0 but actual exitCode=1/);
+  }
+});
+
+test("#3397 mask command values before shortening text", () => {
+  const claim = "npm run lint --token hidden --password 'hidden phrase' TOKEN=" + "x".repeat(180) +
+    "hidden \x1b[2Jhttps://user:hidden@host/\u202efile\nend";
+  const { reason } = failedRecording(claim, "npm run lint --token hidden");
+  const [warning] = crossReferenceEvidence([{ command: claim, exitCode: 0, verdict: "passed" }], []);
+  for (const message of [reason, warning.reason]) {
+    assert.doesNotMatch(message, /hidden|phrase|x{5}|user:|\[2J|[\p{Cc}\p{Cf}]/u);
+    assert.match(message, /redacted/);
+  }
+  assert.match(reason, /npm run lint .*redacted/);
+});
+
+test("#3397 summarize common command options and assignments consistently", () => {
+  for (const option of [
+    "-u sample:exampleValue", '-H "X-Api-Key: exampleValue"', "--pass exampleValue",
+    "TOKEN= exampleValue", "--password 'exampleValue phrase'", "https://sample:exampleValue@host.test",
+  ]) {
+    const command = "curl " + option;
+    const [warning] = crossReferenceEvidence([{ command, exitCode: 0, verdict: "passed" }], []);
+    const { reason } = failedRecording(command + " more", command);
+    for (const message of [warning.reason, reason]) {
+      assert.doesNotMatch(message, /exampleValue|phrase/);
+      assert.match(message, /redacted/);
+    }
+  }
+});
+
+test("#3397 shortening a value or whitespace never extends the preview", () => {
+  for (const padding of [" ".repeat(160), "--token " + "a".repeat(160), "\x1b[2J".repeat(40)]) {
+    const command = "npm test " + padding + " lastArgument";
+    const [warning] = crossReferenceEvidence([{ command, exitCode: 0, verdict: "passed" }], []);
+    const { reason } = failedRecording(command + " more", command);
+    for (const message of [warning.reason, reason]) {
+      assert.doesNotMatch(message, /lastArgument|[\p{Cc}\p{Cf}]/u);
+    }
+  }
+});
+
+test("#3397 comparing and masking long arguments stays fast", { timeout: 2000 }, () => {
+  const start = performance.now();
+  for (const character of ["a", "-"]) {
+    const command = character.repeat(100_000) + "tail";
+    const { reason } = failedRecording(command + " more", command);
+    assert.ok(reason.includes(command.slice(0, 157) + "..."));
+    assert.doesNotMatch(reason, /tail/);
+  }
+  assert.ok(performance.now() - start < 2000);
+});

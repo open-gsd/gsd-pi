@@ -9,6 +9,7 @@
 
 import { INCONCLUSIVE_EXIT_CODE } from "./evidence-collector.js";
 import type { BashEvidence, EvidenceEntry } from "./evidence-collector.js";
+import { redactSecrets } from "../redact-secrets.js";
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
@@ -24,6 +25,8 @@ export interface EvidenceMismatch {
   claimed: ClaimedEvidence;
   actual: BashEvidence | null;
   reason: string;
+  /** A different recorded command decided this blocking mismatch (#3397). */
+  notRun?: true;
 }
 
 // ─── Public API ─────────────────────────────────────────────────────────────
@@ -92,7 +95,7 @@ export function crossReferenceEvidence(
         severity: "warning",
         claimed,
         actual: null,
-        reason: `No bash tool call found matching "${claimed.command.slice(0, 80)}"`,
+        reason: `No bash tool call found matching "${describeCommand(claimed.command)}"`,
       });
       continue;
     }
@@ -151,13 +154,15 @@ function judgeClaimedCommand(
   // Exit code mismatch: LLM claims success but actual command failed
   const match = latestMatch(commandRuns);
   if (claimed.exitCode === 0 && match.exitCode !== 0) {
+    const notRun = !isRunOfClaim(command, match);
     return {
       matched: true,
       mismatches: [{
         severity: "error",
         claimed,
         actual: match,
-        reason: exitCodeMismatchReason(command, match),
+        reason: notRun ? notRunReason(match) : exitCodeMismatchReason(command, match),
+        ...(notRun ? { notRun } : {}),
       }],
     };
   }
@@ -463,6 +468,48 @@ function exitCodeMismatchReason(claimedCommand: string, match: BashEvidence): st
     `(recorded: ${summarizeCommand(recorded)}); exit code ${match.exitCode} belongs to that ` +
     `recorded command. Verification evidence must match the executed command exactly.`
   );
+}
+
+/** Diagnostic only. The match and its verdict are already decided (#3397). */
+function comparable(command: string): string {
+  return command.replace(/\\(?=["'\r\n])/g, "").replace(/["']/g, "")
+    .replace(/\\/g, "/").replace(/\s+/g, " ").trim();
+}
+
+function isRunOfClaim(command: string, match: BashEvidence): boolean {
+  const raw = command.trim();
+  if (match.command.includes(raw)) return true;
+  const claimed = stripExecutionEvidenceLabel(raw).trim() || raw;
+  const recorded = stripExecutionEvidenceLabel(match.command.trim()).trim();
+  return comparable(recorded).includes(comparable(claimed)) || isWrapperEquivalentCommand(claimed, recorded);
+}
+
+function notRunReason(match: BashEvidence): string {
+  const recorded = stripExecutionEvidenceLabel(match.command).trim();
+  // This text also becomes the recovery rationale. Only the pause quotes the claim.
+  return (
+    `Claimed exitCode=0, but no run of exactly this command was recorded. ` +
+    `Check the arguments and file list, then run the claimed command itself and report its own result. ` +
+    `Closest recorded command (exit code ${match.exitCode}): ${describeCommand(recorded, 160)}`
+  );
+}
+
+// Stop at the first masked value or control character. Replacing or collapsing
+// text and then taking a prefix could pull later arguments into the preview.
+const PRIVATE_ARGUMENT = /(?:^|\s)(?:-u(?=[=\s])|(?=[\w-]*(?:key|token|secret|pass|pwd|credential))(?:-[\w-]+(?=[=\s])|\w+=))|x-api-key\s*:|:\/\/[^\s/]*@/i;
+
+export function describeCommand(command: string, max = 80): string {
+  const masked = redactSecrets(command).replace(PRIVATE_ARGUMENT, "«redacted»");
+  const end = masked.search(/«redacted»|[\p{Cc}\p{Cf}\u2028\u2029]/u);
+  const preview = end < 0 ? masked : `${masked.slice(0, end).trimEnd()} «redacted»`;
+  return preview.length > max ? `${preview.slice(0, max - 3)}...` : preview;
+}
+
+/** New warnings identify a check by program and an optional plain subcommand. */
+export function commandLabel(command: string): string {
+  const [program, word] = describeCommand(command).trim().split(/\s+/, 2);
+  if (!/^[\w./\\-]+$/.test(program)) return "command";
+  return word && /^[a-z][\w-]*$/i.test(word) ? `${program} ${word}` : program;
 }
 
 /** Operator chains and multi-line scripts: the exit code belongs to the whole execution. */
