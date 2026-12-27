@@ -879,9 +879,25 @@ function browserFixture(t: test.TestContext, scenario = "success") {
   const preload = join(fixture.sessionsDir, "provider.mjs");
   const original = JSON.stringify({ other: { type: "api_key", key: ["other", "entry"].join("-") } });
   writeFileSync(authPath, original);
+  const privateNames = [
+    "GSD_WEB_AUTH_TOKEN", "OPENAI_API_KEY", "KIMI_API_KEY", "ANTHROPIC_AUTH_TOKEN",
+    "COPILOT_GITHUB_TOKEN", "HF_TOKEN", "AWS_SECRET_ACCESS_KEY", "custom_api_key",
+  ];
+  const childEnv = scenario === "environment" ? {
+    ...Object.fromEntries(privateNames.map((name) => [name, ["fixture", "only"].join("-")])),
+    HOME: fixture.sessionsDir, TEMP: fixture.sessionsDir, TMP: fixture.sessionsDir,
+    HTTPS_PROXY: "https://example.org/proxy",
+    SSL_CERT_FILE: join(fixture.sessionsDir, "cert.pem"),
+  } : {};
   writeFileSync(preload, `
     import { pathToFileURL } from "node:url";
     const scenario = ${JSON.stringify(scenario)};
+    if (scenario === "environment") {
+      const names = ${JSON.stringify(privateNames)};
+      if (names.some((name) => Object.hasOwn(process.env, name))) throw new Error();
+      if (process.env.HTTPS_PROXY !== "https://example.org/proxy" || !process.env.SSL_CERT_FILE?.endsWith("cert.pem")) throw new Error();
+      if (!process.env.PATH || !process.env.HOME || process.env.TEMP !== process.env.HOME || process.env.TMP !== process.env.HOME) throw new Error();
+    }
     if (scenario === "late_exit" || scenario === "late_cancel") {
       process.exitCode = 1;
       if (scenario === "late_cancel") {
@@ -915,7 +931,8 @@ function browserFixture(t: test.TestContext, scenario = "success") {
       switch (new URL(url).pathname) {
         case "/login/device/code": return Response.json({
           device_code: privateValue, user_code: ["ABCD", "12345"].join("-"),
-          verification_uri: "https://example.org/device", interval: 1, expires_in: 30,
+          verification_uri: scenario === "http" ? "http://example.org/device" : "https://example.org/device",
+          interval: 1, expires_in: 30,
         });
         case "/login/oauth/access_token":
           if (scenario === "network") return new Response(privateValue, { status: 503 });
@@ -933,6 +950,7 @@ function browserFixture(t: test.TestContext, scenario = "success") {
     refreshBridgeAuth: async () => { refreshes++; },
     env: {
       ...process.env,
+      ...childEnv,
       GSD_WEB_PACKAGE_ROOT: scenario === "missing" ? fixture.sessionsDir : repoRoot,
       NODE_OPTIONS: ["--", "import=", pathToFileURL(preload).href].join(""),
     },
@@ -958,6 +976,7 @@ function browserFixture(t: test.TestContext, scenario = "success") {
   async function waitFor(status: string) {
     for (let i = 0; i < 300; i++) {
       const { onboarding: state } = await request();
+      if (scenario === "http") assert.equal(state.activeFlow.auth, null);
       if (state.activeFlow.status === status) return state;
       assert.notEqual(state.activeFlow.status, "failed", state.activeFlow.error);
       await delay(50);
@@ -970,7 +989,21 @@ function browserFixture(t: test.TestContext, scenario = "success") {
     assert.equal(activeFlow.prompt.allowEmpty, true);
     await request({ action: "continue_provider_flow", flowId: activeFlow.flowId, input: "" });
   }
-  return { authPath, original, request, waitFor, copilot, refreshes: () => refreshes };
+  async function sendHelperEvent(event: object) {
+    writeFileSync(preload, `
+      process.stdout.write(${JSON.stringify(JSON.stringify(event) + "\n")});
+      await new Promise((resolve) => setTimeout(resolve, 10000));
+      process.exit(0);
+    `);
+    await request({ action: "start_provider_flow", providerId: "github-copilot" });
+    for (let i = 0; i < 200; i++) {
+      const { onboarding } = await request();
+      if (onboarding.activeFlow.status !== "running") return onboarding.activeFlow;
+      await delay(25);
+    }
+    assert.fail("The helper did not respond");
+  }
+  return { authPath, original, request, waitFor, copilot, sendHelperEvent, refreshes: () => refreshes };
 }
 
 test("web Copilot accepts a blank domain, shows the device code and refreshes saved auth", async (t) => {
@@ -1171,3 +1204,53 @@ test("web sign-in shows a space-separated device code in the copy box", () => {
   }));
   assert.ok(html.includes(">" + code + "<"));
 });
+
+test("web helper keeps its runtime settings without inheriting provider credentials", async (t) => {
+  const web = browserFixture(t, "environment");
+  await web.request({ action: "start_provider_flow", providerId: "github-copilot" });
+  await web.waitFor("awaiting_input");
+});
+
+test("web refuses a blocked provider before starting a sign-in", async (t) => {
+  const web = browserFixture(t);
+  const result = await web.request({ action: "start_provider_flow", providerId: "anthropic" });
+  assert.equal(result.error, "Sign-in failed. Start again.");
+  assert.equal((await web.request()).onboarding.activeFlow, null);
+});
+
+test("web checks both Copilot and helper device links before display", async (t) => {
+  const web = browserFixture(t, "http");
+  await web.copilot();
+  const { activeFlow } = await web.waitFor("failed");
+  assert.equal(activeFlow.error, "Sign-in failed. Start again.");
+  assert.equal(activeFlow.auth, null);
+  const flow = await web.sendHelperEvent({
+    type: "device_code", userCode: "", verificationUri: "http://example.org/device",
+  });
+  assert.equal(flow.status, "failed");
+  assert.equal(flow.auth, null);
+});
+
+test("web accepts local HTTP sign-in links and refuses other HTTP hosts", async (t) => {
+  const web = browserFixture(t);
+  const local = await web.sendHelperEvent({ type: "auth", url: "http://127.0.0.1:1455/login" });
+  assert.equal(local.status, "awaiting_browser_auth");
+  await web.request({ action: "cancel_provider_flow", flowId: local.flowId });
+  const remote = await web.sendHelperEvent({ type: "auth", url: "http://example.org/login" });
+  assert.equal(remote.status, "failed");
+  assert.equal(remote.auth, null);
+});
+
+for (const type of ["auth", "device_code"]) {
+  test("web rejects oversized provider text for " + type, async (t) => {
+    const web = browserFixture(t);
+    const url = "https://example.org/login";
+    const text = "x".repeat(8000);
+    const flow = await web.sendHelperEvent(type === "auth"
+      ? { type, url, instructions: text }
+      : { type, verificationUri: url, userCode: text });
+    assert.equal(flow.status, "failed");
+    assert.equal(flow.auth, null);
+    assert.ok(!flow.error.includes(text));
+  });
+}

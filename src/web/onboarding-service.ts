@@ -9,6 +9,33 @@ import { authFilePath } from "../app-paths.ts";
 import { safePackageRootFromImportUrl } from "./safe-import-meta-resolve.ts";
 import { createOnboardingAuthStorage, type OnboardingAuthStorage as AuthStorageInstance } from "./web-auth-storage.ts";
 
+function helperEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const credentials = new Set([
+    "GSD_WEB_AUTH_TOKEN", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_OAUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN",
+    "COPILOT_GITHUB_TOKEN", "GITHUB_TOKEN", "GH_TOKEN", "HF_TOKEN",
+    "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_BEARER_TOKEN_BEDROCK",
+  ]);
+  return Object.fromEntries(Object.entries(env).filter(([name]) =>
+    !name.toUpperCase().endsWith("_API_KEY") && !credentials.has(name.toUpperCase())
+  ));
+}
+
+// Keep the same link policy as oauth-login.ts without importing the login runtime into Next.
+function checkedSignInUrl(value: string): string {
+  if (typeof value !== "string" || /[\p{Cc}\p{Bidi_Control}]/u.test(value) || !/^https?:\/\//i.test(value)) {
+    throw new Error();
+  }
+  const url = new URL(value);
+  const local = url.hostname === "localhost" || url.hostname === "[::1]" || /^127(?:\.\d+){3}$/.test(url.hostname);
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && local)) throw new Error();
+  return value;
+}
+
+function checkedProviderText(value: string, limit: number): string {
+  if (typeof value !== "string" || value.length > limit) throw new Error();
+  return value;
+}
+
 type RequiredProviderCatalogEntry = {
   id: string;
   label: string;
@@ -619,6 +646,7 @@ export class OnboardingService {
   }
 
   async startProviderFlow(providerId: string): Promise<OnboardingState> {
+    if (providerId === "anthropic") throw new Error("Browser sign-in is unavailable for Anthropic.");
     const authStorage = await this.getAuthStorage();
     authStorage.reload();
 
@@ -911,7 +939,7 @@ export class OnboardingService {
       if (!packageRoot) throw new Error();
       const script = join(packageRoot, "packages/gsd-agent-core/dist/oauth-login-child.js");
       const child = spawn(process.execPath, [script, state.providerId, this.deps.authPath ?? authFilePath], {
-        env, windowsHide: true, stdio: ["pipe", "pipe", "ignore"],
+        env: helperEnvironment(env), windowsHide: true, stdio: ["pipe", "pipe", "ignore"],
       });
       const closed = new Promise<number | null>((resolve) => child.once("close", resolve));
       child.once("error", () => { child.kill(); });
@@ -935,8 +963,14 @@ export class OnboardingService {
             case "auth":
             case "device_code":
               state.auth = event.type === "auth"
-                ? { url: event.url, instructions: event.instructions }
-                : { url: event.verificationUri, instructions: `Enter code: ${event.userCode}` };
+                ? {
+                    url: checkedSignInUrl(event.url),
+                    instructions: event.instructions === undefined ? undefined : checkedProviderText(event.instructions, 2048),
+                  }
+                : {
+                    url: checkedSignInUrl(event.verificationUri),
+                    instructions: `Enter code: ${checkedProviderText(event.userCode, 256)}`,
+                  };
               state.status = "awaiting_browser_auth";
               break;
             case "prompt": {
