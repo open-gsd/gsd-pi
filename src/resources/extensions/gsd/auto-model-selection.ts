@@ -60,6 +60,8 @@ export interface ModelSelectionResult {
   routing: { tier: string; modelDowngraded: boolean } | null;
   /** Concrete model applied before dispatch so it can be restored after a fresh session. */
   appliedModel: Model<Api> | null;
+  /** Guided dispatch restores temporary limits without undoing model_select listeners. */
+  toolsBeforeAdjustment?: string[];
   /**
    * Reasoning effort applied for this dispatch after per-phase resolution,
    * floor, and capability clamping (ADR-026). Null when no level was applied
@@ -642,6 +644,7 @@ export async function selectAndApplyModel(
     );
   let routing: { tier: string; modelDowngraded: boolean } | null = null;
   let appliedModel: Model<Api> | null = null;
+  let toolsBeforeAdjustment: string[] | undefined;
 
   // ── Restore active-tool baseline before policy evaluation (#4959, #4681, #4850) ──
   // Per-unit narrowing at the bottom of this function (line ~417) calls
@@ -978,6 +981,7 @@ export async function selectAndApplyModel(
         // ADR-005: Adjust active tool set for the selected model's provider capabilities.
         // Hard-filter incompatible tools, then let extensions override via adjust_tool_set hook.
         const activeToolNames = pi.getActiveTools();
+        if (!isAutoMode) toolsBeforeAdjustment = [...activeToolNames];
         const { toolNames: compatibleTools, removedTools } = adjustToolSet(activeToolNames, model.api, model.provider);
         let finalToolNames = compatibleTools;
 
@@ -1114,7 +1118,7 @@ export async function selectAndApplyModel(
     appliedThinkingLevel = applyThinkingLevelForModel(pi, explicitThinkingLevel, current, ctx);
   }
 
-  return { routing, appliedModel, appliedThinkingLevel };
+  return { routing, appliedModel, appliedThinkingLevel, ...(toolsBeforeAdjustment && { toolsBeforeAdjustment }) };
 }
 
 /**

@@ -783,115 +783,113 @@ async function dispatchWorkflow(
     return false;
   }
 
-  // Route through the dynamic routing pipeline (complexity classification,
-  // tier downgrade, fallback chains) — same path as auto-mode dispatches (#2958).
-  if (ctx && unitType) {
-    const prefs = loadPreferences(projectRoot)?.preferences;
-    const result = await selectModel(
-      ctx, pi, unitType, /* unitId */ "", projectRoot,
-      prefs, /* verbose */ false, /* autoModeStartModel */ null,
-      /* retryContext */ undefined, /* isAutoMode */ false,
-    );
-    if (!isCurrent()) return false;
-    if (result.appliedModel) {
-      debugLog("guided-flow-model-applied", {
+  // The early snapshot is only a fallback if model selection doesn't finish.
+  let toolsBeforeScope: string[] | undefined = [...pi.getActiveTools()];
+  let removedBySelection: string[] = [];
+  const savedSkills = {
+    visibleSkills: typeof pi.getVisibleSkills === "function" ? pi.getVisibleSkills() : undefined,
+    restoreVisibleSkills: typeof pi.setVisibleSkills === "function",
+  };
+  let claimed: Extract<KernelUnitClaim, { kind: "claimed" }> | null = null;
+  try {
+    // Route through the dynamic routing pipeline (complexity classification,
+    // tier downgrade, fallback chains) — same path as auto-mode dispatches (#2958).
+    if (ctx && unitType) {
+      const prefs = loadPreferences(projectRoot)?.preferences;
+      const result = await selectModel(
+        ctx, pi, unitType, /* unitId */ "", projectRoot,
+        prefs, /* verbose */ false, /* autoModeStartModel */ null,
+        /* retryContext */ undefined, /* isAutoMode */ false,
+      );
+      if (result.toolsBeforeAdjustment) {
+        const active = new Set(pi.getActiveTools());
+        removedBySelection = result.toolsBeforeAdjustment.filter(name => !active.has(name));
+      }
+      // Until scoping starts, even a cancelled dispatch should keep newly registered tools.
+      const current = isCurrent();
+      if (result.appliedModel || current) toolsBeforeScope = undefined;
+      if (!current) return false;
+      if (result.appliedModel) {
+        debugLog("guided-flow-model-applied", {
+          unitType,
+          model: `${result.appliedModel.provider}/${result.appliedModel.id}`,
+          routing: result.routing,
+        });
+      }
+
+      const compatibilityError = getDispatchReadinessError({
+        model: result.appliedModel,
+        fallbackModel: ctx.model,
+        getProviderAuthMode: (provider) => ctx.modelRegistry.getProviderAuthMode(provider),
+        projectRoot,
+        surface: "guided flow",
         unitType,
-        model: `${result.appliedModel.provider}/${result.appliedModel.id}`,
-        routing: result.routing,
+        // Guided flow starts the MCP workflow server as part of dispatch, so the
+        // parent session's activeTools doesn't include MCP tools yet. The MCP
+        // launch config check (detectWorkflowMcpLaunchConfig) is the right gate
+        // here — not whether MCP tools are pre-registered in the parent session.
       });
+      if (compatibilityError) {
+        ctx.ui.notify(compatibilityError, "error");
+        return false;
+      }
+
+      // ── Live MCP readiness gate ────────────────────────────────────────
+      // Units with required workflow tools must not dispatch until the MCP
+      // surface covers that exact contract; otherwise the model can race into
+      // "No such tool available" before recovery sees a clean readiness error.
+      warmWorkflowMcpProbeInBackground(projectRoot);
+      const requiredWorkflowTools = getRequiredWorkflowToolsForUnit(unitType).filter(isWorkflowToolSurfaceName);
+      const strictBlocking = requiredWorkflowTools.length > 0
+        && (process.env.GSD_GUIDED_MCP_BLOCKING ?? "").trim() !== "0";
+      if (strictBlocking) {
+        // If the workflow MCP server is configured but still connecting, wait
+        // for it instead of dispatching into a child session that will abort.
+        const readinessFailure = await awaitWorkflowMcpReadiness(pi, ctx, projectRoot, { unitType });
+        if (!isCurrent()) return false;
+        if (readinessFailure) {
+          const detail = readinessFailure.error ? ` ${readinessFailure.error}` : "";
+          ctx.ui.notify(
+            `GSD workflow server "${readinessFailure.server}" did not connect in time.${detail} ` +
+            `Run \`/gsd mcp check ${readinessFailure.server}\` for details.`,
+            "warning",
+          );
+          return false;
+        }
+      }
     }
 
-    const compatibilityError = getDispatchReadinessError({
-      model: result.appliedModel,
-      fallbackModel: ctx.model,
-      getProviderAuthMode: (provider) => ctx.modelRegistry.getProviderAuthMode(provider),
-      projectRoot,
-      surface: "guided flow",
-      unitType,
-      // Guided flow starts the MCP workflow server as part of dispatch, so the
-      // parent session's activeTools doesn't include MCP tools yet. The MCP
-      // launch config check (detectWorkflowMcpLaunchConfig) is the right gate
-      // here — not whether MCP tools are pre-registered in the parent session.
-    });
-    if (compatibilityError) {
-      ctx.ui.notify(compatibilityError, "error");
-      return false;
-    }
-
-    // ── Live MCP readiness gate ────────────────────────────────────────
-    // Units with required workflow tools must not dispatch until the MCP
-    // surface covers that exact contract; otherwise the model can race into
-    // "No such tool available" before recovery sees a clean readiness error.
-    warmWorkflowMcpProbeInBackground(projectRoot);
-    const requiredWorkflowTools = getRequiredWorkflowToolsForUnit(unitType).filter(isWorkflowToolSurfaceName);
-    const strictBlocking = requiredWorkflowTools.length > 0
-      && (process.env.GSD_GUIDED_MCP_BLOCKING ?? "").trim() !== "0";
-    if (strictBlocking) {
-      // If the workflow MCP server is configured but still connecting, wait
-      // for it instead of dispatching into a child session that will abort.
-      const readinessFailure = await awaitWorkflowMcpReadiness(pi, ctx, projectRoot, { unitType });
-      if (!isCurrent()) return false;
-      if (readinessFailure) {
-        const detail = readinessFailure.error ? ` ${readinessFailure.error}` : "";
-        ctx.ui.notify(
-          `GSD workflow server "${readinessFailure.server}" did not connect in time.${detail} ` +
-          `Run \`/gsd mcp check ${readinessFailure.server}\` for details.`,
+    // The one-unit bound (ADR-048): claim the unit through the kernel before the
+    // turn runs. A refusal stops the dispatch; a claim is settled when the turn
+    // ends, below.
+    if (!isCurrent()) return false;
+    if (resolvedOptions.claim) {
+      const claim = kernelClaimUnit({
+        projectRoot: normalizeRealPath(projectRoot),
+        traceId: `guided-${randomUUID().slice(0, 8)}`,
+        ...resolvedOptions.claim,
+      });
+      if (claim.kind === "refused") {
+        ctx?.ui.notify(
+          `Cannot dispatch ${resolvedOptions.claim.unitType} ${resolvedOptions.claim.unitId}: ${claim.reason}.`,
           "warning",
         );
         return false;
       }
+      if (claim.kind === "claimed") claimed = claim;
     }
-  }
 
-  // Scope tools for guided workflow turns (#2949, token-consumption savings).
-  // Providers with grammar-based constrained decoding (xAI/Grok) return
-  // "Grammar is too complex" when the combined tool schema is too large.
-  // Guided workflow turns only need the active unit's tool surface; strip
-  // unrelated GSD tools and broad non-GSD tools for this queued turn, then
-  // restore so the narrowed surface does not leak into future dispatches.
-  let savedTools: ReturnType<typeof scopeGsdWorkflowToolsForDispatch> = null;
-
-  // The one-unit bound (ADR-048): claim the unit through the kernel before the
-  // turn runs. A refusal stops the dispatch; a claim is settled when the turn
-  // ends, below.
-  if (!isCurrent()) return false;
-  let claimed: Extract<KernelUnitClaim, { kind: "claimed" }> | null = null;
-  if (resolvedOptions.claim) {
-    const claim = kernelClaimUnit({
-      projectRoot: normalizeRealPath(projectRoot),
-      traceId: `guided-${randomUUID().slice(0, 8)}`,
-      ...resolvedOptions.claim,
-    });
-    if (claim.kind === "refused") {
-      ctx?.ui.notify(
-        `Cannot dispatch ${resolvedOptions.claim.unitType} ${resolvedOptions.claim.unitId}: ${claim.reason}.`,
-        "warning",
-      );
-      return false;
-    }
-    if (claim.kind === "claimed") claimed = claim;
-  }
-
-  try {
-    const currentTools = pi.getActiveTools();
-    savedTools = {
-      tools: currentTools,
-      visibleSkills: typeof pi.getVisibleSkills === "function" ? pi.getVisibleSkills() : undefined,
-      restoreVisibleSkills: typeof pi.setVisibleSkills === "function",
-    };
+    toolsBeforeScope = [...pi.getActiveTools()];
+    // Limit this guided turn to its workflow tools to keep provider schemas small (#2949).
     if (unitType?.startsWith("discuss-") && !isFullGsdToolSurfaceRequested()) {
       // Keep all non-GSD tools (builtins, other extensions) and only the
       // GSD tools on the discuss allowlist.
+      const currentTools = pi.getActiveTools();
       const scopedTools = currentTools.filter(
         (t) => !t.startsWith("gsd_") || DISCUSS_TOOLS_ALLOWLIST.includes(t),
       );
       pi.setActiveTools(scopedTools);
-      const scopedState = scopeGsdWorkflowToolsForDispatch(pi, unitType);
-      savedTools = {
-        tools: currentTools,
-        visibleSkills: scopedState?.visibleSkills ?? savedTools.visibleSkills,
-        restoreVisibleSkills: scopedState?.restoreVisibleSkills ?? savedTools.restoreVisibleSkills,
-      };
+      scopeGsdWorkflowToolsForDispatch(pi, unitType);
       debugLog("discuss-tool-scoping", {
         unitType,
         before: currentTools.length,
@@ -899,7 +897,7 @@ async function dispatchWorkflow(
         removed: currentTools.length - pi.getActiveTools().length,
       });
     } else {
-      savedTools = scopeGsdWorkflowToolsForDispatch(pi, unitType) ?? savedTools;
+      scopeGsdWorkflowToolsForDispatch(pi, unitType);
     }
 
     const workflowPath = process.env.GSD_WORKFLOW_PATH ?? join(gsdHome(), "agent", "GSD-WORKFLOW.md");
@@ -981,10 +979,10 @@ async function dispatchWorkflow(
     }
     throw err;
   } finally {
-    // Restore full tool/skill surface after the turn completes. Awaiting
-    // sendMessage ensures scoped skills stay in _baseSystemPrompt through
-    // before_agent_start (#3628, skill token savings).
-    restoreGsdWorkflowTools(pi, savedTools);
+    restoreGsdWorkflowTools(pi, {
+      ...savedSkills,
+      tools: [...new Set([...(toolsBeforeScope ?? pi.getActiveTools()), ...removedBySelection])],
+    });
   }
   return true;
 }
