@@ -1191,6 +1191,7 @@ function planningBlock(unitType: string, mode: string, what: string): PlanningUn
 
 type PlanningUnitBlockResult = {
   block: boolean;
+  forbiddenTool?: true;
   reason?: string;
   displayReason?: string;
 };
@@ -1297,7 +1298,7 @@ export function shouldBlockPlanningUnit(
 
   if (!policy || policy.mode === "all") return { block: false };
   const toolGuard = shouldBlockPlanningTool(toolName, unitType, policy, pathOrCommand);
-  if (toolGuard.block) return toolGuard;
+  if (toolGuard.block) return { ...toolGuard, forbiddenTool: true };
 
   if (PLANNING_SUBAGENT_TOOLS.has(tool) && allowsControlledSubagentDispatch(policy)) {
     const requested = (agentClasses ?? []).map(a => a.trim()).filter(Boolean);

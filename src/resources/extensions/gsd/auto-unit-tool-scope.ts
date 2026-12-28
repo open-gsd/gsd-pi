@@ -55,6 +55,8 @@ type AutoUnitToolScopeResult = {
   block: boolean;
   reason?: string;
   displayReason?: string;
+  /** No change to the arguments can make this tool legal in this unit. */
+  forbiddenTool?: true;
 };
 
 // Normalizer seam lives in engine-hook-contract.ts; re-exported here for
@@ -87,10 +89,11 @@ function hardBlockReason(unitType: string, what: string, guidance: string): stri
   ].join(" ");
 }
 
-function hardBlock(unitType: string, what: string, guidance: string = TOOL_MEMBERSHIP_GUIDANCE): AutoUnitToolScopeResult {
+function hardBlock(unitType: string, what: string, scope: "tool" | "task" = "tool"): AutoUnitToolScopeResult {
   return {
     block: true,
-    reason: hardBlockReason(unitType, what, guidance),
+    reason: hardBlockReason(unitType, what, scope === "tool" ? TOOL_MEMBERSHIP_GUIDANCE : TASK_SCOPE_ARGUMENT_GUIDANCE),
+    ...(scope === "tool" ? { forbiddenTool: true as const } : {}),
     displayReason: GSD_PHASE_SCOPE_DISPLAY_REASON,
   };
 }
@@ -108,6 +111,7 @@ function softGateToolRedirect(unitType: string): AutoUnitToolScopeResult {
       "This is expected, not an error — continue without gsd_save_gate_result.",
     ].join(" "),
     displayReason: GSD_SECTION_CLOSE_GATE_DISPLAY_REASON,
+    forbiddenTool: true,
   };
 }
 
@@ -159,7 +163,7 @@ function shouldBlockTaskCompletionScope(
   return hardBlock(
     unitType,
     `gsd_task_complete may only complete the active task ${expected.milestone}/${expected.slice}/${expected.task}; requested ${actualMilestone}/${actualSlice}/${actualTask}`,
-    TASK_SCOPE_ARGUMENT_GUIDANCE,
+    "task",
   );
 }
 

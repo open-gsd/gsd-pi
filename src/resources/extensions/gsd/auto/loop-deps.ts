@@ -77,6 +77,8 @@ export interface PauseAutoOptions {
    * the reason persisted pass it here with `errorContext` left undefined.
    */
   pauseReason?: string;
+  /** A known policy stop. Tool names in the message must not decide recovery. */
+  loopGuard?: { reason: string; remediation: string };
 }
 
 export type PauseAutoFn = (

@@ -15,8 +15,9 @@ import { updateSnapshot } from "../ecosystem/gsd-extension-api.js";
 
 import { canonicalPhaseDirName, clearPathCache, milestonesDir, legacyMilestonesDir, relMilestoneFile, resolveMilestoneFile, resolveMilestonePath } from "../paths.js";
 import { applyAskUserQuestionsGateResult, applyWriteGateSessionBoundary, formatPendingAskUserQuestionsGateMessage, formatTimedOutAskUserQuestionsGateMessage, hostWriteGateAdapter, isApprovalGateVerifiedInSnapshot, isDepthConfirmationAnswer, isMilestoneDepthVerifiedInSnapshot, isQueuePhaseActive, loadWriteGateSnapshot, shouldBlockContextWrite, shouldBlockPlanningTool, shouldBlockPlanningUnit, shouldBlockQueueExecution, shouldBlockWorktreeBash, shouldBlockWorktreeWrite, isGateQuestionId, getPendingGate, shouldBlockPendingGate, shouldBlockPendingGateBash, extractDepthVerificationMilestoneId, type WriteGateSnapshot } from "./write-gate.js";
+import { sanitizeExecDisplayText } from "../tools/exec-tool-renderer.js";
 import { canonicalToolName } from "../engine-hook-contract.js";
-import { resolveManifest } from "../unit-context-manifest.js";
+import { resolveManifest, type ToolsPolicy } from "../unit-context-manifest.js";
 import { getIsolationMode, resolveEffectiveUnitIsolationMode } from "../preferences.js";
 import { blockedWriteReason, blockedBashWriteReason } from "../write-intercept.js";
 import { loadFile } from "../files.js";
@@ -24,6 +25,7 @@ import {
   autoSession,
   clearAutoCompletionStopInProgress,
   clearToolInvocationError,
+  getActiveAutoUnitType,
   getAutoRuntimeSnapshot,
   getSourceObservationStore,
   isAutoActive,
@@ -47,7 +49,7 @@ import {
 import { TurnStatusTracker, type TurnStatusUi } from "../turn-status.js";
 import { applyProviderPayloadPolicy } from "../provider-payload-policy.js";
 
-import { checkToolCallLoop, configureToolCallLoopGuard, noteLoopGuardModelResponse, recordToolCallLoopMutation, resetToolCallLoopGuard } from "./tool-call-loop-guard.js";
+import { checkToolCallLoop, configureToolCallLoopGuard, noteForbiddenToolBlock, noteLoopGuardModelResponse, recordToolCallLoopMutation, resetToolCallLoopGuard } from "./tool-call-loop-guard.js";
 import { MINIMAL_AUTO_BASE_TOOL_NAMES } from "./core-session-tools.js";
 import { maybePauseAutoForApprovalGate, resetPendingGatePauseGuard } from "./pending-gate-pause.js";
 import { maybeAbortAutoUnitForLoopGuard, resetLoopGuardAbortGuard } from "./loop-guard-abort.js";
@@ -366,6 +368,10 @@ export function buildMinimalGsdToolSet(activeToolNames: readonly string[]): stri
   return withPreservedShimTools([...new Set([...preserved, ...minimal])]);
 }
 
+function isForbiddenUnitTool(name: string, unitType: string, policy: ToolsPolicy | null | undefined): boolean {
+  return shouldBlockAutoUnitToolCall(unitType, name).block || shouldBlockPlanningTool(name, unitType, policy).block;
+}
+
 export function buildMinimalAutoGsdToolSet(
   activeToolNames: readonly string[],
   unitType: string | undefined,
@@ -376,10 +382,7 @@ export function buildMinimalAutoGsdToolSet(
   const policy = unitType
     ? resolveEffectivePlanningToolsPolicy(unitType, resolveManifest(unitType)?.tools, basePath)
     : null;
-  const allowed = (name: string) => !unitType || (
-    !shouldBlockAutoUnitToolCall(unitType, name).block &&
-    !shouldBlockPlanningTool(name, unitType, policy).block
-  );
+  const allowed = (name: string) => !unitType || !isForbiddenUnitTool(name, unitType, policy);
   if (unitType === "run-uat") {
     return buildRunUatGsdToolSet(activeToolNames, registeredToolNames).filter(allowed);
   }
@@ -852,7 +855,7 @@ const LOOP_GUARD_INTERACTIVE_INSTRUCTIONS = [
   "Do not retry this tool or pivot to other tools this turn — stop and respond to the user in text.",
 ];
 const LOOP_GUARD_AUTO_INSTRUCTION =
-  "Do not re-issue this blocked tool. In /gsd auto, stop tool calls for this turn and return control to the auto-mode recovery/replan path.";
+  "Do not re-issue this blocked tool. Stop tool calls for this turn and return control to the auto-mode recovery/replan path.";
 
 function formatLoopGuardBlockReason(reason: string | undefined): string | undefined {
   if (!reason || !getAutoRuntimeSnapshot().active) return reason;
@@ -860,6 +863,32 @@ function formatLoopGuardBlockReason(reason: string | undefined): string | undefi
     (formatted, instruction) => formatted.replace(instruction, LOOP_GUARD_AUTO_INSTRUCTION),
     reason,
   );
+}
+
+// Keep the full name for lookup and counting. Bound only the label shown
+// in notices, pause records and the unit log, on a grapheme boundary.
+function loopGuardDisplay(name: string, reason: string): { label: string; reason: string } {
+  const clean = sanitizeExecDisplayText(name).replace(/[\p{Cc}\p{Bidi_Control}\p{Zl}\p{Zp}]/gu, "");
+  const limit = 80;
+  let label = clean || "(unnamed)";
+  if (clean.length > limit) {
+    const end = new Intl.Segmenter().segment(clean).containing(limit - 1)!.index;
+    label = clean.slice(0, end) + "…";
+  }
+  return { label, reason: name && label !== name ? reason.replaceAll(name, () => label) : reason };
+}
+
+async function stopRepeatedForbiddenTool(
+  ctx: ExtensionContext | undefined,
+  pi: ExtensionAPI,
+  toolName: string,
+  reason: string,
+  kind: "forbidden" | "missing",
+): Promise<void> {
+  if (getActiveAutoUnitType() && noteForbiddenToolBlock(canonicalToolName(toolName))) {
+    const display = loopGuardDisplay(toolName, reason);
+    await maybeAbortAutoUnitForLoopGuard(ctx, pi, display.label, display.reason, kind);
+  }
 }
 
 function isGateResultPersistenceTool(toolName: string): boolean {
@@ -1935,16 +1964,25 @@ export function registerHooks(
     const toolName = canonicalToolName(event.toolName);
     // ── Loop guard: block repeated identical tool calls ──
     const loopCheck = checkToolCallLoop(toolName, event.input as Record<string, unknown>);
-    if (loopCheck.block) {
+    // A batch can exceed the ordinary call cap before the model sees even
+    // one refusal. Let the unit gate count permanent refusals by response.
+    const unitType = loopCheck.block ? getActiveAutoUnitType() : undefined;
+    const forbidden = unitType && isForbiddenUnitTool(
+      event.toolName,
+      unitType,
+      resolveEffectivePlanningToolsPolicy(unitType, resolveManifest(unitType)?.tools, autoSession.basePath || discussionBasePath),
+    );
+    if (loopCheck.block && !forbidden) {
+      const { label, reason } = loopGuardDisplay(
+        toolName, loopCheck.reason ?? "Tool-call loop guard blocked a repeated tool call.",
+      );
       recordCurrentUnitHarnessAbort({
         kind: "tool-loop-guard",
-        reason: loopCheck.reason ?? "Tool-call loop guard blocked a repeated tool call.",
-        toolName,
+        reason,
+        toolName: label,
         count: loopCheck.count,
       });
-      const formattedReason = formatLoopGuardBlockReason(loopCheck.reason);
-      const blockReasonText =
-        formattedReason ?? loopCheck.reason ?? "Tool-call loop guard blocked a repeated tool call.";
+      const blockReasonText = formatLoopGuardBlockReason(reason) ?? reason;
       // #2877: a second consecutive block of the same tool means the model
       // ignored the first explicit block (and the per-tool cap's worth of
       // calls). Escalate to the sanctioned pause path — abort the turn and
@@ -1952,17 +1990,14 @@ export function registerHooks(
       // another error toolResult the model may keep retrying.
       if (
         loopCheck.escalate &&
-        await maybeAbortAutoUnitForLoopGuard(ctx, pi, toolName, blockReasonText, loopCheck.count)
+        await maybeAbortAutoUnitForLoopGuard(ctx, pi, label, blockReasonText, "loop")
       ) {
         return {
           block: true,
-          reason:
-            `Auto-mode paused: this tool was blocked again after an explicit loop-guard block, ` +
-            `so the turn is aborted and the unit waits in the pause/repair state (/gsd auto resumes it). ` +
-            blockReasonText,
+          reason: `${autoSession.stepMode ? "Step" : "Auto"}-mode paused. ${blockReasonText}`,
         };
       }
-      return { block: true, reason: formattedReason };
+      return { block: true, reason: blockReasonText };
     }
 
     const deferredGateGuard = shouldBlockDeferredApprovalTool(
@@ -2092,7 +2127,12 @@ export function registerHooks(
         (event as { input?: unknown }).input,
         dash.currentUnit?.id,
       );
-      if (planningGuard.block) return planningGuard;
+      if (planningGuard.block) {
+        if (planningGuard.forbiddenTool) {
+          await stopRepeatedForbiddenTool(ctx, pi, toolName, planningGuard.displayReason ?? "Tool forbidden in this unit.", "forbidden");
+        }
+        return planningGuard;
+      }
     }
 
     // ── Worktree-isolation write gate (#5199) ────────────────────────────
@@ -2471,6 +2511,15 @@ export function registerHooks(
       // errors and deterministic policy rejections are handled consistently.
       recordToolInvocationError(event.toolName, errorText);
       recordRetryableHarnessToolError(toolName, event.result, errorText);
+      // Pi rejects tools outside the active list before tool_call. Match
+      // the exact registered name first, including its MCP namespace.
+      if (getActiveAutoUnitType() && errorText === `Tool ${event.toolName} not found`) {
+        if (resolveRegisteredToolNames(pi, []).includes(event.toolName)) {
+          await stopRepeatedForbiddenTool(ctx, pi, event.toolName, "This tool is unavailable in this step.", "forbidden");
+        } else if (WORKFLOW_GSD_TOOL_NAMES.includes(toolName)) {
+          await stopRepeatedForbiddenTool(ctx, pi, event.toolName, errorText, "missing");
+        }
+      }
     } else if (isAutoActive()) {
       clearToolInvocationError(event.toolName);
       clearCurrentUnitToolErrorHarnessAbort(toolName);

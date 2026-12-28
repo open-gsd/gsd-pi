@@ -330,6 +330,19 @@ function noteGuardBlock(toolName: string): boolean {
   return blockedStreakCount >= CONSECUTIVE_SAME_TOOL_BLOCK_ABORT_THRESHOLD && sawPreviousBlock;
 }
 
+const FORBIDDEN_TOOL_RESPONSE_LIMIT = 3;
+const forbiddenToolBlocks = new Map<string, { count: number; responseSeq: number }>();
+
+/** Count once per assistant response. Success with another tool cannot change the contract. */
+export function noteForbiddenToolBlock(toolName: string): boolean {
+  if (!enabled || !config.guardEnabled) return false;
+  const previous = forbiddenToolBlocks.get(toolName);
+  if (previous?.responseSeq === modelResponseSeq) return false;
+  const count = (previous?.count ?? 0) + 1;
+  forbiddenToolBlocks.set(toolName, { count, responseSeq: modelResponseSeq });
+  return count >= FORBIDDEN_TOOL_RESPONSE_LIMIT;
+}
+
 function noteGuardAllowed(): void {
   blockedStreakToolName = "";
   blockedStreakCount = 0;
@@ -505,6 +518,7 @@ export function resetToolCallLoopGuard(): void {
   mutationEpoch = 0;
   perToolLastMutationEpoch.clear();
   noteGuardAllowed();
+  forbiddenToolBlocks.clear();
   modelResponseSeq = 0;
   blockedStreakResponseSeq = 0;
 }
@@ -519,6 +533,7 @@ export function disableToolCallLoopGuard(): void {
   mutationEpoch = 0;
   perToolLastMutationEpoch.clear();
   noteGuardAllowed();
+  forbiddenToolBlocks.clear();
   modelResponseSeq = 0;
   blockedStreakResponseSeq = 0;
 }
