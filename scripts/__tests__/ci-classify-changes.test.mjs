@@ -75,6 +75,31 @@ for (const file of [
   });
 }
 
+for (const file of [
+  'packages/pi-ai/src/api/anthropic-messages.ts',
+  'packages/pi-coding-agent/src/utils/shell.ts',
+  'packages/pi-tui/src/terminal.ts',
+  'scripts/pi-overlay/packages/pi-coding-agent/src/core/tools/bash.ts',
+  'scripts/pi-overlay/packages/pi-coding-agent/test/tools.test.ts',
+]) {
+  test('Pi engine change selects the Windows job for ' + file, t => {
+    expectGates(classify(t, [], [file]), ['heavy-code', 'portability']);
+  });
+}
+
+test('a model catalog refresh does not select the Windows job', t => {
+  const data = ['models.generated.ts', 'providers/openai.models.ts', 'providers/data/openai.json']
+    .flatMap(file => ['', 'scripts/pi-overlay/'].map(root => root + 'packages/pi-ai/src/' + file));
+  expectGates(classify(t, [], data), ['heavy-code']);
+  expectGates(classify(t, [], [...data, 'packages/pi-ai/src/index.ts']), ['heavy-code', 'portability']);
+});
+
+for (const file of ['packages/pi-ai/test/providers.test.ts', 'packages/pi-ai/catalog/generate.ts', 'packages/gsd-agent-core/src/sdk.ts', 'scripts/sync-pi-engine.cjs']) {
+  test(file + ' does not select the Windows job', t => {
+    expectGates(classify(t, [], [file]), ['heavy-code']);
+  });
+}
+
 for (const file of ['pnpm-lock.yaml', 'pnpm-workspace.yaml', '.npmrc']) {
   test(file + ' selects the lockfile checks', t => {
     expectGates(classify(t, [], [file]), gates.filter(gate => gate !== 'native-attended'));

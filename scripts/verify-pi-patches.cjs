@@ -223,6 +223,8 @@ function matchesPinnedUpstream(file, cache) {
     }
   }
   if (!upstreamRel) return false
+  // The sync moves Pi's interactive theme to src/theme.
+  upstreamRel = upstreamRel.replace(/^packages\/coding-agent\/src\/theme\//, 'packages/coding-agent/src/modes/interactive/theme/')
   const upstreamFile = join(cache, upstreamRel)
   if (!existsSync(upstreamFile)) return false
   const local = normalizePiImportText(readFileSync(join(ROOT, file), 'utf8'))

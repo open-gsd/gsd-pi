@@ -8,11 +8,13 @@
  */
 'use strict'
 
-const { cpSync, existsSync, rmSync } = require('fs')
+const { cpSync, existsSync, readFileSync, rmSync, writeFileSync } = require('fs')
 const { execFileSync } = require('child_process')
-const { isAbsolute, join, relative, resolve } = require('path')
+const { join } = require('path')
+const { assertNoLinks, outsideRepo } = require('./pi-paths.cjs')
 
 const ROOT = join(__dirname, '..')
+const REFERENCE_GENERATOR = 'scripts/generate-references.ts'
 const PACKAGES = ['pi-agent-core', 'pi-ai', 'pi-tui', 'pi-coding-agent', 'pi-schema', 'pi-telemetry', 'pi-mcp', 'pi-codemode']
 
 function parseArgs(argv) {
@@ -23,19 +25,10 @@ function parseArgs(argv) {
   return opts
 }
 
-function isOutsideRepo(dest) {
-  if (!isAbsolute(dest)) return false
-  const rel = relative(ROOT, resolve(dest))
-  return rel.startsWith('..') || isAbsolute(rel)
-}
-
 function main() {
   const opts = parseArgs(process.argv.slice(2))
-  if (!opts.dest || !isOutsideRepo(opts.dest)) {
-    process.stderr.write('--dest must be an absolute path outside the repo\n')
-    process.exit(1)
-  }
-  const destRoot = resolve(opts.dest)
+  if (!opts.dest) throw new Error('--dest needs the staging folder')
+  const destRoot = outsideRepo(ROOT, opts.dest)
   // Check the whole staging tree before replacing any engine files.
   for (const dir of PACKAGES) {
     for (const part of ['src', 'package.json']) {
@@ -43,27 +36,35 @@ function main() {
       if (!existsSync(path)) throw new Error(`Missing ${path}`)
     }
   }
+  assertNoLinks(destRoot, PACKAGES.map((dir) => `packages/${dir}`))
   for (const dir of PACKAGES) {
     const from = join(destRoot, 'packages', dir)
     const to = join(ROOT, 'packages', dir)
     // GSD owns bin/, scripts/, test runners, workspace links and compiler settings.
-    for (const part of ['src', 'test', 'catalog', 'schemas', 'install-lock', 'CHANGELOG.md']) {
+    // Pi's test compares its reference page with the generator, so those two move together.
+    for (const part of ['src', 'test', 'catalog', 'schemas', 'install-lock', 'docs', REFERENCE_GENERATOR, 'CHANGELOG.md']) {
       if (!existsSync(join(from, part))) continue
       rmSync(join(to, part), { recursive: true, force: true })
       cpSync(join(from, part), join(to, part), { recursive: true })
+      if (part === REFERENCE_GENERATOR) {
+        writeFileSync(join(to, part), readFileSync(join(to, part), 'utf8').replaceAll('@earendil-works/pi-', '@gsd/pi-'))
+      }
     }
   }
   execFileSync(process.execPath, [join(__dirname, 'apply-gsd-pi-package-json.cjs'), '--dest', destRoot], {
     cwd: ROOT,
     stdio: 'inherit',
   })
-  execFileSync(process.execPath, [join(__dirname, 'normalize-pi-imports.cjs')], {
-    cwd: ROOT,
-    stdio: 'inherit',
-  })
   process.stderr.write(`Installed Pi packages from ${destRoot}\n`)
 }
 
-if (require.main === module) main()
+if (require.main === module) {
+  try {
+    main()
+  } catch (error) {
+    process.stderr.write(`${error.message}\n`)
+    process.exitCode = 1
+  }
+}
 
-module.exports = { parseArgs, isOutsideRepo }
+module.exports = { parseArgs }

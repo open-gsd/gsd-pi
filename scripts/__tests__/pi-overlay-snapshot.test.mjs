@@ -54,6 +54,19 @@ test('a missing snapshot fails', () => {
   }
 })
 
+test('conflict markers in an overlay file fail, also when the engine has the same bytes', (t) => {
+  const { root, rel } = fixture()
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const compare = (content) => {
+    for (const base of [root, join(root, 'scripts/pi-overlay')]) writeFileSync(join(base, rel), content)
+    return compareSnapshots(root, [rel], 'scripts/pi-overlay')
+  }
+  for (const marker of ['<<<<<<< GSD', '||||||| Pi v1.0.0', '>>>>>>> Pi v2.0.0']) {
+    assert.deepEqual(compare(`a\n${marker}\nb\n`), [`unresolved conflict markers ${rel}`])
+  }
+  assert.deepEqual(compare('Title\n=======\nconst a = "<<<<<<< GSD"\n'), [])
+})
+
 for (const side of ['source', 'overlay']) {
   for (const kind of ['directory', 'file']) {
     test(`catalog refresh rejects a linked ${side} ${kind} before any writes`, (t) => {

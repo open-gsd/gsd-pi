@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 // Replay the real installer in a disposable workspace, without touching the user's build.
 import { execFileSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { differences } from './pi-paths.cjs'
 import config from './pi-upstream.json' with { type: 'json' }
 
 const root = join(import.meta.dirname, '..')
@@ -15,7 +16,7 @@ const packages = Object.values(config.packageMap)
 try {
   execFileSync(process.execPath, [join(root, 'scripts/sync-pi-engine.cjs'), '--dest', stage], { stdio: 'inherit' })
   mkdirSync(join(work, 'scripts'), { recursive: true })
-  for (const script of ['install-pi-engine-from-dest.cjs', 'apply-gsd-pi-package-json.cjs', 'normalize-pi-imports.cjs']) {
+  for (const script of ['install-pi-engine-from-dest.cjs', 'apply-gsd-pi-package-json.cjs', 'pi-paths.cjs']) {
     copyFileSync(join(root, 'scripts', script), join(work, 'scripts', script))
   }
   for (const pkg of packages) {
@@ -23,14 +24,17 @@ try {
     copyFileSync(join(root, pkg, 'package.json'), join(work, pkg, 'package.json'))
   }
   execFileSync(process.execPath, [join(work, 'scripts/install-pi-engine-from-dest.cjs'), '--dest', stage], { stdio: 'inherit' })
-  for (const pkg of packages) {
-    for (const part of ['src', 'test', 'catalog', 'schemas', 'install-lock', 'package.json']) {
-      const local = join(root, pkg, part)
-      const rebuilt = join(work, pkg, part)
-      if (existsSync(local) || existsSync(rebuilt)) execFileSync('diff', ['-qr', local, rebuilt], { stdio: 'inherit' })
-    }
-  }
-  console.log(`Pi ${config.pinnedRef} reproduced all ${packages.length} engine packages.`)
+  const parts = ['src', 'test', 'catalog', 'schemas', 'install-lock', 'docs', 'scripts/generate-references.ts', 'package.json']
+  const found = packages.flatMap((pkg) => parts.flatMap((part) => differences(root, work, `${pkg}/${part}`)))
+  if (found.length) {
+    console.error(found.join('\n'))
+    process.exitCode = 1
+  } else console.log(`Pi ${config.pinnedRef} reproduced all ${packages.length} engine packages.`)
+} catch (error) {
+  // A command that did not start or was killed has no exit code.
+  if (typeof error.status !== 'number') throw error
+  console.error(`${error.message} (exit code ${error.status})`)
+  process.exitCode = 1
 } finally {
   rmSync(scratch, { recursive: true, force: true })
 }
