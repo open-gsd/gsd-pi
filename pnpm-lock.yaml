@@ -98,9 +98,6 @@ importers:
       get-east-asian-width:
         specifier: ^1.6.0
         version: 1.6.0
-      glob:
-        specifier: ^13.0.7
-        version: 13.0.7
       highlight.js:
         specifier: ^10.7.3
         version: 10.7.3
@@ -129,8 +126,8 @@ importers:
         specifier: 0.1.2
         version: 0.1.2(marked@15.0.12)
       minimatch:
-        specifier: ^10.2.3
-        version: 10.2.5
+        specifier: ^11.0.20
+        version: 11.0.20
       openai:
         specifier: ^6.26.0
         version: 6.26.0(ws@8.23.4)(zod@4.6.7)
@@ -1918,6 +1915,9 @@ packages:
 
   '@isaacs/nonrecursive-glob-match@1.1.0':
     resolution: {integrity: sha512-GPm/Dbvk5RLmhRnxXIa7nTpK0xtl4E0wj0MslsuNiJ1FIROU+2+9lgUC/dgF7Ey4QCWhfEsgxilMRMCdHPfDfw==}
+
+  '@isaacs/nonrecursive-glob-match@1.1.9':
+    resolution: {integrity: sha512-uXuV6TxU6czn7KUFnzIMwFCv4WJjOQWFViuBHIagewb5IVG4wvziEE6PIecZ68onEFrvfIRFoI1CqsQrKnC3tA==}
 
   '@istanbuljs/schema@0.1.6':
     resolution: {integrity: sha512-+Sg6GCR/wy1oSmQDFq4LQDAhm3ETKnorxN+y5nbLULOR3P0c14f2Wurzj3/xqPXtasLFfHd5iRFQ7AJt4KH2cw==}
@@ -5172,6 +5172,10 @@ packages:
     resolution: {integrity: sha512-L3/cjhQ5E6lft0VCp/2mO3Ic74RnutKy3rz7iGwp/6w1hKcO262g2rbfacFyw6eBig5OdI0nu5PpuA0/WQs9Tw==}
     engines: {node: 20 || >=22}
 
+  minimatch@11.0.20:
+    resolution: {integrity: sha512-X7fy4MvfXcAfczUoo+PJm3HGgJQW6AeDXTjrfTSj3CQe7kWrSP34FataWix0jI5+nyhWFoLtnP9nuyKWjpOqhw==}
+    engines: {node: 20 || >=22}
+
   minimatch@3.1.5:
     resolution: {integrity: sha512-VgjWUsnnT6n+NUk6eZq77zeFdpW2LWDzP6zFGrCbHXiYNul5Dzqk2HHQ5uFH2DNW5Xbp8+jVzaeNt94ssEEl4w==}
 
@@ -7558,6 +7562,8 @@ snapshots:
     optional: true
 
   '@isaacs/nonrecursive-glob-match@1.1.0': {}
+
+  '@isaacs/nonrecursive-glob-match@1.1.9': {}
 
   '@istanbuljs/schema@0.1.6': {}
 
@@ -11282,6 +11288,11 @@ snapshots:
   minimatch@11.0.10:
     dependencies:
       '@isaacs/nonrecursive-glob-match': 1.1.0
+      brace-expansion: 5.0.12
+
+  minimatch@11.0.20:
+    dependencies:
+      '@isaacs/nonrecursive-glob-match': 1.1.9
       brace-expansion: 5.0.12
 
   minimatch@3.1.5:
