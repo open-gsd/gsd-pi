@@ -25,6 +25,7 @@ import { isValidCompatMarker } from "./compat/compat-marker-validation.js";
 import { computeProjectionSha } from "./projection-content-hash.js";
 import { withProjectionMutationSync } from "./database-maintenance-fence.js";
 import { gsdProjectionRoot, normalizeRealPath } from "./paths.js";
+import { nonPlainStatePath } from "./safe-path.js";
 import { classifyGsdLogicalPath } from "./projection-path-policy.js";
 import { shouldCopyDeleteOnRenameFailure } from "./projection-observation.js";
 
@@ -603,6 +604,17 @@ export interface ProjectionJournalWedgeScan {
   readonly malformed: ProjectionJournalMalformedEntry[];
 }
 
+// Recovery accepts names that can also contain terminal controls or command
+// text. Keep reporting the exchange, but only display ordinary plan paths.
+export function projectionJournalDisplayPath(value: string, kind: "journal" | "plan"): string | undefined {
+  if (kind === "journal") {
+    return /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.json$/u.test(value)
+      ? `.gsd/${JOURNAL_LOGICAL_ROOT}/${value}` : undefined;
+  }
+  return isProjectRelativePath(value) && /^[\p{L}\p{M}\p{N}._/-]+$/u.test(value)
+    ? `.gsd/${value}` : undefined;
+}
+
 // Lock-free journal-wedge scan (R004): plain readdir + read + parse, never
 // opens the projection-root identity lock and never replays, so it reports
 // on exactly the wedged stores where every managed open throws. Control-
@@ -618,6 +630,7 @@ export function scanProjectionJournalWedges(basePath: string): ProjectionJournal
   const journalDirectory = journalRoot(basePath);
   const wedges: ProjectionJournalWedgeFinding[] = [];
   const malformed: ProjectionJournalMalformedEntry[] = [];
+  if (nonPlainStatePath(gsdProjectionRoot(basePath), journalDirectory, "links")) return { wedges, malformed };
   let names: string[];
   try {
     names = readdirSync(journalDirectory);

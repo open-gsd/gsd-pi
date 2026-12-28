@@ -29,6 +29,7 @@ import {
   isStructuralProjectionRootError,
   scanProjectionRootStructure,
   scanProjectionJournalWedges,
+  projectionJournalDisplayPath,
   CONTROL_INTENT_QUARANTINE_MIN_AGE_MS,
 } from "./managed-projection-history.js";
 import {
@@ -269,7 +270,12 @@ export async function checkRuntimeHealth(
       // executing or deleting it. On such a project the journal entries are
       // part of the unfinished move, so manual archiving must not be
       // presented as the repair; elsewhere the entry-specific steps apply.
-      for (const wedge of wedgeScan.wedges) {
+      for (const [index, wedge] of wedgeScan.wedges.entries()) {
+        const file = projectionJournalDisplayPath(wedge.journalName, "journal");
+        const plan = projectionJournalDisplayPath(wedge.logicalPath, "plan") ?? "a plan file";
+        const left = projectionJournalDisplayPath(wedge.exchangeState.leftPath, "plan");
+        const right = projectionJournalDisplayPath(wedge.exchangeState.rightPath, "plan");
+        const exchange = left && right ? ` ${left} -> ${right}` : "";
         const failureNote = wedge.replayFailureCount !== null
           ? `${wedge.replayFailureCount} persisted replay failure(s)`
           : "no persisted replay failures yet";
@@ -280,39 +286,40 @@ export async function checkRuntimeHealth(
         // .replaced file; closing the program that holds the file and
         // rerunning /gsd doctor was enough.
         const wedgeRepair = rescueReason !== null
-          ? `This project is also blocked by a layout migration (${rescueReason}): the journal entries are part of the unfinished move. Run /gsd doctor rescue first — it moves migration/projection-mutations under .gsd/quarantine/ without executing or deleting it — then rerun /gsd doctor. Do not archive entries manually while the rescue is pending.`
-          : `Repair: close any program that has ${wedge.logicalPath} open (all GSD sessions included), then rerun /gsd doctor.`;
+          ? `A layout migration is also blocking this project. The journal entries are part of the unfinished move. Run /gsd doctor rescue first — it moves migration/projection-mutations under .gsd/quarantine/ without executing or deleting it — then rerun /gsd doctor. Do not archive entries manually while the rescue is pending.`
+          : `Repair: close any program that has ${plan} open (all GSD sessions included), then rerun /gsd doctor.`;
         issues.push({
           severity: "error",
           code: "projection_journal_wedge",
           scope: "project",
           unitId: "project",
-          message: `Projection journal entry .gsd/migration/projection-mutations/${wedge.journalName} has not converged: logicalPath ${wedge.logicalPath} (operation ${wedge.operation}) holds a pending exchange ${wedge.exchangeState.leftPath} -> ${wedge.exchangeState.rightPath} with ${failureNote} and is ${Math.round(wedge.ageMs / 1000)}s old. ${wedgeRepair}`,
-          file: `.gsd/migration/projection-mutations/${wedge.journalName}`,
+          message: `Projection journal entry ${file ?? `${index + 1} of ${wedgeScan.wedges.length}`} has not converged. The pending exchange${exchange} for ${plan} (operation ${wedge.operation}) is ${Math.round(wedge.ageMs / 1000)}s old with ${failureNote}. ${wedgeRepair}`,
+          file,
           fixable: false,
         });
       }
       const malformedRepair = rescueReason !== null
-        ? `The project is also blocked by a layout migration (${rescueReason}); /gsd doctor rescue moves migration/projection-mutations under .gsd/quarantine/ without executing or deleting it, so review the file only after the rescue.`
+        ? `A layout migration is also blocking this project. The /gsd doctor rescue command moves migration/projection-mutations under .gsd/quarantine/ without executing or deleting it, so review the file only after the rescue.`
         : `Review the file, then close any program holding it (all GSD sessions included) and rerun /gsd doctor.`;
-      for (const entry of wedgeScan.malformed) {
+      for (const [index, entry] of wedgeScan.malformed.entries()) {
+        const file = projectionJournalDisplayPath(entry.journalName, "journal");
         issues.push({
           severity: "warning",
           code: "projection_journal_wedge",
           scope: "project",
           unitId: "project",
-          message: `Projection journal entry .gsd/migration/projection-mutations/${entry.journalName} could not be assessed (${entry.reason}); the journal-wedge scan cannot read it. ${malformedRepair}`,
-          file: `.gsd/migration/projection-mutations/${entry.journalName}`,
+          message: `Projection journal entry ${file ?? `${index + 1} of ${wedgeScan.malformed.length}`} could not be assessed (${entry.reason}). ${malformedRepair}`,
+          file,
           fixable: false,
         });
       }
-    } catch (error) {
+    } catch {
       issues.push({
         severity: "warning",
         code: "projection_journal_wedge",
         scope: "project",
         unitId: "project",
-        message: `Projection journal wedge scan could not read .gsd/migration/projection-mutations: ${error instanceof Error ? error.message : String(error)}`,
+        message: "Projection journal wedge scan could not read .gsd/migration/projection-mutations.",
         file: ".gsd/migration/projection-mutations",
         fixable: false,
       });

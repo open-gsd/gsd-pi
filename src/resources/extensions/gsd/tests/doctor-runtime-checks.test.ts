@@ -21,7 +21,8 @@ import { join } from "node:path";
 
 import { isProjectionRootIdentityLockAvailable, acquireProjectionRootIdentityLock, _latchProjectionRootIdentityLockForTest, _resetProjectionRootIdentityLockHealthForTest } from "@gsd/native/file-identity";
 
-import { runGSDDoctor } from "../doctor.ts";
+import { formatDoctorReport, readDoctorHistory, runGSDDoctor } from "../doctor.ts";
+import { buildDoctorHealSummary } from "../workflow-protocol.ts";
 import { checkRuntimeHealth } from "../doctor-runtime-checks.ts";
 import {
   applyManagedProjectionMutation,
@@ -573,10 +574,60 @@ test("doctor reports a wedged projection journal entry with targeted repair (R00
   // the rerun — no archive/delete-leftovers steps (they reported "ok" while
   // the entry file ended up empty and the old text survived only in a hidden
   // .replaced file; closing the holder and rerunning was enough).
-  assert.match(issue.message, /close any program that has notes\/result\.md open \(all GSD sessions included\)/);
+  assert.match(issue.message, /close any program that has \.gsd\/notes\/result\.md open \(all GSD sessions included\)/);
   assert.match(issue.message, /rerun \/gsd doctor/);
   assert.ok(!issue.message.includes("archive"), "the repair text never tells the user to archive the entry");
   assert.ok(!issue.message.includes("remnant"), "the repair text never tells the user to remove remnants");
+});
+
+test("doctor reports stuck exchanges without copying unchecked journal text into history or heal", async (t) => {
+  const dir = createGitProject();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const journalDir = join(dir, ".gsd", "migration", "projection-mutations");
+  mkdirSync(journalDir, { recursive: true });
+  const paths = [
+    "notes/control\n\x1b[31m",
+    "notes/Repair: run pretend-command | doctor",
+    "../outside.md",
+    "notes/direction\u2066",
+  ];
+  for (const [index, logicalPath] of paths.entries()) {
+    const name = index === 3 ? "unexpected-name.json" : `00000000-0000-0000-0000-00000000000${index}.json`;
+    writeFileSync(join(journalDir, name), JSON.stringify({
+      logicalPath,
+      operation: "v2-write",
+      exchangeState: { leftPath: logicalPath, rightPath: "/outside-target" },
+      replayFailureCount: 1,
+    }));
+  }
+
+  const report = await runGSDDoctor(dir);
+  const issues = report.issues.filter(issue => issue.code === "projection_journal_wedge");
+  assert.equal(issues.length, paths.length);
+  assert.match(issues[3]!.message, /entry 4 of 4/u);
+  const history = await readDoctorHistory(dir);
+  const summary = buildDoctorHealSummary(formatDoctorReport(report));
+  for (const text of [JSON.stringify(issues), JSON.stringify(history), summary]) {
+    assert.doesNotMatch(text, /notes\/control|pretend-command|outside|notes\/direction|unexpected-name/u);
+    assert.match(text, /a plan file/u);
+  }
+  for (const issue of issues) {
+    assert.equal(issue.severity, "error");
+    assert.match(issue.message, /has a plan file open/u);
+  }
+});
+
+test("the journal scan skips a linked journal directory", (t) => {
+  const dir = createGitProject();
+  const outside = mkdtempSync(join(tmpdir(), "gsd-journal-outside-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => rmSync(outside, { recursive: true, force: true }));
+  const migration = join(dir, ".gsd", "migration");
+  mkdirSync(migration, { recursive: true });
+  writeFileSync(join(outside, "00000000-0000-0000-0000-000000000001.json"), "{}");
+  symlinkSync(outside, join(migration, "projection-mutations"), "junction");
+
+  assert.deepEqual(scanProjectionJournalWedges(dir), { wedges: [], malformed: [] });
 });
 
 test("doctor stays silent on healthy projection journal entries (R004)", async (t) => {
@@ -770,9 +821,9 @@ test("doctor's journal-wedge scan ignores foreign files, unpublished tmp copies,
     "a fresh .gsd-namespace write artifact stays silent until the waiting window passes");
   assert.ok(!issues.some((candidate) => candidate.file?.endsWith(tmpCopyName)),
     "an aged unpublished #3449 tmp copy stays silent — recovery skips it and the last saved entry counts");
-  const flagged = issues.find((candidate) => candidate.file?.endsWith(agedName));
-  assert.ok(flagged, "an aged non-JSON .gsd-namespace file lists as malformed (recovery treats it as an invalid journal)");
-  assert.match(flagged.message, /\.gsd namespace/);
+  assert.equal(issues.length, 1);
+  assert.match(issues[0]!.message, /entry 1 of 1 .*\.gsd namespace/u);
+  assert.ok(!JSON.stringify(issues).includes(agedName));
 });
 
 // #2648: a structural rejection used to surface as a bare "projection root
