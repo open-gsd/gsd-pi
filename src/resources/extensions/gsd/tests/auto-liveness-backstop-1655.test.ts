@@ -574,6 +574,13 @@ test('#2159: step-mode ack refuses every guard whose recheck needs a live orches
     assert.equal(tripped.tripped, true, guardId);
     if (!tripped.tripped) return;
     wedgeIds.push(tripped.wedge.wedgeId);
+    for (const notice of [formatWedgeTripNotice(tripped.wedge), formatWedgeRefusalNotice(tripped.wedge)]) {
+      assert.doesNotMatch(notice, /wedge ack/, guardId);
+      assert.ok(notice.includes(wedgeResumeCommand(tripped.wedge)), guardId);
+    }
+    if (guardId.startsWith('state-reconciliation:')) {
+      assert.match(formatWedgeRefusalNotice(tripped.wedge), /gsd doctor fix/);
+    }
   }
 
   for (const [index, guardId] of orchestratorOnlyGuards.entries()) {
@@ -584,6 +591,24 @@ test('#2159: step-mode ack refuses every guard whose recheck needs a live orches
     assert.match(ack.reason, new RegExp(guardId), guardId);
   }
   assert.equal(readOpenWedge()?.wedgeId, wedgeIds[0], 'all wedge records stay open');
+});
+
+test('#3113: refused reconciliation acknowledgements name the repair command', async (t) => {
+  const base = makeBase();
+  t.after(() => cleanup(base));
+  openDatabase(join(base, '.gsd', 'gsd.db'));
+  const record = () => recordNonAdvancingOutcome(sig('state-reconciliation:state', 'changed projection'));
+  record();
+  const result = record();
+  assert.ok(result.tripped);
+  const id = result.wedge.wedgeId;
+  const step = await acknowledgeWedgeStepMode(SCOPE, id);
+  const resume = await acknowledgeWedge(SCOPE, id, () => ({ blocking: true, reason: 'changed projection' }));
+  for (const refusal of [step, resume]) {
+    assert.ok(!refusal.ok);
+    assert.match(refusal.reason, /gsd doctor fix/);
+  }
+  assert.equal(readOpenWedge()?.wedgeId, id);
 });
 
 test('#2159: step-mode ack of a one-shot wedge keeps the signature — unchanged input re-trips the same wedge', async (t) => {

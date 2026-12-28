@@ -417,12 +417,10 @@ export async function acknowledgeWedge(
 
     const blocker = await recheck(currentWedge);
     if (blocker.blocking) {
-      return {
-        ok: false,
-        reason: blocker.reason
-          ? `originating guard ${currentWedge.guardId} still blocks: ${blocker.reason}`
-          : `originating guard ${currentWedge.guardId} still blocks ${currentWedge.unitType} ${currentWedge.unitId}`,
-      };
+      const reason = blocker.reason
+        ? `originating guard ${currentWedge.guardId} still blocks: ${blocker.reason}`
+        : `originating guard ${currentWedge.guardId} still blocks ${currentWedge.unitType} ${currentWedge.unitId}`;
+      return { ok: false, reason: reason + reconciliationRepairHint(currentWedge.guardId) };
     }
 
     return transaction(() => {
@@ -460,6 +458,14 @@ const ORCHESTRATOR_ONLY_RECHECK_GUARD_IDS: ReadonlySet<string> = new Set([
   'no-active-milestone',
 ]);
 
+function needsOrchestratorRecheck(guardId: string): boolean {
+  return isStateReconciliationGuard(guardId) || ORCHESTRATOR_ONLY_RECHECK_GUARD_IDS.has(guardId);
+}
+
+function reconciliationRepairHint(guardId: string): string {
+  return isStateReconciliationGuard(guardId) ? ' Try `/gsd doctor fix` before resuming.' : '';
+}
+
 /**
  * `/gsd wedge ack <id>` (#2159) — the step-mode acknowledgment surface, for
  * workflows that never enter auto-mode. Reuses acknowledgeWedge with the
@@ -477,7 +483,7 @@ export async function acknowledgeWedgeStepMode(
     if (wedge.guardId === COMPLETED_NO_ADVANCE_GUARD_ID) {
       return recheckCompletedNoAdvanceWedge(wedge);
     }
-    if (isStateReconciliationGuard(wedge.guardId) || ORCHESTRATOR_ONLY_RECHECK_GUARD_IDS.has(wedge.guardId)) {
+    if (needsOrchestratorRecheck(wedge.guardId)) {
       return {
         blocking: true,
         reason: `${wedge.guardId} needs a live orchestrator recheck; use \`/gsd auto --resume-wedge ${wedge.wedgeId}\``,
@@ -684,8 +690,10 @@ export function formatWedgeTripNotice(wedge: WedgeRecord): string {
     `liveness backstop tripped: ${wedge.guardId} recurred ${wedge.occurrenceCount}x with unchanged inputs ` +
     `for ${wedge.unitType} ${wedge.unitId} (wedge ${wedge.wedgeId}). ` +
     `Sanctioned exit: ${wedge.sanctionedExit} ` +
-    `After resolving, acknowledge with \`${wedgeResumeCommand(wedge)}\` to re-enter auto-mode, ` +
-    `or, in a step-mode workflow, with \`${wedgeAckCommand(wedge)}\` without re-entering auto-mode.`
+    `After resolving, acknowledge with \`${wedgeResumeCommand(wedge)}\` to re-enter auto-mode` +
+    (needsOrchestratorRecheck(wedge.guardId)
+      ? '.'
+      : `, or, in a step-mode workflow, with \`${wedgeAckCommand(wedge)}\` without re-entering auto-mode.`)
   );
 }
 
@@ -700,7 +708,9 @@ export function formatWedgeRefusalNotice(wedge: WedgeRecord): string {
     `wedged (${wedge.wedgeId}): ${wedge.guardId} recurred ${wedge.occurrenceCount}x with unchanged inputs ` +
     `for ${wedge.unitType} ${wedge.unitId}. ` +
     `Sanctioned exit: ${wedge.sanctionedExit} ` +
-    `Auto-mode will not re-enter until you acknowledge with \`${wedgeResumeCommand(wedge)}\` ` +
-    `(step-mode alternative: \`${wedgeAckCommand(wedge)}\`).`
+    `Auto-mode will not re-enter until you acknowledge with \`${wedgeResumeCommand(wedge)}\`` +
+    (needsOrchestratorRecheck(wedge.guardId)
+      ? '.' + reconciliationRepairHint(wedge.guardId)
+      : ` (step-mode alternative: \`${wedgeAckCommand(wedge)}\`).`)
   );
 }
