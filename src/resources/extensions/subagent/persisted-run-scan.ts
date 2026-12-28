@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import type { SubagentRunRecord } from "./run-store.js";
+import type { SubagentRunRecord, SubagentRunStatus } from "./run-store.js";
 
 /**
  * Pure, read-only scan of persisted subagent run records (#2936).
@@ -77,6 +77,12 @@ export function scanPersistedSubagentRuns(baseDir: string, readAt: string): Suba
 	};
 }
 
+// Reject an invalid lifecycle value at the producer boundary. Otherwise the
+// native reader rejects the entire envelope, including valid stored records.
+function isRunStatus(status: unknown): status is SubagentRunStatus {
+	return status === "queued" || status === "running" || status === "succeeded" || status === "failed" || status === "interrupted";
+}
+
 function readRecord(filePath: string): SubagentRunSummary | null {
 	let parsed: Partial<SubagentRunRecord>;
 	try {
@@ -89,7 +95,7 @@ function readRecord(filePath: string): SubagentRunSummary | null {
 		typeof parsed !== "object" ||
 		typeof parsed.runId !== "string" ||
 		typeof parsed.mode !== "string" ||
-		typeof parsed.status !== "string" ||
+		!isRunStatus(parsed.status) ||
 		typeof parsed.startedAt !== "string" ||
 		typeof parsed.updatedAt !== "string" ||
 		!Array.isArray(parsed.children)
@@ -102,7 +108,7 @@ function readRecord(filePath: string): SubagentRunSummary | null {
 	for (const c of parsed.children as unknown[]) {
 		if (!c || typeof c !== "object") return null;
 		const child = c as Record<string, unknown>;
-		if (typeof child.index !== "number" || typeof child.agent !== "string" || typeof child.status !== "string") {
+		if (typeof child.index !== "number" || typeof child.agent !== "string" || !isRunStatus(child.status)) {
 			return null;
 		}
 		children.push({ index: child.index, agent: child.agent, status: child.status });
