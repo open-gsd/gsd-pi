@@ -7,7 +7,7 @@ import { join } from "node:path";
 import type { ExtensionAPI } from "@gsd/pi-coding-agent";
 import { createBashTool, createEditTool, createReadTool, createWriteTool } from "@gsd/pi-coding-agent";
 
-import { runInToolSession } from "../db/domain-operation.js";
+import { runHostWritesForSession, runInToolSession } from "../db/domain-operation.js";
 import { getRecoveryActionMilestoneId } from "../db/lifecycle-queries.js";
 import { logWarning } from "../workflow-logger.js";
 import {
@@ -34,14 +34,22 @@ export function safeWorkspaceCwd(): string {
   }
 }
 
+function piSessionKey(ctx: unknown): string {
+  const sessionId = (ctx as { sessionManager?: { getSessionId?: () => unknown } } | undefined)
+    ?.sessionManager?.getSessionId?.();
+  return `pi:${typeof sessionId === "string" ? sessionId : "default"}`;
+}
+
 /**
  * Run one Pi tool call in its transport session, so a mutation is checked
  * against the revision that the session last read.
  */
 export function runInPiToolSession<T>(ctx: unknown, run: () => T): T {
-  const sessionId = (ctx as { sessionManager?: { getSessionId?: () => unknown } } | undefined)
-    ?.sessionManager?.getSessionId?.();
-  return runInToolSession(`pi:${typeof sessionId === "string" ? sessionId : "default"}`, run);
+  return runInToolSession(piSessionKey(ctx), run);
+}
+
+export function runHostWritesForPiSession<T>(ctx: unknown, run: () => T): T {
+  return runHostWritesForSession(piSessionKey(ctx), run);
 }
 
 export function resolveCtxCwd(ctx?: unknown): string {

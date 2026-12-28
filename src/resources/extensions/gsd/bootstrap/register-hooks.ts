@@ -53,6 +53,7 @@ import { checkToolCallLoop, configureToolCallLoopGuard, noteForbiddenToolBlock, 
 import { MINIMAL_AUTO_BASE_TOOL_NAMES } from "./core-session-tools.js";
 import { maybePauseAutoForApprovalGate, resetPendingGatePauseGuard } from "./pending-gate-pause.js";
 import { maybeAbortAutoUnitForLoopGuard, resetLoopGuardAbortGuard } from "./loop-guard-abort.js";
+import { INTERACTIVE_LOOP_GUIDANCE } from "./loop-guard-guidance.js";
 import { saveActivityLog } from "../activity-log.js";
 import { recordToolCall as safetyRecordToolCall, recordToolResult as safetyRecordToolResult, saveEvidenceToDisk } from "../safety/evidence-collector.js";
 import { parseUnitId } from "../unit-id.js";
@@ -95,7 +96,7 @@ import { mcpToolMatchesBaseName } from "../mcp-tool-name.js";
 import { RUN_UAT_READ_ONLY_TOOL_NAMES, RUN_UAT_WORKFLOW_TOOL_NAMES } from "../tool-presentation-plan.js";
 import { supportsSourceObservationsForUnit } from "../source-observations.js";
 import { clearPendingAutoStart } from "../pending-auto-start.js";
-import { resolveWorkflowToolBasePath } from "./dynamic-tools.js";
+import { resolveWorkflowToolBasePath, runHostWritesForPiSession } from "./dynamic-tools.js";
 import { getRequiredWorkflowToolsForUnit } from "../unit-tool-contracts.js";
 import { flushAllManifests } from "../workflow-manifest.js";
 import { clearUnitHarnessAbort, recordUnitHarnessAbort, type UnitHarnessAbortRecord } from "../unit-runtime.js";
@@ -850,19 +851,14 @@ function extractTurnStatusUi(ctx: unknown): TurnStatusUi | null {
   return ui as TurnStatusUi;
 }
 
-const LOOP_GUARD_INTERACTIVE_INSTRUCTIONS = [
-  "Do not retry this tool or call other tools this turn — stop and respond to the user in text.",
-  "Do not retry this tool or pivot to other tools this turn — stop and respond to the user in text.",
-];
+const LOOP_GUARD_INTERACTIVE_INSTRUCTIONS = Object.values(INTERACTIVE_LOOP_GUIDANCE);
 const LOOP_GUARD_AUTO_INSTRUCTION =
   "Do not re-issue this blocked tool. Stop tool calls for this turn and return control to the auto-mode recovery/replan path.";
 
 function formatLoopGuardBlockReason(reason: string | undefined): string | undefined {
   if (!reason || !getAutoRuntimeSnapshot().active) return reason;
-  return LOOP_GUARD_INTERACTIVE_INSTRUCTIONS.reduce(
-    (formatted, instruction) => formatted.replace(instruction, LOOP_GUARD_AUTO_INSTRUCTION),
-    reason,
-  );
+  const guidance = LOOP_GUARD_INTERACTIVE_INSTRUCTIONS.find((text) => reason.endsWith(text));
+  return guidance ? reason.slice(0, -guidance.length) + LOOP_GUARD_AUTO_INSTRUCTION : reason;
 }
 
 // Keep the full name for lookup and counting. Bound only the label shown
@@ -2498,7 +2494,9 @@ export function registerHooks(
     askUserQuestionsInputByCallId.delete(event.toolCallId);
     if (toolName === "ask_user_questions" && !event.isError) {
       // A failed capture must not skip the error classification below.
-      await captureAnsweredQuestionRound(contextBasePath(ctx), event.toolCallId, inputQuestions, event.result).catch((err) =>
+      await runHostWritesForPiSession(ctx, () =>
+        captureAnsweredQuestionRound(contextBasePath(ctx), event.toolCallId, inputQuestions, event.result),
+      ).catch((err) =>
         safetyLogWarning("guided", `question round capture failed: ${err instanceof Error ? err.message : String(err)}`));
     }
     // #2883/#4974: Capture deterministic invocation/policy errors

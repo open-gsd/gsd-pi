@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import {
   checkToolCallLoop,
   configureToolCallLoopGuard,
+  DEFAULT_PER_TOOL_CAP_EXEMPT_TOOLS,
   noteLoopGuardModelResponse,
   recordToolCallLoopMutation,
   resetToolCallLoopGuard,
@@ -1034,3 +1035,61 @@ test('exempt query tools never produce escalation flags (#2877, #2753)', () => {
 // Reset restores default guard state after configuration tests
 // ═══════════════════════════════════════════════════════════════════════════
 resetToolCallLoopGuard();
+
+test('only a blocked session refresh suggests retrying a stale save', (t) => {
+  resetToolCallLoopGuard();
+  t.after(resetToolCallLoopGuard);
+  for (const tool of DEFAULT_PER_TOOL_CAP_EXEMPT_TOOLS) {
+    for (let i = 0; i < 4; i++) checkToolCallLoop(tool, {});
+    const { reason } = checkToolCallLoop(tool, {});
+    assert.match(reason ?? '', /Other tools stay open/, tool);
+    assert.equal(reason?.includes('stale view'), tool === 'gsd_project_snapshot' || tool === 'gsd_milestone_status', tool);
+  }
+});
+
+test('a blocked fifth snapshot permits a save through the tool hook', async (t) => {
+  const { agentLoop } = await import('@gsd/pi-agent-core');
+  const { createFauxCore, fauxAssistantMessage, fauxToolCall } = await import('@gsd/pi-ai');
+  const { Type } = await import('@sinclair/typebox');
+  const { registerHooks } = await import('../bootstrap/register-hooks.ts');
+  resetToolCallLoopGuard();
+  t.after(resetToolCallLoopGuard);
+  const hooks: Array<(event: any, ctx: any) => Promise<any>> = [];
+  registerHooks({ on(name: string, handler: any) {
+    if (name === 'tool_call') hooks.push(handler);
+  } } as any, []);
+  const snapshot = 'gsd_project_snapshot';
+  const save = 'gsd_summary_save';
+  const model = createFauxCore({});
+  model.setResponses([
+    ...[snapshot, snapshot, snapshot, snapshot, snapshot, save].map((name) =>
+      fauxAssistantMessage(fauxToolCall(name, {}), { stopReason: 'toolUse' })),
+    fauxAssistantMessage('done'),
+  ]);
+  const executed: string[] = [];
+  const tools = [snapshot, save].map((name) => ({
+    name, label: name, description: name, parameters: Type.Object({}),
+    async execute() {
+      executed.push(name);
+      return { content: [{ type: 'text' as const, text: 'ok' }], details: {} };
+    },
+  }));
+  const stream = agentLoop([{ role: 'user', content: 'save', timestamp: Date.now() }], { messages: [], tools }, {
+    model: model.getModel(),
+    convertToLlm: (messages) => messages as import('@gsd/pi-ai').Message[],
+    async beforeToolCall({ toolCall, args }) {
+      for (const hook of hooks) {
+        const result = await hook({ toolCallId: toolCall.id, toolName: toolCall.name, input: args }, { cwd: process.cwd() });
+        if (result?.block) return result;
+      }
+      return undefined;
+    },
+  }, undefined, model.streamSimple);
+  const errors: string[] = [];
+  for await (const event of stream) {
+    if (event.type === 'tool_execution_end' && event.isError) errors.push(event.result.content[0].text);
+  }
+  assert.deepEqual(executed, [snapshot, snapshot, snapshot, snapshot, save]);
+  assert.equal(errors.length, 1);
+  assert.match(errors[0], /Other tools stay open.*stale view.*send that save again now/);
+});

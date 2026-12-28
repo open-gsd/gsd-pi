@@ -416,7 +416,7 @@ test("a stored round and one other operation after the read make the next write 
 
   assert.throws(
     () => runInToolSession(session, () => pruneArtifactRows({ name: "session-writer", actorType: "system" }, ["a.md"])),
-    /stale view: the project changed after this session last read it/,
+    /stale view: the project changed after this session last read it.*Call gsd_project_snapshot or gsd_milestone_status once, then send the same save again/,
   );
   assert.equal(readDomainOperationFence().revision, revision + 3);
 });

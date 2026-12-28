@@ -10,8 +10,8 @@
  * tool signatures, and a per-tool-name cap for repeated calls with varied
  * arguments. State resets at Agent Turn boundaries (session_start,
  * agent_end) and the identical-signature streak also resets when a
- * different tool call breaks the streak. Block messages instruct the model
- * to stop tooling for the rest of that turn and answer in text. A second
+ * different tool call breaks the streak. Auto mode hands control back to
+ * recovery. Interactive reads can leave other tools available. A second
  * consecutive block of the same tool additionally returns `escalate: true`
  * (#2877): the model already ignored one explicit block, so the auto-mode
  * hook aborts the turn through the sanctioned pause path instead of
@@ -37,6 +37,7 @@
  */
 
 import { createHash } from "node:crypto";
+import { INTERACTIVE_LOOP_GUIDANCE } from "./loop-guard-guidance.js";
 import { INHERENTLY_REPEATABLE_TOOL_SET } from "./core-session-tools.js";
 import { hasBrowserContractPrefix } from "../../shared/browser-contract.js";
 import { canonicalToolName, canonicalWorkflowToolName } from "../engine-hook-contract.js";
@@ -401,6 +402,8 @@ export function checkToolCallLoop(
     lastToolName = toolName;
   }
 
+  const canonicalName = canonicalToolName(toolName);
+
   // ── Guard 1: identical-signature streak ──
   const threshold = STRICT_LOOP_TOOLS.has(toolName)
     ? MAX_CONSECUTIVE_STRICT
@@ -408,6 +411,12 @@ export function checkToolCallLoop(
 
   if (config.identicalEnabled && consecutiveCount > threshold) {
     const escalate = noteGuardBlock(toolName);
+    let guidance = INTERACTIVE_LOOP_GUIDANCE.identical;
+    if (canonicalName === "gsd_project_snapshot" || canonicalName === "gsd_milestone_status") {
+      guidance = INTERACTIVE_LOOP_GUIDANCE.sessionRead;
+    } else if (DEFAULT_PER_TOOL_CAP_EXEMPT_TOOLS.some((name) => name === canonicalName)) {
+      guidance = INTERACTIVE_LOOP_GUIDANCE.read;
+    }
     return {
       block: true,
       reason:
@@ -415,7 +424,7 @@ export function checkToolCallLoop(
         `with identical arguments (max ${threshold}). Blocking to prevent infinite loop. ` +
         `Raise tool_call_loop_guard.identical_args.max_consecutive_calls in .gsd/PREFERENCES.md ` +
         `(or GSD_TOOL_LOOP_IDENTICAL_MAX) if this is expected. ` +
-        `Do not retry this tool or call other tools this turn — stop and respond to the user in text.`,
+        guidance,
       count: consecutiveCount,
       escalate,
     };
@@ -443,7 +452,6 @@ export function checkToolCallLoop(
   // so MCP-surfaced variants (mcp__<server>__gsd_decision_get, …) are covered
   // too. Browser Automation Contract tools (browser_*) are likewise a
   // distinct-arg-heavy, read-mostly surface (#1120).
-  const canonicalName = canonicalToolName(toolName);
   if (
     !config.repeatedEnabled ||
     config.perToolExempt.has(toolName) ||
@@ -469,7 +477,7 @@ export function checkToolCallLoop(
         `Raise tool_call_loop_guard.repeated_tool.default_cap/repeatable_cap or add "${toolName}" ` +
         `to tool_call_loop_guard.repeated_tool.exempt_tools in .gsd/PREFERENCES.md ` +
         `(or GSD_TOOL_LOOP_REPEATED_* / GSD_TOOL_LOOP_EXEMPT_TOOLS) if this is expected. ` +
-        `Do not retry this tool or pivot to other tools this turn — stop and respond to the user in text.`,
+        INTERACTIVE_LOOP_GUIDANCE.repeated,
       count: perToolCount,
       escalate,
     };
