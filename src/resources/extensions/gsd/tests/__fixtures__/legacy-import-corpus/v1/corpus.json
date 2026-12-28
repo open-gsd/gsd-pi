@@ -101,7 +101,7 @@
       "role": "coverage",
       "source_count": 12,
       "file_set_hash": "sha256:05bee769d24d1909819068a9948f72966945a88dbc068aca9ca664b60cd078cc",
-      "oracle_hash": "sha256:c31f28ed44fcfbf0c3da7413cf41b1c99325d850064a8123771f7e324f97f395",
+      "oracle_hash": "sha256:039bf326e5818b8a9466496d8f36d2a2eaaa019dc3c44f1acedbad01b1f92785",
       "source_set_hash": "sha256:10bee9c02b783264ae4b644647258a6e1d414d72f755fb85f9b0c1708bbd0273",
       "change_set_hash": "sha256:5506509e1ca6a0277d1fd58a471ccdf6c2eea92cd31fd182cdf43ac8471f96df",
       "diagnosis_count": 6,

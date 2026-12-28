@@ -536,9 +536,10 @@ function applyRow(instruction: LegacyImportApplicationRowInstruction): LegacyImp
   return resultFor(instruction, 1, affected);
 }
 
-function requireSlice(milestoneId: string, sliceId: string): void {
+function requireSlice(milestoneId: string, sliceId: string, dependent?: string): void {
   if (!rowExists("slices", { milestone_id: milestoneId, id: sliceId })) {
-    fail("legacy import slice dependency parent is missing");
+    const owner = dependent === undefined ? "" : ` for ${milestoneId}/${dependent}`;
+    fail(`legacy import slice dependency parent is missing${owner}: ${milestoneId}/${sliceId}`);
   }
 }
 
@@ -546,7 +547,9 @@ function replaceDependencies(
   instruction: Extract<LegacyImportApplicationPlanInstruction, { action: "replace-slice-dependencies" }>,
 ): LegacyImportApplicationInstructionResult {
   requireSlice(instruction.milestoneId, instruction.sliceId);
-  for (const dependency of instruction.dependsOnSliceIds) requireSlice(instruction.milestoneId, dependency);
+  for (const dependency of instruction.dependsOnSliceIds) {
+    requireSlice(instruction.milestoneId, dependency, instruction.sliceId);
+  }
   const params = { ":milestone_id": instruction.milestoneId, ":slice_id": instruction.sliceId };
   const deleted = changes(getDb().prepare(`DELETE FROM slice_dependencies
     WHERE milestone_id = :milestone_id AND slice_id = :slice_id`).run(params));
@@ -914,7 +917,7 @@ function adoptLifecycle(
   if (instruction.lifecycleAction === "update") {
     if (adopted.adopted) fail("legacy import lifecycle shadow repair requires existing canonical authority");
     if (adopted.lifecycleStatus !== instruction.lifecycleStatus) {
-      fail("legacy import lifecycle status does not match canonical authority");
+      fail(`legacy import lifecycle status does not match canonical authority for ${instruction.itemKind} ${instruction.targetKey}: expected ${instruction.lifecycleStatus}, actual ${adopted.lifecycleStatus}`);
     }
     return resultFor(instruction, 0, 0);
   }

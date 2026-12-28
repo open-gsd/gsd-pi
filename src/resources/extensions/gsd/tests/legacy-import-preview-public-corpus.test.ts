@@ -63,9 +63,9 @@ const DEVIATIONS = {
     semantic_hash: "sha256:b5ed8b478e2edb729a94263b0e549ea7207a9c2061d3f94bac3403c4320f435f",
   },
   "lifecycle-truth-matrix": {
-    reason: "t06-conflicting-completeness",
-    counts: [7, 0, 0, 7, 2, 11],
-    semantic_hash: "sha256:88d6a01f1f4007f1747034053b060e841feec4d046febf8b31bb2209de742bb3",
+    reason: "conflicting-completeness-and-missing-slice-dependency",
+    counts: [2, 0, 0, 7, 2, 12],
+    semantic_hash: "sha256:ae9796d92517ff0e9113c30741284d4053a4b3e3708a1ba9391cecd850f330cc",
   },
   "planning-flat-complete": {
     reason: "empty-base-create-instead-of-update",
@@ -265,14 +265,11 @@ test("public legacy Preview returns deterministic read-only artifacts for every 
     "preserve:legacy-worktree-topology:canonical/M008",
   ].sort());
   const lifecycle = results.get("lifecycle-truth-matrix")!;
+  // The manifest names S00 as a dependency of S02 but supplies no S00.
+  // Neither S02 nor its two tasks and their statuses can be created.
   assert.deepEqual(actionKeys(lifecycle), [
     "create:milestone:M001",
-    "create:slice:M001/S02",
     "create:slice:M001/S03",
-    "create:task-status:M001/S02/T01",
-    "create:task-status:M001/S02/T02",
-    "create:task:M001/S02/T01",
-    "create:task:M001/S02/T02",
     "preserve:legacy-artifact:.gsd/milestones/M001/slices/S01/tasks/T01/T01-PLAN.md:narrative",
     "preserve:legacy-artifact:.gsd/milestones/M001/slices/S02/S02-SUMMARY.md:full_summary_md",
     "preserve:legacy-evidence:M001/S02/dependency-junction",
@@ -293,6 +290,7 @@ test("public legacy Preview returns deterministic read-only artifacts for every 
     "incomplete-success-signal",
     "markdown-task-full-summary-md-loss",
     "markdown-task-narrative-loss",
+    "missing-slice-dependency",
     "projection-conflicts-with-adopted-lifecycle",
     "projection-conflicts-with-adopted-lifecycle",
     "slice-summary-upgrades-unchecked-roadmap",
@@ -315,6 +313,7 @@ test("public legacy Preview returns deterministic read-only artifacts for every 
       { disposition: "requires-user" },
       { disposition: "requires-user", target: { kind: "milestone", key: "M002" } },
       { disposition: "requires-user", target: { kind: "milestone", key: "M003" } },
+      { disposition: "requires-user", target: { kind: "slice", key: "M001/S02" } },
       { disposition: "requires-user", target: { kind: "slice", key: "M004/S01" } },
       { disposition: "requires-user", target: { kind: "task", key: "M001/S01/T01" } },
       { disposition: "requires-user", target: { kind: "task", key: "M001/S01/T02" } },

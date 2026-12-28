@@ -602,7 +602,9 @@ function candidatePatch(
         { target_kind: candidate.target.kind, field: inputField },
       );
     }
-    patch[field] = value;
+    patch[field] = adapter.rowSet === "slices" && field === "depends"
+      ? normalizeStoredValue(adapter.rowSet, field, value)
+      : value;
   }
   if (Object.keys(patch).length === 0) {
     fail(
@@ -672,14 +674,41 @@ function targetOrHierarchyIsUnresolved(
   return false;
 }
 
-function overlappingPatchFields(left: PreparedCandidate, right: PreparedCandidate): string[] {
-  return Object.keys(left.patch).filter((field) => Object.hasOwn(right.patch, field));
+function conflictingField(left: PreparedCandidate, right: PreparedCandidate): string | undefined {
+  return Object.keys(left.patch).find((field) => (
+    Object.hasOwn(right.patch, field)
+    && canonicalLegacyImportJson(left.patch[field]) !== canonicalLegacyImportJson(right.patch[field])
+  ));
 }
 
-function patchesConflict(left: PreparedCandidate, right: PreparedCandidate): boolean {
-  return overlappingPatchFields(left, right).some((field) => (
-    canonicalLegacyImportJson(left.patch[field]) !== canonicalLegacyImportJson(right.patch[field])
+function contradictoryRow(left: PreparedCandidate, right: PreparedCandidate, field: string) {
+  const [first, second] = [left, right].sort((a, b) => (
+    a.candidate.raw.locator.start_byte - b.candidate.raw.locator.start_byte
   ));
+  const { raw, candidate_id, target } = first.candidate;
+  const kind = target.kind.replace(/-status$/u, "");
+  const describe = (entry: PreparedCandidate) => {
+    const value = [...canonicalLegacyImportJson(entry.patch[field])];
+    const text = value.length > 80 ? value.slice(0, 79).join("") + "…" : value.join("");
+    return `${text} (line ${entry.candidate.raw.locator.line ?? "?"})`;
+  };
+  return ambiguityFromEvidence(
+    [{ raw, stableId: candidate_id }],
+    { kind, key: target.key },
+    "contradictory-source-row",
+    `One file gives ${kind} ${target.key} two values for ${field}: ${describe(first)} and ${describe(second)}. Keep one value or leave the row out.`,
+  );
+}
+
+function statusConflict(candidate: LegacyImportInterpretationCandidate, wanted: LegacyImportValue, actual: LegacyImportValue) {
+  const kind = candidate.target.kind.replace(/-status$/u, "");
+  const key = candidate.target.key;
+  return ambiguityFromEvidence(
+    [{ raw: candidate.raw, stableId: candidate.candidate_id }],
+    { kind, key },
+    "status-change-contradicts-lifecycle",
+    `The source gives ${kind} ${key} status ${wanted}, but its database lifecycle status is ${actual}. Keep the database row or use a workflow command to change its status.`,
+  );
 }
 
 function ambiguityFromEvidence(
@@ -873,8 +902,9 @@ function lifecycleMatches(
   const hierarchy = requireLifecycleHierarchy(candidate, rows);
   const legacyStatus = typeof hierarchy.status === "string" ? hierarchy.status : null;
   const shadow = compareLifecycleShadow(legacyStatus, normalizedCanonical);
-  return desired === normalizedCanonical
-    && (shadow.kind === "match" || shadow.kind === "semantic_match_exact_delta");
+  const sameStatus = desired === normalizedCanonical
+    || compareLifecycleShadow(desired, normalizedCanonical).kind === "semantic_match_exact_delta";
+  return sameStatus && (shadow.kind === "match" || shadow.kind === "semantic_match_exact_delta");
 }
 
 /**
@@ -892,7 +922,6 @@ function existingRowStatusChange(
   current: JsonRecord,
   rows: ReadonlyMap<string, JsonRecord>,
 ): {
-  lifecycleRow: string;
   adoption?: Omit<LegacyImportPreviewChange, "change_id">;
   conflict?: ReturnType<typeof ambiguityFromEvidence>;
 } | undefined {
@@ -913,21 +942,15 @@ function existingRowStatusChange(
   const lifecycleRow = rowAddress("item_lifecycles", targetAddress(base, statusCandidate).address.identity);
   const lifecycle = rows.get(lifecycleRow);
   if (lifecycle === undefined) {
-    return { lifecycleRow, adoption: makeChange("create", statusCandidate, "existing-row-status-change") };
+    return { adoption: makeChange("create", statusCandidate, "existing-row-status-change") };
   }
   const shadow = compareLifecycleShadow(
     status,
     typeof lifecycle.lifecycle_status === "string" ? lifecycle.lifecycle_status : null,
   ).kind;
-  if (shadow === "match" || shadow === "semantic_match_exact_delta") return { lifecycleRow };
+  if (shadow === "match" || shadow === "semantic_match_exact_delta") return undefined;
   return {
-    lifecycleRow,
-    conflict: ambiguityFromEvidence(
-      [{ raw: candidate.raw, stableId: candidate.candidate_id }],
-      candidate.target,
-      "status-change-contradicts-lifecycle",
-      "The source gives this row a status that disagrees with its lifecycle row in the database. The import does not change the status of a row that has a lifecycle row; a workflow command changes it.",
-    ),
+    conflict: statusConflict(candidate, status, lifecycle.lifecycle_status),
   };
 }
 
@@ -1275,7 +1298,7 @@ export function classifyLegacyImportChanges(
       const hasCompletenessConflict = rowSets.length > 1
         || (!retainedByCompleteSet && otherSourceClaims.length > 0)
         || (authoritativeCandidate !== undefined && otherSourceClaims.some((candidate) => (
-          patchesConflict(authoritativeCandidate, candidate)
+          conflictingField(authoritativeCandidate, candidate) !== undefined
         )));
       if (!hasCompletenessConflict) continue;
 
@@ -1305,43 +1328,137 @@ export function classifyLegacyImportChanges(
   }
 
   const claims = new Map<string, PreparedCandidate[]>();
-  for (const candidate of prepared) {
-    const row = preparedAuthorityRow(candidate);
-    claims.set(row, [...(claims.get(row) ?? []), candidate]);
+  const slices = new Set(base.rows
+    .filter((row) => row.row_set === "slices")
+    .map((row) => memberKey("slices", row.value)));
+  for (const entry of prepared) {
+    const row = preparedAuthorityRow(entry);
+    const { target } = entry.candidate;
+    if (target.kind === "slice" && !excludedRows.has(row) && !targetOrHierarchyIsUnresolved(excludedTargets, target)) {
+      slices.add(target.key);
+    }
+    claims.set(row, [...(claims.get(row) ?? []), entry]);
   }
+  // Decide the whole row before emitting any of its fields. A conflict
+  // between files still takes precedence over two lines in one file.
+  const conflicts = new Map<string, ReturnType<typeof ambiguityFromEvidence>>();
+  const adoptions = new Map<string, Omit<LegacyImportPreviewChange, "change_id">>();
   for (const [row, grouped] of claims) {
-    let hasCrossSourceConflict = false;
-    for (let leftIndex = 0; leftIndex < grouped.length; leftIndex += 1) {
-      const left = grouped[leftIndex];
-      for (const right of grouped.slice(leftIndex + 1)) {
-        const fields = overlappingPatchFields(left, right);
-        if (fields.length === 0) continue;
+    if (excludedRows.has(row)) continue;
+    pairs: for (let i = 0; i < grouped.length; i++) {
+      const left = grouped[i];
+      for (const right of grouped.slice(i + 1)) {
+        const field = conflictingField(left, right);
+        if (field === undefined) continue;
         if (left.candidate.provenance.source_id !== right.candidate.provenance.source_id) {
-          if (patchesConflict(left, right)) hasCrossSourceConflict = true;
-          continue;
+          conflicts.set(row, ambiguityFor(grouped));
+          break pairs;
         }
-        if (patchesConflict(left, right)) {
-          fail(
-            "LEGACY_IMPORT_CLASSIFICATION_CANDIDATE_INCONSISTENT",
-            "legacy import source has contradictory row and field candidates",
-            { source_id: left.candidate.provenance.source_id },
-          );
-        }
+        if (!conflicts.has(row)) conflicts.set(row, contradictoryRow(left, right, field));
       }
     }
-    if (!hasCrossSourceConflict || excludedRows.has(row)) continue;
-    excludedRows.add(row);
-    const ambiguity = ambiguityFor(grouped);
-    diagnoses.push(ambiguity.diagnosis);
-    resolutions.push(ambiguity.resolution);
+    if (conflicts.has(row)) continue;
+
+    const explicit = grouped.find(({ address }) => address.rowSet === "item_lifecycles");
+    for (const entry of grouped) {
+      const { candidate, address, patch } = entry;
+      if (targetOrHierarchyIsUnresolved(excludedTargets, candidate.target)) continue;
+      const current = rows.get(rowAddress(address.rowSet, address.identity));
+      if (current === undefined) continue;
+      if (address.rowSet === "item_lifecycles") {
+        if (patch.lifecycle_status !== current.lifecycle_status && !lifecycleMatches(entry, current, rows)) {
+          conflicts.set(row, statusConflict(candidate, patch.lifecycle_status, current.lifecycle_status));
+          break;
+        }
+      } else {
+        // An exact SUMMARY claim supplies the final shadow, including when
+        // it repairs stale checkbox text. An open-status no-op does not.
+        if (explicit && explicit.patch.lifecycle_status === rows.get(
+          rowAddress(explicit.address.rowSet, explicit.address.identity),
+        )?.lifecycle_status) continue;
+        const change = existingRowStatusChange(base, entry, current, rows);
+        if (change?.conflict) conflicts.set(row, change.conflict);
+        if (!explicit && change?.adoption) adoptions.set(row, change.adoption);
+      }
+    }
   }
 
-  // The lifecycle rows that a candidate claims by itself. The source decides
-  // those, so the status rule of an existing row below leaves them alone.
-  const claimedLifecycles = new Set(prepared
-    .filter(({ address }) => address.rowSet === "item_lifecycles")
-    .map(({ address }) => rowAddress(address.rowSet, address.identity)));
+  // A dependency may have no candidate at all (for example an unread
+  // roadmap line). Conflicting candidates are handled by the walk below.
+  for (const { candidate, address, patch } of prepared) {
+    const { target, raw, candidate_id } = candidate;
+    if (target.kind !== "slice" || !Array.isArray(patch.depends)) continue;
+    const row = completeAuthorityRow("slices", target.key);
+    if (conflicts.has(row) || excludedRows.has(row) || targetOrHierarchyIsUnresolved(excludedTargets, target)) continue;
+    const [milestone, slice] = target.key.split("/");
+    const self = patch.depends.includes(slice);
+    const missing = patch.depends.map((id) => `${milestone}/${id}`).filter((key) => !slices.has(key));
+    if (!self && missing.length === 0) continue;
+    // An unchanged claim emits no write, even if the stored list is stale.
+    const current = rows.get(rowAddress(address.rowSet, address.identity));
+    if (current && valuesMatch(address.rowSet, current, patch)) continue;
+    const hint = !self && sourcesById.get(raw.source_id)?.path.endsWith("-ROADMAP.md")
+      ? " A missing slice may have been skipped."
+      : "";
+    conflicts.set(row, ambiguityFromEvidence(
+      [{ raw, stableId: candidate_id }],
+      { kind: "slice", key: target.key },
+      self ? "self-slice-dependency" : "missing-slice-dependency",
+      `Slice ${target.key} depends on ${self ? "itself" : "missing " + missing.join(", ")}.${hint} Fix the dependency or leave the slice out.`,
+    ));
+  }
+
+  // Only an absent parent prevents a child from being written. Follow the
+  // reverse edges once per missing row, even for cycles or out-of-order plans.
+  if (conflicts.size > 0) {
+    const absent = new Set<string>();
+    const dependents = new Map<string, Map<string, string>>();
+    for (const entry of prepared) {
+      const { candidate, address, patch } = entry;
+      const { key, kind } = candidate.target;
+      if (asHierarchyKind(kind.replace(/-status$/u, "")) === undefined) continue;
+      if (!rows.has(address.hierarchyAddress ?? rowAddress(address.rowSet, address.identity))) absent.add(key);
+      const [milestone, slice, task] = key.split("/");
+      const parents: string[] = [];
+      if (slice !== undefined) parents.push(milestone);
+      if (task !== undefined) parents.push(`${milestone}/${slice}`);
+      if (kind === "slice" && Array.isArray(patch.depends)) {
+        for (const id of patch.depends) parents.push(`${milestone}/${id}`);
+      }
+      for (const parent of parents) {
+        const children = dependents.get(parent) ?? new Map<string, string>();
+        children.set(key, preparedAuthorityRow(entry));
+        dependents.set(parent, children);
+      }
+    }
+    for (const [row, { diagnosis, resolution }] of conflicts) {
+      excludedRows.add(row);
+      const target = resolution.target!;
+      if (asHierarchyKind(target.kind.replace(/-status$/u, "")) !== undefined) {
+        const blocked = new Set([target.key]);
+        for (const key of blocked) {
+          if (!absent.has(key)) continue;
+          for (const [child, childRow] of dependents.get(key) ?? []) {
+            blocked.add(child);
+            excludedRows.add(childRow);
+          }
+        }
+        blocked.delete(target.key);
+        if (blocked.size > 0) {
+          diagnosis.message += ` Also kept out: ${[...blocked].sort(compareText).join(", ")}.`;
+          const { diagnosis_id: _, ...value } = diagnosis;
+          diagnosis.diagnosis_id = hashLegacyImportValue({ ...value, target });
+          resolution.diagnosis_id = diagnosis.diagnosis_id;
+        }
+      }
+      diagnoses.push(diagnosis);
+      resolutions.push(resolution);
+    }
+  }
   const pendingChanges: Array<Omit<LegacyImportPreviewChange, "change_id">> = [];
+  for (const [row, adoption] of adoptions) {
+    if (!excludedRows.has(row)) pendingChanges.push(adoption);
+  }
   const orderedCandidates = [...prepared].sort((left, right) => {
     const fieldOrder = Number(left.address.field !== undefined) - Number(right.address.field !== undefined);
     const patchBreadth = Object.keys(right.patch).length - Object.keys(left.patch).length;
@@ -1398,21 +1515,11 @@ export function classifyLegacyImportChanges(
       rows.set(key, { ...patch });
       continue;
     }
-    const statusChange = existingRowStatusChange(base, preparedCandidate, current, rows);
-    if (statusChange !== undefined && !claimedLifecycles.has(statusChange.lifecycleRow)) {
-      if (statusChange.conflict !== undefined) {
-        diagnoses.push(statusChange.conflict.diagnosis);
-        resolutions.push(statusChange.conflict.resolution);
-        excludedRows.add(preparedAuthorityRow(preparedCandidate));
-        continue;
-      }
-      if (statusChange.adoption !== undefined) pendingChanges.push(statusChange.adoption);
-    }
     const equal = address.rowSet === "item_lifecycles"
       ? lifecycleMatches(preparedCandidate, current, rows)
       : valuesMatch(address.rowSet, current, patch);
-    Object.assign(current, patch);
     if (!equal) {
+      Object.assign(current, patch);
       pendingChanges.push(makeChange(
         "update",
         candidate,

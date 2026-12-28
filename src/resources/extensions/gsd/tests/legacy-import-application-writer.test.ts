@@ -599,7 +599,7 @@ test("writer replaces slice dependencies as one exact set", () => {
   const invalid = { ...instruction, dependsOnSliceIds: ["S99"] };
   expectWriterFailure(
     () => applyImport(invalidArtifact, planFor(invalidArtifact, [invalid])),
-    /^legacy import slice dependency parent is missing$/,
+    /^legacy import slice dependency parent is missing.*M001\/S03.*M001\/S99$/,
   );
   assert.deepEqual(durableSnapshot(), before);
 });
@@ -645,6 +645,12 @@ test("writer adopts only a missing lifecycle at state version zero without fabri
   adoptSeededTask();
   const existingArtifact = emptyPreview(1, 0, "existing-lifecycle");
   const before = durableSnapshot();
+  const repair = { ...instruction, lifecycleAction: "update" as const };
+  expectWriterFailure(
+    () => applyImport(existingArtifact, planFor(existingArtifact, [repair])),
+    /task M001\/S01\/T01.*expected completed.*actual pending/,
+  );
+  assert.deepEqual(durableSnapshot(), before);
   expectWriterFailure(
     () => applyImport(existingArtifact, planFor(existingArtifact, [instruction])),
     /^legacy import lifecycle already exists or was not adopted exactly$/,

@@ -85,3 +85,16 @@ export function parseLegacyImportForwardRepairChoices(args: string): LegacyImpor
   }
   return choices;
 }
+
+/** Rebuild the command from parsed choices only. Preview text includes untrusted file content. */
+export function formatRecoverChoiceFlags(
+  previewChoices: readonly LegacyImportPreviewResolutionChoice[],
+  fileRows: readonly string[],
+  forwardRepairChoices: readonly LegacyImportForwardRepairChoice[],
+): string[] {
+  return [
+    ...previewChoices.map(({ diagnosis_id }) => formatLegacyImportPreviewChoice(diagnosis_id)),
+    ...fileRows.map(formatLegacyImportKnowledgeFileRowChoice),
+    ...forwardRepairChoices.map((choice) => formatLegacyImportForwardRepairChoice(choice, choice.decision)),
+  ];
+}

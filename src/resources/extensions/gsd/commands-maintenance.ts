@@ -41,6 +41,7 @@ import {
 } from "./legacy-import-recovery-action.js";
 import {
   formatLegacyImportForwardRepairChoice,
+  formatRecoverChoiceFlags,
   parseLegacyImportForwardRepairChoices,
   parseLegacyImportKnowledgeFileRowChoices,
   parseLegacyImportPreviewChoices,
@@ -571,6 +572,7 @@ async function confirmRecover(
   ctx: ExtensionCommandContext,
   prepared: Readonly<PreparedVerifiedRecoverApplication>,
   approvedPreviewHash: string | null,
+  choiceFlags: readonly string[],
   markdown: HierarchyCounts,
   beforeDb: HierarchyCounts,
 ): Promise<boolean> {
@@ -589,7 +591,7 @@ async function confirmRecover(
 
   if (approvedPreviewHash !== null) {
     if (approvedPreviewHash !== prepared.preview.preview_hash) {
-      throw new Error("gsd recover approval does not match the sealed Import Preview");
+      throw new Error("gsd recover approval does not match the sealed Import Preview. Run gsd recover again and approve the new Preview.");
     }
     return true;
   }
@@ -606,8 +608,9 @@ async function confirmRecover(
     return true;
   }
 
+  const approval = ["/gsd recover", `--preview=${prepared.preview.preview_hash}`, ...choiceFlags].join(" ");
   ctx.ui.notify(
-    `${warningText}\n\nNo database changes made. Re-run /gsd recover --preview=${prepared.preview.preview_hash} to approve this exact Preview.`,
+    `${warningText}\n\nNo database changes made. Re-run ${approval} to approve this exact Preview.`,
     "warning",
   );
   return false;
@@ -672,6 +675,9 @@ export function formatLegacyImportErrorBaseline(err: StructuredLegacyImportError
  * gets.
  */
 function explainKnownLegacyImportError(err: StructuredLegacyImportError): string | null {
+  if (err.code === "LEGACY_IMPORT_PREVIEW_RESOLUTION_INVALID") {
+    return "Run gsd recover again and use the choices shown in the new Preview.";
+  }
   if (err.code === "LEGACY_IMPORT_CLASSIFICATION_LIFECYCLE_AUTHORITY_INVALID") {
     const targetKey = typeof err.context?.target_key === "string" ? err.context.target_key : undefined;
     if (!targetKey) return null;
@@ -826,6 +832,7 @@ export async function handleRecover(
       const prepared = previewChoices.length === 0
         ? created
         : resolvePreparedVerifiedRecoverApplication(created, previewChoices);
+      const choiceFlags = formatRecoverChoiceFlags(previewChoices, knowledgeFileRows, forwardRepairChoices);
       const unresolved = formatUnresolvedRecoverDiagnoses(prepared);
       if (unresolved) {
         ctx.ui.notify(
@@ -835,6 +842,7 @@ export async function handleRecover(
             unresolved,
             "",
             "Fix the source markdown, or re-run gsd recover with the shown --choice options, then approve the new Preview hash.",
+            ...(choiceFlags.length ? [`Include your previous choices too: ${choiceFlags.join(" ")}`] : []),
             "No database changes made.",
           ].join("\n"),
           "error",
@@ -845,6 +853,7 @@ export async function handleRecover(
         ctx,
         prepared,
         requestedPreviewApproval(args),
+        choiceFlags,
         markdown,
         beforeDb,
       ))) return;

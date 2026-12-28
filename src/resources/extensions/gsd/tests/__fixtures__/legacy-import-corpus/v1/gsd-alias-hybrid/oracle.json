@@ -341,7 +341,7 @@
         "line": 1
       },
       "raw_value": "# M003: Flat services duplicate",
-      "message": "Two flat directories identify milestone M003, so neither path can become canonical."
+      "message": "Directories 03-platform, 03-services identify milestone M003. Neither is imported. Rename or move one."
     },
     {
       "diagnosis_id": "diagnosis-hybrid-ambiguous-team-m007",

@@ -556,7 +556,7 @@ Even a change in the generated header can make two UAT texts differ. A leftover 
 
 **What it means:** The ADR-013 memory-store consolidation preflight scanner found legacy knowledge that is not yet represented in the canonical `memories` table. It checks active `decisions` rows for matching `structured_fields.sourceDecisionId` markers and `.gsd/KNOWLEDGE.md` table rows for matching `sourceKnowledgeId` markers. The scanner is read-only and is intended to block destructive cutover until migration coverage is visible.
 
-**Fix:** Run `/gsd doctor` to inspect the counts and sample rows. Decisions are backfilled into `memories` at session start. A `.gsd/KNOWLEDGE.md` row that exists only in the file (for example after a fresh clone or a pull of a teammate's rows) is never imported at session start. Nothing is lost: the row stays in the file, the render keeps it, and sessions still read it. To import these rows, run `/gsd recover`, read the Preview, and approve it with the `--preview=<sha256>` it prints. The Preview lists each Rule, Pattern and Lesson row it imports and each part of the file it does not import. The warning stops when every row is imported. Do not capture the row again with `/gsd knowledge`: that adds a second row with a new id and does not clear the warning. Do not delete legacy `DECISIONS.md`, `KNOWLEDGE.md`, or database rows just to silence the warning.
+**Fix:** Run `/gsd doctor` to inspect the counts and sample rows. Decisions are backfilled into `memories` at session start. A `.gsd/KNOWLEDGE.md` row that exists only in the file (for example after a fresh clone or a pull of a teammate's rows) is never imported at session start. Nothing is lost: the row stays in the file, the render keeps it, and sessions still read it. To import these rows, run `/gsd recover`, read the Preview, and copy the full approval command with its `--preview` and any `--choice` options. The Preview lists each Rule, Pattern and Lesson row it imports and each part of the file it does not import. The warning stops when every row is imported. Do not capture the row again with `/gsd knowledge`: that adds a second row with a new id and does not clear the warning. Do not delete legacy `DECISIONS.md`, `KNOWLEDGE.md`, or database rows just to silence the warning.
 
 ### Transient `EBUSY` / `EPERM` / `EACCES` while writing `.gsd/` files
 
@@ -758,10 +758,10 @@ Use this only when the database is missing, damaged, or known to be stale but th
 
 ```bash
 /gsd recover
-# Then re-run with the exact --preview=<sha256> printed by the command.
+# Resolve any decisions, then copy the printed command with --preview and all --choice options.
 ```
 
-`/gsd recover` prints a sealed legacy Preview; its `--preview=<sha256>` follow-up applies that unchanged preview through a verified, backed-up Import Application and preserves database rows absent from markdown. It then assesses whether the retained backup may still be restored or whether later canonical work requires Forward Repair. Follow the exact evidence-bound action printed by the command; see [Migration from v1](./migration.md#post-migration) for the authoritative recovery contract. Normal runtime does not silently import markdown projections, and worktree markdown is not synced back as authoritative state.
+`/gsd recover` prints a sealed legacy Preview. The approval command includes the hash and any reviewed choices. It applies that unchanged preview through a verified, backed-up Import Application and preserves database rows absent from markdown. It then assesses whether the retained backup may still be restored or whether later canonical work requires Forward Repair. Follow the exact evidence-bound action printed by the command; see [Migration from v1](./migration.md#post-migration) for the authoritative recovery contract. Normal runtime does not silently import markdown projections, and worktree markdown is not synced back as authoritative state.
 
 For non-TTY environments (CI, cron, scripted automation), `gsd headless recover` has the same semantics without an interactive prompt. See the [commands reference](./commands.md#gsd-headless-recover) for evidence-bound restore and Forward Repair flags.
 
