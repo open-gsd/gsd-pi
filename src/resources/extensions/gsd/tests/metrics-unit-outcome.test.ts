@@ -7,7 +7,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import {
@@ -18,7 +18,9 @@ import {
   recordUnitOutcome,
   loadLedgerFromDisk,
   type MetricsLedger,
+  type UnitMetrics,
 } from "../metrics.js";
+import { drainLogs } from "../workflow-logger.js";
 
 function mockCtx(): any {
   return {
@@ -127,6 +129,94 @@ test("#3317 recordUnitOutcome is a no-op without a ledger, without a row, or whe
     assert.equal(getLedger()?.units[0]?.finishedAt, finishedAt);
   } finally {
     try { chmodSync(join(base, ".gsd"), 0o755); } catch { /* restored in finally of the project */ }
+    resetMetrics();
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+function holdMetricsLock(base: string): string {
+  const runtime = join(base, ".gsd", "runtime");
+  mkdirSync(runtime, { recursive: true });
+  const lock = join(runtime, "metrics.lock");
+  const fd = openSync(lock, "w");
+  closeSync(fd);
+  writeFileSync(lock, `99999\n${new Date().toISOString()}\n`);
+  return lock;
+}
+
+function peerRow(): UnitMetrics {
+  return {
+    type: "plan-slice",
+    id: "M001/S02",
+    model: "test-model",
+    startedAt: 4000,
+    finishedAt: 4500,
+    tokens: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, total: 2 },
+    cost: 0.01,
+    toolCalls: 1,
+    assistantMessages: 1,
+    userMessages: 0,
+  };
+}
+
+test("#3317 a held lock keeps the peer row and stores the outcome on the next save", { timeout: 10_000 }, () => {
+  const base = makeProject();
+  let lock = "";
+  try {
+    resetMetrics();
+    initMetrics(base);
+    snapshotUnitMetrics(mockCtx(), "execute-task", "M001/S01/T01", 1000, "test-model");
+
+    const disk = JSON.parse(readFileSync(join(base, ".gsd", "metrics.json"), "utf8")) as MetricsLedger;
+    disk.units.push(peerRow());
+    writeFileSync(join(base, ".gsd", "metrics.json"), `${JSON.stringify(disk)}\n`);
+
+    lock = holdMetricsLock(base);
+    recordUnitOutcome({ type: "execute-task", id: "M001/S01/T01", startedAt: 1000 }, "completed");
+
+    const duringLock = loadLedgerFromDisk(base);
+    assert.ok(
+      duringLock?.units.some((unit) => unit.id === "M001/S02"),
+      "the row of the other session must still be on disk",
+    );
+
+    rmSync(lock, { force: true });
+    snapshotUnitMetrics(mockCtx(), "plan-slice", "M001/S01", 5000, "test-model");
+    const afterNext = loadLedgerFromDisk(base);
+    assert.ok(afterNext?.units.some((unit) => unit.id === "M001/S02"), "the peer row must survive the next save");
+    assert.equal(
+      afterNext?.units.find((unit) => unit.id === "M001/S01/T01")?.outcome,
+      "completed",
+      "the next ordinary save must store the outcome",
+    );
+  } finally {
+    try { rmSync(lock, { force: true }); } catch { /* already released */ }
+    resetMetrics();
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("#3317 a failed folder write logs a warning with no path", () => {
+  const base = makeProject();
+  try {
+    resetMetrics();
+    initMetrics(base);
+    snapshotUnitMetrics(mockCtx(), "execute-task", "M001/S01/T01", 1000, "test-model");
+    drainLogs();
+    rmSync(join(base, ".gsd", "runtime"), { recursive: true, force: true });
+    chmodSync(join(base, ".gsd"), 0o555);
+    recordUnitOutcome({ type: "execute-task", id: "M001/S01/T01", startedAt: 1000 }, "completed");
+    chmodSync(join(base, ".gsd"), 0o755);
+
+    const warnings = drainLogs().filter((entry) => entry.message.includes("recordUnitOutcome"));
+    assert.ok(warnings.length > 0, "a failed save must log a warning");
+    for (const warning of warnings) {
+      assert.equal(warning.message.includes(base), false, warning.message);
+      assert.equal(warning.message.includes("/"), false, warning.message);
+      assert.match(warning.message, /EACCES|EPERM|EROFS|ENOENT|unknown/);
+    }
+  } finally {
+    try { chmodSync(join(base, ".gsd"), 0o755); } catch { /* restored before cleanup */ }
     resetMetrics();
     rmSync(base, { recursive: true, force: true });
   }

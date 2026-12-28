@@ -305,12 +305,20 @@ export function getLedger(): MetricsLedger | null {
   return ledger;
 }
 
+function saveErrorCode(err: unknown): string {
+  if (err && typeof err === "object" && "code" in err && typeof err.code === "string" && err.code.length > 0) {
+    return err.code;
+  }
+  return "unknown";
+}
+
 /**
  * Record how a start ended, after the outcome is known.
  * No ledger or no matching row is a no-op. A folder write that fails is
  * silent, because saveMetricsLedger drops that error. A save that throws
  * is logged and swallowed so a metrics write cannot turn a finished unit
- * into an error.
+ * into an error. When the lock is not free, the outcome stays in memory
+ * and the next ordinary save stores it.
  */
 export function recordUnitOutcome(
   key: { type: string; id: string; startedAt: number },
@@ -323,11 +331,11 @@ export function recordUnitOutcome(
   if (!row) return;
   row.outcome = outcome;
   try {
-    saveLedger(basePath, ledger);
+    saveLedger(basePath, ledger, { requireLock: true });
   } catch (err) {
     logWarning(
       "fs",
-      `recordUnitOutcome: could not save the ledger: ${err instanceof Error ? err.message : String(err)}`,
+      `recordUnitOutcome: could not save the ledger: ${saveErrorCode(err)}`,
     );
   }
 }
@@ -1102,7 +1110,7 @@ function releaseLock(lockPath: string): void {
  * within the timeout — better to potentially overwrite than to lose data
  * entirely.
  */
-function saveLedger(base: string, data: MetricsLedger): void {
+function saveLedger(base: string, data: MetricsLedger, options?: { requireLock?: boolean }): void {
   const path = metricsPath(base);
   const lockPath = join(gsdRoot(base), "runtime", "metrics.lock");
   mkdirSync(join(gsdRoot(base), "runtime"), { recursive: true });
@@ -1123,6 +1131,11 @@ function saveLedger(base: string, data: MetricsLedger): void {
     } finally {
       releaseLock(lockPath);
     }
+  } else if (options?.requireLock) {
+    // The outcome is optional. Leave the disk ledger alone so a peer row
+    // written by another session is not lost. The next ordinary save stores
+    // the outcome that is already in memory.
+    return;
   } else {
     // Lock could not be acquired within the timeout. Fall back to a direct
     // write (no cross-process merge) to avoid losing this worker's data
