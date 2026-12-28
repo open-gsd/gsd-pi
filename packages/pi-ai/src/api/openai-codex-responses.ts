@@ -910,9 +910,9 @@ async function* parseSSE(
 		}
 	} finally {
 		signal?.removeEventListener("abort", cancelRead);
-		try {
-			await reader.cancel();
-		} catch {}
+		// A terminal event may end parsing before EOF. Transport cleanup can hang
+		// even after the response is complete, so do not await cancellation.
+		cancelRead();
 		try {
 			reader.releaseLock();
 		} catch {}
