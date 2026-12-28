@@ -64,7 +64,7 @@ Quick-task right-sizing flags are composable. Use `--discuss` to surface design 
 | `/gsd hooks` | Show configured post-unit and pre-dispatch hooks |
 | `/gsd run-hook` | Manually trigger a specific hook |
 | `/gsd migrate` | Preview a v1 `.planning` migration to DB-backed `.gsd`; apply it with `--preview=<sha256>` |
-| `/gsd recover` | Preview a legacy markdown import, then approve its exact hash through a verified, backed-up Import Application |
+| `/gsd recover` | Review the legacy Markdown import, then copy the full approval command including any `--choice` options |
 | `/gsd recover <recoveryActionId>` | Resume one repaired, terminal Task recovery abort after supplying repair and verification evidence |
 | `/gsd rebuild markdown` | Rebuild markdown projections from the canonical database; stale completion projections are quarantined, not imported |
 
@@ -184,7 +184,7 @@ gsd headless              # run auto mode
 gsd headless next         # run a single unit
 gsd quick --output-format json "fix typo"  # structured quick-task result
 gsd headless query        # JSON snapshot without a model session
-gsd headless recover      # print the sealed recovery Preview; re-run with --preview=<sha256:...> to apply it
+gsd headless recover      # review the Preview, then copy the full approval command
 gsd headless --timeout 3600000 auto  # one hour per attempt
 gsd auto --thinking medium           # auto shorthand with thinking override
 gsd headless new-milestone --context brief.md --auto
@@ -206,7 +206,7 @@ The limit applies to each attempt: a restart after a crash starts it again. It d
 
 ### `gsd headless recover`
 
-The first run prints the sealed Preview and exits without mutating state. Re-running with the recorded `--preview=<sha256:...>` hash selects and applies that recorded recovery. See the [authoritative commands reference](https://github.com/open-gsd/gsd-pi/blob/main/docs/user-docs/commands.md#gsd-headless-recover) for the sealed Preview approval flow, evidence-bound recovery flags, and exit behavior.
+The first run prints the sealed Preview and exits without mutating state. Resolve any open decisions, keeping your earlier choices. `gsd headless recover` prints a complete approval command with the Preview hash and every `--choice` option. See the [authoritative commands reference](https://github.com/open-gsd/gsd-pi/blob/main/docs/user-docs/commands.md#gsd-headless-recover) for the sealed Preview approval flow, evidence-bound recovery flags, and exit behavior.
 
 ### `gsd headless query`
 

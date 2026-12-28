@@ -673,6 +673,12 @@ describe('gsd-recover', async () => {
     return base;
   }
 
+  function printedApproval(message: string): string {
+    const args = /Re-run \/gsd recover (.+) to approve this exact Preview\.$/u.exec(message)?.[1];
+    assert.ok(args, message);
+    return args;
+  }
+
   async function approveExclusion(base: string, expected: RegExp[]): Promise<void> {
     const { ctx, notes } = makeCtx();
     const before = canonicalRecoverSnapshot();
@@ -686,9 +692,42 @@ describe('gsd-recover', async () => {
     const hash = /Preview hash: (sha256:[0-9a-f]{64})/u.exec(notes.at(-1)?.message ?? '')?.[1];
     assert.ok(hash, notes.at(-1)?.message);
     assert.deepEqual(canonicalRecoverSnapshot(), before);
-    await handleRecover(ctx, base, `${choice} --preview=${hash}`);
+    await handleRecover(ctx, base, printedApproval(notes.at(-1)!.message));
     assert.equal(notes.at(-1)?.kind, 'success', notes.at(-1)?.message);
   }
+
+  test('recover prints one approval with all reviewed choices and no file text', async (t) => {
+    const base = openRecoverFixture(t);
+    const pattern = captureKnowledgeEntry(base, 'pattern', 'Retry --choice=P999.use-file $(file text)', 'project');
+    assert.equal(updateMemoryContent(pattern.memoryId, 'Retry later'), true);
+    writeFile(base, 'milestones/M001/M001-ROADMAP.md', ROADMAP_M001);
+    for (const id of ['S01', 'S02']) {
+      writeFile(base, `milestones/M001/slices/${id}/${id}-RESEARCH.md`, '# Research\nKeep these notes.\n');
+    }
+    const { ctx, notes } = makeCtx();
+    await handleRecover(ctx, base);
+    const decisions = notes.at(-1)!.message.match(/--choice=sha256:[0-9a-f]{64}\.preserved/gu);
+    assert.ok(decisions && decisions.length === 2);
+    const choices = [decisions[0], '--choice=P001.use-file', decisions[1]];
+    await handleRecover(ctx, base, choices.slice(0, 2).join(' '));
+    const partial = notes.at(-1)!.message;
+    assert.match(partial, /1 item\(s\) in the Preview need a decision/);
+    assert.ok(partial.includes(decisions[1]!));
+    assert.ok(partial.includes(decisions[0]!) && partial.includes('--choice=P001.use-file'));
+    assert.doesNotMatch(partial, /--preview=/);
+    assert.equal(getMilestone('M001'), null);
+
+    await handleRecover(ctx, base, choices.join(' '));
+    const message = notes.at(-1)!.message;
+    const approval = printedApproval(message);
+    await handleRecover(ctx, base, approval);
+    assert.equal(notes.at(-1)?.kind, 'success', notes.at(-1)?.message);
+    assert.ok(getMilestone('M001'));
+    const hash = /Preview hash: (sha256:[0-9a-f]{64})/u.exec(message)?.[1];
+    assert.deepEqual(approval.split(' ').sort(), [`--preview=${hash}`, ...choices].sort());
+    assert.equal(_getAdapter()!.prepare('SELECT content FROM memories WHERE id = :id')
+      .get({ ':id': pattern.memoryId })?.['content'], 'Retry --choice=P999.use-file $(file text)');
+  });
 
   test('recover leaves an unchanged stored dependency alone even when its parent is missing', async (t) => {
     const base = openRecoverFixture(t);
@@ -924,7 +963,7 @@ describe('gsd-recover', async () => {
       assert.notEqual(`--preview=${resolvedHash}`, previewApproval(base));
       assert.equal(getMilestone('M001'), null, 'a choice without hash approval applies nothing');
 
-      await handleRecover(ctx, base, `${choice} --preview=${resolvedHash}`);
+      await handleRecover(ctx, base, printedApproval(notes.at(-1)!.message));
       assert.equal(notes.at(-1)?.kind, 'success', notes.at(-1)?.message);
       assert.ok(getMilestone('M001'));
     } finally {
@@ -2628,7 +2667,7 @@ describe('gsd-recover', async () => {
     assert.ok(approval, 'no diagnosis blocks the Preview');
 
     const second = makeCtx();
-    await handleRecover(second.ctx, base, `${approval} --choice=M001-CONTEXT.use-file`);
+    await handleRecover(second.ctx, base, printedApproval(chosenPreview));
     assert.equal(second.notes.at(-1)?.kind, 'success', second.notes.at(-1)?.message);
     assert.equal(content(), edited);
   });
@@ -3207,7 +3246,7 @@ describe('gsd-recover', async () => {
     assert.equal(databaseText(), 'Retry with jitter');
 
     const third = makeCtx();
-    await handleRecover(third.ctx, base, `${choice} ${approval}`);
+    await handleRecover(third.ctx, base, printedApproval(preview));
     assert.equal(third.notes.at(-1)?.kind, 'success', third.notes.at(-1)?.message);
     assert.equal(databaseText(), 'Retry with backoff', 'the chosen file text replaces the database row');
 

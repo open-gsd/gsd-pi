@@ -94,7 +94,7 @@
 | `/gsd hooks` | 查看已配置的 post-unit 和 pre-dispatch hooks |
 | `/gsd run-hook` | 手动触发一个指定 hook |
 | `/gsd migrate` | 将 v1 的 `.planning` 目录迁移到 `.gsd` 格式 |
-| `/gsd recover` | 预览一次显式的旧版 markdown 导入，然后使用 `/gsd recover --preview=<sha256>` 批准所显示的精确哈希 |
+| `/gsd recover` | 预览一次显式的旧版 markdown 导入，然后复制完整的批准命令，保留哈希和所有 `--choice` 选项 |
 | `/gsd recover <recoveryActionId>` | 提供修复说明和验证证据后，恢复一个已修复的 Task recovery abort 或 remediation |
 | `/gsd rebuild markdown` | 用数据库重建 Markdown，不导入文件中的修改。另行保留已编辑的生成文件。 |
 | `/gsd db bind` | 原工作目录已移动或删除时，将项目数据库绑定到当前工作目录。 |
@@ -349,7 +349,7 @@ echo "Build a CLI tool" | gsd headless new-milestone --context -
 
 `next` 和 `quick` 不会仅因 15 秒没有输出而结束，每次尝试的时限仍然有效。
 
-- `gsd headless recover` 会先预览旧版 Markdown 导入。核对后使用输出中的 `--preview=...` 批准。它不能恢复指定的任务。
+- `gsd headless recover` 会先预览旧版 Markdown 导入。核对后复制完整的批准命令，保留 `--preview` 和所有 `--choice` 选项。它不能恢复指定的任务。
 - `gsd headless discard-milestone M015 --orphan-only` 只删除未使用且没有生命周期记录的数据库预留项。已有生命周期记录的 milestone 请用 `/gsd discard <milestone-id>` 取消并保留历史。
 
 ### `gsd headless query`

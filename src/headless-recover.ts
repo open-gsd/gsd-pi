@@ -84,6 +84,7 @@ async function loadExtensionModules() {
   }
   if (typeof formatLegacyImportForwardRepairChoice !== 'function'
     || typeof parseLegacyImportForwardRepairChoices !== 'function'
+    || typeof choiceTokenModule.formatRecoverChoiceFlags !== 'function'
     || typeof choiceTokenModule.parseLegacyImportPreviewChoices !== 'function'
     || typeof choiceTokenModule.parseLegacyImportKnowledgeFileRowChoices !== 'function'
     || typeof workspaceModule.resolvePreparedVerifiedRecoverApplication !== 'function'
@@ -105,6 +106,11 @@ async function loadExtensionModules() {
     parseLegacyImportRecoveryAction: parseLegacyImportRecoveryAction as ParseLegacyImportRecoveryAction,
     formatLegacyImportForwardRepairChoice: formatLegacyImportForwardRepairChoice as FormatLegacyImportForwardRepairChoice,
     parseLegacyImportForwardRepairChoices: parseLegacyImportForwardRepairChoices as ParseLegacyImportForwardRepairChoices,
+    formatRecoverChoiceFlags: choiceTokenModule.formatRecoverChoiceFlags as (
+      previewChoices: readonly PreviewResolutionChoice[],
+      fileRows: readonly string[],
+      forwardRepairChoices: readonly ForwardRepairChoice[],
+    ) => string[],
     parseLegacyImportPreviewChoices: choiceTokenModule.parseLegacyImportPreviewChoices as (
       args: string,
     ) => PreviewResolutionChoice[],
@@ -283,11 +289,13 @@ export async function handleRecover(
       if (previewChoices.length > 0) {
         prepared = modules.resolvePreparedVerifiedRecoverApplication(prepared, previewChoices)
       }
+      const choiceFlags = modules.formatRecoverChoiceFlags(previewChoices, knowledgeFileRows, choices)
       const unresolved = modules.formatUnresolvedRecoverDiagnoses(prepared)
       if (unresolved) {
         process.stderr.write(
           `[headless] recover: the Preview needs a decision before it can be applied:\n${unresolved}\n`
-            + '[headless] recover: import not applied; fix the source markdown or re-run with the shown --choice options, then approve the new Preview hash\n',
+            + '[headless] recover: import not applied; fix the source markdown or run gsd headless recover again with the remaining --choice options shown above.\n'
+            + (choiceFlags.length ? `Include your previous choices too: ${choiceFlags.join(' ')}\n` : ''),
         )
         return { exitCode: 1 }
       }
@@ -296,9 +304,10 @@ export async function handleRecover(
         .find((value): value is string => value !== undefined)
       if (approvedPreviewHash !== prepared.preview.preview_hash) {
         process.stderr.write(`[headless] recover: ${prepared.authorizationText}\n`)
-        process.stderr.write(
-          `[headless] recover: import not applied; re-run with --preview=${prepared.preview.preview_hash}\n`,
-        )
+        const approval = [`--preview=${prepared.preview.preview_hash}`, ...choiceFlags].join(' ')
+        // Automation reads "re-run with --preview=..." on previews without choices.
+        const hint = choiceFlags.length ? 'to approve this exact Preview, run:' : `re-run with ${approval}`
+        process.stderr.write(`[headless] recover: import not applied; ${hint}\ngsd headless recover ${approval}\n`)
         return { exitCode: 1 }
       }
       application = await modules.applyPreparedVerifiedRecoverApplication(prepared, approvedPreviewHash)

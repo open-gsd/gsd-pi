@@ -123,7 +123,7 @@ After writing the file, GSD attempts to open it in a browser using the local pla
 | `/gsd hooks` | Show configured post-unit and pre-dispatch hooks |
 | `/gsd run-hook` | Manually trigger a specific hook |
 | `/gsd migrate` | Preview the migration of a v1 `.planning` directory to `.gsd` format, then approve the exact hash shown with `/gsd migrate --preview=<sha256>` |
-| `/gsd recover` | Preview an explicit legacy markdown import, then approve the exact hash shown with `/gsd recover --preview=<sha256>` |
+| `/gsd recover` | Review the legacy Markdown import, then copy the full approval command with its hash and any `--choice` options |
 | `/gsd recover <recoveryActionId>` | Resume one repaired Task recovery abort or remediation after supplying repair and verification evidence |
 | `/gsd rebuild markdown` | Preserve externally edited modeled projections under `.gsd/quarantine/projections/`, then rebuild from the canonical database without importing markdown |
 | `/gsd db bind` | Make this checkout the one the project database belongs to, after the bound checkout was moved or deleted; see [Working in Teams](working-in-teams.md#2-know-what-is-shared) |
@@ -914,7 +914,7 @@ Non-TTY equivalent of the no-argument `/gsd recover` database-import preview and
 gsd headless recover
 ```
 
-The first call prints the sealed Import Preview and exits without applying the import. Review that output, then rerun with the exact `--preview=<preview-hash>` value it prints. That approved run performs the Import Application and assessment. If the Preview has an item that needs a decision, the run exits `1` and applies nothing; see [Migration from v1](./migration.md#post-migration) for the `--choice` options that resolve it.
+The first call prints the sealed Import Preview and exits without applying the import. Review the output, then copy the entire approval command. It includes `--preview=<preview-hash>` and every `--choice` used to prepare that Preview. That approved run performs the Import Application and assessment. If the Preview has an item that needs a decision, the run exits `1` and applies nothing; see [Migration from v1](./migration.md#post-migration) for the `--choice` options that resolve it.
 
 If assessment recommends destructive restore, rerun with the printed `--application=<operation-id> --restore --consent=proceed:destructive-database-restore:<evidence-hash>` values. Restore is permanently unavailable after any later canonical write or Authority Epoch cutover; follow the printed `--application=<operation-id> --forward-repair` route instead. When Forward Repair reports genuine overlap, supply one printed evidence-bound `--choice` for each target.
 

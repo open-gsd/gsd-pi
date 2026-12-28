@@ -313,6 +313,7 @@ test("headless recover resolves a requires-user diagnosis with the --choice toke
 
   const unresolved = await handleHeadlessRecover(base);
   assert.equal(unresolved.exitCode, 1);
+  assert.doesNotMatch(stderr.join(""), /--preview=/u);
   const choice = /--choice=sha256:[0-9a-f]{64}\.preserved/u.exec(stderr.join(""))?.[0];
   assert.ok(choice, stderr.join(""));
 
@@ -321,9 +322,11 @@ test("headless recover resolves a requires-user diagnosis with the --choice toke
   assert.equal(unapproved.exitCode, 1);
   const resolvedHash = /Preview hash: (sha256:[0-9a-f]{64})/u.exec(stderr.join(""))?.[1];
   assert.ok(resolvedHash, stderr.join(""));
+  const approval = /^gsd headless recover (.+)$/mu.exec(stderr.join(""))?.[1];
+  assert.ok(approval, stderr.join(""));
 
   stderr = [];
-  const result = await handleHeadlessRecover(base, [choice, `--preview=${resolvedHash}`]);
+  const result = await handleHeadlessRecover(base, approval.split(" "));
   assert.equal(result.exitCode, 0, stderr.join(""));
   assert.match(stderr.join(""), /gsd-recover: recovered 1M\/1S\/1T hierarchy/u);
   assert.equal(await ensureDbOpen(base), true);
@@ -357,9 +360,11 @@ test("headless recover writes a conflicting KNOWLEDGE.md row over its database r
   assert.equal((await handleHeadlessRecover(base, [choice])).exitCode, 1);
   const choiceHash = /Preview hash: (sha256:[0-9a-f]{64})/u.exec(stderr.join(""))?.[1];
   assert.ok(choiceHash, stderr.join(""));
+  const approval = /^gsd headless recover (.+)$/mu.exec(stderr.join(""))?.[1];
+  assert.ok(approval, stderr.join(""));
 
   stderr = [];
-  const result = await handleHeadlessRecover(base, [choice, `--preview=${choiceHash}`]);
+  const result = await handleHeadlessRecover(base, approval.split(" "));
   assert.equal(result.exitCode, 0, stderr.join(""));
   assert.equal(await ensureDbOpen(base), true);
   assert.equal(
