@@ -136,6 +136,7 @@
     "packages/pi-coding-agent/src/core/slash-commands.ts",
     "packages/pi-coding-agent/src/core/tools/bash-interceptor.ts",
     "packages/pi-coding-agent/src/core/tools/bash.ts",
+    "packages/pi-coding-agent/src/core/tools/edit.ts",
     "packages/pi-coding-agent/src/core/tools/index.ts",
     "packages/pi-coding-agent/src/core/tools/read.ts",
     "packages/pi-coding-agent/src/core/tools/render-utils.ts",
