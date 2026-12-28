@@ -69,7 +69,8 @@ export async function runPrintMode(session: AgentSession, options: PrintModeOpti
 		// In text mode, output final response
 		if (mode === "text") {
 			const state = session.state;
-			const lastMessage = state.messages[state.messages.length - 1];
+			// Providers that run their own tools add the tool results after the answer.
+			const lastMessage = state.messages.findLast((message) => message.role !== "toolResult");
 
 			if (lastMessage?.role === "assistant") {
 				const assistantMsg = lastMessage as AssistantMessage;

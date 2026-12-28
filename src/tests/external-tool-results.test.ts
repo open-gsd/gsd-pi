@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { type AgentSession, createAgentSession } from "@gsd/agent-core";
+import { runPrintMode } from "@gsd/agent-modes/modes/print-mode.js";
 import { DefaultResourceLoader, ModelRegistry, SessionManager, SettingsManager } from "@gsd/pi-coding-agent";
 import { AuthStorage } from "@gsd/pi-coding-agent/core/auth-storage.js";
 import { emitSessionShutdownEvent } from "@gsd/pi-coding-agent/core/extensions/runner.js";
@@ -145,7 +146,15 @@ for (const { provider, mode } of [
     session.subscribe(event => {
       if (event.type === "compaction_start") compactions.push(event.reason);
     });
-    await session.prompt("Inspect and append");
+    if (mode === "short") {
+      const log = t.mock.method(console, "log", () => {});
+      await runPrintMode(session, { mode: "text", messages: ["Inspect and append"] });
+      const printed = log.mock.calls.map(call => call.arguments[0]);
+      log.mock.restore();
+      assert.deepEqual(printed, ["done"]);
+    } else {
+      await session.prompt("Inspect and append");
+    }
     await session.agent.waitForIdle();
     const { toolCalls, toolResults, cost } = session.getSessionStats();
     assert.deepEqual({ requests, executed, compactions, toolCalls, toolResults },
