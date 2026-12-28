@@ -115,6 +115,27 @@ function nestedInstallEnv() {
   return env
 }
 
+/**
+ * Command that materializes the dependencies in packageRoot.
+ *
+ * An installed package gets no development packages: nothing we ship loads
+ * them. A source checkout keeps them. pnpm-workspace.yaml is never in the
+ * tarball, so it tells the two apart.
+ *
+ * --omit on the command line replaces the user's own `omit` setting instead of
+ * adding to it, so that setting is read first and repeated. A user's `include`
+ * setting still wins over --omit in npm.
+ */
+async function repairCommand(packageRoot, env) {
+  const command = 'npm install --ignore-scripts'
+  if (existsSync(join(packageRoot, 'pnpm-workspace.yaml'))) return command
+
+  const { stdout } = await execCommand('npm config get omit', { cwd: packageRoot, env })
+  const userOmit = stdout.trim().split(/[\s,]+/)
+  const omit = ['dev', ...['optional', 'peer'].filter((type) => userOmit.includes(type))]
+  return [command, ...omit.map((type) => `--omit=${type}`)].join(' ')
+}
+
 export async function repairPackageDependencies(packageRoot, { ui, quiet = false } = {}) {
   if (
     process.env.GSD_SKIP_DEP_REPAIR === '1' ||
@@ -130,10 +151,9 @@ export async function repairPackageDependencies(packageRoot, { ui, quiet = false
   if (!existsSync(pkgJson)) return
 
   const stop = quiet ? undefined : ui?.start?.('Installing dependencies...')
-  const result = await execCommand('npm install --ignore-scripts', {
-    cwd: packageRoot,
-    env: nestedInstallEnv(),
-  })
+  const env = nestedInstallEnv()
+  const command = await repairCommand(packageRoot, env)
+  const result = await execCommand(command, { cwd: packageRoot, env })
   stop?.()
 
   if (!result.ok) {
@@ -150,7 +170,7 @@ export async function repairPackageDependencies(packageRoot, { ui, quiet = false
     if (!ui) {
       console.warn(
         `[gsd] WARNING: failed to materialize runtime dependencies (${meaningful || 'npm install failed'}).\n` +
-        `[gsd] The CLI may fail to start. Re-run with network access, or run \`npm install --ignore-scripts\` inside the gsd-pi package directory.`,
+        `[gsd] The CLI may fail to start. Re-run with network access, or run \`${command}\` inside the gsd-pi package directory.`,
       )
     }
     return
