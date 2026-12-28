@@ -57,3 +57,20 @@ test("explicit billing failures cannot trigger authentication fallback", () => {
   assert.equal(isAuthRejection(billing), false);
   assert.equal(isAuthRejection("401 Unauthorized"), true);
 });
+
+test("explicitly prefixed Responses stream spend errors cannot trigger authentication fallback", () => {
+  const billing = "Error Code project_spend_limit_exceeded: Authentication failed";
+  assert.equal(isAuthRejection(billing, { kind: "permanent" }), false);
+  assert.deepEqual(classifyError(billing), { kind: "permanent" });
+  assert.equal(isAuthRejection(billing), false);
+});
+
+test("explicitly prefixed Responses stream quota errors override throttling wording", () => {
+  assert.deepEqual(classifyError("Error Code insufficient_quota: Rate limit exceeded", 45_000), { kind: "permanent" });
+});
+
+test("preserves throttling when stream error prose only mentions a hard billing code", () => {
+  assert.deepEqual(classifyError("Error Code rate_limit_exceeded: See Error Code insufficient_quota in the docs", 45_000), {
+    kind: "rate-limit", retryAfterMs: 45_000,
+  });
+});
