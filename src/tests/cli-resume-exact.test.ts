@@ -178,52 +178,50 @@ const invalidSystemDeltas = [
 
 for (const [name, delta] of invalidSystemDeltas) {
   for (const kind of ['message', 'compaction']) {
-    test(`exact ${kind} rejects invalid system delta ${name} without repairing source`, () => {
+    test(`exact ${kind} rejects invalid system delta ${name} without repairing source`, (t) => {
       const cwd = mkdtempSync(join(tmpdir(), 'gsd-exact-resume-system-delta-'))
-      try {
-        const file = join(cwd, 'chosen.jsonl')
-        const sessionDir = join(cwd, 'new-storage')
-        const systemMessage = { role: 'system', content: 'system', timestamp: 0, ...delta }
-        const payload = kind === 'message' ? { type: 'message', message: systemMessage }
-          : { type: 'compaction', summary: 'summary', tokensBefore: 10, firstKeptEntryId: 'entry', systemMessage }
-        const original = sessionHeader('chosen', cwd) + '\n' + JSON.stringify({
-          id: 'entry', parentId: null, timestamp: stamp, ...payload,
-        })
-        writeFileSync(file, original)
-        assert.throws(() => SessionManager.openExisting(file, { expectedSessionId: 'chosen', expectedCwd: cwd, sessionDir }),
-          /Cannot resume exact GSD session/)
-        assert.equal(readFileSync(file, 'utf8'), original)
-        assert.equal(existsSync(sessionDir), false)
-      } finally { rmSync(cwd, { recursive: true, force: true }) }
+      t.after(() => rmSync(cwd, { recursive: true, force: true }))
+      const file = join(cwd, 'chosen.jsonl')
+      const sessionDir = join(cwd, 'new-storage')
+      const systemMessage = { role: 'system', content: 'system', timestamp: 0, ...delta }
+      const payload = kind === 'message' ? { type: 'message', message: systemMessage }
+        : { type: 'compaction', summary: 'summary', tokensBefore: 10, firstKeptEntryId: 'entry', systemMessage }
+      const original = sessionHeader('chosen', cwd) + '\n' + JSON.stringify({
+        id: 'entry', parentId: null, timestamp: stamp, ...payload,
+      })
+      writeFileSync(file, original)
+      assert.throws(() => SessionManager.openExisting(file, { expectedSessionId: 'chosen', expectedCwd: cwd, sessionDir }),
+        /Cannot resume exact GSD session/)
+      assert.equal(readFileSync(file, 'utf8'), original)
+      assert.equal(existsSync(sessionDir), false)
     })
   }
 }
 
 for (const kind of ['message', 'compaction']) {
-  test(`exact ${kind} retains optional and native constrained-sampling tool variants`, () => {
+  test(`exact ${kind} retains optional and native constrained-sampling tool variants`, (t) => {
     const cwd = mkdtempSync(join(tmpdir(), 'gsd-exact-resume-sampling-'))
-    try {
-      const file = join(cwd, 'chosen.jsonl')
-      const configs = [undefined, false, { type: 'json_schema' }, // Legacy omitted strict metadata.
-        { type: 'json_schema', strict: 'prefer' }, { type: 'json_schema', strict: 'require' },
-        { type: 'grammar', variants: {} }, // GrammarVariants is a Partial record.
-        { type: 'grammar', variants: { openai_lark: 'start: /x+/' } },
-        { type: 'grammar', variants: { openai_regex: 'x+' } },
-        { type: 'grammar', variants: { openai_lark: 'start: /x+/', openai_regex: 'x+' } },
-      ]
-      const tools = configs.map((config, index) => ({ ...validTool, name: `tool-${index}`,
-        ...(config === undefined ? {} : { constrainedSampling: config }) }))
-      const systemMessage = { role: 'system', content: 'system', timestamp: 0, toolsAdded: tools }
-      const payload = kind === 'message' ? { type: 'message', message: systemMessage }
-        : { type: 'compaction', summary: 'summary', tokensBefore: 10, firstKeptEntryId: 'entry', systemMessage }
-      const original = sessionHeader('chosen', cwd) + '\n' + JSON.stringify({
-        id: 'entry', parentId: null, timestamp: stamp, ...payload,
-      }) + '\n'
-      writeFileSync(file, original)
-      const manager = SessionManager.openExisting(file, { expectedSessionId: 'chosen', expectedCwd: cwd })
-      assert.deepEqual(getCurrentSystemMessage(manager.buildSessionContext().messages)?.toolsAdded, tools)
-      assert.equal(readFileSync(file, 'utf8'), original)
-    } finally { rmSync(cwd, { recursive: true, force: true }) }
+    t.after(() => rmSync(cwd, { recursive: true, force: true }))
+    const file = join(cwd, 'chosen.jsonl')
+    const configs = [undefined, false, { type: 'json_schema' }, // Legacy omitted strict metadata.
+      { type: 'json_schema', strict: 'prefer' }, { type: 'json_schema', strict: 'require' },
+      { type: 'grammar', variants: {} }, // GrammarVariants is a Partial record.
+      { type: 'grammar', variants: { openai_lark: 'start: /x+/' } },
+      { type: 'grammar', variants: { openai_regex: 'x+' } },
+      { type: 'grammar', variants: { openai_lark: 'start: /x+/', openai_regex: 'x+' } },
+    ]
+    const tools = configs.map((config, index) => ({ ...validTool, name: `tool-${index}`,
+      ...(config === undefined ? {} : { constrainedSampling: config }) }))
+    const systemMessage = { role: 'system', content: 'system', timestamp: 0, toolsAdded: tools }
+    const payload = kind === 'message' ? { type: 'message', message: systemMessage }
+      : { type: 'compaction', summary: 'summary', tokensBefore: 10, firstKeptEntryId: 'entry', systemMessage }
+    const original = sessionHeader('chosen', cwd) + '\n' + JSON.stringify({
+      id: 'entry', parentId: null, timestamp: stamp, ...payload,
+    }) + '\n'
+    writeFileSync(file, original)
+    const manager = SessionManager.openExisting(file, { expectedSessionId: 'chosen', expectedCwd: cwd })
+    assert.deepEqual(getCurrentSystemMessage(manager.buildSessionContext().messages)?.toolsAdded, tools)
+    assert.equal(readFileSync(file, 'utf8'), original)
   })
 }
 
@@ -279,40 +277,38 @@ for (const version of [1, 2]) {
   })
 }
 
-test('exact resume allows forward parent references when the complete graph contains them', () => {
+test('exact resume allows forward parent references when the complete graph contains them', (t) => {
   const cwd = mkdtempSync(join(tmpdir(), 'gsd-exact-resume-forward-parent-'))
-  try {
-    const file = join(cwd, 'chosen.jsonl')
-    const original = [sessionHeader('chosen', cwd), customEntry('child', 'parent'),
-      customEntry('parent', null), customEntry('leaf', 'child')].join('\n') + '\n'
-    writeFileSync(file, original)
-    const manager = SessionManager.openExisting(file, { expectedSessionId: 'chosen', expectedCwd: cwd })
-    assert.deepEqual(manager.getBranch().map(entry => entry.id), ['parent', 'child', 'leaf'])
-    assert.equal(readFileSync(file, 'utf8'), original)
-  } finally { rmSync(cwd, { recursive: true, force: true }) }
+  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  const file = join(cwd, 'chosen.jsonl')
+  const original = [sessionHeader('chosen', cwd), customEntry('child', 'parent'),
+    customEntry('parent', null), customEntry('leaf', 'child')].join('\n') + '\n'
+  writeFileSync(file, original)
+  const manager = SessionManager.openExisting(file, { expectedSessionId: 'chosen', expectedCwd: cwd })
+  assert.deepEqual(manager.getBranch().map(entry => entry.id), ['parent', 'child', 'leaf'])
+  assert.equal(readFileSync(file, 'utf8'), original)
 })
 
-test('exact resume preserves valid compacted system tool declarations and later deltas during replay', () => {
+test('exact resume preserves valid compacted system tool declarations and later deltas during replay', (t) => {
   const cwd = mkdtempSync(join(tmpdir(), 'gsd-exact-resume-system-replay-'))
-  try {
-    const file = join(cwd, 'chosen.jsonl')
-    const checkpointTool = { ...validTool, constrainedSampling: { type: 'json_schema', strict: 'prefer' } }
-    const nextTool = { ...validTool, name: 'next', constrainedSampling: { type: 'grammar', variants: { openai_regex: 'x+' } } }
-    const entry = (id: string, parentId: string | null, fields: object) =>
-      JSON.stringify({ id, parentId, timestamp: stamp, ...fields })
-    const original = [sessionHeader('chosen', cwd),
-      entry('user', null, { type: 'message', message: { role: 'user', content: 'hello', timestamp: 0 } }),
-      entry('checkpoint', 'user', { type: 'compaction', summary: 'summary', tokensBefore: 10, firstKeptEntryId: 'user',
-        systemMessage: { role: 'system', content: 'checkpoint', timestamp: 1, toolsAdded: [checkpointTool],
-          sections: { keep: 'retained', remove: 'obsolete' } } }),
-      entry('delta', 'checkpoint', { type: 'message', message: { role: 'system', content: '', timestamp: 2,
-        toolsAdded: [nextTool], toolsRemoved: [{ name: 'fixture' }], sections: { remove: null } } }),
-    ].join('\n') + '\n'
-    writeFileSync(file, original)
-    const manager = SessionManager.openExisting(file, { expectedSessionId: 'chosen', expectedCwd: cwd })
-    const replay = getCurrentSystemMessage(manager.buildSessionContext().messages)
-    assert.deepEqual(replay?.toolsAdded, [nextTool])
-    assert.deepEqual(replay?.sections, { keep: 'retained' })
-    assert.equal(readFileSync(file, 'utf8'), original)
-  } finally { rmSync(cwd, { recursive: true, force: true }) }
+  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  const file = join(cwd, 'chosen.jsonl')
+  const checkpointTool = { ...validTool, constrainedSampling: { type: 'json_schema', strict: 'prefer' } }
+  const nextTool = { ...validTool, name: 'next', constrainedSampling: { type: 'grammar', variants: { openai_regex: 'x+' } } }
+  const entry = (id: string, parentId: string | null, fields: object) =>
+    JSON.stringify({ id, parentId, timestamp: stamp, ...fields })
+  const original = [sessionHeader('chosen', cwd),
+    entry('user', null, { type: 'message', message: { role: 'user', content: 'hello', timestamp: 0 } }),
+    entry('checkpoint', 'user', { type: 'compaction', summary: 'summary', tokensBefore: 10, firstKeptEntryId: 'user',
+      systemMessage: { role: 'system', content: 'checkpoint', timestamp: 1, toolsAdded: [checkpointTool],
+        sections: { keep: 'retained', remove: 'obsolete' } } }),
+    entry('delta', 'checkpoint', { type: 'message', message: { role: 'system', content: '', timestamp: 2,
+      toolsAdded: [nextTool], toolsRemoved: [{ name: 'fixture' }], sections: { remove: null } } }),
+  ].join('\n') + '\n'
+  writeFileSync(file, original)
+  const manager = SessionManager.openExisting(file, { expectedSessionId: 'chosen', expectedCwd: cwd })
+  const replay = getCurrentSystemMessage(manager.buildSessionContext().messages)
+  assert.deepEqual(replay?.toolsAdded, [nextTool])
+  assert.deepEqual(replay?.sections, { keep: 'retained' })
+  assert.equal(readFileSync(file, 'utf8'), original)
 })
