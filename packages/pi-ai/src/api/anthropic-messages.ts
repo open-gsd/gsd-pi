@@ -1581,18 +1581,27 @@ interface ConvertedAnthropicMessages {
 // A compacted or interrupted message may contain only one side of a search.
 function pairedSearchBlocks(content: AssistantMessage["content"]) {
 	const pending = new Map<string, ServerToolUse>();
-	const paired = new Set<ServerToolUse | WebSearchResult>();
+	const replay = new Map<ServerToolUse | WebSearchResult, "native" | "links">();
 	for (const block of content) {
 		if (block.type === "serverToolUse" && block.name === "web_search" && block.id) {
 			pending.set(block.id, block);
 		} else if (block.type === "webSearchResult") {
 			const use = pending.get(block.toolUseId);
 			if (!use) continue;
-			paired.add(use).add(block);
 			pending.delete(block.toolUseId);
+			// A saved result missing any encrypted source cannot be replayed as a native pair.
+			const sources = block.content;
+			if (
+				Array.isArray(sources) &&
+				sources.some((item) => typeof item?.encrypted_content !== "string" || !item.encrypted_content)
+			) {
+				replay.set(block, "links");
+			} else {
+				replay.set(use, "native").set(block, "native");
+			}
 		}
 	}
-	return paired;
+	return replay;
 }
 
 function searchSources(content: unknown): ContentBlockParam[] {
@@ -1605,7 +1614,7 @@ function withoutNativeSearch(message: MessageParam): MessageParam[] {
 	if (message.role !== "assistant" || !Array.isArray(message.content)) return [message];
 	if (!message.content.some((block) => block.type === "web_search_tool_result")) return [message];
 
-	// Signed thinking is bound to the unchanged assistant message.
+	// Thinking signatures cover the system prompt, tools and all preceding messages.
 	const content = message.content.flatMap((block): ContentBlockParam[] => {
 		if (block.type === "server_tool_use" && block.name === "web_search") return [];
 		if (block.type === "thinking" || block.type === "redacted_thinking") return [];
@@ -1701,7 +1710,7 @@ function convertMessages(
 			}
 		} else if (msg.role === "assistant") {
 			const blocks: ContentBlockParam[] = [];
-			let searches: Set<ServerToolUse | WebSearchResult> | undefined;
+			let searches: ReturnType<typeof pairedSearchBlocks> | undefined;
 
 			for (const block of msg.content) {
 				if (block.type === "text") {
@@ -1753,12 +1762,13 @@ function convertMessages(
 						input: block.arguments ?? {},
 					});
 				} else if (block.type === "serverToolUse" || block.type === "webSearchResult") {
-					if (msg.provider !== provider || msg.api !== "anthropic-messages") {
+					searches ??= pairedSearchBlocks(msg.content);
+					const replay = searches.get(block);
+					if (msg.provider !== provider || msg.api !== "anthropic-messages" || replay === "links") {
 						if (block.type === "webSearchResult") blocks.push(...searchSources(block.content));
 						continue;
 					}
-					searches ??= pairedSearchBlocks(msg.content);
-					if (!searches.has(block)) continue;
+					if (!replay) continue;
 					const caller = block.caller ? { caller: block.caller } : {};
 					const searchBlock = block.type === "serverToolUse"
 						? { type: "server_tool_use", id: block.id, name: block.name, input: block.input, ...caller }
