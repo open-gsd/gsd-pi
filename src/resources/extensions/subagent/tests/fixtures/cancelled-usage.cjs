@@ -40,3 +40,13 @@ if (process.env.FIXTURE_CANCEL_RETRY === "1" && attempt === 1) {
 	emit("first attempt failed", 0.02, "error");
 	process.exitCode = 1;
 }
+
+if (process.env.FIXTURE_CHILD_ABORT === "1") {
+	const poll = setInterval(() => {
+		if (!fs.existsSync(path.join(dir, "child-abort-now"))) return;
+		clearInterval(poll);
+		clearTimeout(deadline);
+		emit("child reported interruption", 0.02, "aborted");
+		process.exitCode = 0;
+	}, 20);
+}

@@ -628,6 +628,17 @@ function resultToChildArtifact(result: SingleResult, index: number, cwd?: string
 	};
 }
 
+// The child's final protocol event can report interruption even when the
+// process exits cleanly. Normalize before any caller can merge, count success,
+// or rewrite the aborted stop reason as a missing-response error.
+function finalizeChildResponse(result: SingleResult): void {
+	if (result.stopReason === "aborted") {
+		if (result.exitCode === 0) result.exitCode = 1;
+		return;
+	}
+	markMissingFinalResponse(result);
+}
+
 // Exported for tests (missing-final-response.test.ts).
 export function markMissingFinalResponse(result: SingleResult): void {
 	if (result.exitCode !== 0) return;
@@ -1223,7 +1234,7 @@ async function runSingleAgent(
 			currentResult.stderr = currentResult.stderr || currentResult.errorMessage;
 			return currentResult;
 		}
-		markMissingFinalResponse(currentResult);
+		finalizeChildResponse(currentResult);
 		return currentResult;
 	} finally {
 		// #2713: close any forwarded-question dialog the child left open, drain
@@ -1486,7 +1497,7 @@ export async function runSingleAgentInCmuxSplit(
 		currentResult.exitCode = Number.parseInt(fs.readFileSync(exitPath, "utf-8").trim() || "1", 10) || 0;
 		currentResult.running = false;
 		currentResult.completedAt = Date.now();
-		markMissingFinalResponse(currentResult);
+		finalizeChildResponse(currentResult);
 		return currentResult;
 	} finally {
 		if (tailTimer) clearInterval(tailTimer);
@@ -2340,7 +2351,7 @@ export default function (pi: ExtensionAPI) {
 
 						// Auto-retry failed tasks (likely API rate limit or transient error)
 						const isFailed = result.exitCode !== 0 || (result.messages.length === 0 && !batchSignal?.aborted);
-						if (isFailed && MAX_RETRIES > 0 && !batchSignal?.aborted) {
+						if (isFailed && result.stopReason !== "aborted" && MAX_RETRIES > 0 && !batchSignal?.aborted) {
 							// The superseded attempt's billable usage must not vanish
 							// from the card or run record (#2821): bank it and fold it
 							// into every later view of this slot. The parent-session
