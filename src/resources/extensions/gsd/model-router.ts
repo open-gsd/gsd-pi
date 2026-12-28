@@ -2,9 +2,11 @@
 // File Purpose: Routes work to appropriate models while preserving configured ceilings.
 
 import { getProviderCapabilities, type Api, type Model, type ProviderCapabilities } from "@gsd/pi-ai";
+import { namesProvider, sameProvider } from "@gsd/agent-core/named-provider.js";
 import { getToolCompatibility } from "@gsd/pi-coding-agent";
 import type { ClassificationResult, ComplexityTier, TaskMetadata } from "./complexity-classifier.js";
 import { isSimpleTask, tierOrdinal } from "./complexity-classifier.js";
+import { isConfiguredProvider } from "./configured-provider.js";
 import { incrementLegacyTelemetry } from "./legacy-telemetry.js";
 import { resolveModelEconomics } from "./model-cost-table.js";
 import type { ResolvedModelConfig } from "./preferences.js";
@@ -651,12 +653,33 @@ export function scoreEligibleModels(
   return scored;
 }
 
+/** Keep the requested name for dispatch even when the registry has no match. */
+function namedTierPin(
+  tier: ComplexityTier,
+  routingConfig: DynamicRoutingConfig,
+  availableModelIds: string[],
+): { name: string; match?: string } | undefined {
+  const name = routingConfig.tier_models?.[tier];
+  if (!name) return undefined;
+  const provider = modelProvider(name);
+  if (!provider) return undefined;
+
+  const candidates = availableModelIds.filter(id => sameProvider(modelProvider(id) ?? "", provider));
+  if (!candidates.length && !namesProvider(provider) && !isConfiguredProvider(provider)) return undefined;
+
+  // Some gateway IDs include their own provider, e.g. openrouter/auto.
+  const find = (id: string) => candidates.find(candidate =>
+    candidate.slice(candidate.indexOf("/") + 1).toLowerCase() === id.toLowerCase()
+  );
+  return { name, match: find(name.slice(name.indexOf("/") + 1)) ?? find(name) };
+}
+
 /**
  * Return all models eligible for a given tier, sorted cheapest first.
  * A runtime preferred model (the user's selected/session model) is returned
  * first when it is available and satisfies the requested tier.
- * If routingConfig.tier_models[tier] is set and available, returns only that
- * model. Otherwise filters availableModelIds by tier from MODEL_CAPABILITY_TIER.
+ * A provider-qualified pin admits only that route. Bare pins and unregistered
+ * prefixes can fall back to automatic tier selection.
  */
 export function getEligibleModels(
   tier: ComplexityTier,
@@ -670,7 +693,9 @@ export function getEligibleModels(
   if (explicitModel) {
     // Exact match
     if (availableModelIds.includes(explicitModel)) return [explicitModel];
-    // Provider-prefix-stripped match
+    const pin = namedTierPin(tier, routingConfig, availableModelIds);
+    if (pin) return pin.match ? [pin.match] : [];
+    // Bare names and unregistered organization prefixes keep canonical matching.
     const canonicalExplicitModelId = canonicalizeModelId(explicitModel);
     const match = availableModelIds.find(id => canonicalizeModelId(id) === canonicalExplicitModelId);
     if (match) return [match];
@@ -828,6 +853,20 @@ export function resolveModelForComplexity(
       reason: crossProviderEquivalent
         ? `cross-provider ${configuredTier}-tier equivalent`
         : `tier ${requestedTier} >= configured ${configuredTier}`,
+      selectionMethod: "tier-only",
+    };
+  }
+
+  // Keep a named route intact for dispatch. If it is unavailable, the usual
+  // resolver warns with the gateway route and tries the configured fallbacks.
+  const pin = namedTierPin(requestedTier, routingConfig, availableModelIds);
+  if (pin) {
+    return {
+      modelId: pin.name,
+      fallbacks: buildFallbackChain(pin.name, phaseConfig),
+      tier: requestedTier,
+      wasDowngraded: true,
+      reason: classification.reason,
       selectionMethod: "tier-only",
     };
   }
@@ -1140,6 +1179,9 @@ export function resolveModelForTier(
   const allowCrossProvider = typeof routingConfigOrCrossProvider === "boolean"
     ? routingConfigOrCrossProvider
     : crossProvider ?? routingConfig.cross_provider !== false;
+
+  const pin = namedTierPin(tier, routingConfig, availableModelIds);
+  if (pin) return pin.name;
 
   // No available models known — prefer the session model when provided, else canonical
   if (availableModelIds.length === 0) {

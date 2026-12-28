@@ -1,12 +1,17 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { AuthStorage } from '@gsd/pi-coding-agent/core/auth-storage.js'
+import { ModelRegistry } from '@gsd/pi-coding-agent/core/model-registry.js'
 import { applyModelOverride, findModelOverride } from '../cli-model-override.js'
 
 function createModelRegistry(available: Array<{ provider: string; id: string }>) {
   return {
     getAvailable: () => available,
-    getProvider: (provider: string) => available.find(m => m.provider === provider),
+    getModelRuntime: () => ({ getProviders: () => available.map(m => ({ id: m.provider })) }),
   } as any
 }
 
@@ -127,6 +132,27 @@ test('--model supports organization IDs and IDs that repeat their own provider',
 test('--model respects unavailable custom providers in the registry', () => {
   const gateway = { provider: 'openrouter', id: 'qwen/x' }
   const registry = createModelRegistry([gateway])
-  registry.getProvider = (provider: string) => provider === 'qwen' ? { id: provider } : undefined
+  registry.getModelRuntime = () => ({ getProviders: () => [{ id: 'qwen' }] })
   applyModelOverride({ setModel: () => assert.fail('unexpected route') }, registry, 'qwen/x')
+})
+
+test('--model recognizes mixed-case providers in models.json in any case', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'gsd-model-override-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const path = join(home, 'models.json')
+  writeFileSync(path, JSON.stringify({
+    providers: { Qwen: { baseUrl: 'https://example.invalid', api: 'openai-completions', models: [{ id: 'x' }] } },
+  }))
+  const registry = await ModelRegistry.create(AuthStorage.inMemory(), path)
+  assert.ok(registry.getProvider('Qwen'))
+  const names = ['qwen/x', 'Qwen/x', 'QWEN/x']
+  const gateway = { provider: 'openrouter', id: '' }
+  t.mock.method(registry, 'getAvailable', () => [gateway])
+  let warning = ''
+  t.mock.method(process.stderr, 'write', (text: string) => { warning += text; return true })
+  for (const name of names) {
+    gateway.id = name
+    applyModelOverride({ setModel: () => assert.fail('unexpected route for ' + name) }, registry, name)
+    assert.ok(warning.includes('openrouter/' + name))
+  }
 })

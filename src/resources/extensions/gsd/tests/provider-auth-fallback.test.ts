@@ -247,7 +247,7 @@ test("3230 dispatch: a blocked start model is not replaced by any paid model", a
 });
 
 test("3230 manual: /gsd run-hook does not run on the session model", async (t) => {
-  const h = harness(t, chain("openai-codex/gpt-6.2-sol"), [start], "hook/review", start);
+  const h = harness(t, chain("openai-codex/gpt-6.2-sol"), [start, model("openrouter/openai-codex/gpt-6.2-sol")], "hook/review", start);
   autoSession.reset();
   openDatabase(join(h.base, ".gsd", "gsd.db"));
 
@@ -257,6 +257,7 @@ test("3230 manual: /gsd run-hook does not run on the session model", async (t) =
   const ok = await dispatchHookUnit(ctx, h.pi, "review", "plan-slice", "M001/S01", "Review", undefined, h.base);
   assert.equal(ok, false);
   assert.equal(autoSession.paused, true);
+  assert.match(h.notes.join("\n"), /Hook review not started.*openrouter\/openai-codex\/gpt-6\.2-sol/);
   assert.equal(h.turns(), 0);
   restoreHookState(h.base);
   assert.equal(getActiveHook()?.hookName, "review", "saved hook state must survive the refusal");
@@ -651,4 +652,22 @@ test("repeat: bare and qualified names for one model cannot restart the list", a
   for (let i = 0; i < 6 && autoSession.active; i++) await h.fail("400 invalid argument");
   assert.deepEqual(h.set, [alternative, primary]);
   assert.equal(autoSession.paused, true);
+});
+
+test("an unavailable tier pin warns about the gateway and falls back to the configured ceiling", async (t) => {
+  const ceiling = model("anthropic/claude-opus-4-6");
+  const h = harness(t, [
+    "token_profile: burn-max",
+    "dynamic_routing:",
+    "  enabled: true",
+    "  tier_models:",
+    "    light: openai/gpt-4o-mini",
+    "    standard: openai/gpt-4o-mini",
+    "    heavy: anthropic/claude-opus-4-6",
+  ], [model("openrouter/openai/gpt-4o-mini"), ceiling], "execute-task", ceiling, ceiling);
+  openDatabase(join(h.base, ".gsd", "gsd.db"));
+
+  const result = await h.select();
+  assert.equal(result.appliedModel?.provider, "anthropic");
+  assert.match(h.notes.join("\n"), /openrouter\/openai\/gpt-4o-mini/);
 });

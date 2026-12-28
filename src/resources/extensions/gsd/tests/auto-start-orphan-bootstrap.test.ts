@@ -638,6 +638,7 @@ test("parallel worker recovers its locked stranded milestone and warns about a m
   t.after(() => { process.env = env; });
   process.env = { ...env, GSD_WORKER_MODEL: "openai/x" };
   const base = makeRepoWithMultipleStrandedMilestones();
+  writeFileSync(join(base, ".gsd", "PREFERENCES.md"), "---\ngit:\n  isolation: none\nmodels:\n  execution: openai/x\n---\n");
   const previousCwd = process.cwd();
   const previousLock = process.env.GSD_MILESTONE_LOCK;
   const previousWorker = process.env.GSD_PARALLEL_WORKER;
@@ -713,6 +714,7 @@ test("parallel worker recovers its locked stranded milestone and warns about a m
 
     const messages = notifications.map((entry) => entry.message).join("\n");
     assert.equal(ready, true);
+    assert.match(messages, /Preferred model openai\/x.*openrouter\/openai\/x/);
     assert.match(messages, /Worker model.*openai\/x.*openrouter\/openai\/x/);
     assert.deepEqual(adoptCalls, [{ milestoneId: "M002", mode: "branch" }]);
     assert.equal(s.currentMilestoneId, "M002");

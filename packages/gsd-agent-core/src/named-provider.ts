@@ -5,14 +5,22 @@ function providerName(provider: string): string {
 	return name === "copilot" ? "github-copilot" : name;
 }
 
-const builtInProviders = new Set(getProviders().map(providerName));
+// Bundled extensions register at runtime and may be absent from the static catalog.
+const builtInProviders = new Set([
+	...getProviders().map(providerName),
+	"claude-code",
+	"cursor-agent",
+	"google-gemini-cli",
+	"google-antigravity",
+	"ollama",
+]);
 
 export function sameProvider(a: string, b: string): boolean {
 	return providerName(a) === providerName(b);
 }
 
 /** A signed-out provider still owns its prefix, even if a gateway lists the whole name as an ID. */
-export function namesProvider(prefix: string, models: readonly { provider: string }[]): boolean {
+export function namesProvider(prefix: string, models: readonly { provider: string }[] = []): boolean {
 	return builtInProviders.has(providerName(prefix)) || models.some(model => sameProvider(model.provider, prefix));
 }
 

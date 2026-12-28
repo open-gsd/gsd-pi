@@ -963,14 +963,12 @@ export async function bootstrapAutoSession(
     const { resolveModelId } = await import("./auto-model-selection.js");
     if (!isCurrent()) return releaseLockAndReturn();
     const available = ctx.modelRegistry.getAvailable();
-    const match = resolveModelId(
-      `${preferredModel.provider}/${preferredModel.id}`,
-      available,
-      ctx.model?.provider,
-    );
+    const name = `${preferredModel.provider}/${preferredModel.id}`;
+    const match = resolveModelId(name, available, ctx.model?.provider);
     if (match) {
       validatedPreferredModel = { provider: match.provider, id: match.id };
     } else {
+      const hint = otherRoutesHint(name, available);
       const providerLower = preferredModel.provider.toLowerCase();
       const isCopilotProvider = providerLower === "github-copilot" || providerLower === "copilot";
       const preferredIdLower = preferredModel.id.toLowerCase();
@@ -988,18 +986,14 @@ export async function bootstrapAutoSession(
             id: copilotSonnetFallback.id,
           };
           ctx.ui.notify(
-            `Preferred model ${preferredModel.provider}/${preferredModel.id} is not currently exposed by Copilot; using ${copilotSonnetFallback.provider}/${copilotSonnetFallback.id} for this session.`,
+            `Preferred model ${name} is not currently exposed by Copilot; using ${copilotSonnetFallback.provider}/${copilotSonnetFallback.id} for this session.${hint}`,
             "info",
           );
-        } else {
-          ctx.ui.notify(
-            `Preferred model ${preferredModel.provider}/${preferredModel.id} from PREFERENCES.md is not configured; falling back to session default.`,
-            "warning",
-          );
         }
-      } else {
+      }
+      if (!validatedPreferredModel) {
         ctx.ui.notify(
-          `Preferred model ${preferredModel.provider}/${preferredModel.id} from PREFERENCES.md is not configured; falling back to session default.`,
+          `Preferred model ${name} from PREFERENCES.md is not configured; falling back to session default.${hint}`,
           "warning",
         );
       }

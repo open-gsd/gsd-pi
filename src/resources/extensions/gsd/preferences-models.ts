@@ -7,10 +7,8 @@
  */
 
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
-import { getProviders } from "@gsd/pi-ai";
-import { gsdHome } from "./gsd-home.js";
+import { namesProvider } from "@gsd/agent-core/named-provider.js";
+import { isConfiguredProvider } from "./configured-provider.js";
 import type { DynamicRoutingConfig } from "./model-router.js";
 import { canonicalModelForTier, defaultRoutingConfig, resolveModelForTier } from "./model-router.js";
 import type { ComplexityTier } from "./complexity-classifier.js";
@@ -38,27 +36,6 @@ type ProviderModelRegistry = {
   getAvailable?: () => ReadonlyArray<{ provider: string }>;
   getAllWithDiscovered?: () => ReadonlyArray<{ provider: string }>;
 };
-
-/**
- * First-party providers shipped as bundled extensions that delegate to a
- * vendor CLI (`authMode: "externalCli"`). They are registered into the live
- * model registry at runtime, so they are absent from the generated `@gsd/pi-ai`
- * catalog (`getProviders()`), but they are NOT custom: `PREFERENCES.md` can
- * route to them, so they must defer to `PREFERENCES.md` like any other built-in
- * provider. Without this exclusion the registry check below would classify the
- * default `claude-code` provider (and the other CLI providers) as custom and
- * silently skip `PREFERENCES.md` in auto-mode (#801, extends #4122).
- *
- * Kept in sync with the `registerProvider(...)` calls in the bundled CLI
- * extensions (claude-code-cli, cursor-cli, google-cli). Names are lowercase for
- * direct comparison against normalized provider ids.
- */
-const BUILTIN_EXTENSION_PROVIDERS: ReadonlySet<string> = new Set([
-  "claude-code",
-  "cursor-agent",
-  "google-gemini-cli",
-  "google-antigravity",
-]);
 
 /**
  * Resolve which model ID to use for a given auto-mode unit type.
@@ -317,38 +294,12 @@ export function resolveDefaultSessionModel(
   for (const cfg of candidates) {
     if (!cfg) continue;
 
-    // Normalize to provider + id from the various config shapes
-    let provider: string | undefined;
-    let id: string;
-
-    if (typeof cfg === "string") {
-      const slashIdx = cfg.indexOf("/");
-      if (slashIdx !== -1) {
-        provider = cfg.slice(0, slashIdx);
-        id = cfg.slice(slashIdx + 1);
-      } else {
-        // Bare model ID (e.g. "gpt-5.4") — use session provider as context
-        provider = sessionProvider;
-        id = cfg;
-      }
-    } else {
-      // Object config: { model, provider?, fallbacks? }
-      if (cfg.provider) {
-        provider = cfg.provider;
-      } else if (cfg.model.includes("/")) {
-        const slashIdx = cfg.model.indexOf("/");
-        provider = cfg.model.slice(0, slashIdx);
-        id = cfg.model.slice(slashIdx + 1);
-        return { provider, id };
-      } else {
-        provider = sessionProvider;
-      }
-      id = cfg.model;
-    }
-
-    if (provider && id) {
-      return { provider, id };
-    }
+    const name = normalizeModelFieldConfig(cfg)?.primary;
+    if (!name) continue;
+    const slash = name.indexOf("/");
+    const provider = slash === -1 ? sessionProvider : name.slice(0, slash);
+    const id = name.slice(slash + 1);
+    if (provider && id) return { provider, id };
   }
 
   return undefined;
@@ -358,45 +309,16 @@ export function resolveDefaultSessionModel(
  * Returns true if `provider` is a custom provider. Custom providers may be
  * declared in `models.json` or registered dynamically by a Pi extension.
  *
- * Used by auto-mode bootstrap to decide whether the session model
- * (set via `/gsd model`) should override `PREFERENCES.md`.  Custom providers
- * are never reachable from `PREFERENCES.md` (which only knows built-in
- * providers), so when the user has explicitly selected one, it must take
- * priority — otherwise auto-mode tries to start the built-in provider from
- * PREFERENCES.md and fails with "Not logged in · Please run /login" (#4122).
- *
- * Reads models.json directly with a lightweight JSON parse, then checks the
- * live model registry for extension-registered providers that are not in the
- * generated built-in provider catalog (`getProviders()`) and not one of the
- * bundled external-CLI providers (`BUILTIN_EXTENSION_PROVIDERS`, e.g.
- * `claude-code`), which register at runtime but are still built-in.  Falls back
- * to `~/.pi/agent/models.json` for parity with `resolveModelsJsonPath()`. Any
- * read, parse, or registry error yields `false` (treat as not-custom) so
- * bootstrap stays non-fatal.
+ * Auto-mode keeps the user's custom session provider ahead of preferences
+ * (#4122). Check models.json first. Runtime registrations from bundled
+ * extensions such as claude-code still count as built-ins (#801).
  */
 export function isCustomProvider(provider: string | undefined, registry?: ProviderModelRegistry): boolean {
   const normalizedProvider = provider?.trim().toLowerCase();
   if (!normalizedProvider) return false;
-  const candidates = [
-    join(gsdHome(), "agent", "models.json"),
-    join(homedir(), ".pi", "agent", "models.json"),
-  ];
-  for (const path of candidates) {
-    if (!existsSync(path)) continue;
-    try {
-      const raw = readFileSync(path, "utf-8");
-      const parsed = JSON.parse(raw) as { providers?: Record<string, unknown> };
-      if (parsed?.providers && Object.keys(parsed.providers).some(name => name.toLowerCase() === normalizedProvider)) {
-        return true;
-      }
-    } catch {
-      // Ignore — malformed models.json must not break bootstrap.
-    }
-  }
+  if (isConfiguredProvider(normalizedProvider)) return true;
+  if (namesProvider(normalizedProvider)) return false;
   try {
-    if (BUILTIN_EXTENSION_PROVIDERS.has(normalizedProvider)) return false;
-    const builtInProviders = new Set(getProviders().map((p) => p.toLowerCase()));
-    if (builtInProviders.has(normalizedProvider)) return false;
     const registryModels =
       registry?.getAllWithDiscovered?.()
       ?? registry?.getAll?.()

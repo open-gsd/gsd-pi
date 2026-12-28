@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { resolveModelId } from "../auto-model-selection.js";
+import { getEligibleModels } from "../model-router.js";
 
 // ─── Test Models ─────────────────────────────────────────────────────────────
 
@@ -96,9 +97,10 @@ test("resolveModelId: organization IDs still work unless models.json names a pro
     assert.equal(resolveModelId(id, [model], undefined), model);
   }
   mkdirSync(join(home, "agent"));
-  writeFileSync(join(home, "agent", "models.json"), JSON.stringify({ providers: { qwen: {} } }));
+  writeFileSync(join(home, "agent", "models.json"), JSON.stringify({ providers: { Qwen: {} } }));
   for (const id of ["qwen/x", "Qwen/X"]) {
     assert.equal(resolveModelId(id, [{ provider: "openrouter", id: "qwen/x" }], undefined), undefined);
+    assert.deepEqual(getEligibleModels("light", ["openrouter/qwen/x"], { tier_models: { light: id } }), []);
   }
 });
 
@@ -133,4 +135,14 @@ test("resolveModelId: returns undefined for missing model ID", () => {
 test("resolveModelId: returns undefined for unknown provider/model combo", () => {
   const match = resolveModelId("fakeprovider/fake-model", AVAILABLE_MODELS, undefined);
   assert.equal(match, undefined);
+});
+
+test("signed-out bundled providers keep their names in workflows and on the CLI", async () => {
+  const { findModelOverride } = await import("../../../../cli-model-override.js");
+  for (const provider of ["claude-code", "cursor-agent", "google-gemini-cli", "google-antigravity", "ollama"]) {
+    const id = provider + "/x";
+    const models = [{ provider: "openrouter", id }];
+    assert.equal(resolveModelId(id, models, "openrouter"), undefined, provider);
+    assert.equal(findModelOverride(models, id), undefined, provider);
+  }
 });

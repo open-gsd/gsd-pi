@@ -223,6 +223,36 @@ test("routing registries store canonical keys only", () => {
 
 // ─── Explicit tier_models ────────────────────────────────────────────────────
 
+test("a named tier pin cannot match a gateway by its last segment", () => {
+  const pin = "openai/gpt-4o-mini";
+  const config = { ...defaultRoutingConfig(), enabled: true, tier_models: { light: pin } };
+  const primary = "anthropic/claude-opus-4-6";
+  const available = ["openrouter/openai/gpt-4o-mini", primary];
+  assert.deepEqual(getEligibleModels("light", available, config), []);
+  assert.equal(resolveModelForTier("light", available, config), pin);
+  assert.equal(resolveModelForTier("light", [], config), pin);
+  const result = resolveModelForComplexity(makeClassification("light"), { primary, fallbacks: [] }, config, available);
+  assert.equal(result.modelId, pin);
+  assert.deepEqual(result.fallbacks, [primary]);
+  assert.deepEqual(getEligibleModels("light", [...available, "OpenAI/gpt-4o-mini"], config), ["OpenAI/gpt-4o-mini"]);
+});
+
+test("a tier pin distinguishes gateway namespaces and preserves unknown organization matching", () => {
+  const available = ["openrouter/other/x", "openrouter/openai/x"];
+  const config = { ...defaultRoutingConfig(), tier_models: { light: "openrouter/missing/x" } };
+  assert.deepEqual(getEligibleModels("light", available, config), []);
+  config.tier_models.light = "openrouter/openai/x";
+  assert.deepEqual(getEligibleModels("light", available, config), [available[1]]);
+  config.tier_models.light = "unregistered/x";
+  assert.deepEqual(getEligibleModels("light", available, config), [available[0]]);
+});
+
+test("a tier pin can match a repeated provider ID only on its own provider", () => {
+  const available = ["other/openrouter/auto", "openrouter/openrouter/auto"];
+  const config = { tier_models: { light: "openrouter/auto" } };
+  assert.deepEqual(getEligibleModels("light", available, config), [available[1]]);
+});
+
 test("uses explicit tier_models when configured", () => {
   const config: DynamicRoutingConfig = {
     ...defaultRoutingConfig(),

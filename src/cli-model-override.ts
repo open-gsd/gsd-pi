@@ -33,7 +33,9 @@ export function applyModelOverride(
 ): void {
   if (!modelFlag) return
   const available = modelRegistry.getAvailable()
-  const match = findModelOverride(available, modelFlag, provider => modelRegistry.getProvider(provider) != null)
+  const match = findModelOverride(available, modelFlag, provider =>
+    modelRegistry.getModelRuntime().getProviders().some(entry => sameProvider(entry.id, provider)),
+  )
   if (match) {
     void session.setModel(match, { persist: false })
   } else {

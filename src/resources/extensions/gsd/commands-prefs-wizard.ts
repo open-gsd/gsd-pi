@@ -664,7 +664,9 @@ export function setPhaseModel(
 ): void {
   const existing = models[phase];
   if (existing && typeof existing === "object" && !Array.isArray(existing)) {
-    models[phase] = { ...(existing as Record<string, unknown>), model: modelId };
+    // The picker writes a complete route. An old provider would override it.
+    const { provider: _previousProvider, ...options } = existing as Record<string, unknown>;
+    models[phase] = { ...options, model: modelId };
     return;
   }
   models[phase] = modelId;

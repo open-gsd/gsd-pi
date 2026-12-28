@@ -303,8 +303,12 @@ export async function applySupervisorModelIfConfigured(
 
   const availableModels = ctx.modelRegistry.getAvailable();
   for (const candidate of [modelConfig.primary, ...modelConfig.fallbacks]) {
-    const match = resolveModelId(fallbackModelId(candidate), availableModels, ctx.model?.provider);
-    if (!match) continue;
+    const id = fallbackModelId(candidate);
+    const match = resolveModelId(id, availableModels, ctx.model?.provider);
+    if (!match) {
+      ctx.ui.notify(`Supervisor model ${id} is not available.${otherRoutesHint(id, availableModels)}`, "warning");
+      continue;
+    }
     if (isModelUnavailable(basePath, match.provider, match.id)) continue;
     try {
       if (await pi.setModel(match, { persist: false })) {
