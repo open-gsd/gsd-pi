@@ -10,6 +10,7 @@
  *   /gsd logs exec <N|run-id>        — Show run metadata with complete original output paths
  *   /gsd logs exec <N|run-id> copy stdout   — Copy the run's complete original stdout path to the clipboard
  *   /gsd logs exec <N|run-id> copy stderr   — Copy the run's complete original stderr path to the clipboard
+ *   /gsd logs exec <run-id> open stdout|stderr — Native-only live captured preview (no file read)
  *   /gsd logs tail [N]               — Show last N activity log entries (default 5)
  *   /gsd logs clear                  — Remove old activity and debug logs
  */
@@ -22,6 +23,7 @@ import { gsdRoot } from "./paths.js";
 import { loadJsonFileOrNull } from "./json-persistence.js";
 import { currentDirectoryRoot } from "./commands/context.js";
 import { listExecHistory, type ExecHistoryEntry } from "./exec-history.js";
+import { hasLocalExecPreview, showLocalExecPreview } from "./exec-local-preview.js";
 import { sanitizeExecDisplayText } from "./tools/exec-tool-renderer.js";
 import { parseActivityFileName } from "./unit-file-name.js";
 
@@ -605,6 +607,14 @@ function resolveExecRun(runs: ExecHistoryEntry[], key: string): { entry: ExecHis
 }
 
 async function handleLogsExec(basePath: string, ctx: ExtensionCommandContext, rest: string[]): Promise<void> {
+  // Stable run IDs only; a historical metadata path or list position cannot
+  // issue a live native capability. Handle Open before touching any log files.
+  if (rest.length === 3 && rest[1] === "open" && (rest[2] === "stdout" || rest[2] === "stderr")) {
+    if (!await showLocalExecPreview(ctx, basePath, rest[0]!, rest[2])) {
+      ctx.ui.notify("Live captured preview unavailable for this native owner. Use Copy for the complete original path.", "info");
+    }
+    return;
+  }
   // Re-listed on every invocation — listings never hold stale references
   // across invocations; identity-sensitive actions (copy) address runs by id.
   const runs = listExecHistory(basePath);
@@ -671,6 +681,10 @@ async function handleLogsExec(basePath: string, ctx: ExtensionCommandContext, re
       }
     }
     lines.push("");
+    if (hasLocalExecPreview(ctx, basePath, entry.id)) {
+      lines.push(`  Open captured preview: /gsd logs exec ${entry.id} open stdout`);
+      lines.push(`                         /gsd logs exec ${entry.id} open stderr`);
+    }
     lines.push(`  Copy full path: /gsd logs exec ${sanitizeExecDisplayText(entry.id)} copy stdout`);
     lines.push(`                  /gsd logs exec ${sanitizeExecDisplayText(entry.id)} copy stderr`);
     ctx.ui.notify(lines.join("\n"), "info");
@@ -708,7 +722,7 @@ async function handleLogsExec(basePath: string, ctx: ExtensionCommandContext, re
     return;
   }
 
-  ctx.ui.notify("Usage: /gsd logs exec [<N>|<run-id>] [copy stdout|stderr]", "error");
+  ctx.ui.notify("Usage: /gsd logs exec [<N>|<run-id>] [copy stdout|stderr]; live preview: /gsd logs exec <run-id> open stdout|stderr", "error");
 }
 
 async function handleLogsClear(basePath: string, ctx: ExtensionCommandContext): Promise<void> {
