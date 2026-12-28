@@ -1,9 +1,11 @@
 // gsd-pi + Detached subagent completion must re-invoke the session (#2363).
 
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { SessionManager } from "../../../../../packages/pi-coding-agent/src/core/session-manager.ts";
 import { afterEach, describe, it } from "node:test";
 
 import subagentExtension from "../index.js";
@@ -60,17 +62,22 @@ function makeHarness(options: {
 		get attemptsNow() {
 			return attempts.count;
 		},
-		execute: (params, ctx) => tool!.execute("tool-call-1", params, undefined, undefined, ctx),
+		execute: (params, ctx) => tool!.execute("tool-call-1", params, undefined, undefined, Object.create({ sessionManager: { getSessionId: () => "wake-test-session" } }, Object.getOwnPropertyDescriptors(ctx))),
 		runStoreDir: join(process.env.GSD_CODING_AGENT_DIR!, "subagent-runs"),
 	};
 }
 
 describe("detached subagent completion wake", () => {
 	const savedAgentDir = process.env.GSD_CODING_AGENT_DIR;
+	const savedBin = process.env.GSD_BIN_PATH;
+	const savedGateDir = process.env.FIXTURE_WAKE_GATE_DIR;
 	let dir: string | undefined;
 
 	afterEach(() => {
 		if (dir) rmSync(dir, { recursive: true, force: true });
+		for (const [key, value] of [["GSD_BIN_PATH", savedBin], ["FIXTURE_WAKE_GATE_DIR", savedGateDir]] as const) {
+			if (value === undefined) delete process.env[key]; else process.env[key] = value;
+		}
 		dir = undefined;
 		if (savedAgentDir === undefined) delete process.env.GSD_CODING_AGENT_DIR;
 		else process.env.GSD_CODING_AGENT_DIR = savedAgentDir;
@@ -117,6 +124,59 @@ describe("detached subagent completion wake", () => {
 		const record = await waitForTerminalRecord(harness, runId);
 		assert.equal(record.status, "failed", "persistence is unaffected by the wake");
 	});
+
+	for (const mode of ["switch", "resume", "unknown-owner"] as const) {
+		it(`only wakes the owning session after a real detached child completes: ${mode}`, async () => {
+			const cwd = freshAgentDir();
+			const harness = makeHarness({ hasUI: true });
+			const agentsDir = join(cwd, ".gsd", "agents");
+			mkdirSync(agentsDir, { recursive: true });
+			writeFileSync(join(agentsDir, "gated.md"), "---\nname: gated\ndescription: gated synthetic wake fixture\n---\n");
+			process.env.GSD_BIN_PATH = fileURLToPath(new URL("./fixtures/gated-wake.cjs", import.meta.url));
+			process.env.FIXTURE_WAKE_GATE_DIR = cwd;
+			const sessionManager = SessionManager.create(cwd, join(cwd, "sessions"));
+			sessionManager.appendMessage({ role: "user", content: "synthetic parent", timestamp: 0 });
+			sessionManager.appendMessage({
+				role: "assistant", content: [{ type: "text", text: "synthetic response" }],
+				usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+				api: "openai-responses", provider: "openai", model: "synthetic", stopReason: "stop", timestamp: 1,
+			});
+			const originalId = sessionManager.getSessionId();
+			const originalFile = sessionManager.getSessionFile()!;
+			try {
+				const result: any = await harness.execute(
+					{ action: "launch", background: true, agent: "gated", task: "synthetic wake" },
+					{ cwd, hasUI: true, sessionManager: mode === "unknown-owner" ? undefined : sessionManager },
+				);
+				const runId = /Started background subagent run (\S+)\./.exec(result.content[0].text)?.[1];
+				assert.ok(runId);
+				await waitFor(() => existsSync(join(cwd, "child-started")) ? true : undefined);
+				if (mode === "switch") {
+					sessionManager.newSession();
+					assert.notEqual(sessionManager.getSessionId(), originalId);
+				} else if (mode === "resume") {
+					sessionManager.setSessionFile(originalFile);
+					assert.equal(sessionManager.getSessionId(), originalId);
+				}
+				writeFileSync(join(cwd, "release-child"), "");
+				const record = await waitFor(() => {
+					const current = JSON.parse(readFileSync(join(harness.runStoreDir, `${runId}.json`), "utf-8"));
+					return current.status === "succeeded" ? current : undefined;
+				});
+				assert.equal(record.children[0].status, "succeeded");
+				if (mode === "resume") {
+					const wake = await waitFor(() => harness.sent[0]);
+					assert.equal(wake.options.triggerTurn, true);
+					assert.equal(harness.attemptsNow, 1);
+				} else {
+					await new Promise(resolve => setTimeout(resolve, 100));
+					assert.equal(harness.attemptsNow, 0, "a completed child must not start a turn in an unrelated or unknown session");
+				}
+			} finally {
+				writeFileSync(join(cwd, "release-child"), "");
+			}
+		});
+	}
 
 	it("does not wake headless sessions", async () => {
 		const cwd = freshAgentDir();
