@@ -85,6 +85,8 @@ function compareSnapshots(root, files, overlayDir) {
     const left = readFileSync(source)
     const right = readFileSync(snapshot)
     if (!left.equals(right)) errors.push(`snapshot bytes differ ${file}`)
+    // Staging leaves these markers in a file that a person must resolve.
+    if (/^(<{7}|\|{7}|>{7})( |\r?$)/m.test(right.toString('utf8'))) errors.push(`unresolved conflict markers ${file}`)
   }
   return errors
 }
