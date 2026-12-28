@@ -89,7 +89,7 @@ for (const background of [true, false]) {
       // The scheduler must promote the fifth slot when the first exits,
       // not when the fifth provider eventually emits an event.
       const fifthSilent = await waitFor(() => {
-        return existsSync(join(cwd, "started-5")) ? store.get(mid.runId) : undefined;
+        return existsSync(join(cwd, "started-5")) ? (store.get(mid.runId) ?? undefined) : undefined;
       });
       assert.deepEqual(fifthSilent.children.map(child => child.status), ["succeeded", "running", "running", "running", "running"]);
       assert.equal(fifthSilent.children[4].usage?.turns ?? 0, 0);
