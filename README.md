@@ -28,16 +28,19 @@ See [CHANGELOG.md](./CHANGELOG.md) for release-by-release fixes and [Legacy Rele
 ## Latest Release Highlights
 
 <!-- release-highlights:start -->
-Latest release: **v1.23.0**
+Latest release: **v1.24.0**
 
-- **auto:** Add native-approved bounded mechanical recovery (#2920).
-- **gsd:** Opt-in reuse of the executor's gsd_exec run in host verification (#2984).
-- **gsd:** Discussion.question_mode preference for plain-chat interviews (#2979) (#2980).
-- **pi-tui:** Opt-in fullscreen (alternate-screen) mode with pinned editor (#2952).
-- **gsd:** Surface bounded stderr diagnostics in failed exec previews (#2927) (#2943).
-- **gsd:** Keyboard-reachable complete-path copy actions for exec output logs (#2934) (#2939).
-- **gsd:** Surface exec purpose and output logs in tool rendering (#2914) (#2922).
-- **subagent:** Surface provider-reported child model (#2859).
+### Breaking Changes
+- **gsd:** Validate worktree names before cleanup (#3345).
+
+### Other highlights
+- **gsd:** Add /gsd doctor rescue for a project with two plan layouts (#3370).
+- **search:** Add opt-in SpecStream web search (#3265).
+- **pi:** Upgrade to Pi 1.10.0 and honor saved CLI models (#3252).
+- **context:** Content-address memory reinjection; opt-in superseded_injections (#3202).
+- **gsd:** Add a read-only native attention overview.
+- **universal-config:** Discover Codex MCP servers from TOML (#3188).
+- **compaction:** Cache-aware summarization requests (capability-gated cache breakpoints) (#3179).
 
 <!-- release-highlights:end -->
 

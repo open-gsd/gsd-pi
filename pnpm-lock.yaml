@@ -203,20 +203,20 @@ importers:
         specifier: 0.3.6
         version: 0.3.6
       '@opengsd/engine-darwin-arm64':
-        specifier: 1.23.0
-        version: 1.23.0
+        specifier: 1.24.0
+        version: 1.24.0
       '@opengsd/engine-darwin-x64':
-        specifier: 1.23.0
-        version: 1.23.0
+        specifier: 1.24.0
+        version: 1.24.0
       '@opengsd/engine-linux-arm64-gnu':
-        specifier: 1.23.0
-        version: 1.23.0
+        specifier: 1.24.0
+        version: 1.24.0
       '@opengsd/engine-linux-x64-gnu':
-        specifier: 1.23.0
-        version: 1.23.0
+        specifier: 1.24.0
+        version: 1.24.0
       '@opengsd/engine-win32-x64-msvc':
-        specifier: 1.23.0
-        version: 1.23.0
+        specifier: 1.24.0
+        version: 1.24.0
       fsevents:
         specifier: ~2.3.3
         version: 2.3.3
@@ -2165,28 +2165,28 @@ packages:
     resolution: {integrity: sha512-ZLi+kb3ff554n2ndH4iEviVRWHI1t78LZu7qf/NSXkYf4STcl6vEnJ5A2FBhfUaTLVk/HRs09LzyFnySOkwpvQ==}
     engines: {bun: '>=1.4.4', node: '>=20'}
 
-  '@opengsd/engine-darwin-arm64@1.23.0':
-    resolution: {integrity: sha512-3734rFXH/jFFhqLcHQ532rhncSLd1fFlowxRouUopLXhQDve2yTeuvtWF5fP5enZUUnnBedpVwjdpWBlHY5COA==}
+  '@opengsd/engine-darwin-arm64@1.24.0':
+    resolution: {integrity: sha512-12/jA/qS6nmtEaKf82bzq9NNuLCss54aqhkYxKCtkJxM3t5bzbH/PKrRs+zKF8Hjf+acvTVW2v/0se3qCmQfUA==}
     cpu: [arm64]
     os: [darwin]
 
-  '@opengsd/engine-darwin-x64@1.23.0':
-    resolution: {integrity: sha512-0bCwoFI5x1m5WYUSXs7fan/9dPfDuka7R8Kw/5DrISZXn+wvJpkGKrjFo1ncqGwxjoAZhhg1X4MTSJBoV27yXQ==}
+  '@opengsd/engine-darwin-x64@1.24.0':
+    resolution: {integrity: sha512-WMdQtQw8wEPKP3wuEjA5pY/+OnPZDpTRRFNhmRxN/9xWan2ZOemPjcFsD0DSljc2hy8Jg0V+tAm+xaXH/uB0bw==}
     cpu: [x64]
     os: [darwin]
 
-  '@opengsd/engine-linux-arm64-gnu@1.23.0':
-    resolution: {integrity: sha512-gPkSpgGB2KnOlcE7t+4w++P7df+W0qluNk67Kjqw58qbjycust2Tpwu+U5krYn41F4GBCn97r2Vv6ONoEx8ASQ==}
+  '@opengsd/engine-linux-arm64-gnu@1.24.0':
+    resolution: {integrity: sha512-638HMkC8AM4+Ik/L5ogpiL3mSxIYUFhMMNYjk8kbiW2GTyX4CQ27fOVDDhpwez051rtHt4FWkuAZcEywcTDi8Q==}
     cpu: [arm64]
     os: [linux]
 
-  '@opengsd/engine-linux-x64-gnu@1.23.0':
-    resolution: {integrity: sha512-gm3pCJYb+gpvUhGXGHwJg6V5JUBM7N0n1i8UgTl9m67Z6Qs1pK6FzHpFBATU6rkqpAAltTC53rIaFEVRgZvtfg==}
+  '@opengsd/engine-linux-x64-gnu@1.24.0':
+    resolution: {integrity: sha512-j1j+MoKrFKZn+m6mZ8glr1p2k/5A102ZCrWfMczc/3FvNbJm/oA8gm6jyE+YkM+eyJIv9NfSwBhJROGNiPZ1Rg==}
     cpu: [x64]
     os: [linux]
 
-  '@opengsd/engine-win32-x64-msvc@1.23.0':
-    resolution: {integrity: sha512-bZysqyaAqCRNx3wTIzO8Ihj9kSvO1IITAjfTa5z1ezIbxapGWZU4hxbMgAGT+cUP63Dnz3pwxZDq7vjl7xB1RA==}
+  '@opengsd/engine-win32-x64-msvc@1.24.0':
+    resolution: {integrity: sha512-7/iGBDOrkyUTk/zh95J9O7Dwq+p9IKzv3/aji83MAF8hcM108n90d0j4QaQK7ek0nPsd5Zphn4dm8yaG8rnctQ==}
     cpu: [x64]
     os: [win32]
 
@@ -7819,19 +7819,19 @@ snapshots:
 
   '@oh-my-pi/omptype@18.13.3': {}
 
-  '@opengsd/engine-darwin-arm64@1.23.0':
+  '@opengsd/engine-darwin-arm64@1.24.0':
     optional: true
 
-  '@opengsd/engine-darwin-x64@1.23.0':
+  '@opengsd/engine-darwin-x64@1.24.0':
     optional: true
 
-  '@opengsd/engine-linux-arm64-gnu@1.23.0':
+  '@opengsd/engine-linux-arm64-gnu@1.24.0':
     optional: true
 
-  '@opengsd/engine-linux-x64-gnu@1.23.0':
+  '@opengsd/engine-linux-x64-gnu@1.24.0':
     optional: true
 
-  '@opengsd/engine-win32-x64-msvc@1.23.0':
+  '@opengsd/engine-win32-x64-msvc@1.24.0':
     optional: true
 
   '@opengsd/gsd-browser@0.2.4': {}
@@ -9916,7 +9916,7 @@ snapshots:
       eslint: 9.39.4(jiti@2.7.0)
       eslint-import-resolver-node: 0.3.10
       eslint-import-resolver-typescript: 3.10.1(eslint-plugin-import@2.32.0(@typescript-eslint/parser@8.60.0(eslint@9.39.4(jiti@2.7.0))(typescript@5.7.3))(eslint@9.39.4(jiti@2.7.0)))(eslint@9.39.4(jiti@2.7.0))
-      eslint-plugin-import: 2.32.0(@typescript-eslint/parser@8.60.0(eslint@9.39.4(jiti@2.7.0))(typescript@5.7.3))(eslint-import-resolver-typescript@3.10.1(eslint-plugin-import@2.32.0(@typescript-eslint/parser@8.60.0(eslint@9.39.4(jiti@2.7.0))(typescript@5.7.3))(eslint@9.39.4(jiti@2.7.0)))(eslint@9.39.4(jiti@2.7.0)))(eslint@9.39.4(jiti@2.7.0))
+      eslint-plugin-import: 2.32.0(@typescript-eslint/parser@8.60.0(eslint@9.39.4(jiti@2.7.0))(typescript@5.7.3))(eslint-import-resolver-typescript@3.10.1)(eslint@9.39.4(jiti@2.7.0))
       eslint-plugin-jsx-a11y: 6.10.2(eslint@9.39.4(jiti@2.7.0))
       eslint-plugin-react: 7.37.5(eslint@9.39.4(jiti@2.7.0))
       eslint-plugin-react-hooks: 7.1.1(eslint@9.39.4(jiti@2.7.0))
@@ -9949,7 +9949,7 @@ snapshots:
       tinyglobby: 0.2.17
       unrs-resolver: 1.12.2
     optionalDependencies:
-      eslint-plugin-import: 2.32.0(@typescript-eslint/parser@8.60.0(eslint@9.39.4(jiti@2.7.0))(typescript@5.7.3))(eslint-import-resolver-typescript@3.10.1(eslint-plugin-import@2.32.0(@typescript-eslint/parser@8.60.0(eslint@9.39.4(jiti@2.7.0))(typescript@5.7.3))(eslint@9.39.4(jiti@2.7.0)))(eslint@9.39.4(jiti@2.7.0)))(eslint@9.39.4(jiti@2.7.0))
+      eslint-plugin-import: 2.32.0(@typescript-eslint/parser@8.60.0(eslint@9.39.4(jiti@2.7.0))(typescript@5.7.3))(eslint-import-resolver-typescript@3.10.1)(eslint@9.39.4(jiti@2.7.0))
     transitivePeerDependencies:
       - supports-color
 
@@ -9964,7 +9964,7 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  eslint-plugin-import@2.32.0(@typescript-eslint/parser@8.60.0(eslint@9.39.4(jiti@2.7.0))(typescript@5.7.3))(eslint-import-resolver-typescript@3.10.1(eslint-plugin-import@2.32.0(@typescript-eslint/parser@8.60.0(eslint@9.39.4(jiti@2.7.0))(typescript@5.7.3))(eslint@9.39.4(jiti@2.7.0)))(eslint@9.39.4(jiti@2.7.0)))(eslint@9.39.4(jiti@2.7.0)):
+  eslint-plugin-import@2.32.0(@typescript-eslint/parser@8.60.0(eslint@9.39.4(jiti@2.7.0))(typescript@5.7.3))(eslint-import-resolver-typescript@3.10.1)(eslint@9.39.4(jiti@2.7.0)):
     dependencies:
       '@rtsao/scc': 1.1.0
       array-includes: 3.1.9

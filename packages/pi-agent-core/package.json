@@ -1,6 +1,6 @@
 {
   "name": "@gsd/pi-agent-core",
-  "version": "1.0.2",
+  "version": "1.24.0",
   "description": "General-purpose agent core (vendored from earendil-works/pi)",
   "type": "module",
   "gsd": {
