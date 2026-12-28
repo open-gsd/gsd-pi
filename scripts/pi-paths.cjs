@@ -4,7 +4,8 @@
 'use strict'
 
 const { lstatSync, readdirSync, readFileSync, realpathSync } = require('fs')
-const { basename, dirname, isAbsolute, join, relative, resolve, sep } = require('path')
+const path = require('path')
+const { basename, dirname, isAbsolute, join, resolve } = path
 
 // A file name from Pi can hold line breaks or terminal codes. Print it as one line of plain ASCII.
 function printable(path) {
@@ -22,14 +23,20 @@ function realPath(path) {
   return join(realpathSync.native(base), ...missing)
 }
 
-// The real path of dest. Throws if dest is relative or in the repository.
+// True if file is the folder or is in it. Between two Windows drives, relative() gives an absolute path.
+function contains(folder, file, { isAbsolute, relative, sep } = path) {
+  const rel = relative(folder, file)
+  return rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)
+}
+
+// The real path of dest. Throws if dest is relative, in the repository or a folder around it.
 function outsideRepo(root, dest) {
   if (isAbsolute(dest)) {
     const real = realPath(dest)
-    const rel = relative(realpathSync.native(root), real)
-    if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return real
+    const repo = realpathSync.native(root)
+    if (!contains(repo, real) && !contains(real, repo)) return real
   }
-  throw new Error('--dest must be an absolute path outside the repo')
+  throw new Error('--dest must be an absolute path outside the repo, and not a folder that contains the repo')
 }
 
 // Copies and rewrites follow links, so a link in Pi could reach files that are not Pi's.
@@ -68,4 +75,4 @@ function differences(root, rebuilt, path, listed = false) {
   return [`${printable(path)} has other content in the rebuilt engine`]
 }
 
-module.exports = { assertNoLinks, differences, outsideRepo }
+module.exports = { assertNoLinks, contains, differences, outsideRepo }

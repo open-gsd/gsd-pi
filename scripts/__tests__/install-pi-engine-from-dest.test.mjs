@@ -13,6 +13,13 @@ function write(base, file, content) {
   writeFileSync(join(base, file), content)
 }
 
+function writeStage(stage) {
+  for (const pkg of Object.values(config.packageMap)) {
+    write(stage, `${pkg}/package.json`, '{}\n')
+    write(stage, `${pkg}/src/index.ts`, 'export {}\n')
+  }
+}
+
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'pi-install-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
@@ -22,9 +29,8 @@ function fixture(t) {
   for (const file of ['install-pi-engine-from-dest.cjs', 'apply-gsd-pi-package-json.cjs', 'pi-paths.cjs']) {
     copyFileSync(join(import.meta.dirname, '..', file), join(repo, 'scripts', file))
   }
+  writeStage(stage)
   for (const pkg of Object.values(config.packageMap)) {
-    write(stage, `${pkg}/package.json`, '{}\n')
-    write(stage, `${pkg}/src/index.ts`, 'export {}\n')
     write(repo, `${pkg}/package.json`, '{}\n')
   }
   const install = (dest = stage) => spawnSync(process.execPath, ['scripts/install-pi-engine-from-dest.cjs', '--dest', dest], { cwd: repo, encoding: 'utf8' })
@@ -72,4 +78,13 @@ test('the installer refuses a staging folder in the repository, also through a l
     assert.equal(result.status, 1)
     assert.match(result.stderr, /outside the repo/)
   }
+})
+
+test('the installer refuses a complete staging folder that contains the repository', (t) => {
+  const { root, repo, install } = fixture(t)
+  writeStage(root)
+  const result = install(root)
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /not a folder that contains the repo/)
+  assert.equal(existsSync(join(repo, 'packages/pi-ai/src')), false)
 })

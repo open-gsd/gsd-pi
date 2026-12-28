@@ -608,6 +608,7 @@ for (const [name, prepare] of [
     symlinkSync(fixture, join(root, 'link'), 'junction')
     return join(root, 'link', 'new')
   }],
+  ['a folder that contains the repository', ({ root }) => root],
 ]) {
   test(`staging refuses ${name}`, (t) => {
     const { result, dest } = stageRelease(t, { pinned: {}, candidate: {}, prepare })
