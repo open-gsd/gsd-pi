@@ -314,6 +314,26 @@ for (const type of ["hook/review", "execute-task"]) {
     assert.equal(h.notes.filter(note => note.includes("refused the sign-in")).length, 1);
   });
 
+  test(`3229: ${type} handles a new refusal after the user switches back to the first provider`, async (t) => {
+    const prefs = type === "execute-task" ? execChain : chain;
+    const h = harness(t, prefs(primary, alternative), [codex, listed], type);
+    const event = {
+      messages: [{ role: "assistant", stopReason: "error", provider: " OpenAI-Codex ", errorMessage: expired }],
+    };
+    await h.fail(expired);
+    await h.fail(expired, event); // Late copy while the alternative is current.
+    assert.deepEqual(h.set, [alternative]);
+    assert.equal(h.turns(), 1);
+    assert.equal(autoSession.active, true);
+
+    h.ctx.model = { ...codex, provider: " openai-codex " };
+    await h.fail(expired, event);
+    assert.deepEqual(h.set, [alternative, alternative]);
+    assert.equal(h.turns(), 2);
+    assert.equal(h.notes.filter(note => note.includes("refused the sign-in")).length, 2);
+    assert.equal(autoSession.active, true);
+  });
+
   test(`3229: ${type} continues on a listed provider after a sign-in expires`, async (t) => {
     const prefs = type === "execute-task" ? execChain(primary, alternative) : chain(primary, alternative);
     const h = harness(t, prefs, [codex, listed, start], type);

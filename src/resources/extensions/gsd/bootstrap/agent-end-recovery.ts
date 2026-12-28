@@ -1020,11 +1020,14 @@ export async function handleAgentEnd(
     // Assistant prose alone must never authorize a paid fallback.
     const signInError = rawErrorMsg || (/^\s*provider error\b/i.test(displayMsg) ? displayMsg : "");
     if (event.willRetry !== true && isAuthRejection(signInError, cls)) {
-      // The current model may have changed since the request. Ignore only a repeat refusal in this run.
+      // Ignore late copies after a switch, but handle a new refusal if the user switched back.
       const messageProvider = typeof lastMsg.provider === "string" ? lastMsg.provider.trim() : "";
-      const provider = messageProvider || ctx.model?.provider;
+      const currentProvider = ctx.model?.provider?.trim();
+      const provider = messageProvider || currentProvider;
+      const providerKey = provider?.toLowerCase();
       const unit = autoSession.currentUnit;
-      if (unit && provider && refusedProviders.get(unit)?.has(provider.toLowerCase())) return;
+      if (unit && providerKey && providerKey !== currentProvider?.toLowerCase() &&
+        refusedProviders.get(unit)?.has(providerKey)) return;
       const switched = provider && await tryProviderModelFallback({
         ctx,
         pi,
