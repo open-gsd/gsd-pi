@@ -230,7 +230,7 @@ If you want models not in the built-in list, add them to `~/.gsd/agent/models.js
   "providers": {
     "openrouter": {
       "baseUrl": "https://openrouter.ai/api/v1",
-      "apiKey": "OPENROUTER_API_KEY",
+      "apiKey": "$OPENROUTER_API_KEY",
       "api": "openai-completions",
       "models": [
         {
@@ -248,7 +248,7 @@ If you want models not in the built-in list, add them to `~/.gsd/agent/models.js
 }
 ```
 
-Note: the `apiKey` field here is the *name* of the environment variable, not the literal key. GSD resolves it automatically. You can also use a literal value or a shell command (see [Value Resolution](./custom-models.md#value-resolution)).
+Use `$OPENROUTER_API_KEY` to read the value of the `OPENROUTER_API_KEY` environment variable. You can also use a literal value or a shell command (see [Value Resolution](./custom-models.md#value-resolution)).
 
 **Optional — Route through specific providers:**
 
@@ -513,7 +513,7 @@ This writes `~/.gsd/agent/models.json` for you automatically.
   "providers": {
     "my-provider": {
       "baseUrl": "https://my-endpoint.example.com/v1",
-      "apiKey": "MY_PROVIDER_API_KEY",
+      "apiKey": "$MY_PROVIDER_API_KEY",
       "api": "openai-completions",
       "models": [
         {
@@ -538,7 +538,7 @@ This writes `~/.gsd/agent/models.json` for you automatically.
   "providers": {
     "litellm-proxy": {
       "baseUrl": "https://litellm.example.com/v1",
-      "apiKey": "MY_API_KEY",
+      "apiKey": "$MY_API_KEY",
       "api": "openai-completions",
       "headers": {
         "x-custom-header": "value"
