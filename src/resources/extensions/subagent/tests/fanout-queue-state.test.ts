@@ -1,0 +1,97 @@
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { initTheme } from "@gsd/pi-coding-agent";
+import { SessionManager } from "../../../../../packages/pi-coding-agent/src/core/session-manager.ts";
+import subagentExtension from "../index.js";
+import { SubagentRunStore } from "../run-store.js";
+import { getActiveWorkers, resetWorkerRegistry } from "../worker-registry.js";
+
+const fixture = fileURLToPath(new URL("./fixtures/gated-fanout.cjs", import.meta.url));
+const theme = { fg: (_role: string, text: string) => text, bold: (text: string) => text };
+async function waitFor<T>(probe: () => T | undefined): Promise<T> {
+  const deadline = Date.now() + 10000;
+  for (;;) {
+    const result = probe();
+    if (result !== undefined) return result;
+    if (Date.now() > deadline) throw new Error("fanout fixture timed out");
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+}
+
+for (const background of [true, false]) {
+  test(`five ${background ? "detached" : "foreground"} slots expose four running and one queued until a slot opens`, async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "gsd-fanout-queue-"));
+    const savedAgentDir = process.env.GSD_CODING_AGENT_DIR;
+    const savedBin = process.env.GSD_BIN_PATH;
+    process.env.GSD_CODING_AGENT_DIR = cwd;
+    process.env.GSD_BIN_PATH = fixture;
+    let execution: Promise<any> | undefined;
+    const store = new SubagentRunStore();
+    try {
+      mkdirSync(join(cwd, ".gsd", "agents"), { recursive: true });
+      writeFileSync(join(cwd, ".gsd", "agents", "fixture.md"), "---\nname: fixture\ndescription: controlled local fixture\n---\n");
+      resetWorkerRegistry(); initTheme("dark", false);
+      let tool: any; const sent: any[] = []; let latest: any;
+      subagentExtension({
+        on() {}, registerCommand() {}, registerTool(def: any) { tool = def; },
+        sendMessage(message: any) { sent.push(message); return Promise.resolve(); },
+      } as any);
+      const sessionManager = SessionManager.inMemory(cwd);
+      const tasks = Array.from({ length: 5 }, (_, i) => ({ agent: "fixture", task: `slot-${i + 1} full task description retained in the live observation`, model: "requested-model" }));
+      execution = tool.execute("queue-probe", { action: "launch", background, tasks }, undefined,
+        (partial: any) => { latest = structuredClone(partial); }, { cwd, hasUI: true, sessionManager });
+      if (background) await execution;
+      const mid = await waitFor(() => {
+        const record = store.list()[0];
+        return record?.children.slice(0, 4).every(child => child.usage?.turns === 1) ? record : undefined;
+      });
+      assert.equal(getActiveWorkers().filter(worker => worker.status === "running").length, 4);
+      assert.equal(existsSync(join(cwd, "started-5")), false, "fifth child has no process yet");
+      assert.deepEqual(mid.children.map(child => child.status), ["running", "running", "running", "running", "queued"]);
+      assert.equal(mid.children[4].pid, undefined);
+      assert.equal(mid.children[4].startedAt, undefined);
+      assert.equal(mid.children[4].completedAt, undefined);
+      const status = await tool.execute("queue-status", { action: "status", runId: mid.runId }, undefined, undefined, { cwd, hasUI: false, sessionManager });
+      assert.match(status.content[0].text, /\[queued\]/);
+      if (!background) {
+        assert.match(latest.content[0].text, /4 running, 1 queued/);
+        for (const expanded of [true, false]) {
+          const text = tool.renderResult(latest, { expanded }, theme).render(400).join("\n");
+          assert.match(text, /4 running, 1 queued/);
+          assert.match(text, /\(queued[^)]*\)/);
+          assert.match(text, /\$0\.0400/);
+        }
+      }
+      writeFileSync(join(cwd, "release-1"), "");
+      const next = await waitFor(() => {
+        const record = store.get(mid.runId);
+        return record?.children[4].usage?.turns === 1 ? record : undefined;
+      });
+      assert.deepEqual(next.children.map(child => child.status), ["succeeded", "running", "running", "running", "running"]);
+      writeFileSync(join(cwd, "release-all"), "");
+      const final = await waitFor(() => { const record = store.get(mid.runId); return record?.status === "succeeded" ? record : undefined; });
+      assert.equal(final.children.filter(child => child.status === "succeeded").length, 5);
+      await execution;
+      if (background) {
+        await waitFor(() => sent.length === 1 ? true : undefined);
+        assert.match(sent[0].content, /5 succeeded/);
+      }
+      const finalCost = final.children.reduce((sum, child) => sum + (child.usage?.cost ?? 0), 0);
+      assert.ok(Math.abs(finalCost - 0.15) < 1e-9);
+      assert.ok(Math.abs(sessionManager.getUsageTotals({ includeExternalUsage: true }).cost - finalCost) < 1e-9);
+    } finally {
+      // Let real fixture workers drain even if an intermediate assertion fails.
+      writeFileSync(join(cwd, "release-all"), "");
+      await execution?.catch(() => undefined);
+      await waitFor(() => store.list().every(record => record.status !== "running") ? true : undefined).catch(() => undefined);
+      resetWorkerRegistry();
+      rmSync(cwd, { recursive: true, force: true });
+      if (savedAgentDir === undefined) delete process.env.GSD_CODING_AGENT_DIR; else process.env.GSD_CODING_AGENT_DIR = savedAgentDir;
+      if (savedBin === undefined) delete process.env.GSD_BIN_PATH; else process.env.GSD_BIN_PATH = savedBin;
+    }
+  });
+}
