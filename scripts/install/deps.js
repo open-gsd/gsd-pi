@@ -115,6 +115,20 @@ function nestedInstallEnv() {
   return env
 }
 
+/**
+ * Environment for the nested install in packageRoot.
+ *
+ * With NODE_ENV=production npm leaves development packages out by default. Any
+ * omit or include setting of the user still wins, because only npm reads it. A
+ * source checkout keeps its environment, and so its development packages;
+ * pnpm-workspace.yaml is in the repository but not in the tarball.
+ */
+function repairEnv(packageRoot) {
+  const env = nestedInstallEnv()
+  if (!existsSync(join(packageRoot, 'pnpm-workspace.yaml'))) env.NODE_ENV = 'production'
+  return env
+}
+
 export async function repairPackageDependencies(packageRoot, { ui, quiet = false } = {}) {
   if (
     process.env.GSD_SKIP_DEP_REPAIR === '1' ||
@@ -132,7 +146,7 @@ export async function repairPackageDependencies(packageRoot, { ui, quiet = false
   const stop = quiet ? undefined : ui?.start?.('Installing dependencies...')
   const result = await execCommand('npm install --ignore-scripts', {
     cwd: packageRoot,
-    env: nestedInstallEnv(),
+    env: repairEnv(packageRoot),
   })
   stop?.()
 
