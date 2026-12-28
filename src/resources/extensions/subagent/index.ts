@@ -871,6 +871,9 @@ function runRecordChildMetaLines(child: NonNullable<ReturnType<SubagentRunStore[
 		reportedModel: child.reportedModel,
 		modelSelection: child.modelSelection,
 		thinkingSelection: child.thinkingSelection,
+		// Let malformed optional metadata fall back to the recorded legacy
+		// value, without duplicating the separate legacy-only line below.
+		thinking: child.thinkingSelection ? child.thinking : undefined,
 	});
 	if (modelIdentity) lines.push(`  ${child.modelSelection || child.thinkingSelection ? "selection" : "model"}: ${modelIdentity}`);
 	if (child.thinking && !child.thinkingSelection) lines.push(`  thinking: ${child.thinking}`);
