@@ -557,10 +557,11 @@ async function requestConsent(ctx: ExtensionContext, signal?: AbortSignal): Prom
 }
 
 export async function approveAxTextSharing(
-	session: { axTextSharingApproved: boolean },
+	session: { axTextSharingApproved: boolean; stopping?: boolean },
 	ctx: ExtensionContext,
 	signal?: AbortSignal,
 ): Promise<boolean> {
+	if (session.stopping || signal?.aborted) return false;
 	if (session.axTextSharingApproved) return true;
 	if (!ctx.hasUI) return false;
 	const approved = await ctx.ui.confirm(
@@ -568,8 +569,10 @@ export async function approveAxTextSharing(
 		"Accessibility labels and visible text from the selected app window will be returned to the selected model and saved in this Pi session's conversation history. This is separate from permission to drive the app. Approve sharing for this session?",
 		{ signal, timeout: 30_000 },
 	);
-	if (approved) session.axTextSharingApproved = true;
-	return approved;
+	// A late affirmative dialog response must not restore revoked session consent.
+	if (!approved || session.stopping || signal?.aborted) return false;
+	session.axTextSharingApproved = true;
+	return true;
 }
 
 export function beginInspection(session: { grant: unknown; hadAction: boolean }): void {
@@ -804,7 +807,8 @@ function settledBeforeDeadline(promise: Promise<void>, deadline: number): Promis
 	const timeoutPromise = new Promise<boolean>((resolve) => {
 		timeout = setTimeout(() => resolve(false), Math.max(0, deadline - Date.now()));
 	});
-	const settled = promise.then(() => true, () => true);
+	// Rejection is not successful cleanup, even if the proxy PID disappears.
+	const settled = promise.then(() => true, () => false);
 	return Promise.race([settled, timeoutPromise])
 		.then((completed) => completed && Date.now() <= deadline)
 		.finally(() => {
