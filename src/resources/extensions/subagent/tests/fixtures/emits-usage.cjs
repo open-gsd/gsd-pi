@@ -43,8 +43,29 @@ if (skipSuccessfulEvents) {
 	setTimeout(() => process.exit(0), 50);
 } else {
 	process.stdout.write(`${turn("working", 0.01, 165, turnModels[0] || reportedModel)}\n`);
-	setTimeout(() => {
+	const finish = () => {
 		process.stdout.write(`${turn("final answer", 0.02, 330, turnModels[1] || turnModels[0] || reportedModel)}\n`);
 		setTimeout(() => process.exit(effectiveExitCode), 50);
-	}, 50);
+	};
+	const gateDir = process.env.FIXTURE_GATE_DIR;
+	if (gateDir) {
+		// Hold each real local process until the parent test has switched or resumed its session.
+		const slot = /^Task: slot-(\d+)\b/.exec(process.argv.find(arg => arg.startsWith("Task: ")) || "")?.[1];
+		if (!slot) process.exit(2);
+		const attemptFile = path.join(gateDir, `attempt-${slot}`);
+		const attempt = fs.existsSync(attemptFile) ? Number(fs.readFileSync(attemptFile, "utf8")) + 1 : 1;
+		fs.writeFileSync(attemptFile, String(attempt));
+		const deadline = Date.now() + 15000;
+		const interval = setInterval(() => {
+			if (fs.existsSync(path.join(gateDir, "release-all"))) {
+				clearInterval(interval);
+				finish();
+			} else if (Date.now() > deadline) {
+				clearInterval(interval);
+				process.exit(2);
+			}
+		}, 15);
+	} else {
+		setTimeout(finish, 50);
+	}
 }
