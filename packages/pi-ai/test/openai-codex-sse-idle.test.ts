@@ -297,3 +297,27 @@ it("resets the HTTP error-body idle deadline on bytes and does not wait for clea
 	expect(result.stopReason).toBe("error");
 	expect(result.errorMessage).toMatch(/HTTP error body.*100ms/i);
 });
+
+it.each([200, 503])("cancels the HTTP %i body when onResponse aborts before the first read", async (status) => {
+	vi.useFakeTimers();
+	const caller = new AbortController();
+	const cancel = vi.fn(() => new Promise<void>(() => {}));
+	const body = new ReadableStream<Uint8Array>({ cancel });
+	const fetch = vi.fn(async () => new Response(body, { status }));
+	const resultPromise = stream(model, context, {
+		apiKey: fakeToken(),
+		transport: "sse",
+		timeoutMs: 1000,
+		signal: caller.signal,
+		fetch,
+		onResponse: () => { caller.abort(); },
+	}).result();
+	let settled = false;
+	void resultPromise.then(() => { settled = true; });
+	await vi.advanceTimersByTimeAsync(0);
+	expect(settled).toBe(true);
+	expect((await resultPromise).stopReason).toBe("aborted");
+	expect(body.locked).toBe(false);
+	expect(cancel).toHaveBeenCalledOnce();
+	expect(fetch).toHaveBeenCalledOnce();
+});

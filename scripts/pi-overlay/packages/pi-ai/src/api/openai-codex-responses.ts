@@ -867,8 +867,10 @@ async function* readCodexBody(
 	idleMs: number,
 	timeoutMessage: string,
 ): AsyncGenerator<ReadableStreamReadResult<Uint8Array>> {
-	if (signal?.aborted) throw new Error("Request was aborted");
-	if (!response.body) return;
+	if (!response.body) {
+		if (signal?.aborted) throw new Error("Request was aborted");
+		return;
+	}
 
 	const reader = response.body.getReader();
 	const cancelRead = () => {
