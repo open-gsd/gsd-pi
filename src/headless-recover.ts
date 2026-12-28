@@ -68,7 +68,8 @@ async function loadExtensionModules() {
   if (typeof closeWorkflowDatabase !== 'function') {
     throw new Error('selected GSD extensions do not support workflow database closeout; synchronize the extension bundle')
   }
-  if (typeof prepareVerifiedRecoverApplication !== 'function'
+  if (typeof workspaceModule.requireRecoverBackupPathBeforeOpen !== 'function'
+    || typeof prepareVerifiedRecoverApplication !== 'function'
     || typeof applyPreparedVerifiedRecoverApplication !== 'function'
     || typeof loadRetainedVerifiedRecoverApplication !== 'function') {
     throw new Error('selected GSD extensions do not support verified Import Application recovery; synchronize the extension bundle')
@@ -97,6 +98,7 @@ async function loadExtensionModules() {
     ) => { ok: boolean; reason?: string; error?: Error },
     resolveProjectRootDbPath: resolveProjectRootDbPath as (basePath: string) => string,
     closeWorkflowDatabase: closeWorkflowDatabase as () => void,
+    requireRecoverBackupPathBeforeOpen: workspaceModule.requireRecoverBackupPathBeforeOpen as (basePath: string) => void,
     prepareVerifiedRecoverApplication: prepareVerifiedRecoverApplication as PrepareVerifiedRecoverApplication,
     applyPreparedVerifiedRecoverApplication: applyPreparedVerifiedRecoverApplication as ApplyPreparedVerifiedRecoverApplication,
     loadRetainedVerifiedRecoverApplication: loadRetainedVerifiedRecoverApplication as () => VerifiedRecoverApplicationResult | null,
@@ -217,9 +219,11 @@ export async function handleRecover(
     return { exitCode: 1 }
   }
 
+  const applicationId = args.find((arg) => arg.startsWith('--application='))?.slice('--application='.length)
   let action: 'assess' | 'restore' | 'forward-repair'
   try {
     action = modules.parseLegacyImportRecoveryAction(args)
+    if (!applicationId) modules.requireRecoverBackupPathBeforeOpen(basePath)
   } catch (err) {
     process.stderr.write(`[headless] recover: ${recoveryErrorMessage(err)}\n`)
     return { exitCode: 1 }
@@ -245,7 +249,6 @@ export async function handleRecover(
     return { exitCode: 1 }
   }
   try {
-  const applicationId = args.find((arg) => arg.startsWith('--application='))?.slice('--application='.length)
   if (!applicationId && action !== 'assess') {
     process.stderr.write('[headless] recover: assess first, then provide --application evidence\n')
     return { exitCode: 1 }

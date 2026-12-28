@@ -8,6 +8,7 @@ import {
   openWorkflowDatabase,
   openWorkflowDatabasePathOrNull,
   previewVerifiedMigrationApplication,
+  requireVerifiedImportBackupPathFits,
   resolveProjectRootDbPath,
   restoreWorkflowDatabase,
   loadVerifiedRecoverApplication,
@@ -625,6 +626,7 @@ export async function previewMigrationWrite(
   targetRoot: string,
   project: GSDProject,
 ): Promise<{ previewHash: string; authorizationText: string }> {
+  requireVerifiedImportBackupPathFits(targetRoot, "pre-migrate-import");
   const projectionRootIdentity = proveMigrationProjectionRoot(targetRoot);
   const stagingRoot = mkdtempSync(join(targetRoot, MIGRATION_STAGING_DIR_PREFIX));
   const openBefore = openWorkflowDatabasePathOrNull();
@@ -683,6 +685,7 @@ export async function executeMigrationWrite(
   choices: readonly Readonly<LegacyImportForwardRepairChoice>[] = [],
   approvedPreviewHash?: string,
 ): Promise<MigrationExecutionResult> {
+  requireVerifiedImportBackupPathFits(targetRoot, "pre-migrate-import");
   const projectionRootIdentity = proveMigrationProjectionRoot(targetRoot);
   sweepStaleMigrationStaging(targetRoot);
   pruneMigrationPublications(targetRoot, projectionRootIdentity);
