@@ -997,3 +997,33 @@ test("assistant text quoting a billing code cannot authorize a paid fallback", a
   assert.deepEqual(h.set, []);
   assert.equal(autoSession.paused, true);
 });
+
+for (const hasBackup of [true, false]) {
+  test(`manual switch during a fallback request still lets its first billing error ${hasBackup ? "switch" : "pause"}`, async t => {
+    const backups = hasBackup ? ["third/last"] : [];
+    const h = harness(t, execChain(primary, alternative, ...backups), [codex, listed, model("third/last"), start], "execute-task");
+    await h.fail(quota);
+    assert.deepEqual(h.set, [alternative]);
+    h.ctx.model = start;
+    await h.fail(quota, { willRetry: false, messages: [{
+      role: "assistant", stopReason: "error", errorMessage: quota, provider: listed.provider, model: listed.id,
+    }] });
+    assert.deepEqual(h.set, [alternative, ...backups]);
+    assert.equal(autoSession.paused, !hasBackup);
+    assert.equal(h.turns(), hasBackup ? 2 : 1);
+  });
+}
+
+test("billing recovery tries a primary skipped at dispatch once its cooldown expires", async t => {
+  const h = harness(t, chain(primary, alternative), [codex, listed, start], "hook/review", start);
+  openDatabase(join(h.base, ".gsd", "gsd.db"));
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  blockModelUntil(h.base, codex.provider, codex.id, Date.now() + 1_000, "429");
+  await h.select();
+  assert.deepEqual(h.set, [alternative]);
+  t.mock.timers.tick(1_001);
+  await h.fail(quota);
+  assert.deepEqual(h.set, [alternative, primary]);
+  assert.equal(h.turns(), 1);
+  assert.equal(autoSession.paused, false);
+});

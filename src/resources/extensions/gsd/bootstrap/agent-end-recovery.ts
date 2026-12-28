@@ -161,7 +161,7 @@ type ProviderModelFallbackParams = {
 type UnitRun = NonNullable<typeof autoSession.currentUnit>;
 const refusedProviders = new WeakMap<UnitRun, Set<string>>();
 const requestRejections = new WeakMap<UnitRun, { models: Set<string>; reopened: boolean }>();
-const billingAttempts = new WeakMap<UnitRun, { models: Set<string>; providers: Set<string> }>();
+const billingAttempts = new WeakMap<UnitRun, { models: Set<string>; failed: Set<string>; providers: Set<string> }>();
 const nextRepeatedEntry = new WeakMap<UnitRun, number>();
 
 /** Try configured fallbacks, then the start model unless the hook has its own list. Returns true if switched. */
@@ -205,9 +205,12 @@ async function tryProviderModelFallback(params: ProviderModelFallbackParams): Pr
     const start = resumeAt ?? failed + 1;
     if (params.billingRejected) {
       if (!unit || !rejectedProvider || !rejectedId) return false;
-      // Keep the untried part of the list. Tool progress cannot refill an account.
-      billing ??= { models: new Set(routes.slice(0, start)), providers: new Set<string>() };
-      billing.models.add(`${rejectedProvider}/${rejectedId}`);
+      // Earlier entries may only have been cooling down. A selected fallback
+      // can still report its first billing failure after a manual switch.
+      billing ??= { models: new Set<string>(), failed: new Set<string>(), providers: new Set<string>() };
+      const route = `${rejectedProvider}/${rejectedId}`;
+      billing.models.add(route);
+      billing.failed.add(route);
       billing.providers.add(rejectedProvider);
       billingAttempts.set(unit, billing);
     }
@@ -833,12 +836,16 @@ export async function handleAgentEnd(
     // ── 1. Classify, preserving non-empty errorMessage precedence ──────
     const cls = classifyError(rawErrorMsg || displayMsg, explicitRetryAfterMs);
 
+    // Assistant prose alone must never authorize a paid fallback.
+    const providerError = rawErrorMsg || (/^\s*provider error\b/i.test(displayMsg) ? displayMsg : "");
+    const billingRejected = cls.kind === "permanent" && isHardBillingError(providerError);
+
     // The provider can fail after gsd_task_complete has durably moved the
     // canonical Attempt to `verify`. Resolve the in-flight unit without
     // pausing so unit-phase can finish host verification and publication.
     const currentUnit = getAutoDashboardData().currentUnit;
     if (
-      isTransient(cls) &&
+      (isTransient(cls) || (billingRejected && event.willRetry !== true)) &&
       currentUnit &&
       isTaskExecutionReadyForHostVerification(currentUnit.type, currentUnit.id)
     ) {
@@ -929,10 +936,6 @@ export async function handleAgentEnd(
       });
       return;
     }
-
-    // Assistant prose alone must never authorize a paid fallback.
-    const providerError = rawErrorMsg || (/^\s*provider error\b/i.test(displayMsg) ? displayMsg : "");
-    const billingRejected = cls.kind === "permanent" && isHardBillingError(providerError);
 
     // ── 1b. Let the session finish retries before switching or pausing ──
     // Core retries transient failures in-session after this handler. Its
@@ -1086,7 +1089,7 @@ export async function handleAgentEnd(
       // A late copy of an old failure must not displace the new model.
       const unit = autoSession.currentUnit;
       if (unit && (ctx.model?.provider !== rejectedProvider || ctx.model.id !== rejectedId)
-        && billingAttempts.get(unit)?.models.has(`${rejectedProvider}/${rejectedId}`)) return;
+        && billingAttempts.get(unit)?.failed.has(`${rejectedProvider}/${rejectedId}`)) return;
       const switched = await tryProviderModelFallback({
         ctx, pi, onFallback, rejectedProvider, rejectedId,
         basePath: autoSession.basePath,
