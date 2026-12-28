@@ -113,3 +113,89 @@ test('valid unterminated JSONL is repaired only after the exact identity has bee
     assert.equal(readFileSync(file, 'utf8'), original + '\n')
   } finally { rmSync(cwd, { recursive: true, force: true }) }
 })
+
+const completeUsage = { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2,
+  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }
+const assistant = { role: 'assistant', content: [{ type: 'text', text: 'reply' }], api: 'openai-completions',
+  provider: 'openai', model: 'test', usage: completeUsage, stopReason: 'stop', timestamp: 1 }
+const invalidPayloads = [
+  ['assistant-string', { type: 'message', message: { ...assistant, content: 'not an array' } }],
+  ['user-null-block', { type: 'message', message: { role: 'user', content: [null], timestamp: 1 } }],
+  ['assistant-invalid-tool-call', { type: 'message', message: { ...assistant, content: [{ type: 'toolCall', id: 'tool', name: 'fixture', arguments: null }] } }],
+  ['empty-usage-entry', { type: 'usage', kind: 'cache_warm', provider: 'test', model: 'test', usage: {} }],
+  ['invalid-usage-cost', { type: 'usage', kind: 'cache_warm', provider: 'test', model: 'test', usage: { ...completeUsage, cost: { ...completeUsage.cost, total: 'bad' } } }],
+  ['invalid-optional-usage', { type: 'usage', kind: 'cache_warm', provider: 'test', model: 'test', usage: { ...completeUsage, reasoning: null } }],
+  ['assistant-invalid-usage', { type: 'message', message: { ...assistant, usage: {} } }],
+  ['custom-null-block', { type: 'custom_message', customType: 'fixture', content: [null], display: true }],
+  ['context-edit-null-block', { type: 'context_edit', targetId: 'earlier', replacement: { content: [null] } }],
+] as const
+
+for (const [name, payload] of invalidPayloads) {
+  test(`invalid native payload ${name} is rejected before any source repair`, () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'gsd-exact-resume-payload-'))
+    try {
+      const file = join(cwd, 'chosen.jsonl')
+      const sessionDir = join(cwd, 'new-storage')
+      // A deliberately unterminated final complete JSONL entry makes accidental repair observable.
+      const original = sessionHeader('chosen', cwd) + '\n' + JSON.stringify({
+        id: 'entry', parentId: null, timestamp: stamp, ...payload,
+      })
+      writeFileSync(file, original)
+      assert.throws(() => SessionManager.openExisting(file, { expectedSessionId: 'chosen', expectedCwd: cwd, sessionDir }),
+        /Cannot resume exact GSD session/)
+      assert.equal(readFileSync(file, 'utf8'), original)
+      assert.equal(existsSync(sessionDir), false)
+    } finally { rmSync(cwd, { recursive: true, force: true }) }
+  })
+}
+
+test('current native content blocks, all eight message roles and optional usage counters remain readable', () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'gsd-exact-resume-native-'))
+  try {
+    const file = join(cwd, 'native.jsonl')
+    const image = { type: 'image', data: 'AA==', mimeType: 'image/png' }
+    const usage = { ...completeUsage, cacheWrite1h: 0, reasoning: 0, liveContextTokens: 1, imageOutput: 0,
+      cost: { ...completeUsage.cost, totalFromProvider: false } }
+    const messages = [
+      { role: 'system', content: [{ type: 'text', text: 'policy' }], timestamp: 0 },
+      { role: 'user', content: [{ type: 'text', text: 'hello' }, image], timestamp: 1 },
+      { ...assistant, usage, content: [{ type: 'text', text: 'reply' }, { type: 'thinking', thinking: 'thought' },
+        { type: 'toolCall', id: 'tool', name: 'fixture', arguments: {} },
+        { type: 'serverToolUse', id: 'server', name: 'search', input: {} },
+        { type: 'webSearchResult', toolUseId: 'server', content: [] }] },
+      { role: 'toolResult', toolCallId: 'tool', toolName: 'fixture', content: [image], isError: false, timestamp: 2, usage },
+      { role: 'bashExecution', command: 'echo test', output: 'test', exitCode: 0, cancelled: false, truncated: false, timestamp: 3 },
+      { role: 'custom', customType: 'fixture', content: 'custom', display: true, timestamp: 4 },
+      { role: 'branchSummary', summary: 'prior branch', fromId: null, timestamp: 5 },
+      { role: 'compactionSummary', summary: 'older', tokensBefore: 100, timestamp: 6 },
+    ]
+    const entries = messages.map((message, index) => ({ type: 'message', id: `entry-${index}`, parentId: index ? `entry-${index - 1}` : null,
+      timestamp: stamp, message }))
+    const original = [sessionHeader('native', cwd), ...entries.map(entry => JSON.stringify(entry)),
+      JSON.stringify({ type: 'usage', id: 'usage', parentId: 'entry-7', timestamp: stamp, kind: 'cache_warm', provider: 'test', model: 'test', usage }),
+    ].join('\n') + '\n'
+    writeFileSync(file, original)
+    const manager = SessionManager.openExisting(file, { expectedSessionId: 'native', expectedCwd: cwd })
+    assert.deepEqual(manager.getEntries().filter(entry => entry.type === 'message').map(entry => entry.message), messages)
+    assert.equal(readFileSync(file, 'utf8'), original)
+  } finally { rmSync(cwd, { recursive: true, force: true }) }
+})
+
+for (const version of [1, 2]) {
+  test(`legacy v${version} hookMessage migrates and remains reopenable using exact session identity`, () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'gsd-exact-resume-legacy-'))
+    try {
+      const file = join(cwd, 'legacy.jsonl')
+      const original = [sessionHeader('legacy', cwd, version), JSON.stringify({ type: 'message', timestamp: stamp,
+        ...(version >= 2 ? { id: 'hook', parentId: null } : {}), message: { role: 'hookMessage', content: 'legacy note', timestamp: 1 } }),
+      ].join('\n') + '\n'
+      writeFileSync(file, original)
+      const opts = { expectedSessionId: 'legacy', expectedCwd: cwd }
+      const migrated = SessionManager.openExisting(file, opts)
+      assert.equal(migrated.getHeader()?.version, CURRENT_SESSION_VERSION)
+      const reopened = SessionManager.openExisting(file, opts)
+      assert.deepEqual(reopened.getEntries().filter(entry => entry.type === 'message').map(entry => entry.message),
+        [{ role: 'custom', content: 'legacy note', timestamp: 1 }])
+    } finally { rmSync(cwd, { recursive: true, force: true }) }
+  })
+}

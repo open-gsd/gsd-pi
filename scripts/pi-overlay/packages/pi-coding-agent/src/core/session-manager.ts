@@ -747,8 +747,72 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function isSessionContent(value: unknown): boolean {
-	return typeof value === "string" || Array.isArray(value);
+function finiteNumber(value: unknown): boolean {
+	return typeof value === "number" && Number.isFinite(value);
+}
+
+/** Validate the counters actually consumed by session/history and usage summaries. */
+function isSessionUsage(value: unknown): boolean {
+	if (!isRecord(value) || !isRecord(value.cost)) return false;
+	const cost = value.cost;
+	return ["input", "output", "cacheRead", "cacheWrite", "totalTokens"].every(key => finiteNumber(value[key]))
+		&& ["cacheWrite1h", "reasoning", "liveContextTokens", "imageOutput"].every(key => value[key] === undefined || finiteNumber(value[key]))
+		&& ["input", "output", "cacheRead", "cacheWrite", "total"].every(key => finiteNumber(cost[key]))
+		&& (cost.totalFromProvider === undefined || typeof cost.totalFromProvider === "boolean");
+}
+
+const TEXT_BLOCKS = ["text"];
+const TEXT_IMAGE_BLOCKS = ["text", "image"];
+const ASSISTANT_BLOCKS = ["text", "thinking", "toolCall", "serverToolUse", "webSearchResult"];
+const EDIT_BLOCKS = [...ASSISTANT_BLOCKS, "image"];
+
+function isSessionContent(value: unknown, allowed: readonly string[], allowString: boolean): boolean {
+	if (allowString && typeof value === "string") return true;
+	return Array.isArray(value) && value.every(block => {
+		if (!isRecord(block) || typeof block.type !== "string" || !allowed.includes(block.type)) return false;
+		switch (block.type) {
+			case "text": return typeof block.text === "string";
+			case "image": return typeof block.data === "string" && typeof block.mimeType === "string";
+			case "thinking": return typeof block.thinking === "string";
+			case "toolCall": return typeof block.id === "string" && typeof block.name === "string" && isRecord(block.arguments);
+			case "serverToolUse": return typeof block.id === "string" && typeof block.name === "string";
+			case "webSearchResult": return typeof block.toolUseId === "string";
+			default: return false;
+		}
+	});
+}
+
+/** Validate supported native roles before exact open can repair a JSONL tail or migrate it. */
+function isExactSessionMessage(message: unknown, version: number): boolean {
+	if (!isRecord(message) || !finiteNumber(message.timestamp)) return false;
+	switch (message.role) {
+		case "system": return isSessionContent(message.content, TEXT_BLOCKS, true);
+		case "user": return isSessionContent(message.content, TEXT_IMAGE_BLOCKS, true);
+		case "assistant":
+			return isSessionContent(message.content, ASSISTANT_BLOCKS, false) && isSessionUsage(message.usage)
+				&& typeof message.api === "string" && typeof message.provider === "string" && typeof message.model === "string"
+				&& typeof message.stopReason === "string";
+		case "toolResult":
+			return isSessionContent(message.content, TEXT_IMAGE_BLOCKS, false)
+				&& typeof message.toolCallId === "string" && typeof message.toolName === "string"
+				&& typeof message.isError === "boolean" && (message.usage === undefined || isSessionUsage(message.usage));
+		case "hookMessage":
+			// Native v1/v2 migration renames the legacy role; old messages may lack customType/display.
+			return version < 3 && isSessionContent(message.content, TEXT_IMAGE_BLOCKS, true);
+		case "custom":
+			return isSessionContent(message.content, TEXT_IMAGE_BLOCKS, true)
+				&& (message.customType === undefined || typeof message.customType === "string")
+				&& (message.display === undefined || typeof message.display === "boolean");
+		case "bashExecution":
+			return typeof message.command === "string" && typeof message.output === "string"
+				&& (message.exitCode === undefined || finiteNumber(message.exitCode))
+				&& typeof message.cancelled === "boolean" && typeof message.truncated === "boolean";
+		case "branchSummary":
+			return typeof message.summary === "string" && (message.fromId === null || typeof message.fromId === "string");
+		case "compactionSummary":
+			return typeof message.summary === "string" && finiteNumber(message.tokensBefore);
+		default: return false;
+	}
 }
 
 /** Keep this validator aligned with the supported native session entry union. */
@@ -757,43 +821,32 @@ function isValidExactSessionEntry(value: Record<string, unknown>, version: numbe
 	if (version >= 2 && (typeof value.id !== "string" || !value.id.trim()
 		|| (value.parentId !== null && typeof value.parentId !== "string"))) return false;
 	switch (value.type) {
-		case "message": {
-			const message = value.message;
-			if (!isRecord(message)) return false;
-			if (message.role === "bashExecution") {
-				return typeof message.command === "string" && typeof message.output === "string"
-					&& (message.exitCode === undefined || typeof message.exitCode === "number")
-					&& typeof message.cancelled === "boolean" && typeof message.truncated === "boolean"
-					&& typeof message.timestamp === "number";
-			}
-			if (message.role === "branchSummary") {
-				return typeof message.summary === "string" && (message.fromId === null || typeof message.fromId === "string");
-			}
-			if (message.role === "compactionSummary") {
-				return typeof message.summary === "string" && typeof message.tokensBefore === "number";
-			}
-			return typeof message.role === "string" && isSessionContent(message.content);
-		}
+		case "message":
+			return isExactSessionMessage(value.message, version);
 		case "thinking_level_change":
 			return typeof value.thinkingLevel === "string";
 		case "model_change":
 			return typeof value.provider === "string" && typeof value.modelId === "string";
 		case "usage":
 			return typeof value.kind === "string" && typeof value.provider === "string"
-				&& typeof value.model === "string" && isRecord(value.usage);
+				&& typeof value.model === "string" && isSessionUsage(value.usage);
 		case "compaction":
-			return typeof value.summary === "string" && typeof value.tokensBefore === "number"
+			return typeof value.summary === "string" && finiteNumber(value.tokensBefore)
 				&& (typeof value.firstKeptEntryId === "string"
-					|| (version < 2 && typeof value.firstKeptEntryIndex === "number"));
+					|| (version < 2 && finiteNumber(value.firstKeptEntryIndex)))
+				&& (value.usage === undefined || isSessionUsage(value.usage))
+				&& (value.systemMessage === undefined || (isRecord(value.systemMessage)
+					&& value.systemMessage.role === "system" && isExactSessionMessage(value.systemMessage, version)));
 		case "branch_summary":
-			return typeof value.fromId === "string" && typeof value.summary === "string";
+			return typeof value.fromId === "string" && typeof value.summary === "string"
+				&& (value.usage === undefined || isSessionUsage(value.usage));
 		case "custom":
 			return typeof value.customType === "string";
 		case "custom_message":
-			return typeof value.customType === "string" && isSessionContent(value.content);
+			return typeof value.customType === "string" && isSessionContent(value.content, TEXT_IMAGE_BLOCKS, true);
 		case "context_edit":
 			return typeof value.targetId === "string" && (value.replacement === null
-				|| (isRecord(value.replacement) && isSessionContent(value.replacement.content)));
+				|| (isRecord(value.replacement) && isSessionContent(value.replacement.content, EDIT_BLOCKS, true)));
 		case "label":
 			return typeof value.targetId === "string" && (value.label === undefined || typeof value.label === "string");
 		case "session_info":
