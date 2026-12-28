@@ -7,7 +7,7 @@ import type {
 import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { agentDir, appRoot, sessionsDir, authFilePath } from './app-paths.js'
-import { initResources, buildResourceLoader, bareResourceLoaderOptions, getNewerManagedResourceVersion } from './resource-loader.js'
+import { initResources, buildResourceLoader, getNewerManagedResourceVersion } from './resource-loader.js'
 import { ensureManagedTools } from './tool-bootstrap.js'
 import { loadStoredEnvKeys } from './wizard.js'
 import { migratePiCredentials } from './pi-migration.js'
@@ -660,7 +660,6 @@ if (
 
 const {
   AuthStorage,
-  DefaultResourceLoader,
   ModelRegistry,
   SettingsManager,
   SessionManager,
@@ -786,13 +785,10 @@ if (isPrintMode) {
   exitIfManagedResourcesAreNewer(agentDir)
   initResources(agentDir)
   markStartup('initResources')
-  const resourceLoader = new DefaultResourceLoader({
-    agentDir,
-    cwd: process.cwd(),
-    additionalExtensionPaths: cliFlags.extensions.length > 0 ? cliFlags.extensions : undefined,
+  const resourceLoader = await buildResourceLoader(agentDir, {
+    additionalExtensionPaths: cliFlags.extensions,
     appendSystemPrompt: appendSystemPrompt ? [appendSystemPrompt] : undefined,
-    // --bare (forwarded by headless/MCP to this RPC child): minimal context.
-    ...bareResourceLoaderOptions(cliFlags.bare),
+    bare: cliFlags.bare,
   })
   await resourceLoader.reload()
   markStartup('resourceLoader.reload')

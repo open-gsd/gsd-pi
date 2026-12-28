@@ -1,11 +1,11 @@
 // gsd-pi — Extension Sort: Topological dependency ordering
 // Copyright (c) 2026 Jeremy McSpadden <jeremy@fluxlabs.net>
 
-import { readManifestFromEntryPath } from './extension-registry.js'
+import { findExtensionManifest } from './extension-registry.js'
 
 export interface SortWarning {
   declaringId: string
-  missingId: string
+  missingId?: string
   message: string
 }
 
@@ -25,15 +25,30 @@ export interface SortResult {
 export function sortExtensionPaths(paths: string[]): SortResult {
   const warnings: SortWarning[] = []
   const pathsWithoutId: string[] = []
-  const idToPath = new Map<string, string>()
+  const copies = new Map<string, { dir: string; paths: string[]; deps: string[] }>()
+  const skipped = new Set<string>()
 
-  // Step 1: Build ID map
+  // The first copy wins. Keep all its entry points in declaration order.
   for (const path of paths) {
-    const manifest = readManifestFromEntryPath(path)
-    if (!manifest) {
+    const found = findExtensionManifest(path)
+    if (!found) {
       pathsWithoutId.push(path)
-    } else {
-      idToPath.set(manifest.id, path)
+      continue
+    }
+    const { dir, manifest } = found
+    const { id } = manifest
+    const copy = copies.get(id)
+    if (!copy) {
+      const deps = manifest.dependencies?.extensions
+      copies.set(id, { dir, paths: [path], deps: Array.isArray(deps) ? deps : [] })
+    } else if (copy.dir === dir) {
+      copy.paths.push(path)
+    } else if (!skipped.has(dir)) {
+      skipped.add(dir)
+      warnings.push({
+        declaringId: id,
+        message: `Skipping duplicate extension '${id}' at ${dir}. Using ${copy.dir}.`,
+      })
     }
   }
 
@@ -41,21 +56,17 @@ export function sortExtensionPaths(paths: string[]): SortResult {
   const inDegree = new Map<string, number>()
   const dependents = new Map<string, string[]>() // dep → [ids that depend on dep]
 
-  for (const id of idToPath.keys()) {
+  for (const id of copies.keys()) {
     if (!inDegree.has(id)) inDegree.set(id, 0)
     if (!dependents.has(id)) dependents.set(id, [])
   }
 
-  for (const [id, path] of idToPath) {
-    const manifest = readManifestFromEntryPath(path)
-    const rawDeps = manifest?.dependencies?.extensions ?? []
-    const deps = Array.isArray(rawDeps) ? rawDeps : []
-
+  for (const [id, { deps }] of copies) {
     for (const depId of deps) {
       // Silently ignore self-deps
       if (depId === id) continue
 
-      if (!idToPath.has(depId)) {
+      if (!copies.has(depId)) {
         // Missing dependency — warn and skip edge
         warnings.push({
           declaringId: id,
@@ -76,13 +87,13 @@ export function sortExtensionPaths(paths: string[]): SortResult {
   // Step 3: Kahn's algorithm — start with nodes that have inDegree 0
   const sorted: string[] = []
   // Ready queue: IDs with inDegree 0, maintained in alphabetical order
-  const ready: string[] = [...idToPath.keys()]
+  const ready: string[] = [...copies.keys()]
     .filter(id => inDegree.get(id) === 0)
     .sort()
 
   while (ready.length > 0) {
     const id = ready.shift()!
-    sorted.push(idToPath.get(id)!)
+    sorted.push(...copies.get(id)!.paths)
 
     const deps = dependents.get(id) ?? []
     for (const depId of deps) {
@@ -101,7 +112,7 @@ export function sortExtensionPaths(paths: string[]): SortResult {
   }
 
   // Step 4: Cycle handling — any remaining IDs with inDegree > 0
-  const cycleIds = [...idToPath.keys()]
+  const cycleIds = [...copies.keys()]
     .filter(id => (inDegree.get(id) ?? 0) > 0)
     .sort()
 
@@ -109,11 +120,7 @@ export function sortExtensionPaths(paths: string[]): SortResult {
     const cycleSet = new Set(cycleIds)
 
     for (const id of cycleIds) {
-      const path = idToPath.get(id)!
-      const manifest = readManifestFromEntryPath(path)
-      const rawDeps = manifest?.dependencies?.extensions ?? []
-      const deps = Array.isArray(rawDeps) ? rawDeps : []
-
+      const { paths, deps } = copies.get(id)!
       for (const depId of deps) {
         if (depId === id) continue
         if (!cycleSet.has(depId)) continue
@@ -126,7 +133,7 @@ export function sortExtensionPaths(paths: string[]): SortResult {
         })
       }
 
-      sorted.push(path)
+      sorted.push(...paths)
     }
   }
 

@@ -2803,6 +2803,19 @@ export class DefaultPackageManager implements PackageManager {
 			globalBaseDir,
 		);
 
+		// Project Claude skills follow bundled skills and precede user .agents skills.
+		const projectClaudeBaseDir = join(this.cwd, ".claude");
+		const userClaudeBaseDir = join(getHomeDir(), ".claude");
+		if (projectAgentsSkillDirs.length > 0 && !pathsEqual(projectClaudeBaseDir, userClaudeBaseDir)) {
+			addResources(
+				"skills",
+				collectAutoSkillEntries(join(projectClaudeBaseDir, "skills"), "agents"),
+				{ ...projectMetadata, baseDir: projectClaudeBaseDir },
+				projectOverrides.skills,
+				projectClaudeBaseDir,
+			);
+		}
+
 		// User skills from ~/.agents/ (with its own baseDir)
 		const userAgentsBaseDir = dirname(userAgentsSkillsDir);
 		const userAgentsMetadata: PathMetadata = {
@@ -2815,6 +2828,15 @@ export class DefaultPackageManager implements PackageManager {
 			userAgentsMetadata,
 			userOverrides.skills,
 			userAgentsBaseDir,
+		);
+
+		// User Claude skills come last.
+		addResources(
+			"skills",
+			collectAutoSkillEntries(join(userClaudeBaseDir, "skills"), "agents"),
+			{ ...userMetadata, baseDir: userClaudeBaseDir },
+			userOverrides.skills,
+			userClaudeBaseDir,
 		);
 
 		addResources(
