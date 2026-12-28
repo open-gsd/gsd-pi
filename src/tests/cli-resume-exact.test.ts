@@ -159,6 +159,16 @@ const invalidSystemDeltas = [
   ['added-no-name', { toolsAdded: [{ ...validTool, name: null }] }],
   ['added-no-description', { toolsAdded: [{ ...validTool, description: undefined }] }],
   ['added-invalid-parameters', { toolsAdded: [{ ...validTool, parameters: [] }] }],
+  ['added-null-constrained-sampling', { toolsAdded: [{ ...validTool, constrainedSampling: null }] }],
+  ['added-true-constrained-sampling', { toolsAdded: [{ ...validTool, constrainedSampling: true }] }],
+  ['added-unknown-constrained-sampling', { toolsAdded: [{ ...validTool, constrainedSampling: { type: 'unknown' } }] }],
+  ['added-invalid-json-schema-strict', { toolsAdded: [{ ...validTool, constrainedSampling: { type: 'json_schema', strict: 'invalid' } }] }],
+  ['added-null-json-schema-strict', { toolsAdded: [{ ...validTool, constrainedSampling: { type: 'json_schema', strict: null } }] }],
+  ['added-grammar-missing-variants', { toolsAdded: [{ ...validTool, constrainedSampling: { type: 'grammar' } }] }],
+  ['added-grammar-null-variants', { toolsAdded: [{ ...validTool, constrainedSampling: { type: 'grammar', variants: null } }] }],
+  ['added-grammar-array-variants', { toolsAdded: [{ ...validTool, constrainedSampling: { type: 'grammar', variants: [] } }] }],
+  ['added-grammar-invalid-lark', { toolsAdded: [{ ...validTool, constrainedSampling: { type: 'grammar', variants: { openai_lark: 7 } } }] }],
+  ['added-grammar-invalid-regex', { toolsAdded: [{ ...validTool, constrainedSampling: { type: 'grammar', variants: { openai_regex: null } } }] }],
   ['removed-not-array', { toolsRemoved: {} }],
   ['removed-null-item', { toolsRemoved: [null] }],
   ['removed-invalid-name', { toolsRemoved: [{ name: 7 }] }],
@@ -187,6 +197,34 @@ for (const [name, delta] of invalidSystemDeltas) {
       } finally { rmSync(cwd, { recursive: true, force: true }) }
     })
   }
+}
+
+for (const kind of ['message', 'compaction']) {
+  test(`exact ${kind} retains optional and native constrained-sampling tool variants`, () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'gsd-exact-resume-sampling-'))
+    try {
+      const file = join(cwd, 'chosen.jsonl')
+      const configs = [undefined, false, { type: 'json_schema' }, // Legacy omitted strict metadata.
+        { type: 'json_schema', strict: 'prefer' }, { type: 'json_schema', strict: 'require' },
+        { type: 'grammar', variants: {} }, // GrammarVariants is a Partial record.
+        { type: 'grammar', variants: { openai_lark: 'start: /x+/' } },
+        { type: 'grammar', variants: { openai_regex: 'x+' } },
+        { type: 'grammar', variants: { openai_lark: 'start: /x+/', openai_regex: 'x+' } },
+      ]
+      const tools = configs.map((config, index) => ({ ...validTool, name: `tool-${index}`,
+        ...(config === undefined ? {} : { constrainedSampling: config }) }))
+      const systemMessage = { role: 'system', content: 'system', timestamp: 0, toolsAdded: tools }
+      const payload = kind === 'message' ? { type: 'message', message: systemMessage }
+        : { type: 'compaction', summary: 'summary', tokensBefore: 10, firstKeptEntryId: 'entry', systemMessage }
+      const original = sessionHeader('chosen', cwd) + '\n' + JSON.stringify({
+        id: 'entry', parentId: null, timestamp: stamp, ...payload,
+      }) + '\n'
+      writeFileSync(file, original)
+      const manager = SessionManager.openExisting(file, { expectedSessionId: 'chosen', expectedCwd: cwd })
+      assert.deepEqual(getCurrentSystemMessage(manager.buildSessionContext().messages)?.toolsAdded, tools)
+      assert.equal(readFileSync(file, 'utf8'), original)
+    } finally { rmSync(cwd, { recursive: true, force: true }) }
+  })
 }
 
 test('current native content blocks, all eight message roles and optional usage counters remain readable', () => {

@@ -782,6 +782,19 @@ function isSessionContent(value: unknown, allowed: readonly string[], allowStrin
 	});
 }
 
+/** Validate the persisted constrained-sampling shape, not provider-specific schema or grammar support. */
+function isSessionConstrainedSampling(value: unknown): boolean {
+	if (value === undefined || value === false) return true;
+	if (!isRecord(value)) return false;
+	if (value.type === "json_schema") {
+		// Legacy declarations can omit strict; the provider resolver already supports this.
+		return value.strict === undefined || value.strict === "prefer" || value.strict === "require";
+	}
+	if (value.type !== "grammar" || !isRecord(value.variants)) return false;
+	const variants = value.variants;
+	return ["openai_lark", "openai_regex"].every(key => variants[key] === undefined || typeof variants[key] === "string");
+}
+
 /** Validate replayed system prompt sections and tool deltas, preserving arbitrary JSON Schema objects. */
 function isSessionSystemMessage(message: Record<string, unknown>): boolean {
 	return isSessionContent(message.content, TEXT_BLOCKS, true)
@@ -789,7 +802,8 @@ function isSessionSystemMessage(message: Record<string, unknown>): boolean {
 			&& Object.values(message.sections).every(value => value === null || typeof value === "string")))
 		&& (message.toolsAdded === undefined || (Array.isArray(message.toolsAdded)
 			&& message.toolsAdded.every(tool => isRecord(tool) && typeof tool.name === "string"
-				&& typeof tool.description === "string" && isRecord(tool.parameters))))
+				&& typeof tool.description === "string" && isRecord(tool.parameters)
+				&& isSessionConstrainedSampling(tool.constrainedSampling))))
 		&& (message.toolsRemoved === undefined || (Array.isArray(message.toolsRemoved)
 			&& message.toolsRemoved.every(tool => isRecord(tool) && typeof tool.name === "string")));
 }
