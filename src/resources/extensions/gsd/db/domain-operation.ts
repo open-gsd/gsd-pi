@@ -1090,7 +1090,7 @@ function executeDomainOperationCore(
       throw new GSDError(
         GSD_REVISION_CONFLICT,
         `stale view: the project changed after this session last read it (read at revision ${readRevision}, ` +
-        `now ${authority.revision}). Call gsd_project_snapshot once, then send the same save again.`,
+        `now ${authority.revision}). Call gsd_project_snapshot or gsd_milestone_status once, then send the same save again.`,
       );
     }
 
