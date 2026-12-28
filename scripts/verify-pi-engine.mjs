@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 // Replay the real installer in a disposable workspace, without touching the user's build.
 import { execFileSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { differences } from './pi-paths.cjs'
 import config from './pi-upstream.json' with { type: 'json' }
 
 const root = join(import.meta.dirname, '..')
@@ -23,17 +24,15 @@ try {
     copyFileSync(join(root, pkg, 'package.json'), join(work, pkg, 'package.json'))
   }
   execFileSync(process.execPath, [join(work, 'scripts/install-pi-engine-from-dest.cjs'), '--dest', stage], { stdio: 'inherit' })
-  for (const pkg of packages) {
-    for (const part of ['src', 'test', 'catalog', 'schemas', 'install-lock', 'docs', 'scripts/generate-references.ts', 'package.json']) {
-      const local = join(root, pkg, part)
-      const rebuilt = join(work, pkg, part)
-      if (existsSync(local) || existsSync(rebuilt)) execFileSync('diff', ['-qr', local, rebuilt], { stdio: 'inherit' })
-    }
-  }
-  console.log(`Pi ${config.pinnedRef} reproduced all ${packages.length} engine packages.`)
+  const parts = ['src', 'test', 'catalog', 'schemas', 'install-lock', 'docs', 'scripts/generate-references.ts', 'package.json']
+  const found = packages.flatMap((pkg) => parts.flatMap((part) => differences(root, work, `${pkg}/${part}`)))
+  if (found.length) {
+    console.error(found.join('\n'))
+    process.exitCode = 1
+  } else console.log(`Pi ${config.pinnedRef} reproduced all ${packages.length} engine packages.`)
 } catch (error) {
-  // A command that failed has already printed the reason.
-  if (error.status === undefined) throw error
+  // A command with an exit code has already printed the reason. One that did not start or was killed has none.
+  if (typeof error.status !== 'number') throw error
   process.exitCode = 1
 } finally {
   rmSync(scratch, { recursive: true, force: true })
