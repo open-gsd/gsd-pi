@@ -475,7 +475,7 @@ models:
 
 When a model fails to switch (provider unavailable, rate limited, credits exhausted), GSD automatically tries the next model in the `fallbacks` list.
 
-A post-unit hook with its own model tries that model and its listed fallbacks. If none resolves to an available model, the hook pauses before sending its prompt. GSD does not add the session model to the hook’s list.
+A post-unit hook with its own model tries that model and its listed fallbacks. If none resolves to an available model, the hook pauses before sending its prompt. GSD does not add the session model to the hook’s list. In an automatic run, a model pinned with `/gsd model` takes precedence over the hook’s list.
 
 When OpenAI is unavailable, a name such as `openai/gpt-6.1-sol` can still resolve to `openrouter/openai/gpt-6.1-sol`. This can incur charges on OpenRouter.
 

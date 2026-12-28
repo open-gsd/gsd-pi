@@ -1029,7 +1029,7 @@ export async function selectAndApplyModel(
       }
     }
 
-    // A hook that names its own model never runs on a model outside that list (#3230).
+    // In an automatic run, a model pinned with /gsd model takes precedence over the hook’s list (#3230).
     if (!appliedModel && modelConfig.source === "explicit" && unitType.startsWith("hook/")) {
       throw new ModelPolicyDispatchBlockedError(
         unitType,
