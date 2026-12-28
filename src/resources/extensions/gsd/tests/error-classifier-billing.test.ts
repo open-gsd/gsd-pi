@@ -74,3 +74,25 @@ test("preserves throttling when stream error prose only mentions a hard billing 
     kind: "rate-limit", retryAfterMs: 45_000,
   });
 });
+
+const quotedBillingCode = 'Too many requests. Compare with {"code":"insufficient_quota"} in the docs.';
+
+test("preserves throttling when stream prose quotes a JSON billing code", () => {
+  assert.deepEqual(classifyError(`Error Code rate_limit_exceeded: ${quotedBillingCode}`, 45_000), {
+    kind: "rate-limit", retryAfterMs: 45_000,
+  });
+});
+
+test("preserves throttling when HTTP error prose quotes a JSON billing code", () => {
+  assert.deepEqual(classifyError(`429: ${JSON.stringify({ code: "rate_limit_exceeded", message: quotedBillingCode })}`, 45_000), {
+    kind: "rate-limit", retryAfterMs: 45_000,
+  });
+});
+
+test("reads only the actual HTTP error object, not unrelated JSON fields", () => {
+  assert.deepEqual(classifyError('429: {"error":{"code":"rate_limit_exceeded"},"example":{"code":"insufficient_quota"}}', 45_000), {
+    kind: "rate-limit", retryAfterMs: 45_000,
+  });
+  assert.deepEqual(classifyError('429: {"error":{"type":"insufficient_quota"}}'), { kind: "permanent" });
+  assert.deepEqual(classifyError('OpenAI API error (429): {"type":"insufficient_quota"}'), { kind: "permanent" });
+});

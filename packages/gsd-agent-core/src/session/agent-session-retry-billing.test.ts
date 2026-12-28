@@ -8,7 +8,7 @@ import type { AgentSessionHost } from "./agent-session-host.js";
 
 // Exercise the real session prompt/continue retry loop and Responses adapter.
 // Only the provider transport and unrelated host services are synthetic.
-async function runWithProviderError(status: number, code: string, message: string, cancelRetry = false) {
+async function runWithProviderError(status: number, code: string, message: string, cancelRetry = false, details?: Record<string, unknown>) {
   const model = getModels("openai").find((candidate) => candidate.api === "openai-responses");
   assert.ok(model);
   const localModel = { ...model, baseUrl: "http://127.0.0.1:31001/v1" };
@@ -24,7 +24,7 @@ async function runWithProviderError(status: number, code: string, message: strin
         status, headers: { "content-type": "text/event-stream" },
       });
     }
-    return new Response(JSON.stringify({ error: { code, type: code, message } }), {
+    return new Response(JSON.stringify({ error: { code, type: code, message, ...details } }), {
       status,
       headers: { "content-type": "application/json" },
     });
@@ -79,6 +79,23 @@ test("session still retries genuine HTTP 429 throttling, even with incidental co
   assert.equal(result.requests, 4);
   assert.equal(result.events.filter((event) => event.type === "auto_retry_start").length, 3);
   assert.equal(result.retryAttempt, 0);
+});
+
+for (const status of [200, 429]) {
+  test(`session retries genuine throttling with quoted JSON billing code (HTTP ${status})`, async () => {
+    const result = await runWithProviderError(status, "rate_limit_exceeded", 'Too many requests. Compare with {"code":"insufficient_quota"} in the docs.');
+    assert.equal(result.requests, 4);
+    assert.equal(result.events.filter((event) => event.type === "auto_retry_start").length, 3);
+    assert.equal(result.retryAttempt, 0);
+  });
+}
+
+test("session retries HTTP throttling with unrelated nested billing metadata", async () => {
+  const result = await runWithProviderError(429, "rate_limit_exceeded", "Too many requests.", false, {
+    example: { code: "insufficient_quota" },
+  });
+  assert.equal(result.requests, 4);
+  assert.equal(result.events.filter((event) => event.type === "auto_retry_start").length, 3);
 });
 
 test("session does not retry an ordinary HTTP 401 auth rejection", async () => {
