@@ -255,22 +255,35 @@ test("a completed newer version at startup does not prevent a repair", async t =
   assert.equal(readFileSync(skill, "utf8"), "complete");
 });
 
-test("headless query repairs a completed newer version before loading resources", async t => {
-  const { home, agent } = fixture(t);
-  const workflow = join(agent, "GSD-WORKFLOW.md");
-  writeFileSync(workflow, "changed");
-  writeFileSync(join(agent, "managed-resources.json"), JSON.stringify({
-    packageName: "@opengsd/gsd-pi", gsdVersion: "9999.0.0",
-  }));
-  mkdirSync(join(home, ".gsd"));
-  const result = spawnSync(process.execPath, [join(process.cwd(), "dist/bootstrap.js"), "headless", "query"], {
-    cwd: home, encoding: "utf8", timeout: 60000,
-    env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: home, USERPROFILE: home,
-      GSD_HOME: home, TMPDIR: home, TEMP: home, TMP: home, GSD_SKIP_RTK_INSTALL: "1" },
-  });
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(readFileSync(workflow, "utf8"), readFileSync("dist/resources/GSD-WORKFLOW.md", "utf8"));
-});
+for (const args of [["headless", "query"], ["quick"]]) {
+  for (const incomplete of [false, true]) {
+    test(`${args.join(" ")} refuses a newer ${incomplete ? "incomplete" : "complete"} installation without changing files`, t => {
+      const { home, agent, custom } = fixture(t);
+      mkdirSync(join(home, ".gsd"));
+      const workflow = join(agent, "GSD-WORKFLOW.md");
+      const manifest = join(agent, "managed-resources.json");
+      writeFileSync(workflow, "newer workflow");
+      writeFileSync(manifest, JSON.stringify({
+        packageName: "@opengsd/gsd-pi", gsdVersion: "9999.0.0", ...(incomplete && { incomplete }),
+      }));
+      const snapshot = () => ({
+        entries: readdirSync(agent, { recursive: true }).sort(),
+        files: [manifest, workflow, custom].map(path => readFileSync(path, "utf8")),
+      });
+      const before = snapshot();
+      const result = spawnSync(process.execPath, [join(process.cwd(), "dist/bootstrap.js"), ...args], {
+        cwd: home, encoding: "utf8", timeout: 60000,
+        env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: home, USERPROFILE: home,
+          GSD_HOME: home, TMPDIR: home, TEMP: home, TMP: home, GSD_SKIP_RTK_INSTALL: "1" },
+      });
+      assert.equal(result.status, 1, result.stderr);
+      assert.match(result.stderr, /Version mismatch detected/);
+      assert.match(result.stderr, /v9999\.0\.0/);
+      assert.match(result.stderr, /gsd upgrade/);
+      assert.deepEqual(snapshot(), before);
+    });
+  }
+}
 
 test("a newer incomplete refresh is left alone", async t => {
   const { agent, skill, start } = fixture(t);
