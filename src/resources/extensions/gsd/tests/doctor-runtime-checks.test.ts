@@ -567,12 +567,14 @@ test("doctor reports a wedged projection journal entry with targeted repair (R00
   assert.match(issue.message, /operation write/);
   assert.match(issue.message, /2 persisted replay failure/);
   assert.match(issue.message, /\.gsd-projection-tmp-00000000-0000-0000-0000-00000000000a/);
-  // Targeted repair: sessions stopped, converge-or-archive with evidence,
-  // empty remnant removal, and the rerun.
-  assert.match(issue.message, /stop all GSD sessions/);
-  assert.match(issue.message, /retained evidence/);
-  assert.match(issue.message, /\.gsd-projection-exchange-\* or \.gsd-projection-remove-\*/);
+  // Review feedback on PR #3427: the repair names only the holder-close and
+  // the rerun — no archive/delete-leftovers steps (they reported "ok" while
+  // the entry file ended up empty and the old text survived only in a hidden
+  // .replaced file; closing the holder and rerunning was enough).
+  assert.match(issue.message, /close any program holding the journal file/);
   assert.match(issue.message, /rerun \/gsd doctor/);
+  assert.ok(!issue.message.includes("archive"), "the repair text never tells the user to archive the entry");
+  assert.ok(!issue.message.includes("remnant"), "the repair text never tells the user to remove remnants");
 });
 
 test("doctor stays silent on healthy projection journal entries (R004)", async (t) => {
@@ -706,21 +708,33 @@ test("doctor recognizes v2-prefixed journal operations as real journals (R004)",
 // clearly foreign files (e.g. .DS_Store) instead of parsing them as
 // journals; the report-only scan must not raise false malformed warnings
 // on macOS debris, while .gsd-namespace files stay fail-closed anomalies.
-test("doctor's journal-wedge scan ignores foreign files and flags .gsd-namespace debris (R004)", async (t) => {
+// Review feedback on PR #3427: a normal write leaves a .gsd-projection-tmp-*
+// file in the journal folder only for a moment, so non-JSON .gsd* files
+// report only after the same waiting window as entries — a fresh one is
+// in-flight and stays silent.
+test("doctor's journal-wedge scan ignores foreign files and ages .gsd-namespace debris (R004)", async (t) => {
   const dir = createGitProject();
   t.after(() => rmSync(dir, { recursive: true, force: true }));
 
   const journalDir = join(dir, ".gsd", "migration", "projection-mutations");
   mkdirSync(journalDir, { recursive: true });
   writeFileSync(join(journalDir, ".DS_Store"), "binary junk \u0000\u0001");
-  writeFileSync(join(journalDir, ".gsd-interrupted-debris"), "not json at all");
+  // Fresh .gsd-namespace file: an in-flight write artifact, never reported.
+  writeFileSync(join(journalDir, ".gsd-projection-tmp-fresh-write-artifact"), "not json at all");
+  // Aged .gsd-namespace file: a real interrupted artifact, reports as malformed.
+  const agedName = ".gsd-interrupted-debris";
+  writeFileSync(join(journalDir, agedName), "not json at all");
+  const stale = new Date(Date.now() - 300_000);
+  utimesSync(join(journalDir, agedName), stale, stale);
 
   const report = await runGSDDoctor(dir);
   const issues = report.issues.filter((candidate) => candidate.code === "projection_journal_wedge");
   assert.ok(!issues.some((candidate) => candidate.file?.endsWith(".DS_Store")),
     "a foreign .DS_Store never lists as a malformed journal");
-  const flagged = issues.find((candidate) => candidate.file?.endsWith(".gsd-interrupted-debris"));
-  assert.ok(flagged, "a non-JSON .gsd-namespace file lists as malformed (recovery treats it as an invalid journal)");
+  assert.ok(!issues.some((candidate) => candidate.file?.endsWith(".gsd-projection-tmp-fresh-write-artifact")),
+    "a fresh .gsd-namespace write artifact stays silent until the waiting window passes");
+  const flagged = issues.find((candidate) => candidate.file?.endsWith(agedName));
+  assert.ok(flagged, "an aged non-JSON .gsd-namespace file lists as malformed (recovery treats it as an invalid journal)");
   assert.match(flagged.message, /\.gsd namespace/);
 });
 

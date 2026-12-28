@@ -642,9 +642,13 @@ export function scanProjectionJournalWedges(basePath: string): ProjectionJournal
     // files (e.g. .DS_Store) are skipped, never parsed as journals; files
     // inside the .gsd namespace are interrupted journal-bound artifacts,
     // which recovery treats as fail-closed anomalies, so they list as
-    // malformed instead of silently disappearing from the report.
+    // malformed instead of silently disappearing from the report. Review
+    // feedback on PR #3427: a normal write leaves a .gsd-projection-tmp-*
+    // file in the journal folder only for a moment, so non-JSON .gsd*
+    // files report only after the same waiting window as entries
+    // (PROJECTION_JOURNAL_WEDGE_MIN_AGE_MS) — a fresh one is in-flight.
     if (!name.endsWith(".json")) {
-      if (name.startsWith(".gsd")) {
+      if (name.startsWith(".gsd") && now - stat.mtimeMs >= PROJECTION_JOURNAL_WEDGE_MIN_AGE_MS) {
         malformed.push({ journalName: name, reason: "non-JSON file in the .gsd namespace (recovery treats it as an invalid journal)" });
       }
       continue;

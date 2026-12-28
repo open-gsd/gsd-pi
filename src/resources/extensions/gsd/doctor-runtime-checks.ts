@@ -273,12 +273,15 @@ export async function checkRuntimeHealth(
         const failureNote = wedge.replayFailureCount !== null
           ? `${wedge.replayFailureCount} persisted replay failure(s)`
           : "no persisted replay failures yet";
-        const targetDirectory = wedge.logicalPath.includes("/")
-          ? wedge.logicalPath.slice(0, wedge.logicalPath.lastIndexOf("/"))
-          : ".";
+        // Review feedback on PR #3427: the repair text names only the
+        // holder-close and the rerun. Archive/delete-leftovers steps were
+        // removed on maintainer testing: they reported "ok" while the entry
+        // file ended up empty and the old text survived only in a hidden
+        // .replaced file; closing the program that holds the file and
+        // rerunning /gsd doctor was enough.
         const wedgeRepair = rescueReason !== null
           ? `This project is also blocked by a layout migration (${rescueReason}): the journal entries are part of the unfinished move. Run /gsd doctor rescue first — it moves migration/projection-mutations under .gsd/quarantine/ without executing or deleting it — then rerun /gsd doctor. Do not archive entries manually while the rescue is pending.`
-          : `Repair: (1) stop all GSD sessions; (2) the next managed open converges the entry by retiring it to retained evidence — if the wedge persists, archive the entry together with its retained evidence out of .gsd/migration/projection-mutations/ (keep both for review); (3) remove any empty .gsd-projection-exchange-* or .gsd-projection-remove-* remnants in .gsd/${targetDirectory}; (4) rerun /gsd doctor.`;
+          : `Repair: close any program holding the journal file (all GSD sessions included), then rerun /gsd doctor.`;
         issues.push({
           severity: "error",
           code: "projection_journal_wedge",
@@ -291,7 +294,7 @@ export async function checkRuntimeHealth(
       }
       const malformedRepair = rescueReason !== null
         ? `The project is also blocked by a layout migration (${rescueReason}); /gsd doctor rescue moves migration/projection-mutations under .gsd/quarantine/ without executing or deleting it, so review the file only after the rescue.`
-        : `Review the file; if it is leftover journal debris, archive it out of .gsd/migration/projection-mutations/ with all GSD sessions stopped, then rerun /gsd doctor.`;
+        : `Review the file, then close any program holding it (all GSD sessions included) and rerun /gsd doctor.`;
       for (const entry of wedgeScan.malformed) {
         issues.push({
           severity: "warning",
