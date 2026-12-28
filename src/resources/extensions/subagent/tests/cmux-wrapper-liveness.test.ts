@@ -176,7 +176,7 @@ describe("cmux-split wrapper liveness", () => {
 		assert.equal(result.running, false);
 	});
 
-	it("keeps the timeout path when no pid file ever appears and the signal aborts", async () => {
+	it("reports interruption when no pid file ever appears and the signal aborts", async () => {
 		dir = mkdtempSync(join(tmpdir(), "gsd-cmux-liveness-"));
 		process.env.GSD_BIN_PATH = join(dir, "never-executed-bin");
 		const surface: FakeSurface = { script: null, interrupted: false };
@@ -199,6 +199,77 @@ describe("cmux-split wrapper liveness", () => {
 
 		assert.equal(result.exitCode, 1);
 		assert.equal(result.stderr, "cmux split execution timed out or was aborted");
+		assert.equal(result.stopReason, "aborted", "a parent abort is interrupted, not a failed child");
 		assert.equal(surface.interrupted, true);
 	});
+
+	it("retains cancellation status and usage when the interrupt flushes a final provider event", async () => {
+		dir = mkdtempSync(join(tmpdir(), "gsd-cmux-liveness-"));
+		process.env.GSD_BIN_PATH = join(dir, "never-executed-bin");
+		const surface: FakeSurface = { script: null, interrupted: false };
+		const controller = new AbortController();
+		const client = makeFakeCmuxClient(surface, (script) => {
+			writeFileSync(pidPathFromScript(script), String(process.pid), "utf-8");
+			controller.abort();
+		});
+		client.sendInterrupt = async () => {
+			surface.interrupted = true;
+			const pidPath = pidPathFromScript(surface.script!);
+			writeFileSync(join(pidPath, "..", "stdout.jsonl"), JSON.stringify({
+				type: "message_end",
+				message: {
+					role: "assistant",
+					stopReason: "stop",
+					content: [{ type: "text", text: "last turn" }],
+					usage: { input: 7, output: 3, cost: { total: 0.02 } },
+				},
+			}) + "\n", "utf-8");
+			writeFileSync(exitPathFor(pidPath), "0", "utf-8");
+			return true;
+		};
+
+		const result = await runSingleAgentInCmuxSplit(
+			client, "right", dir, [makeAgent(dir)], "cmux-agent", "cancel while flushing",
+			undefined, undefined, controller.signal, undefined, () => ({}) as never,
+			{ contextMode: "fresh" },
+		);
+
+		assert.equal(surface.interrupted, true);
+		assert.equal(result.exitCode, 1);
+		assert.equal(result.running, false);
+		assert.equal(result.stopReason, "aborted");
+		assert.equal(result.usage.input, 7);
+		assert.equal(result.usage.cost, 0.02);
+		assert.equal(result.messages.length, 1);
+	});
+
+	it("reports a deadline as a failure rather than a parent cancellation", async (t) => {
+		t.mock.timers.enable({ apis: ["Date"] });
+		dir = mkdtempSync(join(tmpdir(), "gsd-cmux-liveness-"));
+		process.env.GSD_BIN_PATH = join(dir, "never-executed-bin");
+		const surface: FakeSurface = { script: null, interrupted: false };
+		const client = makeFakeCmuxClient(surface, () => {
+			// Advance only the deadline clock after the wait starts; real timers
+			// still drive the production poll loop.
+			const timer = setTimeout(() => t.mock.timers.tick(30 * 60 * 1000), 25);
+			t.after(() => clearTimeout(timer));
+		});
+		client.sendInterrupt = async () => {
+			surface.interrupted = true;
+			writeFileSync(exitPathFor(pidPathFromScript(surface.script!)), "1", "utf-8");
+			return true;
+		};
+
+		const result = await runSingleAgentInCmuxSplit(
+			client, "right", dir, [makeAgent(dir)], "cmux-agent", "deadline",
+			undefined, undefined, undefined, undefined, () => ({}) as never,
+			{ contextMode: "fresh" },
+		);
+
+		assert.equal(surface.interrupted, true);
+		assert.equal(result.exitCode, 1);
+		assert.equal(result.running, false);
+		assert.equal(result.stopReason, "error");
+	});
+
 });
