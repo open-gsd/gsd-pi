@@ -29,7 +29,7 @@ const { tmpdir } = require('os')
 const { join, posix, relative, sep } = require('path')
 const { captureGsdFields, mergeUpstreamPackage, assertCacheAtRef } = require('./vendor-pi.cjs')
 const { loadOverlayFiles } = require('./check-pi-overlay-snapshot.cjs')
-const { normalize } = require('./normalize-pi-imports.cjs')
+const { moduleNames, normalizeSource, normalizeTest, rewriteModuleNames } = require('./normalize-pi-imports.cjs')
 const { assertNoLinks, outsideRepo } = require('./pi-paths.cjs')
 
 const ROOT = join(__dirname, '..')
@@ -82,57 +82,55 @@ function toPosix(path) {
   return path.split(sep).join('/')
 }
 
-// Pi writes `.ts` in relative imports and our packages need `.js`.
+// Pi writes `.ts` in relative imports and our packages need `.js`. Line ends become LF, as in our overlay.
 function normalizeImports(root) {
-  for (const dir of ['src', 'test']) {
+  for (const [dir, normalize] of [['src', normalizeSource], ['test', normalizeTest]]) {
     walkTs(join(root, dir), (file) => {
       const content = readFileSync(file, 'utf8')
-      const next = normalize(content)
+      const next = normalize(content.replaceAll('\r\n', '\n'))
       if (next !== content) writeFileSync(file, next)
     })
   }
 }
 
-// Expects imports in our form. Run normalizeImports first.
+// The path in Pi's src/ that a module name in dir means. Null for other packages.
+function targetInSrc(name, dir) {
+  const own = name.match(/^@(?:gsd|earendil-works)\/pi-coding-agent\/(?:src\/|dist\/)?(.+)$/)
+  if (!own && !name.startsWith('.')) return null
+  return (own ? own[1] : posix.join(dir, name)).replace(/\.js$/, '.ts')
+}
+
+function isDeletedTarget(target, seam) {
+  return isDeletedBySeam(target, seam) || isDeletedBySeam(`${target}.ts`, seam)
+}
+
+// Point imports of deleted files at the host packages, and imports of the theme at its new folder.
 function applySeamImportRewrites(srcRoot, seam) {
-  const replacements = [
-    ...Object.entries(seam.importRewrites?.agentCore || {}),
-    ...Object.entries(seam.importRewrites?.agentModes || {}),
-  ]
-  const toolFixes = seam.toolComponentImportFixes || [seam.toolComponentImportFix].filter(Boolean)
+  const hostNames = { ...seam.importRewrites?.agentCore, ...seam.importRewrites?.agentModes }
   walkTs(srcRoot, (file) => {
-    let content = readFileSync(file, 'utf8')
-    const original = content
+    const content = readFileSync(file, 'utf8')
     const dir = toPosix(relative(srcRoot, join(file, '..')))
-    for (const [from, to] of replacements) {
+    // Theme files moved from modes/interactive/theme to theme. Their imports still start at the old place.
+    const piDir = /^theme(\/|$)/.test(dir) ? `modes/interactive/${dir}` : dir
+    const next = rewriteModuleNames(content, (name) => {
+      const target = targetInSrc(name, piDir)
+      if (!target) return name
       // Pi still owns some mapped names, such as core/keybindings.ts. Leave those imports alone.
-      if (from.startsWith('.') && !isDeletedBySeam(posix.join(dir, from).replace(/\.js$/, '.ts'), seam)) continue
-      content = content.replaceAll(`from "${from}"`, `from "${to}"`)
-    }
-    for (const fix of seam.piInternalPathFixes || []) {
-      content = content.replaceAll(`from "${fix.from}`, `from "${fix.to}`)
-    }
-    for (const { from, to } of toolFixes) {
-      content = content.replaceAll(from, to)
-    }
-    content = content
-      .replace(/from "(@gsd\/agent-modes\/[^"]+)\.ts"/g, 'from "$1.js"')
-      .replaceAll('../@gsd/agent-modes/', '@gsd/agent-modes/')
-      .replaceAll('../../@gsd/agent-modes/', '@gsd/agent-modes/')
-      .replaceAll('../../modes/interactive/theme/theme.js', '../../theme/theme.js')
-      .replaceAll('../modes/interactive/theme/theme.js', '../theme/theme.js')
-      .replaceAll('../../../modes/interactive/theme/theme.js', '../theme/theme.js')
-      .replaceAll('./modes/interactive/theme/theme.js', './theme/theme.js')
-      .replace(/modes\/interactive\/theme\//g, 'theme/')
-      .replaceAll('from "./modes/interactive/components/index.js"', 'from "@gsd/agent-modes"')
-      .replaceAll('from "./modes/index.js"', 'from "@gsd/agent-modes"')
-    // Theme files moved from modes/interactive/theme → theme (drop two ../ segments).
-    if (file.includes(`${require('path').sep}theme${require('path').sep}`) || file.endsWith(`${require('path').sep}theme.ts`)) {
-      for (const fix of seam.themePathFixes || []) {
-        content = content.replaceAll(fix.from, fix.to)
+      if (isDeletedTarget(target, seam)) {
+        const stem = name.replace(/\.[jt]s$/, '')
+        const host = hostNames[`${stem}.js`] || hostNames[`${stem}/index.js`]
+        if (host) return host
+        const module = target.replace(/\.ts$/, '')
+        if (/^modes(\/interactive\/components)?(\/index)?$/.test(module)) return '@gsd/agent-modes'
+        if (module.startsWith('modes/interactive/components/')) return `@gsd/agent-modes/${module}.js`
       }
-    }
-    if (content !== original) writeFileSync(file, content)
+      if (!name.startsWith('.')) return name.replace('modes/interactive/theme/', 'theme/')
+      const place = target.replace(/^modes\/interactive\/theme\//, 'theme/')
+      if (piDir === dir && place === target) return name
+      const path = posix.relative(dir, name.endsWith('.js') ? place.replace(/\.ts$/, '.js') : place)
+      return path.startsWith('.') ? path : `./${path}`
+    })
+    if (next !== content) writeFileSync(file, next)
   })
 }
 
@@ -162,7 +160,9 @@ function changedHostFiles(pinnedSrc, candidateSrc, seam) {
     const files = new Map()
     walkFiles(root, (file) => {
       const rel = toPosix(relative(root, file))
-      if (isDeletedBySeam(rel, seam)) files.set(rel, normalize(readFileSync(file, 'utf8')))
+      if (!isDeletedBySeam(rel, seam)) return
+      const content = readFileSync(file, 'utf8')
+      files.set(rel, rel.endsWith('.ts') ? normalizeSource(content) : content)
     })
     return files
   }
@@ -179,8 +179,9 @@ function importsOfDeletedFiles(srcRoot, seam) {
   walkTs(srcRoot, (file) => {
     const rel = toPosix(relative(srcRoot, file))
     if (isDeletedBySeam(rel, seam)) return
-    for (const [, path] of normalize(readFileSync(file, 'utf8')).matchAll(/\b(?:from|import)\s*\(?\s*["'](\.{1,2}\/[^"']+)["']/g)) {
-      if (isDeletedBySeam(posix.join(posix.dirname(rel), path).replace(/\.js$/, '.ts'), seam)) found.add(`${rel} -> ${path}`)
+    for (const { name } of moduleNames(normalizeSource(readFileSync(file, 'utf8')))) {
+      const target = targetInSrc(name, posix.dirname(rel))
+      if (target && isDeletedTarget(target, seam)) found.add(`${rel} -> ${name.replace(/\.ts$/, '.js')}`)
     }
   })
   return found

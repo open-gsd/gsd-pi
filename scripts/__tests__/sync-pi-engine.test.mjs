@@ -487,6 +487,69 @@ test('staging lists changed files that GSD deletes, and new imports of them', (t
   ])
 })
 
+test('staging reads and rewrites imports by syntax, in every form', (t) => {
+  const { result, list, read } = stageRelease(t, {
+    pinned: { 'src/core/agent-session.ts': 'x\n', 'src/core/keybindings.ts': 'x\n' },
+    candidate: {
+      'src/core/agent-session.ts': 'x\n',
+      'src/core/keybindings.ts': 'x\n',
+      'src/core/forms.ts': [
+        "import type { A } from  './agent-session.ts'",
+        'export type { B } from /* why */ "./agent-session.ts"',
+        'import "./agent-session.ts"',
+        "export const load = () => import(/* why */ './agent-session.ts')",
+        'export type C = import("./agent-session").C',
+        "import { near } from './near.ts'",
+        '',
+      ].join('\n'),
+      'src/core/text.ts': 'const text = \'from "./agent-session.ts"\'\n// import("./agent-session.ts")\n',
+      'src/core/kept.ts': 'import type { J } from "@earendil-works/pi-coding-agent/core/keybindings.js"\n',
+      'src/core/own.ts': 'import type { S } from "@earendil-works/pi-coding-agent/core/agent-session.js"\n',
+    },
+  })
+  assert.equal(result.status, 1, result.stderr)
+  assert.equal(read('src/core/forms.ts'), [
+    "import type { A } from  '@gsd/agent-core'",
+    'export type { B } from /* why */ "@gsd/agent-core"',
+    'import "@gsd/agent-core"',
+    "export const load = () => import(/* why */ '@gsd/agent-core')",
+    'export type C = import("@gsd/agent-core").C',
+    "import { near } from './near.js'",
+    '',
+  ].join('\n'))
+  assert.equal(read('src/core/text.ts'), 'const text = \'from "./agent-session.ts"\'\n// import("./agent-session.ts")\n')
+  assert.equal(read('src/core/kept.ts'), 'import type { J } from "@gsd/pi-coding-agent/core/keybindings.js"\n')
+  assert.deepEqual(list('New imports of files that GSD deletes'), [
+    'packages/pi-coding-agent/src/core/forms.ts -> ./agent-session.js',
+    'packages/pi-coding-agent/src/core/forms.ts -> ./agent-session',
+    'packages/pi-coding-agent/src/core/own.ts -> @gsd/pi-coding-agent/core/agent-session.js',
+  ])
+})
+
+test('staging moves theme imports by their target', (t) => {
+  const { read } = stageRelease(t, {
+    pinned: {},
+    candidate: {
+      'src/index.ts': "export { theme } from './modes/interactive/theme/theme.ts'\n",
+      'src/core/tools/renderers/ls.ts': 'import { theme } from "../../../modes/interactive/theme/theme.ts"\nimport { hint } from "../../../modes/interactive/components/hint.ts"\n',
+      'src/modes/interactive/theme/theme.ts': 'import { a } from "../../../config.ts"\nimport { b } from "./b.ts"\n',
+    },
+  })
+  assert.equal(read('src/index.ts'), "export { theme } from './theme/theme.js'\n")
+  assert.equal(read('src/core/tools/renderers/ls.ts'), 'import { theme } from "../../../theme/theme.js"\nimport { hint } from "@gsd/agent-modes/modes/interactive/components/hint.js"\n')
+  assert.equal(read('src/theme/theme.ts'), 'import { a } from "../config.js"\nimport { b } from "./b.js"\n')
+})
+
+test('staging ignores Windows line ends in Pi', (t) => {
+  const { result, read } = stageRelease(t, {
+    pinned: { 'src/a.ts': 'const a = 1\nconst b = 1\n' },
+    candidate: { 'src/a.ts': 'const a = 1\r\nconst b = 1\r\n' },
+    overlay: { 'src/a.ts': 'const a = "gsd"\nconst b = 1\n' },
+  })
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(read('src/a.ts'), 'const a = "gsd"\nconst b = 1\n')
+})
+
 for (const path of ['src/core/linked.ts', 'src/core/folder', 'docs/bad\u202e\nname.md']) {
   test(`staging refuses the link ${JSON.stringify(path)} before it writes`, { skip: process.platform === 'win32' }, (t) => {
     const outside = mkdtempSync(join(tmpdir(), 'pi-link-target-'))
