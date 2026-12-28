@@ -3,15 +3,16 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { createAgentSession } from "@gsd/agent-core";
+import { type AgentSession, createAgentSession } from "@gsd/agent-core";
 import { DefaultResourceLoader, ModelRegistry, SessionManager, SettingsManager } from "@gsd/pi-coding-agent";
 import { AuthStorage } from "@gsd/pi-coding-agent/core/auth-storage.js";
+import { emitSessionShutdownEvent } from "@gsd/pi-coding-agent/core/extensions/runner.js";
 import { Type } from "@sinclair/typebox";
 import { streamViaClaudeCode } from "../resources/extensions/claude-code-cli/stream-adapter.js";
 import { streamViaCursorAgent } from "../resources/extensions/cursor-cli/stream-adapter.js";
 import registerGsd from "../resources/extensions/gsd/index.js";
 import { autoSession } from "../resources/extensions/gsd/auto-runtime-state.js";
-import { closeDatabase, openDatabase } from "../resources/extensions/gsd/gsd-db.js";
+import { closeAllDatabases, openDatabase } from "../resources/extensions/gsd/gsd-db.js";
 import { makeTempRepo } from "../resources/extensions/gsd/tests/test-utils.js";
 
 for (const { provider, mode } of [
@@ -23,19 +24,32 @@ for (const { provider, mode } of [
   test(`${provider} saves completed tool results once (#3459, ${mode})`, async t => {
     const dir = mode === "auto" ? makeTempRepo("external-results-") : mkdtempSync(join(tmpdir(), "external-results-"));
     const previous = process.cwd();
-    t.after(() => {
+    let session: AgentSession | undefined;
+    t.after(async () => {
+      if (session) {
+        await emitSessionShutdownEvent(session.extensionRunner, { type: "session_shutdown", reason: "quit" });
+        session.dispose();
+      }
       if (mode === "auto") {
         autoSession.reset();
-        closeDatabase();
+        closeAllDatabases();
         process.chdir(previous);
       }
-      rmSync(dir, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     });
     if (mode === "auto") {
       autoSession.reset();
       process.chdir(dir);
       mkdirSync(join(dir, ".gsd"));
-      assert.ok(openDatabase(join(dir, ".gsd", "gsd.db")));
+      try {
+        assert.ok(openDatabase(join(dir, ".gsd", "gsd.db")));
+      } catch (error) {
+        if (process.platform === "win32" && import.meta.url.endsWith(".js")
+          && error instanceof Error && error.message === "native directory durability is unavailable") {
+          return t.skip("The compiled Windows database fixture needs the native directory durability addon");
+        }
+        throw error;
+      }
     }
     const authStorage = AuthStorage.inMemory();
     const registry = await ModelRegistry.inMemory(authStorage);
@@ -108,7 +122,7 @@ for (const { provider, mode } of [
       extensionFactories: mode === "auto" ? [registerGsd] : [],
     });
     await resourceLoader.reload();
-    const { session } = await createAgentSession({
+    const created = await createAgentSession({
       cwd: dir, agentDir: dir, authStorage, modelRegistry: registry, sessionManager,
       settingsManager, resourceLoader,
       customTools: names.slice(1).map(name => ({
@@ -119,7 +133,7 @@ for (const { provider, mode } of [
         },
       })),
     });
-    t.after(() => session.dispose());
+    session = created.session;
     for (const name of names.slice(1)) assert.ok(session.getActiveToolNames().includes(name));
     if (mode === "auto") {
       assert.ok(session.extensionRunner.hasHandlers("session_before_compact"));
