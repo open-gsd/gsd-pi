@@ -1236,6 +1236,24 @@ export function classifyLegacyImportChanges(
     completeSetsByRowSet.set(complete.row_set, rowSets);
   }
 
+  // A roadmap badge can be older than a slice plan. Check both the
+  // database and the incoming work before comparing or writing that badge.
+  const plannedSlices = new Set<string>();
+  for (const { row_set, value } of base.rows) {
+    if (row_set === "tasks" || (row_set === "artifacts" && String(value.artifact_type).toUpperCase() === "PLAN")) {
+      plannedSlices.add(`${value.milestone_id}/${value.slice_id}`);
+    }
+    if (row_set === "slices" && (value.goal || value.demo || value.success_criteria || value.proof_level
+      || value.integration_closure || value.observability_impact)) {
+      plannedSlices.add(memberKey("slices", value));
+    }
+  }
+  for (const { target, reason_code, classification } of interpretation.candidates) {
+    if (classification !== "compare") continue;
+    if (target.kind === "task") plannedSlices.add(target.key.slice(0, target.key.lastIndexOf("/")));
+    if (reason_code === "slice-plan-content") plannedSlices.add(target.key);
+  }
+
   // One document has one artifact row. /gsd migrate stored a milestone CONTEXT
   // or RESEARCH row under the '.gsd/'-prefixed path, so the file targets that
   // row when the database has no row at the gsd_summary_save path.
@@ -1243,6 +1261,14 @@ export function classifyLegacyImportChanges(
     .filter((row) => row.row_set === "artifacts")
     .map((row) => String(row.value["path"])));
   for (const candidate of interpretation.candidates) {
+    if (candidate.target.kind === "slice" && candidate.target.field === undefined
+      && plannedSlices.has(candidate.target.key) && candidate.classification === "compare") {
+      const slice = asRecord(candidate.normalized, "slice");
+      if (slice.sketch === true) {
+        delete slice.sketch;
+        delete slice.tasks;
+      }
+    }
     const stored = `.gsd/${candidate.target.key}`;
     if (
       candidate.reason_code !== MILESTONE_NARRATIVE_REASON

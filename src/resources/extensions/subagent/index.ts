@@ -436,7 +436,8 @@ async function waitForFile(filePath: string, signal: AbortSignal | undefined, ti
 type CmuxExitWaitOutcome =
 	| { outcome: "exit" }
 	| { outcome: "wrapper-died"; wrapperPid: number }
-	| { outcome: "timeout" };
+	| { outcome: "timeout" }
+	| { outcome: "aborted" };
 
 /**
  * Wait for the cmux wrapper's exit.code while revalidating the wrapper
@@ -460,7 +461,7 @@ async function waitForExitFileWithWrapperLiveness(
 	let wrapperPid: number | null = null;
 	let lastPollAt = 0;
 	while (Date.now() - started < timeoutMs) {
-		if (signal?.aborted) return { outcome: "timeout" };
+		if (signal?.aborted) return { outcome: "aborted" };
 		// Observe the wrapper pid before the exit check: a pid published next
 		// to an exit code still belongs on the run record for status.
 		if (wrapperPid === null && fs.existsSync(pidPath)) {
@@ -478,7 +479,7 @@ async function waitForExitFileWithWrapperLiveness(
 				// Cancellation and the deadline outrank the death verdict after
 				// the grace sleep: an abort must keep its interrupted semantics,
 				// never a post-cancellation "exit".
-				if (signal?.aborted) return { outcome: "timeout" };
+				if (signal?.aborted) return { outcome: "aborted" };
 				if (fs.existsSync(exitPath)) return { outcome: "exit" };
 				if (Date.now() - started >= timeoutMs) return { outcome: "timeout" };
 				if (!isProcessAlive(wrapperPid)) return { outcome: "wrapper-died", wrapperPid };
@@ -488,7 +489,7 @@ async function waitForExitFileWithWrapperLiveness(
 		}
 		await new Promise((resolve) => setTimeout(resolve, 150));
 	}
-	return { outcome: "timeout" };
+	return { outcome: signal?.aborted ? "aborted" : "timeout" };
 }
 
 type OnUpdateCallback = (partial: AgentToolResult<SubagentDetails>) => void;
@@ -1426,7 +1427,7 @@ export async function runSingleAgentInCmuxSplit(
 			signal,
 			(wrapperPid) => options.onChildSpawned?.(wrapperPid),
 		);
-		if (finished.outcome === "timeout") {
+		if (finished.outcome === "timeout" || finished.outcome === "aborted") {
 			// Terminate the child running inside the cmux split: send Ctrl-C
 			// so bash interrupts the pipeline and writes the exit code, instead
 			// of leaving an orphaned subagent that can keep editing after cancel.
@@ -1442,6 +1443,9 @@ export async function runSingleAgentInCmuxSplit(
 			currentResult.completedAt = Date.now();
 			currentResult.stderr = "cmux split execution timed out or was aborted";
 			stdoutTailer.drain();
+			// Parent cancellation/deadline is authoritative after draining any
+			// final provider event, whose stopReason may belong to a prior turn.
+			currentResult.stopReason = finished.outcome === "aborted" ? "aborted" : "error";
 			return currentResult;
 		}
 		if (finished.outcome === "wrapper-died") {

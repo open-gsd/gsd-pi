@@ -102,6 +102,24 @@ describe("background status report rendering (#2928)", () => {
 		assert.doesNotMatch(text, /- \[succeeded\] quiet-atlas \/ scout: /, "lifecycle bullet must not inline the report prose");
 	});
 
+	it("applies the authored prose measure while preserving full-width code and raw stderr (#2931)", () => {
+		const paragraph = "widthprobe ".repeat(35).trimEnd();
+		const codeLine = "c".repeat(110);
+		const output = `${paragraph}\n\n\`\`\`\n${codeLine}\n\`\`\``;
+		const child = succeededChild({ output });
+		for (const expanded of [true, false]) {
+			const text = renderStatusCard(makeRecord([child]), expanded);
+			const proseLines = text.split("\n").map((line) => line.trimEnd()).filter((line) => line.includes("widthprobe"));
+			assert.ok(proseLines.length > 1, "the actual status card wraps authored prose at a narrower measure");
+			assert.ok(proseLines.every((line) => line.length <= 88), "authored prose remains within 88 display cells (ASCII fixture)");
+			assert.ok(text.includes(codeLine), "code retains the host-width allocation");
+		}
+		const stderr = "rawstderr ".repeat(28).trimEnd();
+		const rawText = renderStatusCard(makeRecord([succeededChild({ output: undefined, stderr })]));
+		assert.ok(rawText.includes(stderr), "raw stderr is not narrowed as authored prose");
+		assert.equal(child.output, output, "rendering does not modify recorded output");
+	});
+
 	it("keeps the authored report inspectable in the collapsed view too", () => {
 		const text = renderStatusCard(makeRecord([succeededChild()]), false);
 		assert.ok(text.includes("Survey"), "collapsed status view still renders the authored report");

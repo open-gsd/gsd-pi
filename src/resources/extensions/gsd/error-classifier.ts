@@ -47,6 +47,16 @@ export function resetRetryState(state: RetryState): void {
 // ── Classification ──────────────────────────────────────────────────────────
 
 const PERMANENT_RE = /auth|unauthorized|forbidden|invalid.*key|invalid.*api|billing|quota exceeded|account/i;
+// Explicit provider billing/quota codes require account or budget changes, not
+// backoff. HTTP 429 can carry these codes as well as transient throttling.
+const HARD_BILLING_CODE = "(?:insufficient_quota|credit_balance_exhausted|(?:api_key|project|organization)_spend_limit_exceeded)";
+// The Responses adapters expose either a structured code/type field in the
+// HTTP error body, or a code-prefixed error (optionally "Error Code") from a
+// failed streaming response.
+const HARD_BILLING_CODE_RE = new RegExp(
+  `(?:^\\s*(?:429[:\\s]+)?(?:Error Code\\s+)?${HARD_BILLING_CODE}(?:\\s*:|\\s*$)|"(?:code|type)"\\s*:\\s*"${HARD_BILLING_CODE}")`,
+  "i",
+);
 // Include provider-specific quota-window phrasing like:
 // - "You've hit your limit"
 // - "You've reached your limit"
@@ -132,7 +142,7 @@ const UNSUPPORTED_MODEL_SCOPE_RE = /\b(?:account|plan|tier|subscription)\b/i;
  * Classify an error message into one of the ErrorClass kinds.
  *
  * Classification order:
- *  1. Permanent (auth/billing/quota) — unless also rate-limited
+ *  1. Permanent (explicit hard billing codes; otherwise auth/billing/quota unless also rate-limited)
  *  2. Rate limit (429, rate.?limit, too many requests, hit-your-limit/quota-window phrasing)
  *  3. Network (ECONNRESET, ETIMEDOUT, socket hang up, fetch failed, dns)
  *  4. Stream truncation (malformed JSON from mid-stream cut)
@@ -164,6 +174,13 @@ export function classifyError(errorMsg: string, retryAfterMs?: number): ErrorCla
   // not registered); terminal statuses were handled by the branch above.
   if (TOOL_SURFACE_NOT_READY_RE.test(errorMsg)) {
     return { kind: "network", retryAfterMs: retryAfterMs ?? 3_000 };
+  }
+
+  // Check explicit hard billing codes before the generic 429/rate-limit rule.
+  // Subscription usage windows and token-budget affordability errors remain
+  // transient, so the existing model fallback/retry path still handles those.
+  if (HARD_BILLING_CODE_RE.test(errorMsg)) {
+    return { kind: "permanent" };
   }
 
   const isPermanent = PERMANENT_RE.test(errorMsg);
@@ -262,6 +279,7 @@ export function isAuthRejection(errorMsg: string, classification = classifyError
   const failedRenewal = !!provider && errorMsg === signInRenewalMessage(provider);
   return (classification.kind === "permanent" || classification.kind === "unknown")
     && !isTerminalToolSurfaceError(errorMsg)
+    && !HARD_BILLING_CODE_RE.test(errorMsg)
     && !/\b403\b|forbidden|billing|quota|suspended|deactivated|disabled|credit|payment/i.test(errorMsg)
     && (failedRenewal || AUTH_REJECTION_RE.test(errorMsg) || TOKEN_REJECTION_RE.test(errorMsg));
 }

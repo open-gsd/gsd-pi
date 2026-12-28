@@ -26,6 +26,7 @@ import { savedBedrockProfile } from '@gsd/agent-core/bedrock-profile.js'
 import {
   buildHeadlessCommandArgs,
   parseCliArgs,
+  openExactResumeSession,
   runWebCliBranch,
   migrateLegacyFlatSessions,
 } from './cli-web-branch.js'
@@ -764,11 +765,7 @@ markStartup('startupSettings')
 if (isPrintMode) {
   await ensureRtkBootstrap()
   const sessionManager = cliFlags.resumeExact
-    ? SessionManager.open(
-      cliFlags.resumeExact.sessionFile,
-      cliFlags.sessionDir,
-      process.cwd(),
-    )
+    ? openExactResumeSession(SessionManager, cliFlags, process.cwd())
     : cliFlags.noSession
       ? SessionManager.inMemory()
       : cliFlags.session
@@ -924,11 +921,7 @@ const projectSessionsDir = cliFlags.resumeExact
 if (!cliFlags.resumeExact) migrateLegacyFlatSessions(sessionsDir, projectSessionsDir)
 
 const sessionManager = cliFlags.resumeExact
-  ? SessionManager.open(
-    cliFlags.resumeExact.sessionFile,
-    cliFlags.sessionDir,
-    cwd,
-  )
+  ? openExactResumeSession(SessionManager, cliFlags, cwd)
   : cliFlags._selectedSessionPath
     ? SessionManager.open(cliFlags._selectedSessionPath, projectSessionsDir)
     : cliFlags.session

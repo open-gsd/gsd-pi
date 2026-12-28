@@ -393,6 +393,47 @@ for (const mode of ["abort", "disconnect", "timeout"] as const) {
 		assert.deepEqual(f.calls.map((call) => call.name), ["get_window_state", "click"]);
 	});
 }
+for (const stage of ["application", "window"] as const) {
+	for (const duplicate of ["identical", "conflicting metadata", "beyond selection limit"] as const) {
+		guardTest(`source partition malformed ${stage} identity/${duplicate} fails closed before AX sharing`, async (t) => {
+			const app = { pid: selectedWindow.pid, running: true, name: selectedWindow.appName, bundle_id: "synthetic.app" };
+			const window = { pid: selectedWindow.pid, window_id: selectedWindow.windowId, is_on_screen: true, app_name: selectedWindow.appName, title: selectedWindow.title };
+			const apps = [app];
+			const windows = [window];
+			if (stage === "application") {
+				if (duplicate === "beyond selection limit") for (let i = 1; i < 100; i += 1) apps.push({ ...app, pid: app.pid + i });
+				apps.push(duplicate === "conflicting metadata" ? { ...app, name: "Different app", bundle_id: "synthetic.other" } : { ...app });
+			} else {
+				if (duplicate === "beyond selection limit") for (let i = 1; i < 50; i += 1) windows.push({ ...window, window_id: window.window_id + i });
+				windows.push(duplicate === "conflicting metadata" ? { ...window, title: "Different window" } : { ...window });
+			}
+			const f = await fixture({ call: (name) => {
+				if (name === "list_apps") return result({ apps });
+				if (name === "list_windows") return result({ windows });
+				if (name === "get_window_state") return result(snapshot());
+				throw new Error("unexpected tool during selection");
+			} });
+			t.after(() => f.close());
+			f.session.target = null;
+			f.session.axTextSharingApproved = false;
+			let selections = 0;
+			let confirmations = 0;
+			const ctx: ExtensionContext = { ...context, hasUI: true, isLocalInteractiveDesktop: true, ui: { ...context.ui,
+				select: async (_title, options) => { selections += 1; return options[0]; },
+				confirm: async () => { confirmations += 1; return true; },
+			} };
+			await assert.rejects(inspect(f.session, ctx), stage === "application" ? /duplicate application identity/ : /duplicate window identity/);
+			assert.deepEqual(f.calls.map((call) => call.name), stage === "application" ? ["list_apps"] : ["list_apps", "list_windows"]);
+			assert.equal(selections, stage === "application" ? 0 : 1);
+			assert.equal(confirmations, 0);
+			assert.equal(f.session.target, null);
+			assert.equal(f.session.grant, null);
+			assert.equal(f.session.axTextSharingApproved, false);
+			assert.equal(f.session.hadAction, false);
+			assertQuarantined(f);
+		});
+	}
+}
 // Portable source partitions; neither the synthetic peer assertion nor SDK
 // callbacks establish native peer identity or exercise the private start queue.
 for (const stage of ["application", "window"] as const) {
@@ -420,6 +461,48 @@ for (const stage of ["application", "window"] as const) {
 		});
 	}
 }
+guardTest("source partition selection/duplicate names and titles binds the explicitly chosen identities", async (t) => {
+	const app = { running: true, name: selectedWindow.appName, bundle_id: "synthetic.app" };
+	const window = { is_on_screen: true, app_name: selectedWindow.appName, title: selectedWindow.title };
+	const otherPid = selectedWindow.pid + 1;
+	const otherWindowId = selectedWindow.windowId + 1;
+	const f = await fixture({ call: (name) => {
+		if (name === "list_apps") return result({ apps: [{ ...app, pid: otherPid }, { ...app, pid: selectedWindow.pid }] });
+		if (name === "list_windows") return result({ windows: [
+			{ ...window, pid: otherPid, window_id: otherWindowId + 1 },
+			{ ...window, pid: selectedWindow.pid, window_id: otherWindowId },
+			{ ...window, pid: selectedWindow.pid, window_id: selectedWindow.windowId },
+			{ ...window, pid: selectedWindow.pid, window_id: otherWindowId + 2, is_on_screen: false },
+		] });
+		if (name === "get_window_state") return result(snapshot());
+		throw new Error("unexpected tool during selection");
+	} });
+	t.after(() => f.close());
+	f.session.target = null;
+	const offeredOptions: string[][] = [];
+	const ctx: ExtensionContext = { ...context, hasUI: true, isLocalInteractiveDesktop: true, ui: { ...context.ui, select: async (_title, options) => {
+		offeredOptions.push([...options]);
+		return options[1];
+	} } };
+	const output = await inspect(f.session, ctx);
+	assert.deepEqual(offeredOptions, [
+		[`PID ${otherPid}: ${app.name} (${app.bundle_id})`, `PID ${selectedWindow.pid}: ${app.name} (${app.bundle_id})`],
+		[`${window.title} [${otherWindowId}]`, `${window.title} [${selectedWindow.windowId}]`],
+	]);
+	assert.deepEqual(f.calls, [
+		{ name: "list_apps", args: {} },
+		{ name: "list_windows", args: { pid: selectedWindow.pid, on_screen_only: true } },
+		{ name: "get_window_state", args: { pid: selectedWindow.pid, window_id: selectedWindow.windowId, capture_mode: "ax", include_screenshot: false, max_elements: 200, max_depth: 8 } },
+	]);
+	assert.equal(f.session.grant?.target.pid, selectedWindow.pid);
+	assert.equal(f.session.grant?.target.windowId, selectedWindow.windowId);
+	assert.equal(f.session.grant?.target, f.session.target);
+	assert.equal(f.session.hadAction, false);
+	assert.equal(output.status, "ready");
+	assert.deepEqual(output.window, { app: app.name, title: window.title });
+	assert.equal(containsExactPid(output, selectedWindow.pid), false);
+	assert.equal(containsExactPid(output, otherPid), false);
+});
 for (const outcome of ["mismatch", "suspected noop", "degraded", "wrong observer role", "duplicate observer"] as const) {
 	guardTest(`source partition verification/${outcome} cannot authorize another action`, async (t) => {
 		let reads = 0;
