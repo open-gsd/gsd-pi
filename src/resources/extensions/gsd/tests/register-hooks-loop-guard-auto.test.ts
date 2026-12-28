@@ -34,6 +34,8 @@ function makeHookHarness(cwd: string = process.cwd(), ctxExtra: Record<string, u
   emitMessageStart: (role?: string) => Promise<void>;
   emitToolResult: (event: Record<string, unknown>) => Promise<void>;
   emitToolExecutionEnd: (event: Record<string, unknown>) => Promise<void>;
+  emitTurnEnd: (otherResults?: string[]) => Promise<void>;
+  emitMessageEnd: (message: any) => Promise<any>;
   emitAgentEnd: (event: Record<string, unknown>) => Promise<void>;
 } {
   const handlers = new Map<string, Handler[]>();
@@ -50,12 +52,14 @@ function makeHookHarness(cwd: string = process.cwd(), ctxExtra: Record<string, u
     ...ctxExtra,
   };
   let callId = 0;
+  const callsInResponse: string[] = [];
 
   registerHooks(pi as any, []);
 
   return {
     async emitToolCall(toolName: string, input: Record<string, unknown>): Promise<any> {
       callId += 1;
+      callsInResponse.push(`loop-${callId}`);
       const calls = handlers.get("tool_call");
       assert.ok(calls?.length, "tool_call handlers should be registered");
       for (const handler of calls) {
@@ -89,6 +93,16 @@ function makeHookHarness(cwd: string = process.cwd(), ctxExtra: Record<string, u
           ...event,
         }, ctx);
       }
+    },
+    async emitTurnEnd(otherResults = []) {
+      const toolResults = [...callsInResponse.splice(0), ...otherResults].map(toolCallId => ({ toolCallId }));
+      for (const handler of handlers.get("turn_end") ?? []) await handler({ toolResults }, ctx);
+    },
+    async emitMessageEnd(message) {
+      for (const handler of handlers.get("message_end") ?? []) {
+        message = (await handler({ message }, ctx))?.message ?? message;
+      }
+      return message;
     },
     async emitAgentEnd(event: Record<string, unknown>): Promise<void> {
       for (const handler of handlers.get("agent_end") ?? []) {
@@ -822,7 +836,7 @@ test("register-hooks escalates the second consecutive loop-guard block to a sanc
   assert.equal(abortCalls.length, 1, "the turn must never be aborted twice");
 });
 
-test("loop-guard blocks stay error results without escalation outside auto-mode (#2877)", async (t) => {
+test("different blocked arguments stay error results outside auto-mode (#2877)", async (t) => {
   autoSession.reset();
   resetToolCallLoopGuard();
   resetLoopGuardAbortGuard();
@@ -833,19 +847,15 @@ test("loop-guard blocks stay error results without escalation outside auto-mode 
   });
 
   const abortCalls: string[] = [];
-  const { emitToolCall, emitMessageStart } = makeHookHarness(process.cwd(), {
+  const { emitToolCall, emitMessageStart, emitTurnEnd } = makeHookHarness(process.cwd(), {
     isIdle: () => false,
     abort: () => abortCalls.push("abort"),
     sessionManager: { getSessionFile: () => null },
   });
 
-  // Interactive sessions have no unit to land in a repair state, so every
-  // block stays a plain error toolResult. The model responds between the
-  // blocks (assistant message_start), so the guard's escalation flag DOES
-  // fire — what keeps the turn alive is the auto-active veto, which is the
-  // behavior under test here (codex review, #2877).
+  // Each blocked call has different arguments, even after the tool cap.
   for (let i = 0; i < 9; i += 1) {
-    if (i >= 6) await emitMessageStart();
+    await emitMessageStart();
     const result = await emitToolCall("gsd_complete_milestone", { milestone: `M${i}` });
     if (i < 6) {
       assert.equal(result?.block ?? false, false);
@@ -854,6 +864,7 @@ test("loop-guard blocks stay error results without escalation outside auto-mode 
       assert.match(result.reason, /respond to the user in text/);
       assert.doesNotMatch(result.reason, /Auto-mode paused/);
     }
+    await emitTurnEnd();
   }
   assert.equal(abortCalls.length, 0, "interactive sessions must never abort via the auto pause path");
 });
@@ -1315,4 +1326,149 @@ test("a long missing workflow tool label is cleaned in the pause and notice", as
     assert.doesNotMatch(text ?? "", /[\p{Cc}\p{Bidi_Control}]/u);
     assert.ok((text ?? "").length < 1000);
   }
+});
+
+function interactiveHarness(t: test.TestContext, pending = false) {
+  const base = makeRuntimeBase();
+  autoSession.reset();
+  resetToolCallLoopGuard();
+  const controller = new AbortController();
+  const h = makeHookHarness(base, {
+    signal: controller.signal,
+    abort: () => controller.abort(),
+    hasPendingMessages: () => pending,
+  });
+  t.after(() => {
+    clearDiscussionFlowState(base);
+    closeDatabase();
+    rmSync(base, { recursive: true, force: true });
+    configureToolCallLoopGuard(null);
+    resetToolCallLoopGuard();
+  });
+  return {
+    ...h, base, signal: controller.signal, cancel: () => controller.abort(),
+    async refuse(...names: string[]) {
+      await h.emitMessageStart();
+      for (const name of names) {
+        const result = name === "write"
+          ? await h.emitToolCall("write", { path: ".gsd/STATE.md", content: "a" })
+          : await h.emitToolCall("bash", { command: `echo ${name} > .gsd/STATE.md` });
+        assert.equal(result?.block, true);
+      }
+      await h.emitTurnEnd();
+    },
+  };
+}
+
+for (const sequence of [["a"], ["a", "b"], ["a", "b", "c"], ["a", "write"]]) {
+  test(`three refused answers for the same call stop the turn: ${sequence.join(", ")}`, async t => {
+    const h = interactiveHarness(t);
+    for (const name of [...sequence, ...sequence]) {
+      await h.refuse(name);
+      assert.equal(h.signal.aborted, false);
+    }
+    await h.refuse("a");
+    assert.equal(h.signal.aborted, true);
+  });
+}
+
+test("a queued follow-up cannot keep refused calls running indefinitely", async t => {
+  const h = interactiveHarness(t, true);
+  for (let i = 0; i < 3; i++) await h.refuse("a");
+  assert.equal(h.signal.aborted, false, "allow steering to arrive");
+  await h.refuse("a");
+  assert.equal(h.signal.aborted, true);
+});
+
+test("alternating failed commands stop only after reaching the tool cap and repeating a refusal", async t => {
+  const h = interactiveHarness(t);
+  for (let i = 0; i < 20; i++) {
+    await h.emitMessageStart();
+    const input = { command: `test ${i % 2}` };
+    const result = await h.emitToolCall("bash", input);
+    assert.equal(!!result?.block, i >= 15);
+    if (!result?.block) await h.emitToolResult({ toolName: "bash", input, isError: true });
+    await h.emitTurnEnd();
+    assert.equal(h.signal.aborted, i === 19);
+  }
+});
+
+test("a batch counts each signature once and a user message resets the counts", async t => {
+  const h = interactiveHarness(t);
+  await h.refuse("a", "a", "a", "a", "a");
+  await h.refuse("a");
+  await h.emitMessageStart("user");
+  await h.refuse("a");
+  await h.refuse("a");
+  assert.equal(h.signal.aborted, false);
+  const answer = { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "done" }] };
+  assert.deepEqual(await h.emitMessageEnd(answer), answer);
+});
+
+test("an executed call in the same answer clears earlier refusals, even on failure", async t => {
+  const h = interactiveHarness(t);
+  for (const isError of [true, false]) {
+    await h.refuse("a");
+    await h.refuse("a");
+    await h.emitMessageStart();
+    assert.ok((await h.emitToolCall("bash", { command: "echo a > .gsd/STATE.md" }))?.block);
+    assert.ok(!(await h.emitToolCall("read", { path: "file" }))?.block);
+    await h.emitToolResult({ toolName: "read", input: { path: "file" }, isError });
+    await h.emitTurnEnd();
+    assert.equal(h.signal.aborted, false);
+  }
+});
+
+test("twenty failed commands interleaved with edits can continue", async t => {
+  const h = interactiveHarness(t);
+  for (let i = 0; i < 20; i++) {
+    for (const [toolName, input] of [["bash", { command: "test" }], ["edit", { path: "file" }]] as const) {
+      await h.emitMessageStart();
+      assert.ok(!(await h.emitToolCall(toolName, input))?.block);
+      await h.emitToolResult({ toolName, input, isError: toolName === "bash" });
+      await h.emitTurnEnd();
+    }
+  }
+  assert.equal(h.signal.aborted, false);
+});
+
+test("provider-run and invalid calls prevent a batch from counting as entirely refused", async t => {
+  const h = interactiveHarness(t);
+  for (let i = 0; i < 5; i++) {
+    await h.emitMessageStart();
+    assert.ok((await h.emitToolCall("bash", { command: "echo a > .gsd/STATE.md" }))?.block);
+    await h.emitTurnEnd(["external", "invalid"]);
+  }
+  assert.equal(h.signal.aborted, false);
+});
+
+test("a disabled guard keeps returning policy refusals without stopping", async t => {
+  const h = interactiveHarness(t);
+  configureToolCallLoopGuard({ enabled: false });
+  for (let i = 0; i < 5; i++) await h.refuse("a");
+  assert.equal(h.signal.aborted, false);
+});
+
+const aborted = { role: "assistant", content: [], stopReason: "aborted", errorMessage: "Operation aborted" };
+
+test("ordinary cancellation keeps Operation aborted", async t => {
+  const h = interactiveHarness(t);
+  await h.refuse("a");
+  await h.refuse("a");
+  h.cancel();
+  await h.refuse("a");
+  assert.deepEqual(await h.emitMessageEnd({ ...aborted }), aborted);
+});
+
+test("headless leaves the pending approval abort for the blocked exit code", async t => {
+  const h = interactiveHarness(t);
+  const previous = process.env.GSD_HEADLESS;
+  process.env.GSD_HEADLESS = "1";
+  t.after(() => {
+    if (previous === undefined) delete process.env.GSD_HEADLESS;
+    else process.env.GSD_HEADLESS = previous;
+  });
+  setPendingGate("depth_verification_M001_confirm", h.base);
+  for (let i = 0; i < 3; i++) await h.refuse("a");
+  assert.deepEqual(await h.emitMessageEnd({ ...aborted }), aborted);
 });

@@ -5,7 +5,8 @@ import { existsSync, mkdirSync, readdirSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
-import type { ExtensionAPI, ExtensionContext } from "@gsd/pi-coding-agent";
+import { REFUSED_CALL_REASON, REFUSED_CALL_STOP } from "@opengsd/contracts";
+import type { ExtensionAPI, ExtensionContext, ExtensionHandler, ToolCallEvent, ToolCallEventResult } from "@gsd/pi-coding-agent";
 import type { CurrentUnit, StartModel } from "../auto/session.js";
 import { isToolCallEventType } from "@gsd/pi-coding-agent";
 import { ALWAYS_PRESERVED_SHIM_TOOL_NAMES } from "@gsd/pi-ai";
@@ -49,7 +50,7 @@ import {
 import { TurnStatusTracker, type TurnStatusUi } from "../turn-status.js";
 import { applyProviderPayloadPolicy } from "../provider-payload-policy.js";
 
-import { checkToolCallLoop, configureToolCallLoopGuard, noteForbiddenToolBlock, noteLoopGuardModelResponse, recordToolCallLoopMutation, resetToolCallLoopGuard } from "./tool-call-loop-guard.js";
+import { RefusedCallGuard, checkToolCallLoop, configureToolCallLoopGuard, noteForbiddenToolBlock, noteLoopGuardModelResponse, recordToolCallLoopMutation, resetToolCallLoopGuard } from "./tool-call-loop-guard.js";
 import { MINIMAL_AUTO_BASE_TOOL_NAMES } from "./core-session-tools.js";
 import { maybePauseAutoForApprovalGate, resetPendingGatePauseGuard } from "./pending-gate-pause.js";
 import { maybeAbortAutoUnitForLoopGuard, resetLoopGuardAbortGuard } from "./loop-guard-abort.js";
@@ -1315,6 +1316,18 @@ export function registerHooks(
 
   registerPlanMilestoneSchemaRecovery(pi);
 
+  const refusals = new RefusedCallGuard();
+  function registerToolCallGuard(handler: ExtensionHandler<ToolCallEvent, ToolCallEventResult>): void {
+    pi.on("tool_call", async (event, ctx) => {
+      const auto = isAutoActive();
+      const result = await handler(event, ctx);
+      if (!auto && !event.parentToolCallId && result?.block) {
+        refusals.record(event.toolCallId, event.toolName, event.input);
+      }
+      return result;
+    });
+  }
+
   const refreshQuickOwner = async (ctx: ExtensionContext, basePath: string, afterReentry = false) => {
     const sessionId = ctx.sessionManager?.getSessionId?.();
     if (!sessionId) return;
@@ -1343,6 +1356,7 @@ export function registerHooks(
     }
     applyWriteGateSessionBoundary("start", basePath);
     resetToolCallLoopGuard();
+    refusals.reset();
     clearNativeMilestoneStatusSourceRevisions();
     clearPendingModelRouting();
     await applyToolCallLoopGuardConfig(basePath);
@@ -1450,6 +1464,7 @@ export function registerHooks(
     const preserveCloseoutSurface = isAutoCompletionStopInProgress();
     initSessionNotifications(ctx);
     resetToolCallLoopGuard();
+    refusals.reset();
     clearNativeMilestoneStatusSourceRevisions();
     clearPendingModelRouting();
     await applyToolCallLoopGuardConfig(basePath);
@@ -1596,6 +1611,7 @@ export function registerHooks(
     retry = pendingFallback = undefined;
     const run = recordRetryableTurnAbort(event);
     resetToolCallLoopGuard();
+    refusals.reset();
     resetPendingGatePauseGuard();
     resetLoopGuardAbortGuard();
     clearPendingModelRouting();
@@ -1644,6 +1660,7 @@ export function registerHooks(
   // start so a unit transition mid-stream cannot relabel the in-flight
   // response, then attach it on the matching message_end.
   pi.on("message_start", async (event) => {
+    if (event.message?.role === "user") refusals.reset();
     if (retry && (event.message.role === "user" || (!retry.answered && event.message.role !== "assistant"))) retry = undefined;
     // Model-response boundary for the loop guard's escalation streak (#2877):
     // a block can only escalate once the model has seen it, i.e. a new
@@ -1659,6 +1676,12 @@ export function registerHooks(
 
   pi.on("message_end", async (event, ctx) => {
     const message = event.message;
+    if (message.role === "assistant" && message.stopReason === "aborted"
+      && ctx.signal?.aborted && ctx.signal === refusals.stopSignal) {
+      // Headless checks for a parked discussion gate only after a successful RPC completion.
+      if (process.env.GSD_HEADLESS === "1" && isApprovalGateBlocking(contextBasePath(ctx))) return;
+      return { message: { ...message, stopReason: "error", errorMessage: REFUSED_CALL_REASON, [REFUSED_CALL_STOP]: true } };
+    }
     if (retry && message.role === "assistant" && ctx.signal !== retry.failedSignal) {
       if (message.provider === retry.model.provider && message.model === retry.model.id) retry.answered = true;
       else retry = undefined;
@@ -1700,8 +1723,15 @@ export function registerHooks(
 
   // Per-turn housekeeping: drop native milestone status source revisions so
   // each turn re-reads them fresh.
-  pi.on("turn_end", () => {
+  pi.on("turn_end", (event, ctx) => {
     clearNativeMilestoneStatusSourceRevisions();
+    const count = refusals.finish(event.toolResults);
+    if (count < 3 || isAutoActive() || ctx.signal?.aborted) return;
+    // Let queued steering arrive before stopping. A follow-up can stay queued
+    // until the run ends, so it cannot veto the stop indefinitely.
+    if (count === 3 && ctx.hasPendingMessages()) return;
+    refusals.stopSignal = ctx.signal;
+    ctx.abort();
   });
 
   // Squash-merge quick-task branch back to the original branch after the
@@ -1950,7 +1980,7 @@ export function registerHooks(
   // claude-code-cli by its PreToolUse hook (projection-write-guard.ts). The
   // write-gate arming concern has a universal mirror at tool_execution_start
   // below.
-  pi.on("tool_call", async (event, ctx) => {
+  registerToolCallGuard(async (event, ctx) => {
     if (retry && retry.answered && "autoRetry" in event && (event as { autoRetry?: unknown }).autoRetry === true
       && !retry.failedSignal.aborted && ctx.signal && !ctx.signal.aborted && event.toolCallId.trim() && event.toolName.trim()) {
       clearRecoveredTurn(retry, ctx.model?.provider, ctx.model?.id);
@@ -2202,7 +2232,7 @@ export function registerHooks(
   // (safetyRecordToolCall dedupes by toolCallId); the destructive-command
   // hard gate has NO universal mirror — blocking is impossible once an
   // external engine has already executed the command.
-  pi.on("tool_call", async (event, ctx) => {
+  registerToolCallGuard(async (event, ctx) => {
     markToolStart(event.toolCallId, event.toolName);
     safetyRecordToolCall(event.toolCallId, event.toolName, event.input as Record<string, unknown>);
 

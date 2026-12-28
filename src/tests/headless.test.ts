@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
+import { REFUSED_CALL_REASON } from "@opengsd/contracts";
 import { RpcClient } from "@gsd/agent-modes/modes/rpc/rpc-client.js";
 import type { ExtensionAPI, ExtensionCommandContext, RegisteredCommand } from "@gsd/pi-coding-agent";
 import { type CommandAPI, registerGSDCommand } from "../resources/extensions/gsd/commands/index.js";
@@ -20,6 +21,7 @@ for (const [command, outcome, code] of [
   ["db bind", "error", 1],
   ["status", "complete", 0],
   ["status", "error", 1],
+  ["status", "refused call", 1],
   ["fast status", "throw", 1],
   ["brief", "turn", 1],
   ["scan", "custom turn", 1],
@@ -109,7 +111,7 @@ for (const [command, outcome, code] of [
             context.ui.notify("Cancelled", "info");
           }
           if (outcome === "throw") throw new Error("command failed");
-          if (outcome === "turn") api.sendUserMessage("start");
+          if (outcome === "turn" || outcome === "refused call") api.sendUserMessage("start");
           if (outcome === "custom turn") await api.sendMessage({ customType: "test", content: "start", display: false }, { triggerTurn: true });
         },
       };
@@ -120,11 +122,18 @@ for (const [command, outcome, code] of [
         assert.equal((error as Error).message, "command failed");
       }
       if (outcome === "active auto" || outcome === "pending auto") emit({ type: "workflow_outcome", status: "blocked", exitCode: 10 });
+      if (outcome === "refused call") {
+        // Enough events for crash recovery to restart a normal failure.
+        for (let i = 0; i < 7; i++) emit({ type: "tool_execution_start", toolName: "bash" });
+        emit({ type: "execution_complete", status: "error", reason: REFUSED_CALL_REASON });
+        emit({ type: "extension_ui_request", method: "setStatus", statusKey: "cleanup" });
+      }
       if (outcome.endsWith("turn")) emit({ type: "execution_complete", status: "error" });
     });
     const args = ["node", "gsd", "headless", "--timeout", "2000", ...command.split(" ")];
     await assert.rejects(runHeadless(parseHeadlessArgs(args)), { message: `exit ${code}` });
     assert.match(stderr, /last line of answer/);
+    if (outcome === "refused call") assert.doesNotMatch(stderr, /Restarting/);
     if (outcome === "fixed key") assert.match(commandSignal, /^gsd-headless-command-.+/);
     assert.ok(!stderr.includes(commandSignal));
     if (outcome === "command block") assert.equal(stderr.split("Resolve Git conflicts first.").length, 2);

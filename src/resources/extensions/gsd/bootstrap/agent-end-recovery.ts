@@ -1,6 +1,7 @@
 // gsd-pi + src/resources/extensions/gsd/bootstrap/agent-end-recovery.ts - Handles provider and agent-end recovery for GSD auto-mode.
 
 import type { ExtensionAPI, ExtensionContext } from "@gsd/pi-coding-agent";
+import { REFUSED_CALL_STOP } from "@opengsd/contracts";
 import { replaceControlCharacters } from "@gsd/pi-tui";
 import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -518,6 +519,7 @@ function modelLabel(ctx: ExtensionContext): string {
 
 function isFatalManualGuidedTerminalFailure(lastMsg: unknown): boolean {
   if (!isObjectRecord(lastMsg) || !("stopReason" in lastMsg)) return false;
+  if (REFUSED_CALL_STOP in lastMsg) return false;
   if (lastMsg.stopReason === "error") {
     const rawErrorMsg = ("errorMessage" in lastMsg && lastMsg.errorMessage) ? String(lastMsg.errorMessage) : "";
     if (isUserInitiatedAbortMessage(rawErrorMsg)) return false;
