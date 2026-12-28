@@ -26,7 +26,7 @@ import {
   markStepSkipped,
   isOnboardingComplete,
 } from './resources/extensions/gsd/onboarding-state.js'
-import { ANTHROPIC_VERTEX_ID, ANTHROPIC_VERTEX_NOTICE, vertexHasModels } from './resources/extensions/gsd/anthropic-vertex.js'
+import { ANTHROPIC_VERTEX_ID, ANTHROPIC_VERTEX_NOTICE, readVertexProxy } from './resources/extensions/gsd/anthropic-vertex.js'
 import { getLlmProviderIds } from './resources/extensions/gsd/setup-catalog.js'
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -98,7 +98,7 @@ const TOOL_KEYS: ToolKeyConfig[] = [
 const LLM_PROVIDER_IDS = Array.from(new Set([
   ...getLlmProviderIds(),
   'kimi-coding',
-  ANTHROPIC_VERTEX_ID,
+  'anthropic-vertex',
   'ollama',
 ]))
 
@@ -256,9 +256,10 @@ async function runStep<T>(
 
 // ─── Public API ───────────────────────────────────────────────────────────────
 
-/** True for an LLM provider whose sign-in can work. Anthropic Vertex only counts when the user has a model for it. */
-function isUsableLlmProvider(id: string, runtime?: Pick<ModelRuntime, 'getModels'>): boolean {
-  return LLM_PROVIDER_IDS.includes(id) && (id !== ANTHROPIC_VERTEX_ID || vertexHasModels(runtime))
+/** False for Anthropic Vertex without a model of the user. `gsd config` has no running model list, so models.json answers there. */
+function canHaveModels(id: string, runtime?: ModelRuntime): boolean {
+  if (id !== ANTHROPIC_VERTEX_ID) return true
+  return runtime ? runtime.getModels(id).length > 0 : readVertexProxy().hasModels
 }
 
 /**
@@ -274,19 +275,14 @@ function isUsableLlmProvider(id: string, runtime?: Pick<ModelRuntime, 'getModels
  *   that may not require credentials in auth.json), except Anthropic Vertex without models
  * - Not a TTY (piped input, subagent, CI)
  */
-export function shouldRunOnboarding(
-  authStorage: AuthStorage,
-  settingsDefaultProvider?: string,
-  runtime?: Pick<ModelRuntime, 'getModels'>,
-): boolean {
+export function shouldRunOnboarding(authStorage: AuthStorage, settingsDefaultProvider?: string, runtime?: ModelRuntime): boolean {
   if (!process.stdin.isTTY) return false
   // Explicit completion record wins — user has already finished onboarding (and
   // our flowVersion hasn't bumped since).
   if (isOnboardingComplete()) return false
-  const staleVertexDefault = settingsDefaultProvider === ANTHROPIC_VERTEX_ID && !vertexHasModels(runtime)
-  if (settingsDefaultProvider && !staleVertexDefault) return false
+  if (settingsDefaultProvider && canHaveModels(settingsDefaultProvider, runtime)) return false
   // Check if any LLM provider has credentials
-  const hasLlmAuth = LLM_PROVIDER_IDS.some(id => authStorage.hasAuth(id) && isUsableLlmProvider(id, runtime))
+  const hasLlmAuth = LLM_PROVIDER_IDS.some(id => authStorage.hasAuth(id) && canHaveModels(id, runtime))
   return !hasLlmAuth
 }
 
@@ -361,7 +357,7 @@ export async function runOnboarding(
   const summaryLines: string[] = []
   if (llmConfigured) {
     // Re-read what provider was stored
-    const authed = authStorage.listProviders().filter(id => isUsableLlmProvider(id, opts.runtime))
+    const authed = authStorage.listProviders().filter(id => LLM_PROVIDER_IDS.includes(id) && canHaveModels(id, opts.runtime))
     if (authed.length > 0) {
       const name = authed[0]
       summaryLines.push(`${pc.green('✓')} LLM provider: ${name}`)
@@ -404,22 +400,16 @@ export async function runOnboarding(
 
 // ─── LLM Authentication Step ──────────────────────────────────────────────────
 
-export async function runLlmStep(
-  p: ClackModule,
-  pc: PicoModule,
-  authStorage: AuthStorage,
-  runtime?: ModelRuntime,
-  defaultProvider?: string,
-): Promise<boolean> {
+export async function runLlmStep(p: ClackModule, pc: PicoModule, authStorage: AuthStorage, runtime?: ModelRuntime, defaultProvider?: string): Promise<boolean> {
   const usedVertex = defaultProvider === ANTHROPIC_VERTEX_ID || authStorage.hasAuth(ANTHROPIC_VERTEX_ID)
-  if (usedVertex && !vertexHasModels(runtime)) p.log.warn(ANTHROPIC_VERTEX_NOTICE)
+  if (usedVertex && !canHaveModels(ANTHROPIC_VERTEX_ID, runtime)) p.log.warn(ANTHROPIC_VERTEX_NOTICE)
 
   // Build the OAuth provider list dynamically from what's registered
   const oauthProviders = authStorage.getOAuthProviders()
   const oauthMap = new Map(oauthProviders.map(op => [op.id, op]))
 
   // Check if already authenticated
-  const existingAuth = LLM_PROVIDER_IDS.find(id => authStorage.hasAuth(id) && isUsableLlmProvider(id, runtime))
+  const existingAuth = LLM_PROVIDER_IDS.find(id => authStorage.hasAuth(id) && canHaveModels(id, runtime))
 
   // Detect locally installed CLIs. The probes run concurrently on async child
   // processes, so the terminal stays responsive while they finish (they used

@@ -141,8 +141,9 @@ function runGsdConfig(t: TestContext, files: Record<string, string>): string {
 
 test("gsd config knows the default provider and the user's models.json", (t) => {
   const staleDefault = JSON.stringify({ defaultProvider: "anthropic-vertex" })
-  const proxy = `{ // a comment is allowed\n "providers": { "anthropic-vertex": ${JSON.stringify(PROXY)} } }`
-  assert.ok(runGsdConfig(t, { "auth.json": VERTEX_SIGN_IN }).includes("no built-in Claude models"))
+  const modelsJson = (entry: object) => `\uFEFF{ // a comment is allowed\n "providers": { "anthropic-vertex": ${JSON.stringify(entry)} } }`
+  const proxy = modelsJson(PROXY)
+  assert.ok(runGsdConfig(t, { "auth.json": VERTEX_SIGN_IN, "models.json": modelsJson({ ...PROXY, models: [{}] }) }).includes("no built-in Claude models"))
   assert.ok(runGsdConfig(t, { "settings.json": staleDefault }).includes("no built-in Claude models"))
   const withProxy = runGsdConfig(t, { "auth.json": VERTEX_SIGN_IN, "models.json": proxy })
   assert.ok(!withProxy.includes("no built-in Claude models"))

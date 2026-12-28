@@ -14,7 +14,9 @@
 
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync, chmodSync } from "node:fs";
+import fs, { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync, chmodSync } from "node:fs";
+import fsPromises from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { delimiter, join } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -422,7 +424,6 @@ test("runProviderChecks detects custom provider keys from models.json", () => {
 
   withEnv({
     HOME: tmpHome,
-    GSD_HOME: join(tmpHome, ".gsd"),
     CUSTOM_PROVIDER_API_KEY: undefined,
     PATH: tmpHome,
   }, () => {
@@ -482,7 +483,6 @@ test("runProviderChecksAsync matches sync for models.json keys and PATH CLI chec
   try {
     await withEnvAsync({
       HOME: tmpHome,
-      GSD_HOME: join(tmpHome, ".gsd"),
       CUSTOM_PROVIDER_API_KEY: undefined,
       GEMINI_API_KEY: undefined,
       GOOGLE_API_KEY: undefined,
@@ -660,21 +660,32 @@ async function checkVertexProject(t: TestContext, models: readonly string[], age
   mkdirSync(join(repo, ".gsd"), { recursive: true });
   mkdirSync(join(home, "own", "agent"), { recursive: true });
   writeFileSync(join(repo, ".gsd", "PREFERENCES.md"), ["---", "token_profile: burn-max", "models:", ...models, "---", ""].join("\n"));
+  mkdirSync(join(home, ".pi", "agent"), { recursive: true });
   for (const [name, content] of Object.entries(agentFiles)) writeFileSync(join(home, "own", "agent", name), content);
 
+  const modelsPath = join(home, "own", "agent", "models.json");
   let results: ProviderCheckResult[] = [];
+  let reads: number[] = []; // of models.json during the asynchronous check: blocking, not blocking
   await withEnvAsync({
     HOME: home,
     USERPROFILE: home,
     GSD_HOME: join(home, "own"),
+    GSD_TEST_VERTEX_KEY: undefined,
     ANTHROPIC_API_KEY: undefined,
     ANTHROPIC_OAUTH_TOKEN: undefined,
     ANTHROPIC_VERTEX_PROJECT_ID: undefined,
   }, () => withCwdAsync(repo, async () => {
     results = runProviderChecks();
-    assert.deepEqual(await runProviderChecksAsync(), results, "both ways of the check agree");
+    const sync = t.mock.method(fs, "readFileSync");
+    const async = t.mock.method(fsPromises, "readFile");
+    syncBuiltinESMExports();
+    const asyncResults = await runProviderChecksAsync();
+    reads = [sync, async].map(({ mock }) => mock.calls.filter(call => call.arguments[0] === modelsPath).length);
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    assert.deepEqual(asyncResults, results, "both ways of the check agree");
   }));
-  return { results, vertex: results.find(r => r.name === "anthropic-vertex") };
+  return { results, reads, vertex: results.find(r => r.name === "anthropic-vertex") };
 }
 
 test("provider checks report anthropic-vertex without a model, whatever else is stored for it", async (t) => {
@@ -685,6 +696,11 @@ test("provider checks report anthropic-vertex without a model, whatever else is 
     [inline, VERTEX_SIGN_IN],
     [object, VERTEX_SIGN_IN],
     [inline, vertexModelsJson({ apiKey: PRESENT_TEST_VALUE })],
+    // Entries that the running program rejects.
+    [inline, { ...VERTEX_SIGN_IN, ...vertexModelsJson({ ...VERTEX_PROXY, models: [{}] }) }],
+    [inline, { ...VERTEX_SIGN_IN, ...vertexModelsJson({ ...VERTEX_PROXY, models: "claude-sonnet-4-6" }) }],
+    [inline, { ...VERTEX_SIGN_IN, ...vertexModelsJson({ ...VERTEX_PROXY, baseUrl: undefined }) }],
+    [inline, { ...VERTEX_SIGN_IN, ...vertexModelsJson({ ...VERTEX_PROXY, api: undefined }) }],
   ] as const) {
     const { results, vertex } = await checkVertexProject(t, models, files);
     assert.equal(vertex?.status, "error");
@@ -697,13 +713,15 @@ test("provider checks report anthropic-vertex without a model, whatever else is 
 
 test("provider checks accept an anthropic-vertex proxy with a key", async (t) => {
   const withKey = { ...VERTEX_PROXY, apiKey: PRESENT_TEST_VALUE };
-  const commented = { "models.json": `{ // my proxy\n "providers": { "anthropic-vertex": ${JSON.stringify(withKey)}, } }` };
+  const commented = { "models.json": `\uFEFF{ // my proxy\n "providers": { "anthropic-vertex": ${JSON.stringify(withKey)}, } }` };
   for (const [files, source] of [
     [vertexModelsJson(withKey), "models.json"],
+    [vertexModelsJson({ ...VERTEX_PROXY, apiKey: "!exit 1" }), "models.json"], // the check runs no command
     [commented, "models.json"],
     [{ ...vertexModelsJson(VERTEX_PROXY), ...VERTEX_SIGN_IN }, "auth.json"],
   ] as const) {
-    const { results, vertex } = await checkVertexProject(t, VERTEX_MODEL, files);
+    const { results, reads, vertex } = await checkVertexProject(t, VERTEX_MODEL, files);
+    assert.deepEqual(reads, [0, 1], "the asynchronous check reads models.json once and does not block");
     assert.equal(vertex?.status, "ok");
     assert.equal(vertex!.message, `Anthropic Vertex — key present (${source})`);
     assert.equal(summariseProviderIssues(results), null);
@@ -711,11 +729,25 @@ test("provider checks accept an anthropic-vertex proxy with a key", async (t) =>
 });
 
 test("provider checks report the missing key of an anthropic-vertex proxy, not missing models", async (t) => {
-  const { results, vertex } = await checkVertexProject(t, VERTEX_MODEL, vertexModelsJson(VERTEX_PROXY));
-  assert.equal(vertex?.status, "error");
-  assert.equal(vertex!.message, "Anthropic Vertex — not configured");
-  assert.equal(vertex!.detail, "Add apiKey to its entry in models.json");
-  assert.match(summariseProviderIssues(results) ?? "", /Anthropic Vertex key missing/);
+  for (const apiKey of [undefined, " ", "$GSD_TEST_VERTEX_KEY"]) {
+    const { results, vertex } = await checkVertexProject(t, VERTEX_MODEL, {
+      ...vertexModelsJson({ ...VERTEX_PROXY, apiKey }),
+      // GSD does not read the file of Pi.
+      "../../.pi/agent/models.json": vertexModelsJson({ ...VERTEX_PROXY, apiKey: PRESENT_TEST_VALUE })["models.json"],
+    });
+    assert.equal(vertex?.status, "error");
+    assert.equal(vertex!.message, "Anthropic Vertex — not configured");
+    assert.equal(vertex!.detail, "Its entry in models.json needs an apiKey, and a variable named there must be set");
+    assert.match(summariseProviderIssues(results) ?? "", /Anthropic Vertex key missing/);
+  }
+});
+
+test("provider checks of other providers do not take a variable that is not set for a key", async (t) => {
+  const noKey = `\uFEFF{ // local settings\n "providers": { "google-vertex": { "apiKey": "$GSD_TEST_VERTEX_KEY" } } }`;
+  for (const path of ["models.json", "../../.pi/agent/models.json"]) {
+    const { results } = await checkVertexProject(t, ["  execution: google-vertex/gemini-3-flash-preview"], { [path]: noKey });
+    assert.equal(results.find(r => r.name === "google-vertex")?.status, "error");
+  }
 });
 
 // ─── Cross-provider routing: Codex & Gemini CLI (#2922) ────────────────────
