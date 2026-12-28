@@ -475,6 +475,16 @@ models:
 
 When a model fails to switch (provider unavailable, rate limited, credits exhausted), GSD automatically tries the next model in the `fallbacks` list.
 
+A post-unit hook with its own model tries that model and its listed fallbacks. If none resolves to an available model, the hook pauses before sending its prompt. GSD does not add the session model to the hook’s list. In an automatic run, a model pinned with `/gsd model` takes precedence over the hook’s list.
+
+When OpenAI is unavailable, a name such as `openai/gpt-6.1-sol` can still resolve to `openrouter/openai/gpt-6.1-sol`. This can incur charges on OpenRouter.
+
+When a provider rejects a sign-in or GSD cannot renew it, GSD tries the next model you listed for that step at another provider. This also happens when the sign-in service cannot be reached. The next model can be a paid one.
+
+For the rest of that run, recovery stays on the written routes even after a different error. It skips providers whose sign-in failed and excludes profile defaults and the session fallback. A bare model name must match exactly one available provider.
+
+GSD does not substitute a saved key or an environment key from the same provider. If no listed alternative qualifies, GSD pauses. A 403 permission error or an unrecognized sign-in error also pauses the run. Use `/login` to restore access.
+
 ### Community Provider Extensions
 
 For providers not built into GSD, community extensions can add full provider support with proper model definitions, thinking format configuration, and interactive API key setup.

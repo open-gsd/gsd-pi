@@ -1,6 +1,7 @@
 // gsd-pi + src/resources/extensions/gsd/bootstrap/agent-end-recovery.ts - Handles provider and agent-end recovery for GSD auto-mode.
 
 import type { ExtensionAPI, ExtensionContext } from "@gsd/pi-coding-agent";
+import { replaceControlCharacters } from "@gsd/pi-tui";
 import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -24,7 +25,9 @@ import {
   setCurrentDispatchedModelId,
   setCurrentUnitModelForRecovery,
 } from "../auto.js";
-import { getNextFallbackModel, resolveModelWithFallbacksForUnit } from "../preferences.js";
+import { resolveModelWithFallbacksForUnit } from "../preferences.js";
+import { autoSession } from "../auto-runtime-state.js";
+import { fallbackCandidate } from "../preferences-types.js";
 import { pauseAutoForProviderError } from "../provider-error-pause.js";
 import {
   isSessionSwitchAbortGraceActive,
@@ -34,7 +37,7 @@ import {
 } from "../auto/resolve.js";
 import { shouldIgnoreAgentEndForActiveUnit } from "../auto/unit-runner-events.js";
 import { isTaskExecutionReadyForHostVerification } from "../auto/task-execution-cutover.js";
-import { applyThinkingLevelForModel, resolveModelId } from "../auto-model-selection.js";
+import { applyThinkingLevelForModel, isModelUnavailable, resolveModelId } from "../auto-model-selection.js";
 import { resolveProjectRoot } from "../worktree.js";
 import { clearDiscussionFlowState } from "./write-gate.js";
 import { scheduleFallbackContinuation } from "./fallback-continuation.js";
@@ -42,12 +45,14 @@ import { clearGuidedUnitContext, getGuidedUnitContext, settleGuidedKernelClaim, 
 import { resumeAutoAfterProviderDelay } from "./provider-error-resume.js";
 import {
   classifyError,
+  isAuthRejection,
+  signInRenewalMessage,
   createRetryState,
   resetRetryState,
   isTransient,
   type ErrorClass,
 } from "../error-classifier.js";
-import { blockModel, blockModelUntil, isModelBlocked, isModelTemporarilyUnavailable } from "../blocked-models.js";
+import { blockModel, blockModelUntil } from "../blocked-models.js";
 import { getProjectGSDPreferencesPath } from "../preferences.js";
 import { resolveProviderErrorGuidance } from "../provider-error-guidance.js";
 import { formatGuidance } from "../guidance.js";
@@ -131,6 +136,12 @@ export function shouldDeferTransientErrorToCoreRetry(
   return !/retry failed after \d+ attempts:/i.test(deferCheckMsg);
 }
 
+function displayProviderLabel(value: string, limit = 80): string {
+  const plain = replaceControlCharacters(value).replace(/\p{Bidi_Control}/gu, "");
+  // In Unicode mode only unpaired surrogates match, including one left by the length limit.
+  return plain.slice(0, limit).replace(/\p{Cs}/gu, "");
+}
+
 type ProviderModelFallbackParams = {
   ctx: ExtensionContext;
   pi: ExtensionAPI;
@@ -140,28 +151,70 @@ type ProviderModelFallbackParams = {
   basePath?: string;
   unitType?: string;
   switchedNotify: (label: string) => void;
+  refusedProvider?: string;
 };
 
-/** Try configured fallbacks, then the auto-mode start model. Returns true if switched. */
+// A resumed or repeated unit gets a new object, so a repaired sign-in is eligible again.
+type UnitRun = NonNullable<typeof autoSession.currentUnit>;
+const refusedProviders = new WeakMap<UnitRun, Set<string>>();
+const nextRepeatedEntry = new WeakMap<UnitRun, number>();
+
+/** Try configured fallbacks, then the start model unless the hook has its own list. Returns true if switched. */
 async function tryProviderModelFallback(params: ProviderModelFallbackParams): Promise<boolean> {
   const { ctx, pi, rejectedProvider, rejectedId, basePath, unitType, switchedNotify } = params;
   if (!basePath || !unitType) return false;
 
-  const modelConfig = resolveModelWithFallbacksForUnit(unitType);
+  const unit = autoSession.currentUnit;
+  let refused = unit && refusedProviders.get(unit);
+  if (params.refusedProvider) {
+    if (!unit) return false;
+    refused ??= new Set<string>();
+    refused.add(params.refusedProvider.toLowerCase());
+    refusedProviders.set(unit, refused);
+  }
+
+  // Keep the same restrictions if a later turn fails for a different reason.
+  const strict = Boolean(refused);
+  const modelConfig = resolveModelWithFallbacksForUnit(unitType, basePath, undefined, undefined, strict);
   const availableModels = ctx.modelRegistry.getAvailable();
 
   if (modelConfig && modelConfig.fallbacks.length > 0) {
-    let cursorModelId: string | undefined = rejectedId;
-    while (true) {
-      const next = getNextFallbackModel(cursorModelId, modelConfig);
-      if (!next) break;
-      const candidate = resolveModelId(next.id, availableModels, rejectedProvider);
+    const entries = [fallbackCandidate(modelConfig.primary), ...modelConfig.fallbacks.map(fallbackCandidate)]
+      .map(entry => ({ ...entry, model: resolveModelId(entry.id, availableModels, rejectedProvider) }));
+    // A provider/model pair alone cannot identify which occurrence failed on the next turn.
+    const routes = entries.map(({ id, model }) => model ? `${model.provider}/${model.id}` : id);
+    const repeated = new Set(routes).size < entries.length;
+    const resumeAt = repeated && unit ? nextRepeatedEntry.get(unit) : undefined;
+    const failed = params.refusedProvider ? -1 : entries.findIndex(({ id, model }) => model
+      ? model.provider === rejectedProvider && model.id === rejectedId
+      : id === rejectedId || id === `${rejectedProvider}/${rejectedId}`);
+    for (let index = resumeAt ?? failed + 1; index < entries.length; index++) {
+      const next = entries[index]!;
+      if (repeated && unit) nextRepeatedEntry.set(unit, index + 1);
+      const candidate = next.model;
+      if (!candidate || refused?.has(candidate.provider.toLowerCase())) continue;
+      if (strict) {
+        // Normal resolution accepts provider aliases and OpenRouter-style ids.
+        // Here require the exact route or a bare id with one available provider.
+        const id = next.id.trim().toLowerCase();
+        if (id.includes("/")) {
+          if (id !== `${candidate.provider}/${candidate.id}`.toLowerCase()) continue;
+        } else if (candidate.id.toLowerCase() !== id ||
+          availableModels.filter(model => model.id.toLowerCase() === id).length !== 1) {
+          continue;
+        }
+      }
       if (
-        candidate &&
-        !isModelBlocked(basePath, candidate.provider, candidate.id) &&
-        !isModelTemporarilyUnavailable(basePath, candidate.provider, candidate.id)
+        !(candidate.provider === rejectedProvider && candidate.id === rejectedId) &&
+        !isModelUnavailable(basePath, candidate.provider, candidate.id)
       ) {
-        const ok = await pi.setModel(candidate, { persist: false });
+        let ok: boolean;
+        try {
+          ok = await pi.setModel(candidate, { persist: false });
+        } catch (err) {
+          logWarning("bootstrap", `fallback model set failed for ${next.id}: ${err instanceof Error ? err.message : String(err)}`);
+          continue;
+        }
         if (ok) {
           // Only an object entry's per-entry `thinking` changes behavior
           // (#1270) — plain-string fallbacks keep the pre-#1270 behavior of
@@ -178,16 +231,18 @@ async function tryProviderModelFallback(params: ProviderModelFallbackParams): Pr
           return true;
         }
       }
-      cursorModelId = next.id;
     }
+    // Once a repeated list has continued across turns, do not restart it via the session model.
+    if (resumeAt !== undefined) return false;
   }
+
+  if (strict || (unitType.startsWith("hook/") && modelConfig)) return false;
 
   const sessionModel = getAutoModeStartModel();
   if (
     sessionModel &&
     !(sessionModel.provider === rejectedProvider && sessionModel.id === rejectedId) &&
-    !isModelBlocked(basePath, sessionModel.provider, sessionModel.id) &&
-    !isModelTemporarilyUnavailable(basePath, sessionModel.provider, sessionModel.id)
+    !isModelUnavailable(basePath, sessionModel.provider, sessionModel.id)
   ) {
     const startModel = availableModels.find(
       (m) => m.provider === sessionModel.provider && m.id === sessionModel.id,
@@ -970,14 +1025,49 @@ export async function handleAgentEnd(
       return;
     }
 
+    // Assistant prose alone must never authorize a paid fallback.
+    const signInError = rawErrorMsg || (/^\s*provider error\b/i.test(displayMsg) ? displayMsg : "");
+    const messageProvider = typeof lastMsg.provider === "string" ? lastMsg.provider.trim() : "";
+    const currentProvider = ctx.model?.provider?.trim();
+    const provider = messageProvider || currentProvider;
+    const renewal = provider && signInError === signInRenewalMessage(provider);
+    if (event.willRetry !== true && isAuthRejection(signInError, cls, provider)) {
+      // Ignore late copies after a switch, but handle a new refusal if the user switched back.
+      const providerKey = provider?.toLowerCase();
+      const unit = autoSession.currentUnit;
+      if (unit && providerKey && providerKey !== currentProvider?.toLowerCase() &&
+        refusedProviders.get(unit)?.has(providerKey)) return;
+      const switched = provider && await tryProviderModelFallback({
+        ctx,
+        pi,
+        onFallback,
+        rejectedProvider: ctx.model?.provider,
+        rejectedId: ctx.model?.id,
+        basePath: autoSession.basePath,
+        unitType: currentUnit?.type,
+        refusedProvider: provider,
+        switchedNotify: (label) => {
+          const name = displayProviderLabel(provider);
+          const target = displayProviderLabel(label, 160);
+          const reason = renewal ? "could not renew the sign-in" : "refused the sign-in";
+          ctx.ui.notify(
+            `${name} ${reason}. Switched to your listed fallback ${target}. Run /login to repair ${name}.`,
+            "warning",
+          );
+        },
+      });
+      if (switched) return;
+    }
+
     // --- Permanent / unknown: pause indefinitely ---
     // Abort the live host turn: the supervisor is about to settle the running
     // Attempt as failed, and a host session that transparently retried the
     // failed request would otherwise keep executing against torn-down attempt
     // state (split-brain, #1973). The transient branch above deliberately does
     // NOT abort — it auto-resumes the same unit in the same session.
-    await pauseAutoForProviderError(ctx.ui, errorDetail, () => pauseAuto(ctx, pi, cls.kind === "permanent" ? "missing_access" : "machine_fixable", {
-      message: `Provider error${errorDetail}`,
+    const pauseDetail = renewal ? `: ${signInRenewalMessage(displayProviderLabel(provider))}` : errorDetail;
+    await pauseAutoForProviderError(ctx.ui, pauseDetail, () => pauseAuto(ctx, pi, cls.kind === "permanent" ? "missing_access" : "machine_fixable", {
+      message: `Provider error${pauseDetail}`,
       category: "provider",
       isTransient: false,
     }, { abortActiveTurn: true }), {

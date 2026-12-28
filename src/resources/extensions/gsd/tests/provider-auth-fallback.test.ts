@@ -1,0 +1,654 @@
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test, { type TestContext } from "node:test";
+import { AuthStorage } from "@gsd/pi-coding-agent/core/auth-storage.js";
+import { ModelRegistry } from "@gsd/pi-coding-agent/core/model-registry.js";
+import { isAuthRejection } from "../error-classifier.ts";
+import { autoSession } from "../auto-runtime-state.ts";
+import { _resetPendingResolve, _setCurrentResolve } from "../auto/resolve.ts";
+import { clearTemporaryModelBlocksForTest } from "../blocked-models.ts";
+import { handleAgentEnd, resetTransientRetryState } from "../bootstrap/agent-end-recovery.ts";
+import { dispatchHookUnit } from "../auto.ts";
+import { closeDatabase, openDatabase } from "../gsd-db.ts";
+import { listQueuedSidecarItems } from "../db/unit-dispatch-sidecars.ts";
+import {
+  checkPostUnitHooks,
+  getActiveHook,
+  reconcileRestoredHookDispatch,
+  persistHookState,
+  resetHookState,
+  restoreHookState,
+  triggerHookManually,
+} from "../post-unit-hooks.ts";
+import { selectAndApplyModel } from "../auto-model-selection.ts";
+import { clearGSDPreferencesCache } from "../preferences.ts";
+
+type TestModel = { provider: string; id: string; api?: string };
+const model = (s: string): TestModel => {
+  const i = s.indexOf("/");
+  return { provider: s.slice(0, i), id: s.slice(i + 1), api: "openai-responses" };
+};
+const codex = model("openai-codex/gpt-6.2-sol");
+const listed = model("openai/gpt-6.1-sol");
+
+const start = model("claude-code/claude-opus-5-5");
+
+const HOOK = [
+  "post_unit_hooks:",
+  "  - name: review",
+  "    after: [plan-slice]",
+  "    prompt: Review",
+  "    artifact: REVIEW.md",
+];
+const chain = (primary: string, ...fallbacks: string[]) => [
+  ...HOOK,
+  "    model:",
+  `      model: ${primary}`,
+  ...(fallbacks.length ? ["      fallbacks:", ...fallbacks.map((f) => `        - ${f}`)] : []),
+];
+const execChain = (primary: string, ...fallbacks: string[]) => [
+  "models:",
+  "  execution:",
+  `    model: ${primary}`,
+  "    fallbacks:",
+  ...fallbacks.map((f) => `      - ${f}`),
+];
+
+const cwd = process.cwd();
+
+function harness(
+  t: TestContext,
+  prefs: string[],
+  available: TestModel[],
+  type = "hook/review",
+  current = codex,
+  startModel: TestModel | null = start,
+) {
+  const base = mkdtempSync(join(tmpdir(), "gsd-auth-fallback-"));
+  t.after(() => {
+    resetHookState();
+    closeDatabase();
+    _resetPendingResolve();
+    autoSession.reset();
+    clearTemporaryModelBlocksForTest();
+    clearGSDPreferencesCache();
+    process.chdir(cwd);
+    rmSync(base, { recursive: true, force: true });
+  });
+  mkdirSync(join(base, ".gsd"), { recursive: true });
+  writeFileSync(join(base, ".gsd", "PREFERENCES.md"), ["---", ...prefs, "---"].join("\n"));
+  process.chdir(base);
+  clearGSDPreferencesCache();
+  resetTransientRetryState();
+  autoSession.reset();
+  autoSession.active = true;
+  autoSession.basePath = base;
+  autoSession.currentUnit = {
+    type,
+    id: type === "execute-task" ? "M001/S01/T01" : "M001/S01",
+    startedAt: Date.now(),
+  } as any;
+  autoSession.autoModeStartModel = startModel as any;
+  _setCurrentResolve(() => {});
+  const notes: string[] = [];
+  const set: string[] = [];
+  let turns = 0;
+  const registry = {
+    getAvailable: () => available,
+    getAll: () => available,
+    isProviderRequestReady: (p: string) => available.some((x) => x.provider === p),
+    getProviderAuthMode: () => "apiKey",
+  };
+  const ctx = {
+    cwd: base,
+    model: current,
+    modelRegistry: registry,
+    isIdle: () => true,
+    abort() {},
+    sessionManager: { getSessionId: () => "s", getSessionFile: () => undefined },
+    ui: {
+      notify: (x: string) => {
+        notes.push(x);
+      },
+      setStatus() {},
+      setWidget() {},
+      setWorkingMessage() {},
+    },
+  } as any;
+  const pi = {
+    setModel: async (x: TestModel) => {
+      set.push(`${x.provider}/${x.id}`);
+      ctx.model = x;
+      return true;
+    },
+    sendMessage: (_: unknown, o?: { triggerTurn?: boolean }) => {
+      if (o?.triggerTurn) turns++;
+    },
+    getThinkingLevel: () => "medium",
+    setThinkingLevel() {},
+    getActiveTools: () => [],
+    setActiveTools() {},
+    emitBeforeModelSelect: async () => undefined,
+    emitAdjustToolSet: async () => undefined,
+    events: { emit() {} },
+  } as any;
+  const fail = async (errorMessage: string, extra: object = {}) => {
+    await handleAgentEnd(
+      pi,
+      { messages: [{ role: "assistant", stopReason: "error", errorMessage }], ...extra } as any,
+      ctx,
+    );
+    await new Promise((r) => setTimeout(r, 0));
+  };
+  const select = () =>
+    selectAndApplyModel(
+      ctx,
+      pi,
+      type,
+      "M001/S01",
+      base,
+      undefined,
+      false,
+      startModel as any,
+      undefined,
+      true,
+      null,
+    );
+  return { base, ctx, pi, notes, set, fail, select, turns: () => turns };
+}
+
+for (const text of [
+  "429 rate limit exceeded",
+  "Schema overload: consecutive tool validation failures exceeded cap",
+  "No API key for provider: openai-codex",
+  "400 invalid argument",
+]) {
+  test(`3230: exhausted hook chain never takes the start model: ${text}`, async (t) => {
+    const h = harness(
+      t,
+      chain("openai-codex/gpt-6.2-sol", "openai/gpt-6.1-sol"),
+      [listed, start],
+      "hook/review",
+      listed,
+    );
+    await h.fail(text);
+    assert.deepEqual(h.set, []);
+  });
+}
+
+test("3230 dispatch: blocked hook is queued again on /gsd auto", async (t) => {
+  const h = harness(
+    t,
+    chain("openai-codex/gpt-6.2-sol", "openai/gpt-6.1-sol"),
+    [start, model("openrouter/paid-model")],
+    "hook/review",
+    start,
+  );
+  openDatabase(join(h.base, ".gsd", "gsd.db"));
+  assert.ok(checkPostUnitHooks("plan-slice", "M001/S01", h.base));
+  persistHookState(h.base);
+  await assert.rejects(h.select(), { name: "ModelPolicyDispatchBlockedError" });
+  assert.deepEqual(h.set, []);
+
+  // Resume follows the same restore and reconcile steps as /gsd auto.
+  resetHookState();
+  closeDatabase();
+  openDatabase(join(h.base, ".gsd", "gsd.db"));
+  restoreHookState(h.base);
+  reconcileRestoredHookDispatch(h.base);
+  assert.deepEqual(
+    listQueuedSidecarItems().map((item) => [item.unitType, item.unitId]),
+    [["hook/review", "M001/S01"]],
+  );
+});
+
+test("repeat: same model id at two providers does not retry the failed one", async (t) => {
+  const a = model("openai-codex/gpt-6.2-sol"),
+    b = model("openai/gpt-6.2-sol"),
+    c = model("google/gem");
+  const h = harness(
+    t,
+    execChain("openai-codex/gpt-6.2-sol", "openai/gpt-6.2-sol", "google/gem"),
+    [a, b, c],
+    "execute-task",
+    b,
+    null,
+  );
+  await h.fail("400 invalid argument");
+  assert.deepEqual(h.set, ["google/gem"]);
+});
+
+test("repeat: a chain that names one model twice ends", async (t) => {
+  const h = harness(
+    t,
+    execChain("openai-codex/gpt-6.2-sol", "openai/gpt-6.1-sol", "openai-codex/gpt-6.2-sol"),
+    [codex, start],
+    "execute-task",
+  );
+  await h.fail("429 rate limit exceeded");
+  assert.deepEqual(h.set, ["claude-code/claude-opus-5-5"]);
+});
+
+test("3230 dispatch: a blocked start model is not replaced by any paid model", async (t) => {
+  const h = harness(
+    t,
+    chain("openai-codex/gpt-6.2-sol"),
+    [start, model("openrouter/paid-model")],
+    "hook/review",
+    start,
+  );
+  const { blockModelUntil } = await import("../blocked-models.ts");
+  openDatabase(join(h.base, ".gsd", "gsd.db"));
+  blockModelUntil(h.base, start.provider, start.id, Date.now() + 60_000, "429");
+  await assert.rejects(h.select(), { name: "ModelPolicyDispatchBlockedError" });
+  assert.deepEqual(h.set, []);
+});
+
+test("3230 manual: /gsd run-hook does not run on the session model", async (t) => {
+  const h = harness(t, chain("openai-codex/gpt-6.2-sol"), [start], "hook/review", start);
+  autoSession.reset();
+  openDatabase(join(h.base, ".gsd", "gsd.db"));
+
+  assert.ok(triggerHookManually("review", "plan-slice", "M001/S01", h.base));
+  persistHookState(h.base);
+  const ctx = { ...h.ctx, newSession: async () => ({ cancelled: false }) };
+  const ok = await dispatchHookUnit(ctx, h.pi, "review", "plan-slice", "M001/S01", "Review", undefined, h.base);
+  assert.equal(ok, false);
+  assert.equal(autoSession.paused, true);
+  assert.equal(h.turns(), 0);
+  restoreHookState(h.base);
+  assert.equal(getActiveHook()?.hookName, "review", "saved hook state must survive the refusal");
+});
+
+test("3230: only hooks with an explicit model lose the session fallback", async (t) => {
+  for (const [prefs, type, expected] of [
+    [HOOK, "hook/review", [start]],
+    [execChain("openai-codex/gpt-6.2-sol", "openai/gpt-6.1-sol"), "execute-task", [start]],
+    [chain("openai-codex/gpt-6.2-sol"), "hook/review", []],
+  ] as const) {
+    const h = harness(t, prefs, [codex, start], type);
+    await h.fail("429 rate limit exceeded");
+    assert.deepEqual(
+      h.set,
+      expected.map((model) => model.provider + "/" + model.id),
+    );
+  }
+});
+
+test("a failed model switch skips to the next entry", async (t) => {
+  const h = harness(t, chain("openai-codex/gpt-6.2-sol", "openai/gpt-6.1-sol", "google/gem"), [
+    codex,
+    listed,
+    model("google/gem"),
+    start,
+  ]);
+  const real = h.pi.setModel;
+  h.pi.setModel = async (x: TestModel) => {
+    if (x.provider === "openai") throw new Error("key store locked");
+    return real(x);
+  };
+  await h.fail("400 invalid argument");
+  assert.deepEqual(h.set, ["google/gem"]);
+});
+
+const expired = "Your authentication token has expired. Please try refreshing it.";
+const primary = "openai-codex/gpt-6.2-sol";
+const alternative = "openai/gpt-6.1-sol";
+
+async function failedRegistryRenewal(t: TestContext, respond = async () => new Response("invalid_grant", { status: 400 })) {
+  const storage = AuthStorage.inMemory({
+    [codex.provider]: [
+      { type: "api_key", key: ["unused", "key"].join("-") },
+      { type: "oauth", access: ["old", "access"].join("-"), refresh: ["old", "refresh"].join("-"), expires: 0 },
+    ],
+  });
+  const refresh = t.mock.method(globalThis, "fetch", respond);
+  const registry = await ModelRegistry.inMemory(storage);
+  const current = registry.getAll().find(m => m.provider === codex.provider);
+  assert.ok(current);
+  const auth = await registry.getApiKeyAndHeaders(current);
+  assert.equal(refresh.mock.callCount(), 1);
+  assert.equal(auth.ok, false, "a saved key must not replace the failed sign-in");
+  return { auth, current };
+}
+
+for (const type of ["hook/review", "execute-task"]) {
+  for (const hasAlternative of [false, true]) {
+    test(`3229: ${type} handles a failed registry renewal ${hasAlternative ? "with" : "without"} a listed alternative`, async (t) => {
+      const { auth, current } = await failedRegistryRenewal(t);
+      const route = `${current.provider}/${current.id}`;
+      const prefs = type === "execute-task" ? execChain : chain;
+      const config = hasAlternative ? prefs(route, alternative)
+        : type === "execute-task" ? ["models:", `  execution: ${route}`] : chain(route);
+      const h = harness(t, config, [current, listed, start], type, current);
+      await h.fail(auth.error, {
+        messages: [{ role: "assistant", stopReason: "error", provider: current.provider, errorMessage: auth.error }],
+      });
+      assert.deepEqual(h.set, hasAlternative ? [alternative] : []);
+      assert.equal(h.turns(), hasAlternative ? 1 : 0);
+      assert.equal(autoSession.paused, !hasAlternative);
+      assert.equal(isAuthRejection(auth.error, undefined, current.provider), true);
+      assert.equal(isAuthRejection(auth.error, undefined, listed.provider), false);
+      assert.equal(isAuthRejection(auth.error + " More text", undefined, current.provider), false);
+    });
+  }
+}
+
+for (const reason of ["service unavailable", "offline"]) {
+  test(`3229: the switch notice reports a failed renewal when ${reason}`, async (t) => {
+    const { auth } = await failedRegistryRenewal(t, async () => {
+      if (reason === "offline") throw new TypeError("fetch failed");
+      return new Response(null, { status: 503 });
+    });
+    const h = harness(t, chain(primary, alternative), [codex, listed, start]);
+    await h.fail(auth.error);
+    assert.deepEqual(h.set, [alternative]);
+    assert.equal(h.turns(), 1);
+    assert.ok(h.notes.some(note => note.includes("openai-codex could not renew the sign-in")));
+    assert.ok(h.notes.every(note => !note.includes("refused the sign-in")));
+  });
+}
+
+test("3229: a renewal pause displays a short, clean provider name and keeps the login advice", async (t) => {
+  const { auth } = await failedRegistryRenewal(t);
+  const provider = "ab\u202ecd\u001b\n" + "x".repeat(74) + "🐋tail";
+  const error = auth.error.replace(codex.provider, provider);
+  const h = harness(t, [], [codex, listed, start], "execute-task");
+  await h.fail(error, {
+    messages: [{ role: "assistant", stopReason: "error", provider, errorMessage: error }],
+  });
+  assert.equal(autoSession.paused, true);
+  assert.deepEqual(h.set, []);
+  const name = "abcd " + "x".repeat(74);
+  assert.ok(h.notes.includes(`Auto-mode paused due to provider error: Sign-in for ${name} could not be renewed. Run /login.`));
+  assert.doesNotMatch(h.notes.join(""), /[\p{Bidi_Control}\p{Cs}\u001b]/u);
+});
+
+test("3229: the switch notice drops direction controls and keeps emoji pairs intact in both labels", async (t) => {
+  const provider = "a".repeat(79) + "🐋tail";
+  const route = "openai/\u2066" + "b".repeat(152) + "🐋tail";
+  const h = harness(t, chain(primary, route), [codex, model(route), start]);
+  await h.fail(expired, {
+    messages: [{ role: "assistant", stopReason: "error", provider, errorMessage: expired }],
+  });
+  assert.deepEqual(h.set, [route]);
+  const notice = h.notes.find(note => note.includes("refused the sign-in"));
+  assert.ok(notice);
+  assert.doesNotMatch(notice, /[\p{Bidi_Control}\p{Cs}]/u);
+  assert.ok(notice.includes("a".repeat(79)) && notice.includes("openai/" + "b".repeat(152)));
+  assert.ok(!notice.includes("tail"));
+});
+
+test("3229: the switch notice removes controls and limits the displayed provider name", async (t) => {
+  const h = harness(t, chain(primary, alternative), [codex, listed, start]);
+  const provider = "test\u001b\nprovider" + "x".repeat(200);
+  await h.fail(expired, {
+    messages: [{ role: "assistant", stopReason: "error", provider, errorMessage: expired }],
+  });
+  const name = ("test provider" + "x".repeat(200)).slice(0, 80);
+  assert.ok(h.notes.includes(`${name} refused the sign-in. Switched to your listed fallback ${alternative}. Run /login to repair ${name}.`));
+});
+
+for (const type of ["hook/review", "execute-task"]) {
+  test(`3229: ${type} handles a first refusal from a provider other than the current one`, async (t) => {
+    const prefs = type === "execute-task" ? execChain : chain;
+    const router = model("router/auto");
+    const h = harness(t, prefs("router/auto", alternative), [router, listed, start], type, router);
+    const event = { messages: [{ role: "assistant", stopReason: "error", provider: codex.provider, errorMessage: expired }] };
+    await h.fail(expired, event);
+    assert.deepEqual(h.set, [alternative]);
+    assert.equal(h.turns(), 1);
+    assert.ok(h.notes.some(note =>
+      note.includes("openai-codex refused the sign-in") && note.includes("/login to repair openai-codex")
+    ));
+
+    await h.fail(expired, event);
+    assert.deepEqual(h.set, [alternative]);
+    assert.equal(h.turns(), 1);
+    assert.equal(autoSession.active, true);
+    assert.equal(h.notes.filter(note => note.includes("refused the sign-in")).length, 1);
+  });
+
+  test(`3229: ${type} handles a new refusal after the user switches back to the first provider`, async (t) => {
+    const prefs = type === "execute-task" ? execChain : chain;
+    const h = harness(t, prefs(primary, alternative), [codex, listed], type);
+    const event = {
+      messages: [{ role: "assistant", stopReason: "error", provider: " OpenAI-Codex ", errorMessage: expired }],
+    };
+    await h.fail(expired);
+    await h.fail(expired, event); // Late copy while the alternative is current.
+    assert.deepEqual(h.set, [alternative]);
+    assert.equal(h.turns(), 1);
+    assert.equal(autoSession.active, true);
+
+    h.ctx.model = { ...codex, provider: " openai-codex " };
+    await h.fail(expired, event);
+    assert.deepEqual(h.set, [alternative, alternative]);
+    assert.equal(h.turns(), 2);
+    assert.equal(h.notes.filter(note => note.includes("refused the sign-in")).length, 2);
+    assert.equal(autoSession.active, true);
+  });
+
+  test(`3229: ${type} continues on a listed provider after a sign-in expires`, async (t) => {
+    const prefs = type === "execute-task" ? execChain(primary, alternative) : chain(primary, alternative);
+    const h = harness(t, prefs, [codex, listed, start], type);
+    await h.fail(expired);
+    assert.deepEqual(h.set, [alternative]);
+    assert.equal(h.turns(), 1);
+    assert.equal(autoSession.active, true);
+    assert.ok(h.notes.some((note) => note.includes(alternative) && note.includes("/login")));
+  });
+}
+
+test("3229: a provider that refused sign-in is skipped for the rest of this run", async (t) => {
+  const other = model("openai/gpt-5.6-sol");
+  const h = harness(
+    t,
+    execChain(primary, alternative, "openai/gpt-5.6-sol"),
+    [codex, listed, other, start],
+    "execute-task",
+  );
+  await h.fail(expired);
+  await h.fail("401 Unauthorized");
+  assert.deepEqual(h.set, [alternative]);
+  assert.equal(autoSession.paused, true);
+  assert.equal(h.turns(), 1);
+});
+
+test("3229: a new run may use a repaired provider", async (t) => {
+  const h = harness(t, execChain(alternative, primary), [codex, listed], "execute-task");
+  await h.fail(expired);
+  assert.deepEqual(h.set, [alternative]);
+  assert.ok(autoSession.currentUnit);
+  autoSession.currentUnit = { ...autoSession.currentUnit, startedAt: autoSession.currentUnit.startedAt + 1 };
+  await h.fail(expired);
+  assert.deepEqual(h.set, [alternative, primary]);
+});
+
+test("3229: a refusal requires an explicit list and never borrows the start model", async (t) => {
+  for (const [prefs, expected] of [
+    [[], []],
+    [["models:", "  execution: " + primary], []],
+    [execChain(primary, alternative), [alternative]],
+  ]) {
+    const h = harness(t, prefs, [codex, listed, start], "execute-task");
+    await h.fail(expired);
+    assert.deepEqual(h.set, expected);
+    assert.equal(autoSession.paused, !expected.length);
+  }
+});
+
+test("3229: skip a substitute route and an ambiguous bare id, then accept a unique bare id", async (t) => {
+  const h = harness(t, chain(primary, alternative, "shared", "unique"), [
+    codex,
+    model("openrouter/" + alternative),
+    model("a/shared"),
+    model("b/shared"),
+    model("google/unique"),
+    start,
+  ]);
+  await h.fail(expired);
+  assert.deepEqual(h.set, ["google/unique"]);
+});
+
+test("3229: a refused sign-in skips an entry that throws while switching", async (t) => {
+  const h = harness(t, chain(primary, alternative, "google/gem"), [codex, listed, model("google/gem"), start]);
+  const real = h.pi.setModel;
+  h.pi.setModel = async (x: TestModel) => {
+    if (x.provider === "openai") throw new Error("key store locked");
+    return real(x);
+  };
+  await h.fail(expired);
+  assert.deepEqual(h.set, ["google/gem"]);
+});
+
+test("3229: only a sign-in refusal can switch a permanent or unknown error to a listed model", async (t) => {
+  for (const message of [
+    "billing error: account suspended",
+    "quota exceeded",
+    "provider exploded in a new way",
+    "403 Unauthorized",
+    "401 Unauthorized",
+  ]) {
+    const h = harness(t, chain(primary, alternative), [codex, listed, start]);
+    await h.fail(message);
+    assert.deepEqual(h.set, message.startsWith("401") ? [alternative] : [], message);
+    assert.equal(autoSession.paused, !message.startsWith("401"), message);
+  }
+});
+
+test("3229: core retry and assistant prose do not trigger a second turn, an adapter error does", async (t) => {
+  const prefs = chain(primary, alternative);
+  const retry = harness(t, prefs, [codex, listed, start]);
+  await retry.fail(expired, { willRetry: true });
+  assert.deepEqual(retry.set, []);
+  assert.equal(retry.turns(), 0);
+  for (const prefix of ["", "Provider error: "]) {
+    const h = harness(t, prefs, [codex, listed, start]);
+    await h.fail("", {
+      messages: [{ role: "assistant", stopReason: "error", content: [{ type: "text", text: prefix + expired }] }],
+    });
+    assert.deepEqual(h.set, prefix ? [alternative] : []);
+    assert.equal(autoSession.paused, !prefix);
+  }
+});
+
+test("3229: distinguish refused sign-ins from other errors", () => {
+  for (const message of [
+    expired,
+    "401 Unauthorized",
+    "401 Incorrect API key provided",
+    "Token refresh failed: 401",
+    "authentication_error: invalid x-api-key",
+    "OAuth token has expired",
+    "Invalid access token",
+    "Expired token",
+    "Token has expired",
+    "invalid API key",
+  ]) {
+    assert.equal(isAuthRejection(message), true, message);
+  }
+  for (const message of [
+    "403 Forbidden",
+    "403 authentication_error",
+    "401 account suspended",
+    "401 billing error",
+    "401 quota exceeded",
+    "429 unauthorized rate limit",
+    "author field is invalid",
+    "assertion failed at line 401",
+    "You have hit your ChatGPT usage limit (plus plan)",
+    "503 Service Unavailable",
+    'workflow tool surface not ready (terminal) status is "needs-auth": 401 Unauthorized',
+    "authentication is working",
+    "authentication token count exceeded",
+  ]) {
+    assert.equal(isAuthRejection(message), false, message);
+  }
+});
+
+for (const laterError of ["429 rate limit exceeded", "400 invalid argument"]) {
+  test(`3229: ${laterError} after a refusal cannot add the session model`, async (t) => {
+    const h = harness(t, execChain(primary, alternative), [codex, listed, start], "execute-task");
+    await h.fail(expired);
+    await h.fail(laterError);
+    assert.deepEqual(h.set, [alternative]);
+    assert.equal(h.turns(), 1);
+  });
+
+  for (const type of ["hook/review", "execute-task"]) {
+    test(`3229: ${type} keeps the written route on ${laterError} after a refusal`, async (t) => {
+      const prefs = type === "execute-task" ? execChain : chain;
+      const h = harness(t, prefs(primary, "google/gem", alternative), [
+        codex, model("google/gem"), model("openrouter/" + alternative), start,
+      ], type);
+      await h.fail(expired);
+      await h.fail(laterError);
+      assert.deepEqual(h.set, ["google/gem"]);
+      assert.equal(h.turns(), 1);
+    });
+  }
+}
+
+test("3229: profile defaults cannot hide the written list after a refusal", async (t) => {
+  // The budget profile supplies execution_simple, which normally outranks execution.
+  const prefs = ["token_profile: budget", ...execChain(primary, alternative, "google/gem")];
+  const h = harness(t, prefs, [codex, listed, model("google/gem"), start], "execute-task-simple");
+  await h.fail(expired);
+  assert.deepEqual(h.set, [alternative]);
+  await h.fail("400 invalid argument");
+  assert.deepEqual(h.set, [alternative, "google/gem"]);
+});
+
+for (const message of [
+  "401 Your OpenAI account has been deactivated",
+  "401 This organization has been disabled",
+  "401 Your credit balance is too low",
+  "401 Payment required",
+]) {
+  test(`3229: pause on ${message}`, async (t) => {
+    const h = harness(t, chain(primary, alternative), [codex, listed, start]);
+    await h.fail(message);
+    assert.deepEqual(h.set, []);
+    assert.equal(h.turns(), 0);
+    assert.equal(autoSession.paused, true);
+  });
+}
+
+test("3229: a late refusal from the previous provider cannot reject the new provider", async (t) => {
+  const h = harness(t, chain(primary, alternative, "google/gem"), [codex, listed, model("google/gem")]);
+  const event = { messages: [{ role: "assistant", stopReason: "error", provider: codex.provider, errorMessage: expired }] };
+  await h.fail(expired, event);
+  await h.fail(expired, event);
+  assert.deepEqual(h.set, [alternative]);
+  assert.equal(h.turns(), 1);
+  assert.equal(autoSession.active, true);
+  assert.equal(h.notes.filter(note => note.includes("refused the sign-in")).length, 1);
+});
+
+for (const type of ["hook/review", "execute-task"]) {
+  test(`repeat: ${type} visits each entry once across repeated 400 errors`, async (t) => {
+    const prefs = type === "execute-task" ? execChain : chain;
+    const h = harness(t, prefs(primary, alternative, primary), [codex, listed, start], type);
+    for (let i = 0; i < 6 && autoSession.active; i++) await h.fail("400 invalid argument");
+    assert.deepEqual(h.set, [alternative, primary]);
+    assert.equal(h.turns(), 2);
+    assert.equal(autoSession.paused, true);
+  });
+}
+
+test("repeat: recovery reaches entries after the second occurrence before pausing", async (t) => {
+  const h = harness(t, chain(primary, alternative, primary, "google/gem"), [codex, listed, model("google/gem")]);
+  for (let i = 0; i < 6 && autoSession.active; i++) await h.fail("400 invalid argument");
+  assert.deepEqual(h.set, [alternative, primary, "google/gem"]);
+  assert.equal(autoSession.paused, true);
+});
+
+test("repeat: bare and qualified names for one model cannot restart the list", async (t) => {
+  const h = harness(t, chain(primary, alternative, codex.id), [codex, listed]);
+  for (let i = 0; i < 6 && autoSession.active; i++) await h.fail("400 invalid argument");
+  assert.deepEqual(h.set, [alternative, primary]);
+  assert.equal(autoSession.paused, true);
+});

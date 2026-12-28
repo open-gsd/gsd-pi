@@ -246,6 +246,26 @@ export function classifyError(errorMsg: string, retryAfterMs?: number): ErrorCla
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
+// A sign-in refusal may move work to another paid provider. Require a specific
+// credential failure and keep permission, account and billing errors paused.
+const AUTH_REJECTION_RE =
+  /(?:^|\bstatus(?: code)?|\berror|\bhttp|\bfailed)\W*401\b|\bunauthori[sz]ed\b|\bauthentication[ _](?:error|failed|failure|required)\b|\b(?:invalid|incorrect) (?:x-)?api[ -]?key\b/i;
+const TOKEN_REJECTION_RE =
+  /\btoken (?:has |is |was )?(?:expired|invalid|revoked)\b|\b(?:expired|invalid|revoked) (?:(?:auth(?:entication)?|access|oauth|refresh) )?token\b/i;
+
+// ModelRegistry.getApiKeyAndHeaders hides the underlying OAuth error. Match its entire message.
+export function signInRenewalMessage(provider: string): string {
+  return `Sign-in for ${provider} could not be renewed. Run /login.`;
+}
+
+export function isAuthRejection(errorMsg: string, classification = classifyError(errorMsg), provider?: string): boolean {
+  const failedRenewal = !!provider && errorMsg === signInRenewalMessage(provider);
+  return (classification.kind === "permanent" || classification.kind === "unknown")
+    && !isTerminalToolSurfaceError(errorMsg)
+    && !/\b403\b|forbidden|billing|quota|suspended|deactivated|disabled|credit|payment/i.test(errorMsg)
+    && (failedRenewal || AUTH_REJECTION_RE.test(errorMsg) || TOKEN_REJECTION_RE.test(errorMsg));
+}
+
 /** Returns true for all transient (auto-resumable) error kinds. */
 export function isTransient(cls: ErrorClass): boolean {
   switch (cls.kind) {
