@@ -557,6 +557,8 @@ test('#2159: step-mode ack refuses every guard whose recheck needs a live orches
     'dispatch-rule-stop',
     'dispatch-authority',
     'no-active-milestone',
+    'state-reconciliation:state',
+    'state-reconciliation:artifact-db-status-divergence',
   ];
   const wedgeIds: string[] = [];
   for (const guardId of orchestratorOnlyGuards) {
@@ -572,6 +574,13 @@ test('#2159: step-mode ack refuses every guard whose recheck needs a live orches
     assert.equal(tripped.tripped, true, guardId);
     if (!tripped.tripped) return;
     wedgeIds.push(tripped.wedge.wedgeId);
+    for (const notice of [formatWedgeTripNotice(tripped.wedge), formatWedgeRefusalNotice(tripped.wedge)]) {
+      assert.doesNotMatch(notice, /wedge ack/, guardId);
+      assert.ok(notice.includes(wedgeResumeCommand(tripped.wedge)), guardId);
+    }
+    if (guardId.startsWith('state-reconciliation:')) {
+      assert.match(formatWedgeRefusalNotice(tripped.wedge), /gsd doctor fix/);
+    }
   }
 
   for (const [index, guardId] of orchestratorOnlyGuards.entries()) {
@@ -581,7 +590,25 @@ test('#2159: step-mode ack refuses every guard whose recheck needs a live orches
     assert.match(ack.reason, /--resume-wedge/, guardId);
     assert.match(ack.reason, new RegExp(guardId), guardId);
   }
-  assert.equal(readOpenWedge()?.wedgeId, wedgeIds[0], 'all four wedge records stay open');
+  assert.equal(readOpenWedge()?.wedgeId, wedgeIds[0], 'all wedge records stay open');
+});
+
+test('#3113: refused reconciliation acknowledgements name the repair command', async (t) => {
+  const base = makeBase();
+  t.after(() => cleanup(base));
+  openDatabase(join(base, '.gsd', 'gsd.db'));
+  const record = () => recordNonAdvancingOutcome(sig('state-reconciliation:state', 'changed projection'));
+  record();
+  const result = record();
+  assert.ok(result.tripped);
+  const id = result.wedge.wedgeId;
+  const step = await acknowledgeWedgeStepMode(SCOPE, id);
+  const resume = await acknowledgeWedge(SCOPE, id, () => ({ blocking: true, reason: 'changed projection' }));
+  for (const refusal of [step, resume]) {
+    assert.ok(!refusal.ok);
+    assert.match(refusal.reason, /gsd doctor fix/);
+  }
+  assert.equal(readOpenWedge()?.wedgeId, id);
 });
 
 test('#2159: step-mode ack of a one-shot wedge keeps the signature — unchanged input re-trips the same wedge', async (t) => {
@@ -603,6 +630,7 @@ test('#2159: step-mode ack of a one-shot wedge keeps the signature — unchanged
 
   const ack = await acknowledgeWedgeStepMode(SCOPE, tripped.wedge.wedgeId);
   assert.equal(ack.ok, true);
+  assert.ok(ack.ok && ack.checked === false);
   assert.equal(readOpenWedge(), null);
 
   const unchanged = record();
@@ -610,6 +638,44 @@ test('#2159: step-mode ack of a one-shot wedge keeps the signature — unchanged
   if (!unchanged.tripped) return;
   assert.equal(unchanged.wedge.wedgeId, tripped.wedge.wedgeId, 'the original wedge is reopened');
   assert.equal(readOpenWedge()?.wedgeId, tripped.wedge.wedgeId);
+});
+
+test('#3113: resuming a finalize-break wedge reports that its guard was not checked', async (t) => {
+  const { startAuto } = await import('../auto.ts');
+  const { autoSession } = await import('../auto-runtime-state.ts');
+  const { normalizeRealPath } = await import('../paths.ts');
+  const base = makeBase();
+  const priorProjectId = process.env.GSD_PROJECT_ID;
+  // Stop bootstrap immediately after the resume notice, before starting work.
+  process.env.GSD_PROJECT_ID = 'invalid project id';
+  t.after(() => {
+    if (priorProjectId === undefined) delete process.env.GSD_PROJECT_ID;
+    else process.env.GSD_PROJECT_ID = priorProjectId;
+    autoSession.reset();
+    cleanup(base);
+  });
+  openDatabase(join(base, '.gsd', 'gsd.db'));
+  insertMilestone({ id: 'M001', title: 'Test', status: 'active' });
+  const scopeId = normalizeRealPath(base);
+  const record = () => recordNonAdvancingOutcome({
+    ...sig('finalize-break', 'closeout failed', 'M001'), scopeId, unitType: 'validate-milestone',
+  });
+  assert.equal(record().tripped, false);
+  const result = record();
+  assert.ok(result.tripped);
+  const notices: string[] = [];
+  const ctx = {
+    ui: { notify: (message: string) => notices.push(message) },
+    sessionManager: { getSessionId: () => 'resume-test' },
+    modelRegistry: { getAvailable: () => [], isProviderRequestReady: () => false },
+  } as unknown as Parameters<typeof startAuto>[0];
+  const pi = { getThinkingLevel: () => 'off' } as unknown as Parameters<typeof startAuto>[1];
+  await startAuto(ctx, pi, base, false, { resumeWedgeId: result.wedge.wedgeId });
+  const notice = notices.find(message => message.includes(result.wedge.wedgeId));
+  assert.match(notice ?? '', /acknowledged.*finalize-break.*not checked/);
+  assert.doesNotMatch(notice ?? '', /guard is clear/);
+  const open = getOpenWedge(scopeId);
+  assert.ok(open.ok && !open.wedge);
 });
 
 test('#2159: step-mode ack acknowledges a resolved completed-no-advance wedge', async (t) => {

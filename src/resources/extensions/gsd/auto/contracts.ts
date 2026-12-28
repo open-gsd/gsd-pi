@@ -28,6 +28,8 @@ export interface WedgeRecheckTarget extends UnitRef {
 
 export interface WedgeRecheckResult {
   blocking: boolean;
+  /** False when the guard cannot be repeated until the unit runs again. */
+  checked?: boolean;
   reason?: string;
 }
 
