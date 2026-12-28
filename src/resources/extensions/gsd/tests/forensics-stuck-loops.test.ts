@@ -379,6 +379,22 @@ test("#3317 nine starts of retry retry pause stay reported", () => {
   assert.equal(anomalies[0]?.severity, "error");
 });
 
+test("#3317 retry pause three times then completed then pause stays reported", () => {
+  const anomalies: ForensicAnomaly[] = [];
+  detectStuckLoops([
+    withOutcome(1000, "retry", "session-a"),
+    withOutcome(2000, "paused"),
+    withOutcome(3000, "retry", "session-a"),
+    withOutcome(4000, "paused"),
+    withOutcome(5000, "retry", "session-a"),
+    withOutcome(6000, "paused"),
+    withOutcome(7000, "completed", "session-a"),
+    withOutcome(8000, "paused"),
+  ], anomalies);
+  assert.equal(anomalies.length, 1, `a later pause must not hide the finding: ${anomalies.map(a => a.summary).join(", ")}`);
+  assert.ok(anomalies[0]?.summary.includes("4 times"), anomalies[0]?.summary);
+});
+
 test("#3317 a finalize timeout after retries stays reported", () => {
   const anomalies: ForensicAnomaly[] = [];
   detectStuckLoops([

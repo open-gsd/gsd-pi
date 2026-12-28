@@ -791,23 +791,7 @@ function isNormalRepeatUnit(starts: UnitMetrics[], completedLimit: number): bool
   const completed = ordered.filter((start) => start.outcome === "completed").length;
   if (completed > completedLimit) return false;
 
-  let streakStart = 0;
-  if (last.outcome === "completed") {
-    for (let i = ordered.length - 2; i >= 0; i--) {
-      if (ordered[i]?.outcome === "completed") {
-        streakStart = i + 1;
-        break;
-      }
-    }
-  } else {
-    for (let i = ordered.length - 1; i >= 0; i--) {
-      if (ordered[i]?.outcome === "completed") {
-        streakStart = i + 1;
-        break;
-      }
-    }
-  }
-  const repeats = ordered.slice(streakStart).filter((start) => start.outcome === "retry" || start.outcome === "paused").length;
+  const repeats = ordered.filter((start) => start.outcome === "retry" || start.outcome === "paused").length;
   return repeats <= MAX_NORMAL_REPEATS;
 }
 
@@ -848,11 +832,10 @@ export function detectStuckLoops(units: UnitMetrics[], anomalies: ForensicAnomal
     const completedLimit = isParallelResearchSentinel ? 2 : 1;
     const unitStarts = uniqueStartsByTime(Array.from(sessionBuckets.values()).flat());
     const unitIsNormal = isNormalRepeatUnit(unitStarts, completedLimit);
+    if (unitIsNormal) continue;
     const countedBuckets = new Map<string, UnitMetrics[]>();
     for (const [sessionKey, rows] of sessionBuckets) {
-      const starts = uniqueStartsByTime(rows);
-      if (unitIsNormal) continue;
-      countedBuckets.set(sessionKey, starts);
+      countedBuckets.set(sessionKey, uniqueStartsByTime(rows));
     }
 
     const hasSessionAwareData = Array.from(sessionBuckets.keys()).some((sessionKey) => sessionKey !== "__legacy__");

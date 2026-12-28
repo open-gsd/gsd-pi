@@ -8379,6 +8379,8 @@ async function runOutcomeLoop(
     retryStops?: boolean;
     stopDuringFinalize?: boolean;
     userPauseDuringFinalize?: boolean;
+    userStopDuringFinalize?: boolean;
+    milestoneComplete?: boolean;
     hangPreVerificationOn?: number;
     sessionKey?: string;
     basePath?: string;
@@ -8398,6 +8400,9 @@ async function runOutcomeLoop(
     currentMilestoneId: "M001",
     ...(opts.basePath ? { basePath: opts.basePath } : {}),
   });
+  if (opts.milestoneComplete) {
+    s.milestoneMergedInPhases = true;
+  }
   if (!opts.basePath) {
     openLoopDatabase(t, s);
     insertMilestone({ id: "M001", title: "Test Milestone", status: "active" });
@@ -8423,17 +8428,17 @@ async function runOutcomeLoop(
       return "continue" as const;
     },
     deriveState: async () => ({
-      phase: "planning",
+      phase: opts.milestoneComplete ? "completing-milestone" : "planning",
       activeMilestone: { id: "M001", title: "Test Milestone", status: "active" },
-      activeSlice: { id: "S01", title: "Test Slice" },
+      activeSlice: opts.milestoneComplete ? null : { id: "S01", title: "Test Slice" },
       registry: [{ id: "M001", status: "active" }],
       blockers: [],
     } as any),
     resolveDispatch: async () => ({
       action: "dispatch" as const,
-      unitType: OUTCOME_UNIT.unitType,
-      unitId: OUTCOME_UNIT.unitId,
-      prompt: "plan the slice",
+      unitType: opts.milestoneComplete ? "complete-milestone" : OUTCOME_UNIT.unitType,
+      unitId: opts.milestoneComplete ? "M001" : OUTCOME_UNIT.unitId,
+      prompt: opts.milestoneComplete ? "complete the milestone" : "plan the slice",
     }),
     closeoutUnit: async (_ctx, _base, unitType, unitId, startedAt) => {
       snapshotUnitMetrics(ctx, unitType, unitId, startedAt, "test-model", { autoSessionKey: sessionKey });
@@ -8447,6 +8452,14 @@ async function runOutcomeLoop(
       }
       if (opts.userPauseDuringFinalize) {
         await pauseAuto(ctx, pi, "user_request", { message: "user paused", category: "unknown" });
+        return "continue" as const;
+      }
+      if (opts.userStopDuringFinalize && verificationCalls >= 2) {
+        // A stop resets the session: active false, paused false, milestone cleared.
+        s.active = false;
+        s.paused = false;
+        s.currentMilestoneId = null;
+        s.clearCurrentUnit();
         return "continue" as const;
       }
       const result = await opts.onVerification(verificationCalls, s);
@@ -8693,6 +8706,78 @@ test("#3317 a user pause during finalize leaves the outcome absent", async (t) =
     onVerification: () => "continue",
   });
   assert.deepEqual(ledgerOutcomes(s.basePath), [undefined]);
+});
+
+test("#3317 retry pause three times then completed then pause stays reported with 4", async (t) => {
+  let basePath: string | undefined;
+  for (let round = 0; round < 3; round++) {
+    const s = await runOutcomeLoop(t, {
+      dispatches: 2,
+      sessionKey: "session-a",
+      basePath,
+      now: 10_000 + round * 100_000,
+      onVerification: (n, session) => {
+        if (n === 1) {
+          markRetry(session, 1, `shown-${round}`);
+          return "retry";
+        }
+        return "pause";
+      },
+    });
+    basePath = s.basePath;
+    closeDatabase();
+  }
+  {
+    const s = await runOutcomeLoop(t, {
+      dispatches: 1,
+      sessionKey: "session-a",
+      basePath,
+      now: 10_000 + 3 * 100_000,
+      onVerification: (_n, session) => {
+        session.active = false;
+        return "continue";
+      },
+    });
+    basePath = s.basePath;
+    const shown = stuckFindings(basePath!);
+    assert.equal(shown.length, 1, `the finding must be shown before the last pause: ${shown.map((a) => a.summary).join(", ")}`);
+    assert.ok(shown[0]?.summary.includes("4 times"), shown[0]?.summary);
+    closeDatabase();
+  }
+  const s = await runOutcomeLoop(t, {
+    dispatches: 1,
+    sessionKey: "session-a",
+    basePath,
+    now: 10_000 + 4 * 100_000,
+    onVerification: () => "pause",
+  });
+  const findings = stuckFindings(s.basePath);
+  assert.equal(findings.length, 1, `a later pause must not hide the finding: ${findings.map((a) => a.summary).join(", ")}`);
+  assert.ok(findings[0]?.summary.includes("4 times"), findings[0]?.summary);
+});
+
+test("#3317 a user stop during finalize leaves the outcome absent", async (t) => {
+  const s = await runOutcomeLoop(t, {
+    dispatches: 2,
+    onVerification: (n, session) => {
+      if (n === 1) {
+        markRetry(session, 1, "stop-during-finalize");
+        return "retry";
+      }
+      return "continue";
+    },
+    userStopDuringFinalize: true,
+  });
+  assert.deepEqual(ledgerOutcomes(s.basePath), ["retry", undefined]);
+});
+
+test("#3317 a finished milestone still records completed", async (t) => {
+  const s = await runOutcomeLoop(t, {
+    dispatches: 1,
+    milestoneComplete: true,
+    onVerification: () => "continue",
+  });
+  assert.deepEqual(ledgerOutcomes(s.basePath), ["completed"]);
 });
 
 

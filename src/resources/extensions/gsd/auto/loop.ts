@@ -2091,7 +2091,11 @@ export async function autoLoop(
       if (finalizeStatus === "completed") checkpointStage("closeout");
       await closeRun("completed", "iteration-complete");
       if (outcomeUnit) {
-        if (finalizeStatus === "completed" && !s.paused) {
+        // A user stop resets the session: paused is false and the milestone is cleared.
+        // A finished milestone still has its id here, because stopAuto waits until the
+        // iteration ends. Tests also end a real completion with the milestone still set.
+        const userStopped = !s.paused && s.currentMilestoneId == null && finalizeReason !== "milestone-complete";
+        if (finalizeStatus === "completed" && !s.paused && !userStopped) {
           recordUnitOutcome(outcomeUnit, "completed");
         } else if (finalizeReason === "verification-pause" && isNormalVerificationPause(outcomeUnit.id)) {
           recordUnitOutcome(outcomeUnit, "paused");
