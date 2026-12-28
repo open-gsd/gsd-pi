@@ -1213,7 +1213,16 @@ async function runSingleAgent(
 		currentResult.exitCode = exitCode;
 		currentResult.running = false;
 		currentResult.completedAt = Date.now();
-		if (wasAborted) throw new Error("Subagent was aborted");
+		if (wasAborted) {
+			// Cancellation is authoritative even when a final provider event
+			// flushed while the child exited. Keep its accumulated usage and
+			// messages; throwing here replaces them with a zero-usage failure.
+			currentResult.exitCode = 1;
+			currentResult.stopReason = "aborted";
+			currentResult.errorMessage = "Subagent was aborted";
+			currentResult.stderr = currentResult.stderr || currentResult.errorMessage;
+			return currentResult;
+		}
 		markMissingFinalResponse(currentResult);
 		return currentResult;
 	} finally {
@@ -1748,7 +1757,9 @@ export default function (pi: ExtensionAPI) {
 				const delegationSucceeded = result.exitCode === 0 && result.stopReason !== "error" && result.stopReason !== "aborted";
 				settleDelegation(delegationSucceeded ? 1 : 0, delegationSucceeded ? 0 : 1);
 				return {
-					content: [{ type: "text", text: getFinalOutput(result.messages) || result.errorMessage || result.stderr || "(no output)" }],
+					content: [{ type: "text", text: result.stopReason === "aborted"
+						? result.errorMessage || result.stderr || "Subagent was aborted"
+						: getFinalOutput(result.messages) || result.errorMessage || result.stderr || "(no output)" }],
 					details: makeDetails("single")([result]),
 					...(result.exitCode === 0 ? {} : { isError: true }),
 				};
@@ -2588,8 +2599,8 @@ export default function (pi: ExtensionAPI) {
 						);
 					finalResults = [result];
 
-					// Capture and merge delta if isolated
-					if (isolation) {
+					// Cancellation must not merge a partially edited isolated worktree.
+					if (isolation && result.stopReason !== "aborted") {
 						const patches = await isolation.captureDelta();
 						if (patches.length > 0) {
 							mergeResult = await mergeDeltaPatches(effectiveCwd, patches);
