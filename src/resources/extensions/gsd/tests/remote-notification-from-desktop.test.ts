@@ -125,32 +125,31 @@ test("remote delivery uses application acceptance, not only an HTTP 200", async 
   const home = mkdtempSync(join(tmpdir(), "gsd-remote-notification-"));
   const keys = ["GSD_HOME", "GSD_DISABLE_REMOTE_QUESTIONS", "SLACK_BOT_TOKEN", "TELEGRAM_BOT_TOKEN", "DISCORD_BOT_TOKEN"] as const;
   const saved = keys.map(key => [key, process.env[key]] as const);
-  let body: unknown = { ok: false };
-  let status = 200;
-  const fetchMock = t.mock.method(globalThis, "fetch", async () =>
-    new Response(JSON.stringify(body), { status }));
-  try {
-    process.env.GSD_HOME = home;
-    for (const key of ["SLACK_BOT_TOKEN", "TELEGRAM_BOT_TOKEN", "DISCORD_BOT_TOKEN"]) process.env[key] = "fixture";
-    delete process.env.GSD_DISABLE_REMOTE_QUESTIONS;
-    for (const [channel, id] of [["slack", "C123456789"], ["telegram", "1234567890"]] as const) {
-      saveRemoteQuestionsConfig(channel, id);
-      body = { ok: false }; status = 200;
-      assert.equal(await sendRemoteNotification("Fixture", "Rejected"), false);
-      body = { ok: true };
-      assert.equal(await sendRemoteNotification("Fixture", "Accepted"), true);
-      status = 503;
-      assert.equal(await sendRemoteNotification("Fixture", "Unavailable"), false);
-    }
-    assert.equal(fetchMock.mock.callCount(), 6);
-    process.env.GSD_DISABLE_REMOTE_QUESTIONS = "1";
-    assert.equal(await sendRemoteNotification("Fixture", "Disabled"), false);
-    assert.equal(fetchMock.mock.callCount(), 6);
-  } finally {
+  t.after(() => {
     for (const [key, value] of saved) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
     }
     rmSync(home, { recursive: true, force: true });
+  });
+  let body: unknown = { ok: false };
+  let status = 200;
+  const fetchMock = t.mock.method(globalThis, "fetch", async () =>
+    new Response(JSON.stringify(body), { status }));
+  process.env.GSD_HOME = home;
+  for (const key of ["SLACK_BOT_TOKEN", "TELEGRAM_BOT_TOKEN", "DISCORD_BOT_TOKEN"]) process.env[key] = "fixture";
+  delete process.env.GSD_DISABLE_REMOTE_QUESTIONS;
+  for (const [channel, id] of [["slack", "C123456789"], ["telegram", "1234567890"]] as const) {
+    saveRemoteQuestionsConfig(channel, id);
+    body = { ok: false }; status = 200;
+    assert.equal(await sendRemoteNotification("Fixture", "Rejected"), false);
+    body = { ok: true };
+    assert.equal(await sendRemoteNotification("Fixture", "Accepted"), true);
+    status = 503;
+    assert.equal(await sendRemoteNotification("Fixture", "Unavailable"), false);
   }
+  assert.equal(fetchMock.mock.callCount(), 6);
+  process.env.GSD_DISABLE_REMOTE_QUESTIONS = "1";
+  assert.equal(await sendRemoteNotification("Fixture", "Disabled"), false);
+  assert.equal(fetchMock.mock.callCount(), 6);
 });
