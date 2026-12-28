@@ -69,7 +69,11 @@ export interface UnitMetrics {
   skills?: string[];       // skill names available/loaded during this unit (#599)
   cacheHitRate?: number;       // percentage 0-100, computed from cacheRead/(cacheRead+input)
   compressionSavings?: number; // percentage 0-100, char savings from prompt compression
+  /** How this start ended. Absent means unknown (crash, stop, or an older row). */
+  outcome?: "completed" | "retry" | "paused";
 }
+
+export type UnitOutcome = NonNullable<UnitMetrics["outcome"]>;
 
 /** Budget state passed to snapshotUnitMetrics for persistence in the metrics ledger. */
 export interface BudgetInfo {
@@ -299,6 +303,31 @@ export function snapshotUnitMetrics(
  */
 export function getLedger(): MetricsLedger | null {
   return ledger;
+}
+
+/**
+ * Record how a start ended, after the outcome is known.
+ * No ledger or no matching row is a no-op. A failed save is logged and
+ * swallowed so a metrics write cannot turn a finished unit into an error.
+ */
+export function recordUnitOutcome(
+  key: { type: string; id: string; startedAt: number },
+  outcome: UnitOutcome,
+): void {
+  if (!ledger) return;
+  const row = ledger.units.find(
+    (unit) => unit.type === key.type && unit.id === key.id && unit.startedAt === key.startedAt,
+  );
+  if (!row) return;
+  row.outcome = outcome;
+  try {
+    saveLedger(basePath, ledger);
+  } catch (err) {
+    logWarning(
+      "fs",
+      `recordUnitOutcome: could not save the ledger: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
 }
 
 // ─── Scope-aware API (canonical) ─────────────────────────────────────────────
@@ -961,7 +990,11 @@ function deduplicateUnits(units: UnitMetrics[]): UnitMetrics[] {
   for (const u of units) {
     const key = `${u.type}\0${u.id}\0${u.startedAt}`;
     const existing = map.get(key);
-    if (!existing || u.finishedAt > existing.finishedAt) {
+    if (
+      !existing ||
+      u.finishedAt > existing.finishedAt ||
+      (u.finishedAt === existing.finishedAt && u.outcome && !existing.outcome)
+    ) {
       map.set(key, u);
     }
   }

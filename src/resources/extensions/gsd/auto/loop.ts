@@ -101,7 +101,8 @@ import { createWorkflowTurnReporter } from "./workflow-turn-reporter.js";
 import { validateWorkflowSessionLock } from "./workflow-session-lock.js";
 import { kernelAdvance } from "./lifecycle-kernel.js";
 import { hasStoredCommitRepairRetry, releaseCommitRepairRetry, releaseUnitRetry } from "../db/unit-dispatch-retries.js";
-import { readLatestUserPauseForUnit } from "../db/writers/auto-pauses.js";
+import { readLatestUserPauseForUnit, readOpenAutoPause } from "../db/writers/auto-pauses.js";
+import { recordUnitOutcome } from "../metrics.js";
 import { settleSidecarItem } from "../db/writers/unit-dispatch-sidecars.js";
 import { maintainWorkerHeartbeat, runWithWorkerHeartbeat } from "./workflow-worker-heartbeat.js";
 import { gsdRoot } from "../paths.js";
@@ -157,6 +158,17 @@ import { IS_DISPATCH_OWNER_DEAD, IS_RUN_DISPATCH_OWNER_GONE, RECLAIM_DEAD_DISPAT
  */
 function resolvePresentVerificationFailureMarker(unitType: string, unitId: string, _basePath: string): string | null {
   return readStoredCloseoutRefusal(unitType, unitId);
+}
+
+/** A verification pause is normal when the open pause row is for this unit and is not a refused recovery route. */
+function isNormalVerificationPause(unitId: string): boolean {
+  try {
+    const pause = readOpenAutoPause();
+    if (!pause || pause.unitId !== unitId) return false;
+    return !(pause.pauseReason ?? "").includes(TASK_ROUTE_CONFLICT_PREFIX);
+  } catch {
+    return false;
+  }
 }
 
 function resolveCompletionStopFromState(
@@ -1936,6 +1948,10 @@ export async function autoLoop(
         unitId: iterData.unitId,
       });
       const finalizeIterData = iterData;
+      // Finalize and a pause clear s.currentUnit, so keep the ledger key first.
+      const outcomeUnit = s.currentUnit
+        ? { type: s.currentUnit.type, id: s.currentUnit.id, startedAt: s.currentUnit.startedAt }
+        : null;
       try {
         finalizeResult = await runWithWorkerHeartbeat(
           s,
@@ -2055,6 +2071,7 @@ export async function autoLoop(
           finishRetryCloseoutPause(retryStopReason);
           break;
         }
+        if (outcomeUnit) recordUnitOutcome(outcomeUnit, "retry");
         finishIncompleteIteration({
           status: "retry",
           reason: "finalize-retry",
@@ -2073,6 +2090,13 @@ export async function autoLoop(
 
       if (finalizeStatus === "completed") checkpointStage("closeout");
       await closeRun("completed", "iteration-complete");
+      if (outcomeUnit) {
+        if (finalizeStatus === "completed") {
+          recordUnitOutcome(outcomeUnit, "completed");
+        } else if (finalizeReason === "verification-pause" && isNormalVerificationPause(outcomeUnit.id)) {
+          recordUnitOutcome(outcomeUnit, "paused");
+        }
+      }
       completeIteration();
       finishTurn("completed", "none", undefined, null);
       if (finalizeDecision.action === "complete-and-break") {

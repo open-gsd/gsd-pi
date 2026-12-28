@@ -764,6 +764,30 @@ function getDbCompletionCounts(): DbCompletionCounts | null {
 
 // ─── Anomaly Detectors ───────────────────────────────────────────────────────
 
+/** Largest built-in verification retry budget. More repeats than this stay reported. */
+const MAX_NORMAL_REPEATS = 3;
+
+function uniqueStartsByTime(rows: UnitMetrics[]): UnitMetrics[] {
+  const byStart = new Map<number, UnitMetrics>();
+  for (const row of rows) {
+    const existing = byStart.get(row.startedAt);
+    if (!existing || (row.outcome && !existing.outcome) || row.finishedAt > existing.finishedAt) {
+      byStart.set(row.startedAt, row);
+    }
+  }
+  return Array.from(byStart.values());
+}
+
+function isNormalRepeatGroup(starts: UnitMetrics[], completedLimit: number): boolean {
+  if (starts.length === 0) return false;
+  if (!starts.every((start) => start.outcome === "completed" || start.outcome === "retry" || start.outcome === "paused")) {
+    return false;
+  }
+  const completed = starts.filter((start) => start.outcome === "completed").length;
+  const repeats = starts.filter((start) => start.outcome === "retry" || start.outcome === "paused").length;
+  return completed <= completedLimit && repeats <= MAX_NORMAL_REPEATS;
+}
+
 /**
  * Detect units that were dispatched multiple times (stuck in a loop).
  *
@@ -777,7 +801,7 @@ export function detectStuckLoops(units: UnitMetrics[], anomalies: ForensicAnomal
   // First, collect unique startedAt values per type/id key, bucketed by
   // autoSessionKey when available so cross-session recovery does not look
   // like a within-session stuck loop.
-  const dispatchMap = new Map<string, Map<string, Set<number>>>();
+  const dispatchMap = new Map<string, Map<string, UnitMetrics[]>>();
   for (const u of units) {
     const key = `${u.type}/${u.id}`;
     let sessionBuckets = dispatchMap.get(key);
@@ -789,33 +813,52 @@ export function detectStuckLoops(units: UnitMetrics[], anomalies: ForensicAnomal
     const sessionKey = u.autoSessionKey ?? "__legacy__";
     let starts = sessionBuckets.get(sessionKey);
     if (!starts) {
-      starts = new Set();
+      starts = [];
       sessionBuckets.set(sessionKey, starts);
     }
-    starts.add(u.startedAt);
+    starts.push(u);
   }
 
+  const stuck: Array<ForensicAnomaly & { newestStart: number }> = [];
   for (const [key, sessionBuckets] of dispatchMap) {
+    const isParallelResearchSentinel = key.endsWith("/parallel-research");
+    const completedLimit = isParallelResearchSentinel ? 2 : 1;
+    const countedBuckets = new Map<string, UnitMetrics[]>();
+    for (const [sessionKey, rows] of sessionBuckets) {
+      const starts = uniqueStartsByTime(rows);
+      if (isNormalRepeatGroup(starts, completedLimit)) continue;
+      countedBuckets.set(sessionKey, starts);
+    }
+
     const hasSessionAwareData = Array.from(sessionBuckets.keys()).some((sessionKey) => sessionKey !== "__legacy__");
     const count = hasSessionAwareData
-      ? Math.max(...Array.from(sessionBuckets.values(), (starts) => starts.size))
-      : (sessionBuckets.get("__legacy__")?.size ?? 0);
-    const isParallelResearchSentinel = key.endsWith("/parallel-research");
+      ? (countedBuckets.size === 0 ? 0 : Math.max(...Array.from(countedBuckets.values(), (starts) => starts.length)))
+      : (countedBuckets.get("__legacy__")?.length ?? 0);
     const dispatchThreshold = isParallelResearchSentinel ? 2 : 1;
 
     if (count > dispatchThreshold) {
       const [unitType, ...idParts] = key.split("/");
-      anomalies.push({
+      const countedRows = hasSessionAwareData
+        ? Array.from(countedBuckets.values()).flat()
+        : (countedBuckets.get("__legacy__") ?? []);
+      const newestStart = countedRows.reduce((max, row) => Math.max(max, row.startedAt), 0);
+      const legacyCount = uniqueStartsByTime(sessionBuckets.get("__legacy__") ?? []).length;
+      stuck.push({
         type: "stuck-loop",
         severity: count >= 3 ? "error" : "warning",
         unitType,
         unitId: idParts.join("/"),
         summary: `Unit ${key} was dispatched ${count} times`,
-        details: sessionBuckets.get("__legacy__")?.size === count
+        details: legacyCount === count
           ? `Counted in rows without a session id. Verification retries and pauses are included, so read the journal first.`
           : `Counted within one auto session. Cross-session recovery runs are ignored. Verification retries and pauses are included, so read the journal first.`,
+        newestStart,
       });
     }
+  }
+  stuck.sort((a, b) => b.newestStart - a.newestStart);
+  for (const { newestStart: _newestStart, ...finding } of stuck) {
+    anomalies.push(finding);
   }
 }
 
