@@ -8,10 +8,14 @@ import { randomUUID } from "node:crypto";
 import { autoSession, isAutoActive } from "../auto-runtime-state.ts";
 import { postUnitPreVerification } from "../auto-post-unit.ts";
 import { registerHooks } from "../bootstrap/register-hooks.ts";
-import { resetToolCallLoopGuard } from "../bootstrap/tool-call-loop-guard.ts";
+import { configureToolCallLoopGuard, resetToolCallLoopGuard } from "../bootstrap/tool-call-loop-guard.ts";
 import { resetLoopGuardAbortGuard } from "../bootstrap/loop-guard-abort.ts";
 import { closeDatabase, openDatabase } from "../gsd-db.ts";
-import { readOpenAutoPause } from "../db/writers/auto-pauses.ts";
+import { setGuidedUnitContext, clearGuidedUnitContext } from "../guided-unit-context.ts";
+import { clearDiscussionFlowState, clearPendingGate, setPendingGate } from "../bootstrap/write-gate.ts";
+import { resetPendingGatePauseGuard } from "../bootstrap/pending-gate-pause.ts";
+import { drainLogs } from "../workflow-logger.ts";
+import { closeAutoPause, readOpenAutoPause } from "../db/writers/auto-pauses.ts";
 import { readUnitHarnessAbort } from "../unit-runtime.ts";
 import { makeTempRepo } from "./test-utils.ts";
 
@@ -52,9 +56,12 @@ function makeHookHarness(cwd: string = process.cwd(), ctxExtra: Record<string, u
   return {
     async emitToolCall(toolName: string, input: Record<string, unknown>): Promise<any> {
       callId += 1;
-      const loopGuardHandler = handlers.get("tool_call")?.[0];
-      assert.ok(loopGuardHandler, "loop-guard tool_call handler should be registered");
-      return loopGuardHandler({ toolCallId: `loop-${callId}`, toolName, input }, ctx);
+      const calls = handlers.get("tool_call");
+      assert.ok(calls?.length, "tool_call handlers should be registered");
+      for (const handler of calls) {
+        const result = await handler({ toolCallId: `loop-${callId}`, toolName, input }, ctx);
+        if (result?.block) return result;
+      }
     },
     async emitMessageStart(role: string = "assistant"): Promise<void> {
       // A new conversation message started. Only ASSISTANT messages advance
@@ -802,7 +809,7 @@ test("register-hooks escalates the second consecutive loop-guard block to a sanc
   assert.equal(pauseRow?.unitType, "complete-milestone");
   assert.equal(pauseRow?.unitId, "M001");
   assert.match(pauseRow?.pauseReason ?? "", /recovery:deterministic-policy\/stop/);
-  assert.match(pauseRow?.pauseReason ?? "", /Tool loop guard escalation: "gsd_complete_milestone"/);
+  assert.match(pauseRow?.pauseReason ?? "", /Tool loop guard escalation: "gsd_complete_milestone" was refused again after an explicit refusal/);
   assert.match(pauseRow?.pauseReason ?? "", /Tool loop detected \(repeated tool\)/,
     "the row must carry the underlying guard reason");
 
@@ -931,4 +938,382 @@ test("exempt read-only query tools never reach the auto escalation (#2877, #2753
   }
   assert.equal(isAutoActive(), true, "exempt lookups must not pause auto-mode");
   assert.equal(abortCalls.length, 0);
+});
+
+function refusalHarness(t: test.TestContext) {
+  const base = makeTempRepo("gsd-forbidden-tool-");
+  mkdirSync(join(base, ".gsd"), { recursive: true });
+  assert.ok(openDatabase(join(base, ".gsd", "gsd.db")));
+  let aborts = 0;
+  const start = () => {
+    autoSession.active = true;
+    autoSession.paused = false;
+    autoSession.basePath = base;
+    autoSession.currentUnit = { type: "execute-task", id: "M001/S01/T01", startedAt: Date.now() };
+  };
+  autoSession.reset();
+  resetToolCallLoopGuard();
+  resetLoopGuardAbortGuard();
+  start();
+  t.after(() => {
+    clearGuidedUnitContext(base);
+    clearDiscussionFlowState(base);
+    resetPendingGatePauseGuard();
+    configureToolCallLoopGuard();
+    resetToolCallLoopGuard();
+    resetLoopGuardAbortGuard();
+    autoSession.reset();
+    closeDatabase();
+    process.chdir(initialCwd);
+    rmSync(base, { recursive: true, force: true });
+  });
+  const notices: string[] = [];
+  const hooks = makeHookHarness(base, {
+    ui: {
+      notify: (message: string) => notices.push(message),
+      setStatus: () => undefined,
+      setWidget: () => undefined,
+    },
+    isIdle: () => false,
+    abort: () => { aborts++; },
+    sessionManager: { getSessionFile: () => null },
+  });
+  let attempt = 0;
+  async function refusal(name = "gsd_capture_resolve") {
+    await hooks.emitMessageStart();
+    const result = await hooks.emitToolCall(name, { id: String(++attempt) });
+    assert.equal(result?.block, true);
+    return result.reason;
+  }
+  return { ...hooks, base, notices, start, refusal, aborts: () => aborts };
+}
+
+test("57 successful edits keep auto running across three refusals in 60 responses", async (t) => {
+  const h = refusalHarness(t);
+  for (let response = 1; response <= 60; response++) {
+    if (response % 20 === 0) {
+      await h.refusal("gsd_milestone_status");
+    } else {
+      await h.emitMessageStart();
+      const input = { path: join(h.base, `file-${response}.ts`) };
+      assert.ok(!(await h.emitToolCall("edit", input))?.block);
+      await h.emitToolResult({ toolName: "edit", input, isError: false });
+    }
+  }
+  assert.equal(h.aborts(), 0);
+  assert.equal(isAutoActive(), true);
+  assert.equal(readOpenAutoPause(), null);
+});
+
+for (const toolName of ["edit", "bash"]) {
+  test(`a successful ${toolName} starts the refusal count again`, async (t) => {
+    const h = refusalHarness(t);
+    await h.refusal();
+    await h.refusal();
+    await h.emitMessageStart();
+    await h.emitToolResult({ toolName, isError: false });
+    await h.refusal();
+    await h.refusal();
+    assert.equal(h.aborts(), 0);
+    await h.refusal();
+    assert.equal(h.aborts(), 1);
+  });
+}
+
+test("reads between refusals still pause on the third refusal and resume starts fresh", async (t) => {
+  const h = refusalHarness(t);
+  for (let turn = 1; turn <= 2; turn++) {
+    for (let count = 1; count <= 3; count++) {
+      assert.match(await h.refusal(), /Tool Contract/);
+      if (count < 3) {
+        assert.equal(isAutoActive(), true);
+        await h.emitMessageStart();
+        const input = { path: join(h.base, "file.ts") };
+        assert.ok(!(await h.emitToolCall("read", input))?.block);
+        await h.emitToolResult({ toolName: "read", input, isError: false });
+      }
+    }
+    assert.equal(h.aborts(), turn);
+    assert.equal(autoSession.paused, true);
+    const pause = readOpenAutoPause();
+    assert.equal(pause?.blockerKind, "machine_fixable");
+    assert.match(pause?.pauseReason ?? "", /recovery:deterministic-policy\/stop/);
+    assert.match(pause?.pauseReason ?? "", /kept asking for "gsd_capture_resolve".*may not use/);
+    for (const text of [pause?.pauseReason ?? "", h.notices.join(" ")]) {
+      assert.match(text, /Run \/gsd auto to try again\. If it happens again, report it\./);
+      assert.doesNotMatch(text, /change .*instructions/i);
+    }
+    assert.doesNotMatch(pause?.pauseReason ?? "", /retrying the same Unit|\/gsd next/);
+    if (turn === 1) {
+      await h.emitAgentEnd({ messages: [] });
+      closeAutoPause();
+      h.start();
+    }
+  }
+});
+
+test("a missing tool from the real agent loop pauses after three assistant responses", async (t) => {
+  const { agentLoop } = await import("@gsd/pi-agent-core");
+  const { createFauxCore, fauxAssistantMessage, fauxToolCall } = await import("@gsd/pi-ai");
+  const h = refusalHarness(t);
+  const model = createFauxCore({});
+  const name = "gsd_capture_thought";
+  model.setResponses([
+    ...Array.from({ length: 3 }, () => fauxAssistantMessage(fauxToolCall(name, {}), { stopReason: "toolUse" })),
+    fauxAssistantMessage("done"),
+  ]);
+  const stream = agentLoop([{ role: "user", content: "run", timestamp: Date.now() }], { messages: [], tools: [] }, {
+    model: model.getModel(),
+    convertToLlm: (messages) => messages as import("@gsd/pi-ai").Message[],
+  }, undefined, model.streamSimple);
+  let calls = 0;
+  for await (const event of stream) {
+    if (event.type === "message_start") await h.emitMessageStart(event.message.role);
+    if (event.type === "tool_execution_end") {
+      assert.equal(event.isError, true);
+      await h.emitToolExecutionEnd(event);
+      assert.equal(h.aborts(), ++calls === 3 ? 1 : 0);
+    }
+  }
+  assert.equal(calls, 3);
+  assert.match(readOpenAutoPause()?.pauseReason ?? "", /Tool gsd_capture_thought not found/);
+});
+
+test("one batch counts once per tool and a gate redirect counts separately", async (t) => {
+  const h = refusalHarness(t);
+  await h.emitMessageStart();
+  for (let i = 0; i < 8; i++) {
+    assert.ok((await h.emitToolCall("gsd_capture_resolve", {}))?.block);
+    await h.emitMessageStart("toolResult");
+  }
+  assert.equal(h.aborts(), 0);
+  await h.emitMessageStart();
+  assert.match((await h.emitToolCall("gsd_capture_resolve", {})).reason, /Tool Contract/);
+  assert.equal(h.aborts(), 0);
+  await h.refusal("gsd_save_gate_result");
+  await h.refusal("gsd_save_gate_result");
+  assert.equal(h.aborts(), 0);
+  await h.refusal("gsd_save_gate_result");
+  assert.equal(h.aborts(), 1);
+  assert.match(readOpenAutoPause()?.pauseReason ?? "", /gsd_save_gate_result/);
+});
+
+test("task IDs, pending depth and destructive confirmation keep their own recovery paths", async (t) => {
+  const h = refusalHarness(t);
+  for (let i = 0; i < 3; i++) {
+    await h.emitMessageStart();
+    const wrong = await h.emitToolCall("gsd_task_complete", { milestoneId: "M001", sliceId: "S01", taskId: "T02" });
+    assert.match(wrong?.reason, /active task/);
+    const destructive = await h.emitToolCall("bash", { command: "terraform destroy" });
+    assert.match(destructive?.reason, /requires explicit human confirmation/);
+  }
+  assert.equal(readOpenAutoPause(), null);
+  setPendingGate("depth_verification_M001_confirm", h.base);
+  for (let i = 0; i < 3; i++) {
+    assert.match(await h.refusal(), /Discussion gate/);
+  }
+  // The existing approval gate can pause for the user, never for policy repair.
+  assert.equal(readOpenAutoPause()?.blockerKind, "ambiguous_intent");
+  assert.equal(h.aborts(), 0);
+  clearPendingGate(h.base);
+  closeAutoPause();
+  h.start();
+  await h.refusal();
+  await h.refusal();
+  assert.equal(h.aborts(), 0);
+  await h.refusal();
+  assert.equal(h.aborts(), 1);
+});
+
+test("disabled, guided and interactive refusals do not carry into an active auto unit", async (t) => {
+  const h = refusalHarness(t);
+  configureToolCallLoopGuard({ enabled: false });
+  for (let i = 0; i < 3; i++) await h.refusal();
+  assert.equal(h.aborts(), 0);
+  configureToolCallLoopGuard();
+  autoSession.active = false;
+  autoSession.currentUnit = null;
+  setGuidedUnitContext(h.base, "execute-task");
+  for (let i = 0; i < 3; i++) await h.refusal();
+  clearGuidedUnitContext(h.base);
+  for (let i = 0; i < 3; i++) {
+    await h.emitMessageStart();
+    await h.emitToolExecutionEnd({ toolName: "gsd_capture_resolve", isError: true, result: "Tool gsd_capture_resolve not found" });
+  }
+  assert.equal(readOpenAutoPause(), null);
+  h.start();
+  await h.refusal();
+  await h.refusal();
+  assert.equal(h.aborts(), 0);
+  await h.refusal();
+  assert.equal(h.aborts(), 1);
+});
+
+test("a failed pause keeps the refusal and retries on the next response", async (t) => {
+  const h = refusalHarness(t);
+  // Fail the first transition inside pauseAuto, before it changes the unit.
+  let active = true;
+  let attempts = 0;
+  Object.defineProperty(autoSession, "active", {
+    configurable: true,
+    get: () => active,
+    set(value: boolean) {
+      if (!value && ++attempts === 1) throw new Error("pause failed");
+      active = value;
+    },
+  });
+  t.after(() => { Object.defineProperty(autoSession, "active", { value: false, writable: true }); });
+  drainLogs();
+  await h.refusal();
+  await h.refusal();
+  assert.match(await h.refusal(), /Tool Contract/);
+  assert.equal(h.aborts(), 0);
+  assert.ok(drainLogs().some((entry) => entry.message.includes("loop-guard turn abort failed: pause failed")));
+  await h.emitToolCall("gsd_capture_resolve", {});
+  assert.equal(attempts, 1);
+  await h.refusal();
+  assert.equal(h.aborts(), 1);
+});
+
+for (const typo of ["Bash", "read_file"]) {
+  test(`unknown ${typo} between good calls does not pause the real agent loop`, async (t) => {
+    const { agentLoop } = await import("@gsd/pi-agent-core");
+    const { createFauxCore, fauxAssistantMessage, fauxToolCall } = await import("@gsd/pi-ai");
+    const { Type } = await import("@sinclair/typebox");
+    const h = refusalHarness(t);
+    const model = createFauxCore({});
+    model.setResponses([
+      ...Array.from({ length: 3 }, (_, turn) => [
+        fauxAssistantMessage(fauxToolCall(typo, {}), { stopReason: "toolUse" }),
+        ...Array.from({ length: 5 }, (_, i) =>
+          fauxAssistantMessage(fauxToolCall("bash", { command: `echo ${turn}-${i}` }), { stopReason: "toolUse" })),
+      ]).flat(),
+      fauxAssistantMessage("done"),
+    ]);
+    let good = 0;
+    const tools = [{
+      name: "bash", label: "bash", description: "test", parameters: Type.Object({ command: Type.String() }),
+      async execute() {
+        good++;
+        return { content: [{ type: "text" as const, text: "ok" }], details: {} };
+      },
+    }];
+    const stream = agentLoop([{ role: "user", content: "run", timestamp: Date.now() }], { messages: [], tools }, {
+      model: model.getModel(),
+      convertToLlm: (messages) => messages as import("@gsd/pi-ai").Message[],
+      beforeToolCall: ({ toolCall, args }) => h.emitToolCall(toolCall.name, args as Record<string, unknown>),
+    }, undefined, model.streamSimple);
+    let errors = 0;
+    for await (const event of stream) {
+      if (event.type === "message_start") await h.emitMessageStart(event.message.role);
+      if (event.type === "tool_execution_end") {
+        if (event.isError) errors++;
+        await h.emitToolExecutionEnd(event);
+        assert.equal(h.aborts(), 0);
+      }
+    }
+    assert.equal(errors, 3);
+    assert.equal(good, 15);
+    assert.equal(readOpenAutoPause(), null);
+  });
+}
+
+for (const [unit, tool] of [
+  ["plan-milestone", "subagent"],
+  ["replan-slice", "subagent"],
+  ["validate-milestone", "capture_thought"],
+  ["replan-task", "capture_thought"],
+]) {
+  test(`${unit} pauses only after three responses using forbidden ${tool}`, async (t) => {
+    const h = refusalHarness(t);
+    autoSession.currentUnit!.type = unit;
+    for (let i = 0; i < 3; i++) {
+      await h.emitMessageStart();
+      if (unit === "plan-milestone") {
+        assert.match((await h.emitToolCall("write", { path: "src/main.ts" }))?.reason, /writes are restricted/);
+        assert.match((await h.emitToolCall("bash", { command: "terraform destroy" }))?.reason, /read-only/);
+      }
+      assert.ok(!(await h.emitToolCall("read", { path: "README.md" }))?.block);
+      await h.emitToolResult({ toolName: "read", isError: false });
+      assert.equal(h.aborts(), 0);
+      assert.match((await h.emitToolCall(tool, { agent: "scout" }))?.reason, /tools-policy/);
+    }
+    assert.equal(h.aborts(), 1);
+    assert.match(readOpenAutoPause()?.pauseReason ?? "", /recovery:deterministic-policy\/stop/);
+    assert.ok(readOpenAutoPause()?.pauseReason?.includes(tool));
+  });
+}
+
+test("a batch of policy refusals counts once and correctable agent names never count", async (t) => {
+  const h = refusalHarness(t);
+  autoSession.currentUnit!.type = "plan-slice";
+  for (let i = 0; i < 3; i++) {
+    await h.emitMessageStart();
+    assert.match((await h.emitToolCall("subagent", { agent: "worker" }))?.reason, /read-only specialists/);
+    assert.ok(!(await h.emitToolCall("subagent", { agent: "scout" }))?.block);
+    assert.equal(h.aborts(), 0);
+  }
+  await h.emitAgentEnd({ messages: [] });
+  h.start();
+  autoSession.currentUnit!.type = "plan-milestone";
+  for (const size of [8, 1, 1]) {
+    await h.emitMessageStart();
+    assert.equal(h.aborts(), 0);
+    for (let i = 0; i < size; i++) {
+      assert.match((await h.emitToolCall("subagent", { agent: "scout" }))?.reason, /tools-policy/);
+    }
+  }
+  assert.equal(h.aborts(), 1);
+});
+
+for (const [step, name] of [[false, "mcp__schema__gsd_capture_thought"], [true, "mcp__enum__gsd_capture_thought"]] as const) {
+  test(`missing ${name} keeps its retry classification and gives one way to resume`, async (t) => {
+    const h = refusalHarness(t);
+    autoSession.stepMode = step;
+    for (let i = 0; i < 3; i++) {
+      await h.emitMessageStart();
+      await h.emitToolExecutionEnd({ toolName: name, isError: true, result: `Tool ${name} not found` });
+    }
+    assert.equal(h.aborts(), 1);
+    const row = readOpenAutoPause()?.pauseReason ?? "";
+    assert.match(row, /recovery:tool-unavailable\/retry/);
+    for (const text of [row, h.notices.join(" ")]) {
+      assert.ok(text.includes(`Tool ${name} not found`));
+      assert.match(text, /check .*registration/i);
+      assert.doesNotMatch(text, /policy rejection|blocked tool|was refused|retrying the same Unit/i);
+      assert.deepEqual(text.match(/\/gsd (auto|next)/g), [step ? "/gsd next" : "/gsd auto"]);
+    }
+  });
+}
+
+test("loop pauses and the unit log show a bounded tool label without splitting emoji", async t => {
+  const h = refusalHarness(t);
+  const { type, id, startedAt } = autoSession.currentUnit!;
+  const name = "tool\u202e\u200f\n\u001b[31m" + "👩‍💻".repeat(800);
+  for (let i = 0; i < 8; i++) {
+    await h.emitMessageStart();
+    await h.emitToolCall(name, { id: i });
+  }
+  const abort = readUnitHarnessAbort(h.base, type, id, startedAt);
+  assert.equal(h.aborts(), 1);
+  for (const text of [abort?.toolName, abort?.reason, readOpenAutoPause()?.pauseReason, ...h.notices]) {
+    assert.match(text ?? "", /tool(?:👩‍💻){1,60}…/u);
+    assert.doesNotMatch(text ?? "", /[\p{Cc}\p{Bidi_Control}]/u);
+    assert.ok((text ?? "").length < 1000);
+  }
+});
+
+test("a long missing workflow tool label is cleaned in the pause and notice", async t => {
+  const h = refusalHarness(t);
+  const name = "mcp__team\u2067\u0007" + "🧑🏽‍🔧".repeat(800) + "__gsd_capture_thought";
+  for (let i = 0; i < 3; i++) {
+    await h.emitMessageStart();
+    await h.emitToolExecutionEnd({ toolName: name, isError: true, result: `Tool ${name} not found` });
+  }
+  assert.equal(h.aborts(), 1);
+  for (const text of [readOpenAutoPause()?.pauseReason, ...h.notices]) {
+    assert.match(text ?? "", /Tool mcp__team(?:🧑🏽‍🔧){1,60}… not found/u);
+    assert.doesNotMatch(text ?? "", /[\p{Cc}\p{Bidi_Control}]/u);
+    assert.ok((text ?? "").length < 1000);
+  }
 });

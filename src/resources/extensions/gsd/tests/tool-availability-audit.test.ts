@@ -51,7 +51,6 @@ const INVESTIGATION_TOOLS = [
   "grep",
   "find",
   "ls",
-  "subagent",
 ] as const;
 
 /** GSD tools required during discuss-milestone (prompt + backlog mapping). */
@@ -122,6 +121,7 @@ for (const unitType of DISCUSS_UNIT_TYPES) {
     );
 
     assertIncludesAll(result, INVESTIGATION_TOOLS, `${unitType} auto scope`);
+    assert.ok(!result.includes("subagent"));
   });
 }
 
@@ -136,6 +136,7 @@ for (const customType of ["gsd-discuss", "gsd-run"] as const) {
     );
 
     assert.ok(result);
+    assert.ok(!result.includes("subagent"));
     assertIncludesAll(result, INVESTIGATION_TOOLS, `${customType} request scope`);
     assertIncludesAll(result, DISCUSS_MILESTONE_GSD_TOOLS, `${customType} discuss-milestone GSD tools`);
   });

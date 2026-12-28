@@ -77,6 +77,8 @@ export interface PauseAutoOptions {
    * the reason persisted pass it here with `errorContext` left undefined.
    */
   pauseReason?: string;
+  /** Classify the refusal independently of the tool name in the message. */
+  loopGuard?: { reason: string; failureKind: "deterministic-policy" | "tool-unavailable" };
 }
 
 export type PauseAutoFn = (

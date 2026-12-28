@@ -1382,7 +1382,7 @@ function shouldPreserveCoordinationForPause(errorContext?: ErrorContext): boolea
   return errorContext?.category === "provider" && errorContext.isTransient === true;
 }
 
-function resolvePauseLifecyclePresentation(errorContext?: ErrorContext): {
+function resolvePauseLifecyclePresentation(errorContext?: ErrorContext, loopGuard?: PauseAutoOptions["loopGuard"]): {
   status: "paused" | "blocked";
   title: string;
   detail: string;
@@ -1403,6 +1403,14 @@ function resolvePauseLifecyclePresentation(errorContext?: ErrorContext): {
     notifyPrefix: `${modeLabel}-mode paused`,
   };
 
+  if (loopGuard) {
+    return {
+      ...defaultPresentation,
+      detail: loopGuard.reason,
+      nextAction: `Run ${resumeCmd} to try again. If it happens again, report it.`,
+      notifyLevel: "warning",
+    };
+  }
   const message = errorContext?.message ?? "";
   if (
     message.includes("completed closeout dispatch history") ||
@@ -2600,19 +2608,21 @@ export async function pauseAuto(
   // advance with that route named on the row instead of re-diagnosing prose.
   // A fixed pauseReason decides the route; the full message follows it as text.
   // The seven human blocker kinds pause for a person unchanged.
+  const lifecycle = resolvePauseLifecyclePresentation(_errorContext, options.loopGuard);
   let pauseReasonText = _errorContext?.message ?? options.pauseReason;
   let automaticRecoveryClassification: RecoveryClassification | null = null;
   if (blockerKind === "machine_fixable") {
     const classification = classifyFailure({
-      error: options.pauseReason ?? _errorContext?.message ?? "machine-fixable failure",
+      failureKind: options.loopGuard?.failureKind,
+      error: options.loopGuard?.reason ?? options.pauseReason ?? _errorContext?.message ?? "machine-fixable failure",
       unitType: s.currentUnit?.type,
       unitId: s.currentUnit?.id,
     });
     automaticRecoveryClassification = classification;
     pauseReasonText = [
       `recovery:${classification.failureKind}/${classification.action}`,
-      classification.reason,
-      classification.remediation,
+      options.loopGuard?.reason ?? classification.reason,
+      options.loopGuard ? lifecycle.nextAction : classification.remediation,
       options.pauseReason && _errorContext?.message !== options.pauseReason ? _errorContext?.message : undefined,
     ].filter(Boolean).join(" | ");
   }
@@ -2750,7 +2760,6 @@ export async function pauseAuto(
   s.pendingVerificationRetry = null;
   ctx?.ui.setStatus("gsd-auto", "paused");
   ctx?.ui.setWidget("gsd-progress", undefined);
-  const lifecycle = resolvePauseLifecyclePresentation(_errorContext);
   setLifecycleOutcome(ctx, {
     status: lifecycle.status,
     title: lifecycle.title,
@@ -2760,9 +2769,11 @@ export async function pauseAuto(
     unitLabel: pausedUnitLabel,
   });
   if (ctx) initHealthWidget(ctx);
-  const pauseMessage = _errorContext?.message
-    ? `${lifecycle.notifyPrefix}: ${_errorContext.message}`
-    : `${lifecycle.notifyPrefix}. Type to interact, or ${lifecycle.commands[0] ?? (s.stepMode ? "/gsd next" : "/gsd auto")} to resume.`;
+  const pauseMessage = options.loopGuard
+    ? `${lifecycle.notifyPrefix}. ${lifecycle.detail} ${lifecycle.nextAction}`
+    : _errorContext?.message
+      ? `${lifecycle.notifyPrefix}: ${_errorContext.message}`
+      : `${lifecycle.notifyPrefix}. Type to interact, or ${lifecycle.commands[0] ?? (s.stepMode ? "/gsd next" : "/gsd auto")} to resume.`;
   ctx?.ui.notify(
     pauseMessage,
     lifecycle.notifyLevel,
