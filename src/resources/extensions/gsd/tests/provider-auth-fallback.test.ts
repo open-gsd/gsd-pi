@@ -869,3 +869,18 @@ test("3471: rejection is specific to both the provider and model id", async (t) 
   assert.deepEqual(h.set, [sameId, alternative, session]);
   assert.equal(autoSession.paused, true);
 });
+
+test("3470/3471: repeated rejections pause without substituting a gateway or retrying the session model", async (t) => {
+  const missing = "openai-codex/missing";
+  const backup = "openai-codex/backup";
+  const h = harness(t, execChain(primary, missing, backup), [
+    codex, model("openrouter/" + missing), model(backup),
+  ], "execute-task", codex, codex);
+
+  await h.fail("400 invalid argument");
+  assert.deepEqual(h.set, [backup]);
+  await h.fail("400 invalid argument");
+  assert.deepEqual(h.set, [backup]);
+  assert.equal(h.turns(), 1);
+  assert.equal(autoSession.paused, true);
+});
