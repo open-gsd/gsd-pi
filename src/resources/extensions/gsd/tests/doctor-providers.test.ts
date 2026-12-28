@@ -648,9 +648,9 @@ const vertexModelsJson = (entry: object) => ({ "models.json": JSON.stringify({ p
 
 /**
  * Run both ways of the check in a throwaway project whose execution model is `models`.
- * `agentFiles` go into the agent folder of a GSD_HOME that is not ~/.gsd.
+ * `agentFiles` go into the agent folder of GSD_HOME, which is not ~/.gsd unless `folder` says so.
  */
-async function checkVertexProject(t: TestContext, models: readonly string[], agentFiles: Record<string, string> = {}) {
+async function checkVertexProject(t: TestContext, models: readonly string[], agentFiles: Record<string, string> = {}, folder = "own") {
   const home = realpathSync(mkdtempSync(join(tmpdir(), "gsd-providers-vertex-home-")));
   const repo = realpathSync(mkdtempSync(join(tmpdir(), "gsd-providers-vertex-repo-")));
   t.after(() => {
@@ -658,18 +658,18 @@ async function checkVertexProject(t: TestContext, models: readonly string[], age
     rmSync(home, { recursive: true, force: true });
   });
   mkdirSync(join(repo, ".gsd"), { recursive: true });
-  mkdirSync(join(home, "own", "agent"), { recursive: true });
+  mkdirSync(join(home, folder, "agent"), { recursive: true });
   writeFileSync(join(repo, ".gsd", "PREFERENCES.md"), ["---", "token_profile: burn-max", "models:", ...models, "---", ""].join("\n"));
   mkdirSync(join(home, ".pi", "agent"), { recursive: true });
-  for (const [name, content] of Object.entries(agentFiles)) writeFileSync(join(home, "own", "agent", name), content);
+  for (const [name, content] of Object.entries(agentFiles)) writeFileSync(join(home, folder, "agent", name), content);
 
-  const modelsPath = join(home, "own", "agent", "models.json");
+  const modelsPath = join(home, folder, "agent", "models.json");
   let results: ProviderCheckResult[] = [];
   let reads: number[] = []; // of models.json during the asynchronous check: blocking, not blocking
   await withEnvAsync({
     HOME: home,
     USERPROFILE: home,
-    GSD_HOME: join(home, "own"),
+    GSD_HOME: folder === ".gsd" ? undefined : join(home, folder),
     GSD_TEST_VERTEX_KEY: undefined,
     ANTHROPIC_API_KEY: undefined,
     ANTHROPIC_OAUTH_TOKEN: undefined,
@@ -728,6 +728,18 @@ test("provider checks accept an anthropic-vertex proxy with a key", async (t) =>
   }
 });
 
+test("the asynchronous provider check reads models.json of the default home once for all providers", async (t) => {
+  const models = [...VERTEX_MODEL, "  planning: google-vertex/gemini-3-flash-preview"];
+  const providers = {
+    "anthropic-vertex": { ...VERTEX_PROXY, apiKey: PRESENT_TEST_VALUE },
+    "google-vertex": { apiKey: PRESENT_TEST_VALUE },
+  };
+  const { results, reads, vertex } = await checkVertexProject(t, models, { "models.json": JSON.stringify({ providers }) }, ".gsd");
+  assert.deepEqual(reads, [0, 1], "one read that does not block");
+  assert.equal(vertex?.status, "ok");
+  assert.equal(results.find(r => r.name === "google-vertex")?.status, "ok");
+});
+
 test("provider checks report the missing key of an anthropic-vertex proxy, not missing models", async (t) => {
   for (const apiKey of [undefined, " ", "$GSD_TEST_VERTEX_KEY"]) {
     const { results, vertex } = await checkVertexProject(t, VERTEX_MODEL, {
@@ -742,7 +754,7 @@ test("provider checks report the missing key of an anthropic-vertex proxy, not m
   }
 });
 
-test("provider checks of other providers do not take a variable that is not set for a key", async (t) => {
+test("provider checks of other providers still skip a models.json with comments", async (t) => {
   const noKey = `\uFEFF{ // local settings\n "providers": { "google-vertex": { "apiKey": "$GSD_TEST_VERTEX_KEY" } } }`;
   for (const path of ["models.json", "../../.pi/agent/models.json"]) {
     const { results } = await checkVertexProject(t, ["  execution: google-vertex/gemini-3-flash-preview"], { [path]: noKey });

@@ -295,11 +295,12 @@ function hasModelsJsonApiKey(providerId: string): boolean {
   return false;
 }
 
-async function loadModelsJsonApiKeyCache(): Promise<Set<string>> {
+/** `runtimeText` is the text of `runtimePath`, so that one check does not read that file twice. */
+async function loadModelsJsonApiKeyCache(runtimePath: string, runtimeText: Promise<string>): Promise<Set<string>> {
   const providersWithKeys = new Set<string>();
   for (const path of modelsJsonPaths()) {
     try {
-      const parsed = JSON.parse(await readFile(path, "utf-8")) as {
+      const parsed = JSON.parse(await (path === runtimePath ? runtimeText : readFile(path, "utf-8"))) as {
         providers?: Record<string, { apiKey?: unknown }>;
       };
       for (const [providerId, provider] of Object.entries(parsed.providers ?? {})) {
@@ -615,10 +616,12 @@ export function runProviderChecks(modelsJson?: string): ProviderCheckResult[] {
  * filesystem APIs so periodic widget refreshes do not stall the input loop.
  */
 export async function runProviderChecksAsync(): Promise<ProviderCheckResult[]> {
+  const runtimePath = runtimeModelsJsonPath();
+  const runtimeText = readFile(runtimePath, "utf-8").catch(() => "");
   const [cliCache, modelsJsonCache, modelsJson] = await Promise.all([
     loadCliBinaryPathCache(),
-    loadModelsJsonApiKeyCache(),
-    readFile(runtimeModelsJsonPath(), "utf-8").catch(() => ""),
+    loadModelsJsonApiKeyCache(runtimePath, runtimeText),
+    runtimeText,
   ]);
   // Cursor Agent readiness needs the CLI's own `status` output. Only ask when
   // the binary is on PATH; the probe is asynchronous and cached for 30 s.
