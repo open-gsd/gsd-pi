@@ -17,47 +17,6 @@ export const CUSTOM_SEARCH_TOOL_NAMES = ["search-the-web", "search_and_read", "g
 
 /** Thinking block types that require signature validation by the API */
 const THINKING_TYPES = new Set(["thinking", "redacted_thinking"]);
-const NATIVE_SERVER_TOOL_USE_TYPES = new Set([
-  "server_tool_use",
-  "serverToolUse",
-]);
-const NATIVE_WEB_SEARCH_RESULT_TYPES = new Set([
-  "web_search_tool_result",
-  "webSearchResult",
-]);
-
-function nativeServerToolId(block: any): string | undefined {
-  if (!NATIVE_SERVER_TOOL_USE_TYPES.has(block?.type)) return undefined;
-  return typeof block.id === "string" ? block.id : undefined;
-}
-
-function nativeWebSearchResultId(block: any): string | undefined {
-  if (!NATIVE_WEB_SEARCH_RESULT_TYPES.has(block?.type)) return undefined;
-  const id = block.type === "webSearchResult" ? block.toolUseId : block.tool_use_id;
-  return typeof id === "string" ? id : undefined;
-}
-
-function hasCompleteNativeServerToolReplay(content: any[]): boolean {
-  const pendingToolUseIds = new Set<string>();
-  let sawNativeServerToolUse = false;
-
-  for (const block of content) {
-    const toolUseId = nativeServerToolId(block);
-    if (toolUseId !== undefined) {
-      if (pendingToolUseIds.has(toolUseId)) return false;
-      sawNativeServerToolUse = true;
-      pendingToolUseIds.add(toolUseId);
-      continue;
-    }
-
-    const resultId = nativeWebSearchResultId(block);
-    if (resultId !== undefined) {
-      if (!pendingToolUseIds.delete(resultId)) return false;
-    }
-  }
-
-  return sawNativeServerToolUse && pendingToolUseIds.size === 0;
-}
 
 /**
  * Providers whose Anthropic-Messages endpoint is known to accept the native
@@ -99,12 +58,8 @@ export function supportsNativeWebSearch(
 }
 
 /**
- * Maximum number of native web searches allowed per session (agent unit).
- * The Anthropic API's `max_uses` is per-request — it resets on each API call.
- * When `pause_turn` triggers a resubmit, the model gets a fresh budget.
- * This session-level cap prevents unbounded search accumulation (#1309).
- *
- * 15 = 3 full turns of 5 searches each — generous for research, but bounded.
+ * Session budget for native search results in replayed turns (#1309).
+ * Paused turns end in an error and do not enter this history.
  */
 export const MAX_NATIVE_SEARCHES_PER_SESSION = 15;
 
@@ -131,19 +86,8 @@ export interface NativeSearchPI {
 }
 
 /**
- * Strip thinking/redacted_thinking blocks from assistant messages in the
- * conversation history.
- *
- * Why: The Pi SDK's streaming parser drops `server_tool_use` and
- * `web_search_tool_result` content blocks (unknown types). When the
- * conversation is replayed, the assistant messages are incomplete — missing
- * those blocks. The Anthropic API detects the modification and rejects the
- * request with "thinking blocks cannot be modified."
- *
- * Fix: Remove thinking blocks only from assistant messages that do not carry
- * native server-tool blocks. Complete native server-tool histories can be
- * replayed as-is; stripping thinking from those messages is itself a latest
- * assistant message modification.
+ * Thinking signatures depend on the system prompt, tools and preceding messages.
+ * Even a complete search can have a different prefix after compaction or a budget change.
  */
 export function stripThinkingFromHistory(
   messages: Array<Record<string, unknown>>
@@ -153,9 +97,6 @@ export function stripThinkingFromHistory(
 
     const content = msg.content;
     if (!Array.isArray(content)) continue;
-    if (hasCompleteNativeServerToolReplay(content)) {
-      continue;
-    }
 
     msg.content = content.filter(
       (block: any) => !THINKING_TYPES.has(block?.type)
@@ -268,8 +209,7 @@ export function registerNativeSearchHooks(pi: NativeSearchPI): { getIsAnthropic:
     }
     if (!isAnthropic) return;
 
-    // Strip thinking blocks from history to avoid signature validation errors
-    // caused by the SDK dropping server_tool_use/web_search_tool_result blocks.
+    // Strip old thinking even when switching away from native search changes the tool list.
     const messages = payload.messages as Array<Record<string, unknown>> | undefined;
     if (Array.isArray(messages)) {
       stripThinkingFromHistory(messages);
@@ -296,8 +236,6 @@ export function registerNativeSearchHooks(pi: NativeSearchPI): { getIsAnthropic:
     // ── Session-level search budget (#1309, #compaction-safe) ─────────────
     // Count web_search_tool_result blocks in the conversation history to
     // determine how many native searches have already been used this session.
-    // The Anthropic API's max_uses resets per request, so without this guard,
-    // pause_turn → resubmit cycles allow unlimited total searches.
     //
     // Use the monotonic high-water mark: take the max of the history count
     // and the running counter. This prevents budget resets when context
@@ -329,9 +267,7 @@ export function registerNativeSearchHooks(pi: NativeSearchPI): { getIsAnthropic:
     tools.push({
       type: "web_search_20250305",
       name: "web_search",
-      // Cap per-request searches to the lesser of 5 (per-turn cap) or the
-      // remaining session budget (#1309). This prevents the model from
-      // consuming unlimited searches via pause_turn → resubmit cycles.
+      // Offer at most five searches within the remaining session budget (#1309).
       max_uses: Math.min(5, remaining),
     });
 

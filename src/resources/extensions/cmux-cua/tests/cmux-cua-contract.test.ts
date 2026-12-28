@@ -106,6 +106,54 @@ describe("cmux CUA consent and inspection invalidation", () => {
 		assert.equal(promptCount, 0);
 	});
 
+	test("late AX sharing confirmation cannot restore revoked session consent", async () => {
+		const session = { stopping: false, grant: null, target: null, axTextSharingApproved: false };
+		let resolveApproval!: (approved: boolean) => void;
+		const approval = new Promise<boolean>((resolve) => { resolveApproval = resolve; });
+		const ctx = {
+			hasUI: true,
+			ui: { confirm: () => approval },
+		} as unknown as Parameters<typeof approveAxTextSharing>[1];
+		const pending = approveAxTextSharing(session, ctx);
+		revokeCuaSessionState(session);
+		assert.equal(session.axTextSharingApproved, false);
+		resolveApproval(true);
+		assert.equal(await pending, false);
+		assert.equal(session.axTextSharingApproved, false);
+	});
+
+	test("aborted AX sharing requests cannot reuse or persist consent", async () => {
+		const controller = new AbortController();
+		controller.abort();
+		let prompts = 0;
+		const ctx = {
+			hasUI: true,
+			ui: { confirm: async () => { prompts += 1; return true; } },
+		} as unknown as Parameters<typeof approveAxTextSharing>[1];
+		for (const approved of [false, true]) {
+			const session = { axTextSharingApproved: approved };
+			assert.equal(await approveAxTextSharing(session, ctx, controller.signal), false);
+			assert.equal(session.axTextSharingApproved, approved);
+		}
+		assert.equal(prompts, 0);
+	});
+
+	test("a confirmation resolved after its signal is aborted is not persisted", async () => {
+		const controller = new AbortController();
+		const session = { axTextSharingApproved: false };
+		let resolveApproval!: (approved: boolean) => void;
+		const approval = new Promise<boolean>((resolve) => { resolveApproval = resolve; });
+		const ctx = {
+			hasUI: true,
+			ui: { confirm: () => approval },
+		} as unknown as Parameters<typeof approveAxTextSharing>[1];
+		const pending = approveAxTextSharing(session, ctx, controller.signal);
+		controller.abort();
+		resolveApproval(true);
+		assert.equal(await pending, false);
+		assert.equal(session.axTextSharingApproved, false);
+	});
+
 	test("invalidates an old inspection grant before any reinspection failure", () => {
 		const session = { grant: { id: "old-grant" }, hadAction: false };
 		beginInspection(session);
@@ -236,6 +284,38 @@ describe("cmux CUA pinned contract", () => {
 			assert.equal(exitChecks, 0);
 			assert.equal(result.exited, false);
 			assert.ok(Date.now() - startedAt < 200, "stalled close must not extend cleanup beyond its budget");
+		}
+	});
+
+	test("rejected client or transport cleanup cannot become affirmative exit evidence", async () => {
+		const identity = { pid: 4521, startToken: "gen-1" };
+		for (const failingHandle of ["client", "transport"] as const) {
+			const calls: string[] = [];
+			let exitChecks = 0;
+			const close = async (handle: string) => {
+				calls.push(handle);
+				if (handle === failingHandle) throw new Error("synthetic close failure");
+			};
+			const result = await closeProxyAndVerifyExit({
+				currentPid: () => identity.pid,
+				knownIdentity: identity,
+				closeClient: () => close("client"),
+				closeTransport: () => close("transport"),
+				isExited: () => { exitChecks += 1; return true; },
+				budgetMs: 1_000,
+			});
+			assert.deepEqual(calls, ["client", "transport"]);
+			assert.equal(exitChecks, 0, "cleanup failure must prevent positive exit confirmation");
+			assert.equal(result.exited, false);
+			const outcomes: string[] = [];
+			const manager = {
+				release: () => outcomes.push("released"),
+				quarantine: () => outcomes.push("quarantined"),
+			} as unknown as Parameters<typeof settleDesktopClose>[0];
+			const lease = {} as Parameters<typeof settleDesktopClose>[1];
+			const evidence = {} as NonNullable<Parameters<typeof settleDesktopClose>[2]>;
+			assert.equal(settleDesktopClose(manager, lease, evidence, result.exited, false, false), "quarantined");
+			assert.deepEqual(outcomes, ["quarantined"]);
 		}
 	});
 

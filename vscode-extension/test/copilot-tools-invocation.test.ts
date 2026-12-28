@@ -129,3 +129,17 @@ for (const kind of ["progress", "snapshot"] as const) {
 		await retry; assert.equal(h.textParts.length, 1);
 	});
 }
+
+test("snapshot: accepts the exact collection boundary and returns canonical payload unchanged", async (t) => {
+	const h = createHarness(); await h.client.start(); t.after(() => h.client.stop());
+	const payload = snapshotFixture();
+	payload.blockers = Array.from({ length: 50 }, (_, i) => ({ ...blockerFixture, blockerId: `B${i}` }));
+	payload.openQuestions = Array.from({ length: 50 }, (_, i) => ({ questionId: `Q${i}`, questionText: "Resolve", createdAt: payload.capturedAt }));
+	payload.milestones.items = Array.from({ length: 50 }, (_, i) => ({ id: `M${i}`, title: "", status: "pending", sequence: i }));
+	payload.blockersTruncated = true; payload.openQuestionsTruncated = true; payload.milestones.truncated = true;
+	const invocation = new h.ProjectSnapshotTool(h.client).invoke({ input: {} }, makeToken());
+	h.processes[0].respond(h.processes[0].lastCommand(), payload);
+	await invocation;
+	assert.deepEqual(h.textParts, [JSON.stringify(payload, null, 2)]);
+	assert.equal(h.results.length, 1);
+});

@@ -50,7 +50,7 @@ Add providers via `~/.gsd/agent/models.json` (simple) or extensions (advanced wi
   "providers": [{
     "name": "my-proxy",
     "baseUrl": "https://proxy.example.com",
-    "apiKey": "PROXY_API_KEY",
+    "apiKey": "$PROXY_API_KEY",
     "api": "anthropic-messages",
     "models": [{ "id": "claude-sonnet-4", "name": "Sonnet via Proxy", ... }]
   }]

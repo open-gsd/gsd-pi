@@ -1135,13 +1135,14 @@ test("stripThinkingFromHistory removes redacted_thinking too", () => {
   assert.equal(messages[1].content[0].type, "text");
 });
 
-test("stripThinkingFromHistory preserves complete native search assistant blocks", () => {
+test("stripThinkingFromHistory removes thinking but keeps complete native search pairs", () => {
   const messages: any[] = [
     { role: "user", content: "search" },
     {
       role: "assistant",
       content: [
         { type: "thinking", thinking: "need search", signature: "sig1" },
+        { type: "redacted_thinking", data: "opaque" },
         { type: "server_tool_use", id: "srv1", name: "web_search", input: { query: "gsd" } },
         { type: "web_search_tool_result", tool_use_id: "srv1", content: [] },
         { type: "text", text: "response" },
@@ -1152,10 +1153,9 @@ test("stripThinkingFromHistory preserves complete native search assistant blocks
 
   stripThinkingFromHistory(messages);
 
-  assert.equal(messages[1].content.length, 4);
-  assert.equal(messages[1].content[0].type, "thinking");
-  assert.equal(messages[1].content[1].type, "server_tool_use");
-  assert.equal(messages[1].content[2].type, "web_search_tool_result");
+  assert.deepEqual(messages[1].content.map((block: { type: string }) => block.type), [
+    "server_tool_use", "web_search_tool_result", "text",
+  ]);
 });
 
 test("stripThinkingFromHistory strips thinking from partial native search blocks", () => {

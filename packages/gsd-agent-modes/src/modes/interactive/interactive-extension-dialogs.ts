@@ -323,12 +323,16 @@ export async function showExtensionCustom<T>(
 
 		return new Promise((resolve, reject) => {
 			let component: Component & { dispose?(): void };
+			let overlayHandle: OverlayHandle | undefined;
 			let closed = false;
 
 			const close = (result: T) => {
 				if (closed) return;
 				closed = true;
-				if (isOverlay) host.ui.hideOverlay();
+				// Closing from an async callback must remove this overlay, not
+				// whichever newer overlay currently owns the top of the stack.
+				// A factory may also finish before its own overlay is mounted.
+				if (isOverlay) overlayHandle?.hide();
 				else restoreEditor();
 				// Note: both branches above already call requestRender
 				resolve(result);
@@ -357,9 +361,9 @@ export async function showExtensionCustom<T>(
 							const w = (component as { width?: number }).width;
 							return w ? { width: w } : undefined;
 						};
-						const handle = host.ui.showOverlay(component, resolveOptions());
+						overlayHandle = host.ui.showOverlay(component, resolveOptions());
 						// Expose handle to caller for visibility control
-						options?.onHandle?.(handle);
+						options?.onHandle?.(overlayHandle);
 					} else {
 						host.editorContainer.clear();
 						host.editorContainer.addChild(component);

@@ -547,7 +547,7 @@ function readStoredOutputPaths(metaPath: string): { stdout?: string; stderr?: st
   try {
     const parsed = JSON.parse(readFileSync(metaPath, "utf-8")) as Record<string, unknown>;
     const pick = (value: unknown): string | undefined =>
-      typeof value === "string" && value.length > 0 ? value : undefined;
+      typeof value === "string" && value.trim().length > 0 ? value : undefined;
     return { stdout: pick(parsed.stdout_path), stderr: pick(parsed.stderr_path) };
   } catch {
     return {};
@@ -701,7 +701,7 @@ async function handleLogsExec(basePath: string, ctx: ExtensionCommandContext, re
       );
     } catch (error) {
       ctx.ui.notify(
-        `Failed to copy ${stream} path: ${error instanceof Error ? error.message : String(error)}`,
+        `Failed to copy ${stream} path: ${error instanceof Error ? error.message : String(error)}\nComplete original ${stream} path:\n${displayPath(path)}`,
         "error",
       );
     }

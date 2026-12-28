@@ -150,7 +150,7 @@ export function buildAttentionView(
 				freshness: "current",
 				details: {
 					kind: kind ?? safeText(String(raw["blockerKind"] ?? "unknown")),
-					requestedAction: safeText(typeof raw["requestedAction"] === "string" ? raw["requestedAction"] : ""),
+					requestedAction: safeDetailText(typeof raw["requestedAction"] === "string" ? raw["requestedAction"] : ""),
 					sourceIdentity: safeText(`${source.namespace}:${id}`),
 					text: safeDetailText(
 						typeof raw["description"] === "string" && raw["description"]
