@@ -24,7 +24,7 @@ try {
   }
   execFileSync(process.execPath, [join(work, 'scripts/install-pi-engine-from-dest.cjs'), '--dest', stage], { stdio: 'inherit' })
   for (const pkg of packages) {
-    for (const part of ['src', 'test', 'catalog', 'schemas', 'install-lock', 'package.json']) {
+    for (const part of ['src', 'test', 'catalog', 'schemas', 'install-lock', 'docs', 'scripts/generate-references.ts', 'package.json']) {
       const local = join(root, pkg, part)
       const rebuilt = join(work, pkg, part)
       if (existsSync(local) || existsSync(rebuilt)) execFileSync('diff', ['-qr', local, rebuilt], { stdio: 'inherit' })

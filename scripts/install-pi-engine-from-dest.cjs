@@ -8,11 +8,12 @@
  */
 'use strict'
 
-const { cpSync, existsSync, rmSync } = require('fs')
+const { cpSync, existsSync, readFileSync, rmSync, writeFileSync } = require('fs')
 const { execFileSync } = require('child_process')
 const { isAbsolute, join, relative, resolve } = require('path')
 
 const ROOT = join(__dirname, '..')
+const REFERENCE_GENERATOR = 'scripts/generate-references.ts'
 const PACKAGES = ['pi-agent-core', 'pi-ai', 'pi-tui', 'pi-coding-agent', 'pi-schema', 'pi-telemetry', 'pi-mcp', 'pi-codemode']
 
 function parseArgs(argv) {
@@ -47,10 +48,14 @@ function main() {
     const from = join(destRoot, 'packages', dir)
     const to = join(ROOT, 'packages', dir)
     // GSD owns bin/, scripts/, test runners, workspace links and compiler settings.
-    for (const part of ['src', 'test', 'catalog', 'schemas', 'install-lock', 'CHANGELOG.md']) {
+    // Pi's test compares its reference page with the generator, so those two move together.
+    for (const part of ['src', 'test', 'catalog', 'schemas', 'install-lock', 'docs', REFERENCE_GENERATOR, 'CHANGELOG.md']) {
       if (!existsSync(join(from, part))) continue
       rmSync(join(to, part), { recursive: true, force: true })
       cpSync(join(from, part), join(to, part), { recursive: true })
+      if (part === REFERENCE_GENERATOR) {
+        writeFileSync(join(to, part), readFileSync(join(to, part), 'utf8').replaceAll('@earendil-works/pi-', '@gsd/pi-'))
+      }
     }
   }
   execFileSync(process.execPath, [join(__dirname, 'apply-gsd-pi-package-json.cjs'), '--dest', destRoot], {
