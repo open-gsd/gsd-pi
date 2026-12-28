@@ -481,7 +481,7 @@ If the billing error persists, GSD prefers listed models at other providers. It 
 
 A post-unit hook with its own model tries that model and its listed fallbacks. If none resolves to an available model, the hook pauses before sending its prompt. GSD does not add the session model to the hook’s list. In an automatic run, a model pinned with `/gsd model` takes precedence over the hook’s list.
 
-When OpenAI is unavailable, a name such as `openai/gpt-6.1-sol` can still resolve to `openrouter/openai/gpt-6.1-sol`. This can incur charges on OpenRouter.
+A name such as `openai/gpt-6.1-sol` stays with OpenAI, also when OpenAI is unavailable. To use OpenRouter, write `openrouter/` in front: `openrouter/openai/gpt-6.1-sol`.
 
 When a provider rejects a sign-in or GSD cannot renew it, GSD tries the next model you listed for that step at another provider. This also happens when the sign-in service cannot be reached. The next model can be a paid one.
 
