@@ -17,6 +17,7 @@ import {
 	ANTHROPIC_SERVICE_ACCOUNT_ID_ENV,
 	ANTHROPIC_WORKSPACE_ID_ENV,
 } from "../env-api-keys.js";
+import type { ServerToolUse, WebSearchResult } from "../gsd-compat-types.js";
 import { calculateCost } from "../models.js";
 import { registerSessionResourceCleanup } from "../session-resources.js";
 import type {
@@ -459,6 +460,7 @@ function recordThreadReply(
 	// (transformMessages adds placeholder results for trailing tool calls).
 	const reply = convertMessages(
 		transformMessages([output], model, normalizeToolCallId),
+		model.provider,
 		claudeCodeToolNames,
 		undefined,
 		allowEmptySignature,
@@ -827,6 +829,11 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 				if (nextParams !== undefined) {
 					params = { ...(nextParams as MessageCreateParamsStreaming), stream: true };
 				}
+				// The search hook counts results in the payload before deciding whether to offer another search.
+				const offersSearch = params.tools?.some(
+					(tool) => "name" in tool && tool.name === "web_search" && /^web_search_\d{8}$/.test(tool.type ?? ""),
+				);
+				if (!offersSearch) params.messages = params.messages.flatMap(withoutNativeSearch);
 				const prepared =
 					threadSessionId !== undefined && options?.disableContinuation !== true
 						? prepareThreadRequest(model, threadSessionId, params)
@@ -939,6 +946,14 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 							arguments: new ToolCallArgumentsStream(),
 						});
 						stream.push({ type: "toolcall_start", contentIndex: output.content.length - 1, partial: output });
+					} else if (event.content_block.type === "server_tool_use" && event.content_block.name === "web_search") {
+						const { id, name, input, caller } = event.content_block;
+						const contentIndex = output.content.length;
+						output.content.push({ type: "serverToolUse", id, name, input, ...(caller && { caller }) });
+						openBlocks.set(event.index, { contentIndex, arguments: new ToolCallArgumentsStream() });
+					} else if (event.content_block.type === "web_search_tool_result") {
+						const { tool_use_id: toolUseId, content, caller } = event.content_block;
+						output.content.push({ type: "webSearchResult", toolUseId, content, ...(caller && { caller }) });
 					}
 				} else if (event.type === "content_block_delta") {
 					const open = openBlock(event.index);
@@ -971,6 +986,8 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 								delta: event.delta.partial_json,
 								partial: output,
 							});
+						} else if (open?.block.type === "serverToolUse" && open.arguments) {
+							open.block.input = open.arguments.append(event.delta.partial_json);
 						}
 					} else if (event.delta.type === "signature_delta") {
 						if (open?.block.type === "thinking") {
@@ -997,6 +1014,10 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 								content: block.thinking,
 								partial: output,
 							});
+						} else if (block.type === "serverToolUse") {
+							if (open.arguments?.text) block.input = open.arguments.finish().arguments;
+							// The UI reads the query when this event arrives.
+							stream.push({ type: "server_tool_use", contentIndex: index, partial: output });
 						} else if (block.type === "toolCall" && open.arguments !== undefined) {
 							Object.assign(block, open.arguments.finish());
 							stream.push({
@@ -1406,6 +1427,7 @@ function buildParams(
 	const effortMessages = model.compat?.supportsMidConvoEffort === true && !thinkingDisabled;
 	const converted = convertMessages(
 		conversationMessages,
+		model.provider,
 		claudeCodeToolNames,
 		cacheControl,
 		compat.allowEmptySignature,
@@ -1556,8 +1578,46 @@ interface ConvertedAnthropicMessages {
 	assistantLevels: Map<number, AnthropicEffort>;
 }
 
+// A compacted or interrupted message may contain only one side of a search.
+function pairedSearchBlocks(content: AssistantMessage["content"]) {
+	const pending = new Map<string, ServerToolUse>();
+	const paired = new Set<ServerToolUse | WebSearchResult>();
+	for (const block of content) {
+		if (block.type === "serverToolUse" && block.name === "web_search" && block.id) {
+			pending.set(block.id, block);
+		} else if (block.type === "webSearchResult") {
+			const use = pending.get(block.toolUseId);
+			if (!use) continue;
+			paired.add(use).add(block);
+			pending.delete(block.toolUseId);
+		}
+	}
+	return paired;
+}
+
+function searchSources(content: unknown): ContentBlockParam[] {
+	if (!Array.isArray(content)) return [];
+	const urls = content.filter((item) => typeof item?.url === "string").map((item) => item.url);
+	return urls.length ? [{ type: "text", text: `Sources:\n${urls.join("\n")}` }] : [];
+}
+
+function withoutNativeSearch(message: MessageParam): MessageParam[] {
+	if (message.role !== "assistant" || !Array.isArray(message.content)) return [message];
+	if (!message.content.some((block) => block.type === "web_search_tool_result")) return [message];
+
+	// Signed thinking is bound to the unchanged assistant message.
+	const content = message.content.flatMap((block): ContentBlockParam[] => {
+		if (block.type === "server_tool_use" && block.name === "web_search") return [];
+		if (block.type === "thinking" || block.type === "redacted_thinking") return [];
+		if (block.type === "web_search_tool_result") return searchSources(block.content);
+		return [block];
+	});
+	return content.length ? [{ ...message, content }] : [];
+}
+
 function convertMessages(
 	transformedMessages: Message[],
+	provider: string,
 	claudeCodeToolNames: boolean,
 	cacheControl?: CacheControlEphemeral,
 	allowEmptySignature = false,
@@ -1641,6 +1701,7 @@ function convertMessages(
 			}
 		} else if (msg.role === "assistant") {
 			const blocks: ContentBlockParam[] = [];
+			let searches: Set<ServerToolUse | WebSearchResult> | undefined;
 
 			for (const block of msg.content) {
 				if (block.type === "text") {
@@ -1691,6 +1752,18 @@ function convertMessages(
 						name: claudeCodeToolNames ? toClaudeCodeName(block.name) : block.name,
 						input: block.arguments ?? {},
 					});
+				} else if (block.type === "serverToolUse" || block.type === "webSearchResult") {
+					if (msg.provider !== provider || msg.api !== "anthropic-messages") {
+						if (block.type === "webSearchResult") blocks.push(...searchSources(block.content));
+						continue;
+					}
+					searches ??= pairedSearchBlocks(msg.content);
+					if (!searches.has(block)) continue;
+					const caller = block.caller ? { caller: block.caller } : {};
+					const searchBlock = block.type === "serverToolUse"
+						? { type: "server_tool_use", id: block.id, name: block.name, input: block.input, ...caller }
+						: { type: "web_search_tool_result", tool_use_id: block.toolUseId, content: block.content, ...caller };
+					blocks.push(searchBlock as ContentBlockParam);
 				}
 			}
 			if (blocks.length === 0) continue;
@@ -1901,8 +1974,8 @@ function mapStopReason(
 				stopReason: "error",
 				errorMessage: stopDetails?.explanation || `The model refused to complete the request`,
 			};
-		case "pause_turn": // Stop is good enough -> resubmit
-			return { stopReason: "stop" };
+		case "pause_turn":
+			return { stopReason: "error", errorMessage: "The provider paused this turn before it finished. Please retry." };
 		case "stop_sequence":
 			return { stopReason: "stop" }; // We don't supply stop sequences, so this should never happen
 		case "sensitive": // Content flagged by safety filters (not yet in SDK types)
