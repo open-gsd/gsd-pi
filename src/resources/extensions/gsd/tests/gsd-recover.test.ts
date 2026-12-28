@@ -1090,6 +1090,21 @@ describe('gsd-recover', async () => {
     forms.push(['invalid dependency ' + marker, [firstSlice.replace('[]', '[' + marker + ']')], '', marker]);
   }
 
+  const unread = ['| 1 | S01 | A | done |'];
+  for (const level of ['##', '###']) {
+    for (const heading of ['Slice S01: Title', 'S01 Title', '1. S01: Title', '(1) S01: Title', '✓ S01: Title']) {
+      unread.push(level + ' ' + heading);
+    }
+  }
+  for (const line of unread) {
+    forms.push(['unread ' + line, [line], '', 'S01', 2]);
+    forms.push(['unread beside checkbox ' + line, [section, firstSlice, line.replace('S01', 'S02')], 'S01', 'S02', 4]);
+  }
+  forms.push(['unread level-two headings', [section, 'See below.', '## S01: A', '## S02: B'], '', 'S01 S02', 4]);
+  for (const line of ['### S3 storage notes', '- S05 of M002', '- S01 words']) {
+    forms.push(['reference ' + line, [section, line], '']);
+  }
+
   for (const [name, lines, imported, missing, location] of forms) {
     test('recover roadmap form ' + name, async (t) => {
       const base = openRecoverFixture(t);

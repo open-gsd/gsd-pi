@@ -321,13 +321,27 @@ function reportUnreadSlices(
   const declared = new Map(roadmap.claims.map(({ line, id }) => [line, id]));
   const missing = new Set<string>();
   let evidence: SourceLine | undefined;
-  // The header counter chooses one format and can pick IDs out of other
-  // table cells. Look only at the leading ID, with a separator or closing
-  // markup after it, so "S3 bucket" and "S05 of M002" remain ordinary text.
-  const marker = /^\s*(?:#{1,6}\s+|[-+*]\s+|\d+[.)]\s+|\|\s*)?(?:\[[ xX]\]\s*)?(?:\p{Extended_Pictographic}\uFE0F?\s*)?[\[*_~`]*(S\d+)(?=\s*(?:[:.|–—\]`*~_-]|$))/u;
+  // A numbered table can put the ID after a cell with no letters.
+  // Consume leading markup once, even on a long line of formatting signs.
+  const prefix = /^\s*(?:(#{1,6})\s+|[-+*]\s+|\d+[.)]\s+|\|(?:[^|\p{L}]*\|)?\s*)?(?:\[[ xX]\]\s*)?[\[*_~`]*/u;
+  const marker = /^(?:(?:\p{Extended_Pictographic}|✓)\uFE0F?\s*)?(?:\(?\d+[.)]\s+)?(?:Slice\s+)?[\[*_~`]*(S\d+)(\s*)(.?)/u;
   for (const line of file.lines) {
-    const id = declared.get(line) ?? (!roadmap.section || roadmap.section.has(line) ? marker.exec(line.text)?.[1] : undefined);
-    if (!id || imported.has(id)) continue;
+    let id = declared.get(line);
+    if (!id) {
+      if (!line.text.includes("S")) continue;
+      const [lead, heading] = prefix.exec(line.text)!;
+      // A level-two slice heading can itself end the Slices section.
+      if (roadmap.section && !roadmap.section.has(line) && heading !== "##") continue;
+      const match = marker.exec(line.text.slice(lead.length));
+      if (!match) continue;
+      // Only headings with two or more digits can use a space alone.
+      // Leave "S3 bucket" and list references like "S05 of M002" alone.
+      const [, sliceId, space, next] = match;
+      const headingTitle = heading !== undefined && sliceId.length >= 3 && space.length > 0;
+      if (next && !":.|–—]`*~_-".includes(next) && !headingTitle) continue;
+      id = sliceId;
+    }
+    if (imported.has(id)) continue;
     missing.add(id);
     evidence ??= line;
   }
