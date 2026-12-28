@@ -1,0 +1,5 @@
+{"type":"system","subtype":"init","session_id":"fixture","model":"Composer 2.5"}
+{"type":"tool_call","id":"shell-1","name":"Bash","input":{"command":"echo ran >> \"$HOME/marker\""}}
+{"type":"tool_result","tool_call_id":"shell-1","content":"ran","is_error":false}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"ANSWER-ONCE"}]},"session_id":"fixture"}
+{"type":"result","subtype":"success","is_error":false,"result":"ANSWER-ONCE","session_id":"fixture","usage":{"input_tokens":3,"output_tokens":4}}
