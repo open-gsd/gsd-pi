@@ -17,7 +17,7 @@ import { extractSubagentAgentClasses } from '../bootstrap/subagent-input.ts';
 import { isDeterministicPolicyError } from '../auto-tool-tracking.ts';
 import { clearGSDPreferencesCache, getProjectGSDPreferencesPath, loadEffectiveGSDPreferences } from '../preferences.ts';
 import { applyPlanningSubagentPreferences } from '../planning-subagent-policy.ts';
-import type { ToolsPolicy } from '../unit-context-manifest.ts';
+import { resolveManifest, type ToolsPolicy } from '../unit-context-manifest.ts';
 
 const BASE = join('/tmp', 'fake-project');
 const PLANNING: ToolsPolicy = { mode: 'planning' };
@@ -698,6 +698,99 @@ test('docs-mode: still allows .gsd/ writes that have no save tool', () => {
 test('docs-mode: blocks subagent', () => {
   const r = shouldBlockPlanningUnit('subagent', '', BASE, 'rewrite-docs', DOCS);
   assert.strictEqual(r.block, true);
+});
+
+// The cases below use the path patterns that ship in the manifest, so they pin
+// the decisions of the pattern library as well as the decisions of the gate.
+function docsWriteBlocked(path: string): boolean {
+  const policy = resolveManifest('rewrite-docs')?.tools;
+  assert.strictEqual(policy?.mode, 'docs');
+  return shouldBlockPlanningUnit('write', path, BASE, 'rewrite-docs', policy).block;
+}
+
+test('docs-mode: allows the documentation files that the manifest names', () => {
+  for (const path of [
+    'README.de.md',
+    'README..md',
+    'notes.md',
+    'readme.md',
+    'docs/index.html',
+    'docs/a/b/c/d.txt',
+    'docs/über/😀.md',
+    'docs//guide.md',
+    './docs/guide.md',
+    'src/../docs/guide.md',
+    join(BASE, 'docs', 'guide.md'),
+    ['docs', 'guide', 'intro.md'].join(sep),
+  ]) {
+    assert.strictEqual(docsWriteBlocked(path), false, JSON.stringify(path));
+  }
+});
+
+test('docs-mode: blocks dot files and dot directories', () => {
+  for (const path of ['.md', '.env', '.notes.md', '.git/hooks/pre-commit', 'docs/.env', 'docs/.git/config', 'docs/a/.b/c.md']) {
+    assert.strictEqual(docsWriteBlocked(path), true, JSON.stringify(path));
+  }
+});
+
+test('docs-mode: blocks paths that leave docs/ or the project', () => {
+  for (const path of [
+    'docs',
+    'docs/',
+    'docs/..',
+    'docs/../src/main.ts',
+    'docs/x/../../src/main.ts',
+    '../docs/guide.md',
+    '../fake-project-2/README.md',
+    join(BASE, '..', 'README.md'),
+    ['docs', '..', 'src', 'main.ts'].join(sep),
+  ]) {
+    assert.strictEqual(docsWriteBlocked(path), true, JSON.stringify(path));
+  }
+});
+
+test('docs-mode: blocks names that only resemble an allowed name', () => {
+  for (const path of [
+    'Docs/guide.txt',
+    'DOCS/guide.txt',
+    'docs2/guide.txt',
+    'docs /guide.txt',
+    'ｄocs/guide.txt',
+    'x/docs/guide.txt',
+    'CHANGELOG',
+    'README',
+    'README.MD',
+    'README.md.ts',
+    'README.md~',
+    'README.a/b.md',
+  ]) {
+    assert.strictEqual(docsWriteBlocked(path), true, JSON.stringify(path));
+  }
+});
+
+test('docs-mode: treats pattern characters in a path as plain text', () => {
+  for (const path of ['docs/[a].md', 'docs/{a,b}.md', 'docs/!a', 'docs/#a', 'docs/+(a)', '!a.md', '#a.md', '{a,b}.md']) {
+    assert.strictEqual(docsWriteBlocked(path), false, JSON.stringify(path));
+  }
+  for (const path of ['{docs,src}/main.ts', '[d]ocs/main.ts', '!src/main.ts', '#src/main.ts', '@(docs)/main.ts', '**/main.ts']) {
+    assert.strictEqual(docsWriteBlocked(path), true, JSON.stringify(path));
+  }
+});
+
+test('docs-mode: control characters do not extend a pattern', () => {
+  for (const path of ['README.md\n', 'README.md\0.ts', 'docs\n/main.ts', 'docs\0/main.ts', 'src\n/README.md', 'src/main.ts\nREADME.md', '.env\n.md']) {
+    assert.strictEqual(docsWriteBlocked(path), true, JSON.stringify(path));
+  }
+});
+
+test('docs-mode: very long paths get the same decision as short ones', () => {
+  const long = 'a'.repeat(70_000);
+  assert.strictEqual(docsWriteBlocked(`docs/${long}`), false);
+  assert.strictEqual(docsWriteBlocked(`${long}.md`), false);
+  assert.strictEqual(docsWriteBlocked(`docs/${'a/'.repeat(2_000)}b`), false);
+  assert.strictEqual(docsWriteBlocked(long), true);
+  assert.strictEqual(docsWriteBlocked(`docs/${'a/'.repeat(2_000)}.b/c`), true);
+  assert.strictEqual(docsWriteBlocked(`src/${long}.md`), true);
 });
 
 // ─── policy null ──────────────────────────────────────────────────────────
