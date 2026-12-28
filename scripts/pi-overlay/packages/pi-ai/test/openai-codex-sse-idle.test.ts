@@ -84,3 +84,68 @@ it("clears the deadline when the SSE stream completes", async () => {
 	expect((await response.result()).stopReason).toBe("stop");
 	expect(vi.getTimerCount()).toBe(0);
 });
+
+// A terminal event or mapped provider error ends the parser without an EOF.
+// The response result must not remain blocked on transport cleanup.
+it.each([
+	{
+		name: "completed response",
+		event: { type: "response.completed", response: { status: "completed" } },
+		stopReason: "stop",
+		rejectCleanup: false,
+	},
+	{
+		name: "token-limited response",
+		event: {
+			type: "response.incomplete",
+			response: { status: "incomplete", incomplete_details: { reason: "max_output_tokens" } },
+		},
+		stopReason: "length",
+		rejectCleanup: true,
+	},
+	{
+		name: "provider error",
+		event: { type: "error", error: { code: "invalid_request", type: "invalid_request_error", message: "Bad request" } },
+		stopReason: "error",
+		rejectCleanup: false,
+	},
+])("returns a $name before pending SSE cancellation finishes", async ({ event, stopReason, rejectCleanup }) => {
+	const cleanupStarted = Promise.withResolvers<void>();
+	const cleanup = Promise.withResolvers<void>();
+	const cancel = vi.fn(() => {
+		cleanupStarted.resolve();
+		return cleanup.promise;
+	});
+	const body = new ReadableStream<Uint8Array>({
+		start(controller) {
+			controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`));
+			// Deliberately leave the body open after the terminal event.
+		},
+		cancel,
+	});
+	const payload = { "https://api.openai.com/auth": { chatgpt_account_id: "test" } };
+	const response = stream(model, normalizeContext({ messages: [{ role: "user", content: "hi", timestamp: 0 }] }), {
+		apiKey: `aaa.${Buffer.from(JSON.stringify(payload)).toString("base64")}.bbb`,
+		transport: "sse",
+		fetch: async () => new Response(body, { headers: { "content-type": "text/event-stream" } }),
+	});
+	const caller = response.result();
+	let settled = false;
+	void caller.then(() => {
+		settled = true;
+	});
+	await cleanupStarted.promise;
+	// Allow the result to settle with cleanup still pending, without depending on wall-clock delays.
+	await new Promise<void>((resolve) => setImmediate(resolve));
+	const settledBeforeCleanup = settled;
+	const lockedBeforeCleanup = body.locked;
+	// Release the test's artificial cleanup gate even on the pre-fix implementation.
+	if (rejectCleanup) cleanup.reject(new Error("Transport cleanup failed"));
+	else cleanup.resolve();
+	const result = await caller;
+	expect(settledBeforeCleanup).toBe(true);
+	expect(lockedBeforeCleanup).toBe(false);
+	expect(cancel).toHaveBeenCalledOnce();
+	expect(result.stopReason).toBe(stopReason);
+	if (stopReason === "error") expect(result.errorMessage).toContain("Bad request");
+});
