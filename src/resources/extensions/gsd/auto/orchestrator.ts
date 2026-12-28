@@ -1860,6 +1860,8 @@ export class AutoOrchestrator implements AutoOrchestrationModule {
       if ('error' in outcome) {
         this.pendingBackstopFailure = outcome.error;
       } else if (outcome.recurred) {
+        // A plain /gsd auto must see the validation blocker after this pause.
+        if (unit.unitType === "validate-milestone") releaseUnitRetry(unit.unitType, unit.unitId);
         const detail = ledgerError && ledgerError !== "finalize-retry" ? `: ${ledgerError}` : "";
         const reason =
           `${unit.unitType} ${unit.unitId} failed finalize twice with identical inputs${detail}. ` +

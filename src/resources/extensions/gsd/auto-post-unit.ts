@@ -2745,7 +2745,9 @@ export async function postUnitPreVerification(pctx: PostUnitContext, opts?: PreV
         // gsd_task_complete creates a NEW Attempt, so clearing here reset the
         // bound to "attempt 1/2" on each retry and exhaustion was never
         // visibly reached (#1971). The gate clears both on pass/pause/abort.
-        if (!isDurableVerificationTask(s.currentUnit.type)) {
+        // A validation verdict can still require remediation or attention.
+        // Keep the first dispatch's retry until the validation gate decides.
+        if (!isDurableVerificationTask(s.currentUnit.type) && s.currentUnit.type !== "validate-milestone") {
           clearVerificationRetry(s, s.currentUnit.type, s.currentUnit.id);
         }
         resetUnitBudget(s.unclaimedUnitBudgets, {

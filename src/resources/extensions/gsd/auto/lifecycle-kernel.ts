@@ -31,6 +31,7 @@ import {
   markRunning,
   recordDispatchClaim,
 } from "../db/unit-dispatches.js";
+import { readMilestoneValidationRetryState } from "../db/unit-dispatch-retries.js";
 import { isDbAvailable } from "../gsd-db.js";
 import { getMilestone } from "../db/queries.js";
 import {
@@ -94,7 +95,11 @@ export async function kernelAdvance(
       && activeHook != null
       && activeHook.triggerUnitType === interrupted.unit_type
       && activeHook.triggerUnitId === interrupted.unit_id;
-    if (interrupted && !hookStarted) {
+    // Verification already scheduled the second check before the backoff.
+    // Replaying verification alone would spend the retry without running it.
+    const waitingForValidation = interrupted?.unit_type === "validate-milestone"
+      && readMilestoneValidationRetryState(interrupted.unit_id) === "waiting";
+    if (interrupted && !hookStarted && !waitingForValidation) {
       return {
         kind: "stage",
         stage: "verify",

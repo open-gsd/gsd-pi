@@ -7,9 +7,9 @@
 //
 // The stored retry of a unit is the row on its newest dispatch that holds one.
 // It stays until it is released: the next close-out of the unit asks for no
-// retry, or the retry cap or the retry policy pauses auto-mode for a person. A
-// new dispatch of the unit does not release it, so a process that is killed in
-// the middle of the retry runs the retry again.
+// retry, or the retry cap or the retry policy pauses auto-mode for a person.
+// A new dispatch does not release it. Most interrupted retries run again.
+// Milestone validation spends its one retry as soon as that dispatch starts.
 //
 // Each retry of a unit opens a new dispatch row, so the rows of the earlier
 // dispatches are the failure history of the unit. The duplicate-failure check
@@ -116,6 +116,25 @@ export function readPreviousUnitRetry(unitType: string, unitId: string): Pending
      ORDER BY dispatch.id DESC
      LIMIT 1`,
   ).get({ ":unit_type": unitType, ":unit_id": unitId }) as StoredRetryRow | undefined);
+}
+
+/** A newer validation dispatch spends the retry, even if it never finishes. */
+export function readMilestoneValidationRetryState(milestoneId: string): "waiting" | "interrupted" | null {
+  if (!isDbAvailable()) return null;
+  const latest = _getAdapter()!.prepare(
+    `SELECT dispatch.status, retry.dispatch_id
+     FROM unit_dispatches dispatch
+     LEFT JOIN unit_dispatch_retries retry ON retry.dispatch_id = dispatch.id
+     WHERE dispatch.unit_type = 'validate-milestone' AND dispatch.unit_id = :mid
+     ORDER BY dispatch.id DESC LIMIT 1`,
+  ).get({ ":mid": milestoneId }) as { status: string; dispatch_id: number | null } | undefined;
+  if (!latest) return null;
+  if (!readPreviousUnitRetry("validate-milestone", milestoneId)) {
+    return latest.dispatch_id != null ? "waiting" : null;
+  }
+  // A new retry row means verification finished, even if the verdict changed.
+  return latest.dispatch_id == null && ["canceled", "paused", "stuck", "failed"].includes(latest.status)
+    ? "interrupted" : null;
 }
 
 /** True when the pre-execution check refused the plan of the unit and the retry is not released. */

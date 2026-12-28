@@ -11,7 +11,7 @@
 // createWiredDispatchAdapter tests) is asserted against the exported pure
 // decideOrchestratorDispatch helper.
 
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
@@ -47,13 +47,21 @@ import {
   insertTask,
   openDatabase,
 } from "../gsd-db.js";
+import { runFinalize } from "../auto/finalize.js";
+import { kernelAdvance } from "../auto/lifecycle-kernel.js";
+import type { IterationContext } from "../auto/types.js";
+import { decideFinalizeResult } from "../auto/workflow-kernel.js";
+import { postUnitPreVerification } from "../auto-post-unit.js";
+import { writeUnitRuntimeRecord } from "../unit-runtime.js";
 import { settleIterationRun } from "../auto/iteration-run.js";
 import { AutoSession } from "../auto/session.js";
 import { markWorkerCrashed, registerAutoWorker } from "../db/auto-workers.js";
 import { claimMilestoneLease, forceReleaseLeasesForWorker, getMilestoneLease, releaseMilestoneLease } from "../db/milestone-leases.js";
-import { getDispatchById, recordDispatchClaim } from "../db/unit-dispatches.js";
+import { runPostUnitVerification } from "../auto-verification.js";
+import { getValidationBlockMessageForBase } from "../validation-block-guard.js";
+import { getDispatchById, getRecentForUnit, markActiveForWorkerCanceled, markCompleted, markFailed, recordDispatchClaim, setDispatchStage } from "../db/unit-dispatches.js";
 import { executeResearchDecisionSave } from "../tools/research-decision.js";
-import { readStoredUnitRetry, storeUnitRetry } from "../db/unit-dispatch-retries.js";
+import { readPreviousUnitRetry, readStoredUnitRetry, storeUnitRetry } from "../db/unit-dispatch-retries.js";
 import { claimTestDispatch } from "./helpers/unit-dispatch.ts";
 import { seedCanonicalMergeReadyMilestone } from "./merge-ready-fixture.ts";
 import { claimTaskAttempt, settleTaskAttempt } from "../task-execution-domain-operation.js";
@@ -1122,6 +1130,193 @@ test("completeActiveUnit guard survives an intervening advance and blocks X→Y�
   if (third.kind !== "blocked") throw new Error("expected X→Y→X re-dispatch to be blocked");
   assert.equal(third.action, "stop");
   assert.match(third.reason, /completed-no-advance/);
+});
+
+function validationFixture(t: TestContext) {
+  const unit = { unitType: "validate-milestone", unitId: "M001" };
+  const f = makeFixture({
+    noTask: true,
+    dispatch: () => ({ action: "dispatch", ...unit, prompt: "Validate" }),
+  });
+  t.after(() => f.cleanup());
+  insertSlice({ id: "S01", milestoneId: "M001", title: "Done", status: "complete" });
+  insertTask({ id: "T01", milestoneId: "M001", sliceId: "S01", title: "Done", status: "complete" });
+  const notices: string[] = [];
+  f.ctx.ctx.ui.notify = (message: string) => { notices.push(message); };
+  const restart = async () => {
+    const worker = f.session.workerId!;
+    markWorkerCrashed(worker);
+    forceReleaseLeasesForWorker(worker);
+    closeDatabase();
+    openDatabase(join(f.base, ".gsd", "gsd.db"));
+    invalidateAllCaches();
+    const session = new AutoSession();
+    session.basePath = session.originalBasePath = f.base;
+    session.currentMilestoneId = "M001";
+    session.workerId = registerAutoWorker({ projectRootRealpath: normalizeRealPath(f.base) });
+    f.session = session;
+    f.orchestrator = createAutoOrchestrator({ ...f.ctx, session });
+    await f.orchestrator.start({ basePath: f.base, trigger: "manual" });
+  };
+  return { f, unit, restart, notices };
+}
+
+for (const verdict of ["needs-attention", "needs-remediation"]) {
+  for (const scenario of ["live", "restart", "interrupted"]) {
+    test(`#3250: ${verdict} starts one extra validation (${scenario}) and blocks plain auto`, async (t) => {
+      const { f, unit, restart, notices } = validationFixture(t);
+      const verify = () => {
+        f.session.currentUnit = { type: unit.unitType, id: unit.unitId, startedAt: Date.now() };
+        return runPostUnitVerification({ s: f.session, ctx: f.ctx.ctx, pi: f.ctx.pi }, async () => {});
+      };
+
+      const first = await f.orchestrator.advance();
+      assert.equal(first.kind, "advanced");
+      insertAssessment({
+        path: "milestones/M001/M001-VALIDATION.md", milestoneId: "M001",
+        status: verdict, scope: "milestone-validation", fullContent: `verdict: ${verdict}`,
+      });
+      assert.equal(await verify(), "retry");
+      await f.orchestrator.settle(first.dispatchId, "retry", "finalize-retry");
+      assert.ok(readStoredUnitRetry(unit.unitType, unit.unitId));
+      if (scenario !== "live") await restart();
+      assert.equal(await getValidationBlockMessageForBase(f.base, "auto"), null);
+      const retry = await f.orchestrator.advance();
+      assert.equal(retry.kind, "advanced");
+      assert.deepEqual(retry.unit, unit);
+      assert.notEqual(retry.dispatchId, first.dispatchId);
+
+      if (scenario === "interrupted") {
+        // Crash recovery terminated the running dispatch before it could verify.
+        markActiveForWorkerCanceled(f.session.workerId!, "crash-recovered");
+      } else {
+        if (verdict === "needs-attention") {
+          assert.equal(await verify(), "pause");
+          assert.ok(notices.some(message => message.includes("human review")));
+          await f.orchestrator.settle(retry.dispatchId, "failed", "human review");
+        } else {
+          assert.equal(await verify(), "retry");
+          await f.orchestrator.settle(retry.dispatchId, "retry", "finalize-retry");
+          assert.ok(notices.some(message => message.includes("failed finalize twice")));
+        }
+        assert.equal(readStoredUnitRetry(unit.unitType, unit.unitId), null);
+      }
+
+      await restart();
+      const message = await getValidationBlockMessageForBase(f.base, "auto") ?? "";
+      assert.match(message, /cannot run.*blocked by validation/);
+      if (scenario === "interrupted") assert.match(message, /second validation check was interrupted/i);
+      else assert.doesNotMatch(message, /interrupted/i);
+      assert.equal((await f.orchestrator.advance()).kind, "blocked");
+      assert.equal(getRecentForUnit(unit.unitId).length, 2);
+    });
+  }
+}
+
+const attention = "needs-attention";
+const remediation = "needs-remediation";
+for (const { verdicts, killAt } of [
+  { verdicts: [remediation, remediation] },
+  { verdicts: [attention, attention] },
+  { verdicts: [attention, remediation, remediation] },
+  { verdicts: [remediation, attention, remediation, attention] },
+  { verdicts: [attention, remediation], killAt: 1 },
+  { verdicts: [remediation, attention], killAt: 1 },
+  { verdicts: [attention, remediation], killAt: 2 },
+]) {
+  test(`#3250: finalize starts only two validations for ${verdicts.join(", ")} (kill at wait ${killAt ?? "none"})`, async (t) => {
+    const { f, unit, restart } = validationFixture(t);
+    const advance = () => {
+      f.session.orchestration = f.orchestrator;
+      return kernelAdvance(f.session, { executionGraphEnabled: false, emitSidecarDequeue() {} });
+    };
+    let historyAtSecondCheck = false;
+    for (const [index, verdict] of verdicts.entries()) {
+      const next = await advance();
+      if (next.kind === "blocked") break;
+      assert.equal(next.kind, "advanced");
+      assert.deepEqual(next.unit, unit);
+      const iteration = index + 1;
+      f.session.pendingOrchestrationDispatch = null;
+      const s = f.session;
+      s.active = true;
+      s.currentUnit = { type: unit.unitType, id: unit.unitId, startedAt: Date.now() };
+      writeUnitRuntimeRecord(f.base, unit.unitType, unit.unitId, s.currentUnit.startedAt, { phase: "dispatched" });
+      insertAssessment({
+        path: join(f.base, ".gsd", "milestones", "M001", "M001-VALIDATION.md"),
+        milestoneId: "M001", status: verdict, scope: "milestone-validation", fullContent: `verdict: ${verdict}`,
+      });
+
+      // Freeze only the backoff, after verification has written the retry and
+      // before the loop can settle this dispatch. Recovery cancels that row.
+      let signalWait!: () => void;
+      const waiting = new Promise<void>(resolve => { signalWait = resolve; });
+      const deps = {
+        clearUnitTimeout() {}, buildSnapshotOpts() { return {}; }, updateProgressWidget() {},
+        async stopAuto() {}, async pauseAuto() {}, recordVerificationPause() {}, emitJournalEvent() {},
+        postUnitPreVerification,
+        async runPostUnitVerification(...args: Parameters<typeof runPostUnitVerification>) {
+          if (iteration === 2) historyAtSecondCheck = !!readPreviousUnitRetry(unit.unitType, unit.unitId);
+          const result = await runPostUnitVerification(...args);
+          if (iteration === killAt && result === "retry") {
+            t.mock.timers.enable({ apis: ["setTimeout"] });
+            setImmediate(signalWait);
+          }
+          return result;
+        },
+      } as unknown as IterationContext["deps"];
+      const finishing = runFinalize(
+        { ctx: f.ctx.ctx, pi: f.ctx.pi, s, deps, prefs: undefined, iteration, flowId: "validation", nextSeq: () => 1 },
+        { ...unit, prompt: "", finalPrompt: "", pauseAfterUatDispatch: false, state: next.stateSnapshot,
+          mid: unit.unitId, midTitle: "Milestone", isRetry: iteration > 1, previousTier: undefined },
+        { consecutiveFinalizeTimeouts: 0 }, undefined, undefined, () => setDispatchStage(next.dispatchId, "verify"),
+      );
+      if (iteration === killAt) {
+        assert.equal(await Promise.race([waiting, finishing]), undefined, "expected verification backoff");
+        t.mock.timers.reset();
+        assert.ok(markActiveForWorkerCanceled(s.workerId!, "crash-recovered"));
+        await restart();
+        const blocked = await getValidationBlockMessageForBase(f.base, "auto");
+        if (iteration === 1) assert.equal(blocked, null);
+        else assert.match(blocked ?? "", /blocked by validation/);
+        continue;
+      }
+      const result = await finishing;
+      const decision = decideFinalizeResult(result.action === "continue"
+        ? { action: "continue", failureDetail: s.pendingVerificationRetry?.failureContext }
+        : result.action === "break" ? { action: "break", reason: result.reason } : { action: "next" });
+      assert.notEqual(decision.action, "complete");
+      const outcome = decision.action === "retry" ? "retry" : decision.action === "stop" ? "failed" : "completed";
+      await settleIterationRun({ ...unit, dispatchId: next.dispatchId }, outcome,
+        "ledgerErrorSummary" in decision ? decision.ledgerErrorSummary : "iteration-complete", false, {
+          markFailed, markCompleted, logWriteFailure(error) { throw error; },
+          completeActiveUnit: f.orchestrator.completeActiveUnit.bind(f.orchestrator),
+          retryActiveUnit: f.orchestrator.retryActiveUnit.bind(f.orchestrator),
+          abandonActiveUnit: f.orchestrator.abandonActiveUnit.bind(f.orchestrator),
+        });
+    }
+    assert.equal(getRecentForUnit(unit.unitId).length, 2);
+    assert.ok(historyAtSecondCheck, "pre-verification must retain the first retry until the second verdict is checked");
+    await restart();
+    assert.match(await getValidationBlockMessageForBase(f.base, "auto") ?? "", /blocked by validation/);
+    assert.equal((await f.orchestrator.advance()).kind, "blocked");
+    assert.equal(getRecentForUnit(unit.unitId).length, 2);
+  });
+}
+
+test("#3250: ship stays blocked while auto can run the stored validation", async (t) => {
+  const { f, unit } = validationFixture(t);
+  assert.equal(await getValidationBlockMessageForBase(f.base, "ship"), null);
+  assert.equal((await f.orchestrator.advance()).kind, "advanced");
+  insertAssessment({
+    path: "milestones/M001/M001-VALIDATION.md", milestoneId: "M001",
+    status: attention, scope: "milestone-validation", fullContent: `verdict: ${attention}`,
+  });
+  storeUnitRetry(unit.unitType, { unitId: unit.unitId, attempt: 1, failureContext: attention });
+  assert.equal(await getValidationBlockMessageForBase(f.base, "auto"), null);
+  for (const command of ["ship", "ship --force"]) {
+    assert.match(await getValidationBlockMessageForBase(f.base, command) ?? "", /blocked by validation/);
+  }
 });
 
 test("retryActiveUnit clears in-flight idempotency without marking the unit finalized", async (t) => {
