@@ -698,38 +698,30 @@ function pruneRemovedBundledExtensions(
     }
   } catch { /* non-fatal */ }
 
-  const removeFileIfStale = (fileName: string) => {
-    if (currentSourceFiles.has(fileName)) return  // still in bundle, not stale
-    const stale = join(extensionsDir, fileName)
-    try { if (existsSync(stale)) rmSync(stale, { force: true }) } catch { /* non-fatal */ }
+  const root = resolve(extensionsDir)
+  const removeIfStale = (name: string, directory: boolean) => {
+    if ((directory ? currentSourceDirs : currentSourceFiles).has(name)) return
+    // Manifests can move between platforms. Accept only one plain child name.
+    if (typeof name !== 'string' || !name || name === '.' || name === '..' || /[\\/:]/.test(name)) return
+    const stale = resolve(root, name)
+    if (dirname(stale) !== root) return
+    try { if (existsSync(stale)) rmSync(stale, { recursive: directory, force: true }) } catch { /* non-fatal */ }
   }
 
-  const removeDirIfStale = (dirName: string) => {
-    if (currentSourceDirs.has(dirName)) return  // still in bundle, not stale
-    const stale = join(extensionsDir, dirName)
-    try { if (existsSync(stale)) rmSync(stale, { recursive: true, force: true }) } catch { /* non-fatal */ }
+  if (Array.isArray(manifest?.installedExtensionRootFiles)) {
+    for (const file of manifest.installedExtensionRootFiles) removeIfStale(file, false)
   }
 
-  if (manifest?.installedExtensionRootFiles) {
-    // Manifest-based: remove previously-installed root files that are no longer bundled
-    for (const prevFile of manifest.installedExtensionRootFiles) {
-      removeFileIfStale(prevFile)
-    }
-  }
-
-  if (manifest?.installedExtensionDirs) {
-    // Manifest-based: remove previously-installed subdirectory extensions that are no longer bundled.
-    // Do not sweep unknown directories — those are user-created (#1853).
-    for (const prevDir of manifest.installedExtensionDirs) {
-      removeDirIfStale(prevDir)
-    }
+  // Only remove previously installed directories. Unknown directories belong to users (#1853).
+  if (Array.isArray(manifest?.installedExtensionDirs)) {
+    for (const dir of manifest.installedExtensionDirs) removeIfStale(dir, true)
   }
 
   // Always remove known stale files regardless of manifest state.
   // These were installed by pre-manifest versions so they may not appear in
   // installedExtensionRootFiles even when a manifest exists.
   // env-utils.js was moved from extensions/ root → gsd/ in v2.39.x (#1634)
-  removeFileIfStale('env-utils.js')
+  removeIfStale('env-utils.js', false)
 }
 
 /**
@@ -753,24 +745,30 @@ function pruneRemovedBundledExtensions(
 export function initResources(agentDir: string, skillsDir: string = join(agentDir, 'skills')): void {
   const currentVersion = getBundledGsdVersion()
   const currentHash = computeResourceFingerprint()
+  const initial = readManagedResourceManifest(agentDir)
   function needsRefresh(manifest: ManagedResourceManifest | null): boolean {
     if (!manifest || !isCurrentPackageManifest(manifest)) return true
-    if (manifest.gsdVersion !== currentVersion) return !newerManagedResourceVersion(manifest, currentVersion)
+    if (manifest.gsdVersion !== currentVersion) {
+      // A completed stamp already present on entry can be stale. Preserve a
+      // newer install only while it is being copied or if a peer just published it.
+      const changed = manifest.gsdVersion !== initial?.gsdVersion || manifest.syncedAt !== initial?.syncedAt
+      if ((manifest.incomplete || changed) && newerManagedResourceVersion(manifest, currentVersion)) return false
+      return true
+    }
     if (manifest.incomplete || manifest.contentHash !== currentHash) return true
     try {
-      if (hasMissingBundledResourceFiles(join(agentDir, 'extensions'), bundledExtensionsDir)) return true
+      const extensionsDir = join(agentDir, 'extensions')
+      pruneStaleSiblingFiles(bundledExtensionsDir, extensionsDir)
+      maintainResourceDirectories(agentDir, skillsDir, manifest)
+      return hasMissingBundledResourceFiles(extensionsDir, bundledExtensionsDir)
     } catch (error) {
       // A peer may have started replacing directories during the unlocked walk.
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return true
       throw error
     }
-    // Stale siblings are pruned by syncResourceDir on the refresh path.
-    pruneStaleSiblingFiles(bundledExtensionsDir, join(agentDir, 'extensions'))
-    maintainResourceDirectories(agentDir, skillsDir, manifest)
-    return false
   }
 
-  if (!needsRefresh(readManagedResourceManifest(agentDir))) return
+  if (!needsRefresh(initial)) return
   mkdirSync(agentDir, { recursive: true })
   const lock = tryResourceLock(agentDir)
   try {

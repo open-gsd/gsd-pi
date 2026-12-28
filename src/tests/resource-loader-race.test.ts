@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { chmodSync, closeSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import test, { type TestContext } from "node:test";
 
 function fixture(t: TestContext) {
@@ -23,7 +23,7 @@ function fixture(t: TestContext) {
     rmSync(home, { recursive: true, force: true });
   });
 
-  function start(pause = false, renameFailures = 0) {
+  function start(pause = false, renameFailures = 0, cleanup?: "observe" | "drift") {
     const loader = new URL("../resource-loader" + (import.meta.url.endsWith(".ts") ? ".ts" : ".js"), import.meta.url);
     const child = spawn(process.execPath, [...process.execArgv, "--input-type=module", "-e", `
       import { initResources, setBundledResourcesDirForTests, setAfterResourceSyncForTests,
@@ -44,6 +44,18 @@ function fixture(t: TestContext) {
             }
           }
           return rename(from, to);
+        };
+        syncBuiltinESMExports();
+      }
+      if (${!!cleanup}) {
+        const remove = fs.rmSync;
+        fs.rmSync = (path, options) => {
+          if (${cleanup === "observe"}) {
+            appendFileSync("removed", JSON.stringify(path) + "\\n");
+            return;
+          }
+          remove(path, options);
+          if (path.endsWith("retired")) remove("agent/extensions/demo/index.ts", { force: true });
         };
         syncBuiltinESMExports();
       }
@@ -226,4 +238,76 @@ test("manifest replacement and direct write failures do not stop startup", async
   await start().finish();
   assert.equal(readFileSync(skill, "utf8"), "complete");
   assert.ok(!readdirSync(agent).some(name => name.endsWith(".tmp")));
+});
+
+function editManifest(agent: string, changes: object) {
+  const path = join(agent, "managed-resources.json");
+  const manifest = JSON.parse(readFileSync(path, "utf8"));
+  writeFileSync(path, JSON.stringify({ ...manifest, ...changes }));
+}
+
+test("a completed newer version at startup does not prevent a repair", async t => {
+  const { agent, skill, start } = fixture(t);
+  await start().finish();
+  editManifest(agent, { gsdVersion: "9999.0.0" });
+  writeFileSync(skill, "changed");
+  await start().finish();
+  assert.equal(readFileSync(skill, "utf8"), "complete");
+});
+
+test("headless query repairs a completed newer version before loading resources", async t => {
+  const { home, agent } = fixture(t);
+  const workflow = join(agent, "GSD-WORKFLOW.md");
+  writeFileSync(workflow, "changed");
+  writeFileSync(join(agent, "managed-resources.json"), JSON.stringify({
+    packageName: "@opengsd/gsd-pi", gsdVersion: "9999.0.0",
+  }));
+  mkdirSync(join(home, ".gsd"));
+  const result = spawnSync(process.execPath, [join(process.cwd(), "dist/bootstrap.js"), "headless", "query"], {
+    cwd: home, encoding: "utf8", timeout: 60000,
+    env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: home, USERPROFILE: home,
+      GSD_HOME: home, TMPDIR: home, TEMP: home, TMP: home, GSD_SKIP_RTK_INSTALL: "1" },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(readFileSync(workflow, "utf8"), readFileSync("dist/resources/GSD-WORKFLOW.md", "utf8"));
+});
+
+test("a newer incomplete refresh is left alone", async t => {
+  const { agent, skill, start } = fixture(t);
+  await start().finish();
+  editManifest(agent, { gsdVersion: "9999.0.0", incomplete: true });
+  writeFileSync(skill, "in progress");
+  await start().finish();
+  assert.equal(readFileSync(skill, "utf8"), "in progress");
+});
+
+test("cleanup considers only plain names from both manifest lists", async t => {
+  const { agent, home, start } = fixture(t);
+  await start().finish();
+  const invalid = ["", ".", "..", "../x", "..\\x", "C:x", "/x", "custom/index.ts"];
+  writeFileSync(join(agent, "x"), "user");
+  writeFileSync(join(agent, "extensions/x"), "user");
+  if (process.platform !== "win32") {
+    for (const name of ["..\\x", "C:x"]) writeFileSync(join(agent, "extensions", name), "user");
+  }
+  mkdirSync(join(agent, "extensions/retired"));
+  writeFileSync(join(agent, "extensions/old.js"), "old");
+  editManifest(agent, {
+    installedExtensionDirs: [...invalid, "retired"],
+    installedExtensionRootFiles: [...invalid, "old.js"],
+  });
+  // Record removal requests without performing any unexpected deletion.
+  await start(false, 0, "observe").finish();
+  const removed = readFileSync(join(home, "removed"), "utf8").trim().split("\n").map(line => resolve(home, JSON.parse(line)));
+  assert.deepEqual(removed, [join(agent, "extensions", "old.js"), join(agent, "extensions", "retired")]);
+});
+
+test("a missing bundled file after cleanup triggers a copy", async t => {
+  const { agent, start } = fixture(t);
+  await start().finish();
+  mkdirSync(join(agent, "extensions/retired"));
+  editManifest(agent, { installedExtensionDirs: ["retired"] });
+  await start(false, 0, "drift").finish();
+  assert.ok(!readdirSync(join(agent, "extensions")).includes("retired"));
+  assert.equal(readFileSync(join(agent, "extensions/demo/index.ts"), "utf8"), "complete");
 });

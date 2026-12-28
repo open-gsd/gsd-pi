@@ -377,6 +377,11 @@ if (cliFlags.messages[0] === 'graph') {
   process.exit(0)
 }
 
+// Headless commands sync before checking for a newer install so a stale
+// version stamp can be repaired. An active newer install still trips the gate.
+if (cliFlags.messages[0] === 'headless' || cliFlags.messages[0] === 'quick') {
+  initResources(agentDir)
+}
 exitIfManagedResourcesAreNewer(agentDir)
 
 // Early TTY check — must come before heavy initialization to avoid dangling
@@ -563,10 +568,6 @@ if (cliFlags.messages[0] === 'read') {
 // `gsd headless` — run auto-mode without TUI
 if (cliFlags.messages[0] === 'headless') {
   await ensureRtkBootstrap()
-  // Sync bundled resources before headless runs (#3471). Without this,
-  // headless-query loads from src/resources/ while auto/interactive load
-  // from ~/.gsd/agent/extensions/ — different extension copies diverge.
-  initResources(agentDir)
   const { runHeadless, parseHeadlessArgs } = await import('./headless.js')
   await runHeadless(parseHeadlessArgs(process.argv))
   // runHeadless is expected to terminate the process. If it returns, fail loud
@@ -578,7 +579,6 @@ if (cliFlags.messages[0] === 'headless') {
 // `gsd headless quick <task>`. Always route through headless, even when a TTY
 // is attached, so task arguments can never fall through to the empty composer.
 if (cliFlags.messages[0] === 'quick') {
-  initResources(agentDir)
   await runHeadlessCommand(buildHeadlessCommandArgs(cliFlags))
 }
 
