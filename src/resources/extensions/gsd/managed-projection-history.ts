@@ -1920,6 +1920,31 @@ function removeMutationContent(
   handle.removeFileViaGuardExact(path, identity, path, scope === "tree", digest);
 }
 
+// A stop between creating a private file and saving its identity leaves a file
+// that only its random name in the journal explains. The journal can reproduce
+// every byte, so replay deletes the file and the operation creates it again.
+function removeUnsavedMutationFiles(
+  handle: ProjectionRootIdentityLock, mutation: PersistedManagedProjectionMutation,
+): void {
+  if (mutation.operation === "remove-tree" || mutation.exchangeState !== null) return;
+  const empty = Buffer.alloc(0);
+  const slots: [string | null, string | null, Buffer][] = [
+    [mutation.replacementPath ?? mutation.quarantinePath, mutation.placeholderIdentity, empty],
+    [mutation.exchangeGuardPath, mutation.exchangeGuardIdentity, empty],
+  ];
+  if (mutation.operation === "write") {
+    slots.push([mutation.temporaryPath, mutation.temporaryIdentity, Buffer.from(mutation.content!, mutation.encoding!)]);
+  }
+  for (const [path, savedIdentity, allowed] of slots) {
+    if (path === null || savedIdentity !== null || !handle.pathExists(path) || handle.pathKind(path) !== "file") continue;
+    const identity = handle.pathIdentity(path);
+    const bytes = handle.readFile(path);
+    if (identity === mutation.replacementIdentity || identity === mutation.quarantineIdentity
+      || !bytes.equals(allowed.subarray(0, bytes.length))) continue;
+    handle.removeFileViaGuardExact(path, identity, path, false, `sha256:${createHash("sha256").update(bytes).digest("hex")}`);
+  }
+}
+
 function applyWriteMutation(
   handle: ProjectionRootIdentityLock,
   mutation: PersistedManagedProjectionMutation,
@@ -2008,22 +2033,16 @@ function applyWriteMutation(
     if (mutation.replacementIdentity !== null && mutation.replacementIdentity !== "-") {
       throw new Error("managed projection target identity changed");
     }
-    mutation.placeholderIdentity = handle.prepareFileTemporary(mutation.logicalPath, Buffer.alloc(0));
-    persistMutation(handle, mutation);
-    exchangeMutationPaths(
-      handle,
-      mutation,
-      mutation.logicalPath,
-      mutation.temporaryPath!,
-      mutation.placeholderIdentity,
-      mutation.temporaryIdentity!,
-      false,
-    );
-    if (handle.pathExists(mutation.temporaryPath!)) {
-      removePlaceholder(handle, mutation.temporaryPath!, mutation.placeholderIdentity, mutation.logicalPath, false);
+    // The rename never replaces a file, so a new target needs no placeholder.
+    if (handle.pathIdentity(mutation.temporaryPath!) !== mutation.temporaryIdentity
+      || !handle.readFile(mutation.temporaryPath!).equals(expected)
+      || handle.quarantineFile(mutation.temporaryPath!, mutation.logicalPath) !== mutation.temporaryIdentity) {
+      retireExchangeWithRetainedEvidence(handle, mutation);
     }
     return;
   }
+  // The target appeared after the journal recorded that there was none.
+  if (mutation.replacementIdentity === "-") retireExchangeWithRetainedEvidence(handle, mutation);
   if (mutation.replacementIdentity === null) {
     mutation.replacementIdentity = handle.pathIdentity(mutation.logicalPath);
     persistMutation(handle, mutation);
@@ -2319,6 +2338,7 @@ function recoverManagedProjectionMutations(
       join(journalRoot(targetRoot), name),
     );
     try {
+      removeUnsavedMutationFiles(handle, mutation);
       retainMovedPlaceholder(handle, mutation.exchangeGuardPath, mutation.exchangeGuardIdentity, mutation.logicalPath);
       const slot = mutation.temporaryPath ?? mutation.logicalPath;
       if (handle.pathExists(slot)) retainMovedPlaceholder(handle, slot, mutation.placeholderIdentity, mutation.logicalPath);
