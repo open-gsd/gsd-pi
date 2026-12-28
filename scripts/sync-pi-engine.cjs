@@ -173,7 +173,7 @@ function changedHostFiles(pinnedSrc, candidateSrc, seam) {
     walkFiles(root, (file) => {
       const rel = toPosix(relative(root, file))
       if (!isDeletedBySeam(rel, seam)) return
-      const content = readFileSync(file, 'utf8')
+      const content = readFileSync(file, 'utf8').replaceAll('\r\n', '\n')
       files.set(rel, rel.endsWith('.ts') ? normalizeSource(content) : content)
     })
     return files
@@ -301,6 +301,8 @@ function syncAll(destRoot, config, files, ref, owned) {
   }
   // Before the first write: staging must not read, copy or change anything through a link.
   for (const root of [upstreamRoot, pinned].filter(Boolean)) assertNoLinks(root, Object.keys(config.packageMap))
+  // The clone takes time, so look at the destination again.
+  checkDestination(destRoot)
   const overlayRoot = join(ROOT, config.overlayDir || 'scripts/pi-overlay')
   const review = { conflicts: [], joined: [], hostFiles: [], newImports: [], staleDeletes: [] }
   let pinnedStage = null

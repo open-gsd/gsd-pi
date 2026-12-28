@@ -32,10 +32,11 @@ function moduleNames(content) {
     else if (ts.isImportTypeNode(node)) name = node.argument.literal
     else if (ts.isExternalModuleReference(node)) name = node.expression
     else if (ts.isModuleDeclaration(node)) name = node.name
+    while (name && ts.isParenthesizedExpression(name)) name = name.expression
     if (name && ts.isStringLiteralLike(name)) {
       const start = name.getStart(source) + 1
       const end = name.end - 1
-      found.push({ name: content.slice(start, end), start, end, sideEffect: ts.isImportDeclaration(node) && !node.importClause })
+      found.push({ name: name.text, start, end, sideEffect: ts.isImportDeclaration(node) && !node.importClause })
     }
     ts.forEachChild(node, visit)
   }
@@ -47,7 +48,9 @@ function rewriteModuleNames(content, rewrite) {
   let result = ''
   let last = 0
   for (const entry of moduleNames(content).sort((a, b) => a.start - b.start)) {
-    result += content.slice(last, entry.start) + rewrite(entry.name, entry)
+    const next = rewrite(entry.name, entry)
+    if (next === entry.name) continue
+    result += content.slice(last, entry.start) + next.replace(/[\\'"`]/g, '\\$&')
     last = entry.end
   }
   return result + content.slice(last)

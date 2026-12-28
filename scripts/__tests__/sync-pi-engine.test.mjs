@@ -366,7 +366,7 @@ test('staging sends imports of deleted files to the host and keeps the files tha
 })
 
 // Stage a small coding agent release and return the listed paths per heading.
-function stageRelease(t, { pinned, candidate, overlay = {}, link, args = ['--ref', 'v2.0.0'], prepare = () => {} }) {
+function stageRelease(t, { pinned, candidate, overlay = {}, link, args = ['--ref', 'v2.0.0'], prepare = () => {}, env = {} }) {
   const root = mkdtempSync(join(tmpdir(), 'pi-release-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const repository = join(root, 'pi')
@@ -396,7 +396,7 @@ function stageRelease(t, { pinned, candidate, overlay = {}, link, args = ['--ref
   }))
   const dest = prepare({ root, fixture }) || join(root, 'dest')
   const result = spawnSync(process.execPath, ['scripts/sync-pi-engine.cjs', '--dest', dest, ...args], {
-    cwd: fixture, encoding: 'utf8', env: { ...process.env, GSD_PI_UPSTREAM_ROOT: '' },
+    cwd: fixture, encoding: 'utf8', env: { ...process.env, GSD_PI_UPSTREAM_ROOT: '', ...env },
   })
   const list = (heading) => {
     const lines = result.stderr.split('\n')
@@ -454,6 +454,8 @@ test('staging lists changed files that GSD deletes, and new imports of them', (t
     pinned: {
       'src/core/sdk.ts': 'export const sdk = 1\n',
       'src/core/agent-session.ts': 'import { a } from "./a.js"\n',
+      'src/core/export-html/line-ends.ts': 'a\nb\n',
+      'src/core/export-html/line-ends.css': 'a\nb\n',
       'src/core/export-html/template.css': 'a {}\n',
       'src/modes/old.ts': 'x\n',
       'src/modes/interactive/theme/theme.ts': 'const first = 1\n',
@@ -463,6 +465,8 @@ test('staging lists changed files that GSD deletes, and new imports of them', (t
     candidate: {
       'src/core/sdk.ts': 'export const sdk = 2\n',
       'src/core/agent-session.ts': 'import { a } from "./a.ts"\n',
+      'src/core/export-html/line-ends.ts': 'a\r\nb\r\n',
+      'src/core/export-html/line-ends.css': 'a\r\nb\r\n',
       'src/core/export-html/template.css': 'b {}\n',
       'src/modes/new.ts': 'x\n',
       'src/modes/interactive/theme/theme.ts': 'const first = 2\n',
@@ -500,6 +504,8 @@ test('staging reads and rewrites imports by syntax, in every form', (t) => {
         "export const load = () => import(/* why */ './agent-session.ts')",
         'export type C = import("./agent-session").C',
         "import { near } from './near.ts'",
+        'export const parens = () => import(("./agent-session.ts"))',
+        'export { D } from "./agent-\\u0073ession.ts"',
         '',
       ].join('\n'),
       'src/core/text.ts': 'const text = \'from "./agent-session.ts"\'\n// import("./agent-session.ts")\n',
@@ -515,6 +521,8 @@ test('staging reads and rewrites imports by syntax, in every form', (t) => {
     "export const load = () => import(/* why */ '@gsd/agent-core')",
     'export type C = import("@gsd/agent-core").C',
     "import { near } from './near.js'",
+    'export const parens = () => import(("@gsd/agent-core"))',
+    'export { D } from "@gsd/agent-core"',
     '',
   ].join('\n'))
   assert.equal(read('src/core/text.ts'), 'const text = \'from "./agent-session.ts"\'\n// import("./agent-session.ts")\n')
@@ -630,6 +638,25 @@ for (const args of [['--ref'], ['--ref', ''], ['--ref=v2.0.0'], ['--ref', '--dry
     assert.equal(existsSync(dest), false)
   })
 }
+
+test('staging checks the destination again after the clone', { skip: process.platform === 'win32' }, (t) => {
+  const template = mkdtempSync(join(tmpdir(), 'pi-template-'))
+  t.after(() => rmSync(template, { recursive: true, force: true }))
+  const env = { GIT_TEMPLATE_DIR: template }
+  const { result, fixture } = stageRelease(t, {
+    pinned: {}, candidate: {}, env,
+    // Git runs this hook at the end of each clone. It replaces the destination by a link into the repository.
+    prepare: ({ root, fixture }) => {
+      mkdirSync(join(fixture, 'inside'))
+      mkdirSync(join(template, 'hooks'))
+      writeFileSync(join(template, 'hooks/post-checkout'), '#!/bin/sh\nln -sfn "$PI_INSIDE" "$PI_DEST"\n', { mode: 0o755 })
+      Object.assign(env, { PI_INSIDE: join(fixture, 'inside'), PI_DEST: join(root, 'dest') })
+    },
+  })
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /outside the repo/)
+  assert.deepEqual(readdirSync(join(fixture, 'inside')), [])
+})
 
 test('staging stops with one sentence if the overlay has Windows line endings', (t) => {
   const files = { 'src/a.ts': 'const a = 1\nconst b = 1\n' }
