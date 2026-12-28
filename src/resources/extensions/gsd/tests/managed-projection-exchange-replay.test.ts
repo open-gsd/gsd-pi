@@ -600,7 +600,9 @@ test("a transient error quoting the retirement phrase in a path is not a retirem
   assert.deepEqual(loadUnboundProjectionEvidence(fixture.base), []);
 });
 
-function journalFixture(t: TestContext, operation: "write" | "remove" | "remove-tree", fresh = false) {
+// "reserved" is a new file as earlier versions wrote it: they saved the
+// identity of an empty placeholder at the target before the first exchange.
+function journalFixture(t: TestContext, operation: "write" | "remove" | "remove-tree", fresh: boolean | "reserved" = false) {
   const base = mkdtempSync(join(tmpdir(), "gsd-journal-"));
   t.after(() => cleanupFixture(base));
   const root = join(base, ".gsd");
@@ -611,6 +613,12 @@ function journalFixture(t: TestContext, operation: "write" | "remove" | "remove-
   if (!fresh) writeFileSync(tree ? join(path, "old.md") : path, "original");
   const writing = operation === "write";
   const mutation = beginManagedProjectionMutation(path, operation, writing ? "new" : null, writing ? "utf8" : null)!;
+  if (fresh === "reserved") {
+    mutation.temporaryIdentity = mutation.handle.prepareFileTemporary(mutation.temporaryPath!, Buffer.from("new"));
+    mutation.placeholderIdentity = mutation.handle.prepareFileTemporary(mutation.logicalPath, Buffer.alloc(0));
+    const { handle: _handle, journalPath, targetRoot: _targetRoot, ...saved } = mutation;
+    writeFileSync(journalPath, JSON.stringify({ ...saved, operation: "v2-write" }));
+  }
   mutation.handle.close();
   const right = join(root, (mutation.replacementPath ?? mutation.quarantinePath)!);
   const guard = join(root, mutation.exchangeGuardPath);
@@ -711,7 +719,7 @@ for (const operation of ["remove-tree", "remove", "write"] as const) {
 
 for (const fresh of [true, false]) {
   test(`publication cleanup retains edits in a ${fresh ? "new" : "replacement"} write placeholder`, (t) => {
-    const { base, path, root, interrupt, mutation } = journalFixture(t, "write", fresh);
+    const { base, path, root, interrupt, mutation } = journalFixture(t, "write", fresh && "reserved");
     assert.throws(() => interrupt((method, args) => {
       if (fresh ? method === "prepareFileTemporary" && args[0] === mutation.exchangeGuardPath
         : method === "writeFile" && existsSync(path) && readFileSync(path).length === 0) {
@@ -799,7 +807,7 @@ for (const mode of ["legacy", "remove", "recreated", "junction", "late file"]) {
 }
 
 test("write guard restaging survives a crash before the new guard is created", (t) => {
-  const { base, root, path, guard, mutation, interrupt } = journalFixture(t, "write", true);
+  const { base, root, path, guard, mutation, interrupt } = journalFixture(t, "write", "reserved");
   assert.throws(() => interrupt(method => {
     if (method === "exchangePaths") throw new Error("exchange stopped");
   }), /exchange stopped/);
@@ -824,7 +832,7 @@ test("write guard restaging survives a crash before the new guard is created", (
 });
 
 test("write guard refuses to move a replacement occupant of the placeholder", (t) => {
-  const { base, root, path, mutation, interrupt } = journalFixture(t, "write", true);
+  const { base, root, path, mutation, interrupt } = journalFixture(t, "write", "reserved");
   const slot = join(root, mutation.temporaryPath!);
   assert.throws(() => interrupt((method, args, handle) => {
     if (method !== "exchangePaths") return;
@@ -840,7 +848,7 @@ test("write guard refuses to move a replacement occupant of the placeholder", (t
 });
 
 test("write guard retains bytes added to the initial publication placeholder", (t) => {
-  const { base, root, path, mutation, interrupt } = journalFixture(t, "write", true);
+  const { base, root, path, mutation, interrupt } = journalFixture(t, "write", "reserved");
   interrupt(method => {
     if (method === "exchangePaths") writeFileSync(path, userBytes);
   });
