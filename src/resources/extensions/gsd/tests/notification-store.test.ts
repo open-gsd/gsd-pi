@@ -444,6 +444,18 @@ describe("notification-store", () => {
     assert.equal(readNotifications().length, 2);
   });
 
+  test("structured occurrence is scoped to the verified session, not notification prose", () => {
+    initNotificationStore(tmp);
+    const meta = { kind: "uat-needs-human", scope: "M001/S01", occurrence: { attempt: 1 } };
+    appendNotification("first", "warning", "notify", { ...meta, sessionId: "session-a" });
+    appendNotification("reworded", "warning", "notify", { ...meta, sessionId: "session-a" });
+    appendNotification("first", "warning", "notify", { ...meta, sessionId: "session-b" });
+    appendNotification("first", "warning", "notify", { ...meta, sessionId: "session-a", occurrence: { attempt: 2 } });
+    assert.equal(readNotifications().length, 3);
+    assert.deepEqual(readNotifications().map(entry => entry.sessionId).sort(), ["session-a", "session-a", "session-b"]);
+    assert.equal(getUnreadCount(), 3);
+  });
+
   test("readNotifications filters by kind and scope", () => {
     initNotificationStore(tmp);
     appendNotification("a", "info", "notify", { kind: "auto-stop", scope: "M005" });

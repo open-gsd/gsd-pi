@@ -2378,6 +2378,7 @@ export async function executeUatResultSave(
   params: UatResultSaveParams,
   basePath: string = process.cwd(),
   invocation: PlanningInvocation = internalPlanningInvocation(),
+  notificationSessionId?: string,
 ): Promise<ToolExecutionResult> {
   const unitGuard = blockIfWrongAutoUnit("run-uat", "save_uat_result");
   if (unitGuard) return unitGuard;
@@ -2506,6 +2507,7 @@ export async function executeUatResultSave(
         "notify",
         {
           kind: "uat-needs-human",
+          sessionId: notificationSessionId,
           scope: `${run.params.milestoneId}/${run.params.sliceId}`,
           // Stable occurrence identity (#2935): one notification per UAT attempt.
           occurrence: {

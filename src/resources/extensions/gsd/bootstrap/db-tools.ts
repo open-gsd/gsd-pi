@@ -7,6 +7,7 @@ import { SUMMARY_SAVE_CONTENT_MAX_LENGTH } from "@opengsd/contracts";
 import { existsSync } from "node:fs";
 import { getErrorMessage } from "../error-utils.js";
 import { piExecutionInvocation } from "../execution-invocation.js";
+import { notificationSessionId } from "../notification-identity.js";
 import { incrementLegacyTelemetry } from "../legacy-telemetry.js";
 import { piPlanningInvocation } from "../planning-invocation.js";
 import { loadEffectiveGSDPreferences } from "../preferences.js";
@@ -835,6 +836,7 @@ export function registerDbTools(pi: ExtensionAPI): void {
 			params,
 			resolveWorkflowToolBasePath(_ctx, params),
 			piExecutionInvocation("gsd_uat_result_save", toolCallId),
+			notificationSessionId(_ctx),
 		);
 	};
 

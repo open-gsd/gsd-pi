@@ -21,6 +21,8 @@ export type NotificationSource = "notify" | "workflow-logger";
 export interface NotificationMeta {
   kind?: string;
   scope?: string;
+  /** Host session identity, when the producer can verify it. Local history only. */
+  sessionId?: string;
   /**
    * Stable occurrence identity supplied by an adopted producer (#2935). When
    * present it is the ONLY dedup key: same occurrence collapses, a distinct
@@ -39,6 +41,7 @@ export interface NotificationEntry {
   read: boolean;
   kind?: string;
   scope?: string;
+  sessionId?: string;
 }
 
 // ─── Constants ──────────────────────────────────────────────────────────
@@ -101,8 +104,8 @@ export function appendNotification(
     const occKey = JSON.stringify(
       Object.keys(meta.occurrence).sort().map((k) => [k, meta.occurrence?.[k]]),
     );
-    // Workspace-scoped only: severity and source are not part of occurrence identity.
-    occDedupKey = `${_basePath}:occ:${occKey}`;
+    // Workspace- and session-scoped: severity and source are not part of occurrence identity.
+    occDedupKey = JSON.stringify([_basePath, meta.sessionId ?? null, occKey]);
     if (_occurrenceSeen.has(occDedupKey)) return;
   } else {
     const identity = meta?.kind ? `${meta.kind}:${meta.scope ?? ""}` : persistedMessage;
@@ -127,6 +130,7 @@ export function appendNotification(
     read: false,
     ...(meta?.kind ? { kind: meta.kind } : {}),
     ...(meta?.scope ? { scope: meta.scope } : {}),
+    ...(meta?.sessionId ? { sessionId: meta.sessionId } : {}),
   };
 
   try {

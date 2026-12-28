@@ -13,6 +13,7 @@ import { debugLog } from "../debug-logger.js";
 import { logWarning } from "../workflow-logger.js";
 import { getContextPauseAction } from "../auto-budget.js";
 import { unimportedLedgerUnits } from "../metrics.js";
+import { notificationSessionId } from "../notification-identity.js";
 import { BUDGET_THRESHOLDS, type IterationContext, type PhaseResult } from "./types.js";
 import type { AutoSession } from "./session.js";
 
@@ -85,9 +86,13 @@ export async function runGuards(
         : `Stop directive: ${first.text}`;
 
       ctx.ui.notify(label, "warning");
+      const sessionId = notificationSessionId(ctx);
       deps.sendDesktopNotification(
         "GSD", label, "warning", "stop-directive",
         basename(s.originalBasePath || s.basePath),
+        sessionId ? { identity: { projectScope: s.originalBasePath || s.basePath, sessionId,
+          occurrence: { captureId: first.id, transition: isBacktrack ? "backtrack" : "stop" },
+        } } : undefined,
       );
 
       // Pause first — Ensures auto-mode stops even if later steps fail

@@ -2573,7 +2573,7 @@ test("executeUatResultSave surfaces the worktree validation path and notificatio
         },
       ],
       notes: "Automatable checks passed; layout taste needs a human.",
-    } as unknown as Parameters<typeof executeUatResultSave>[0], worktree));
+    } as unknown as Parameters<typeof executeUatResultSave>[0], worktree, undefined, "fixture-uat-session"));
 
     assert.equal(result.isError, undefined);
     assert.equal(result.details.verdict, "PASS");
@@ -2595,6 +2595,7 @@ test("executeUatResultSave surfaces the worktree validation path and notificatio
     assert.equal(notifications.length, 1);
     assert.equal(notifications[0].severity, "warning");
     assert.equal(notifications[0].source, "notify");
+    assert.equal(notifications[0].sessionId, "fixture-uat-session");
     assert.equal(
       notifications[0].message,
       "UAT for M001/S07 has NEEDS-HUMAN checks awaiting human validation",

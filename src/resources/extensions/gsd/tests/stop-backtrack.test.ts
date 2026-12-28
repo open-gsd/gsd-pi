@@ -99,20 +99,21 @@ test("an executor that writes Status: resolved to CAPTURES.md does not silence t
 
 // ─── Stop guard (runGuards) ───────────────────────────────────────────────────
 
-function guardContext(basePath: string): { ic: IterationContext; pauses: number[] } {
+function guardContext(basePath: string): { ic: IterationContext; pauses: number[]; deliveries: unknown[][] } {
   const pauses: number[] = [];
+  const deliveries: unknown[][] = [];
   const ic = {
-    ctx: { ui: { notify: () => {} } },
+    ctx: { ui: { notify: () => {} }, sessionManager: { getSessionId: () => "stop-fixture-session" } },
     pi: {},
     s: { basePath, originalBasePath: basePath },
     deps: {
       pauseAuto: async () => { pauses.push(1); },
-      sendDesktopNotification: () => {},
+      sendDesktopNotification: (...args: unknown[]) => { deliveries.push(args); },
       getManifestStatus: async () => null,
     },
     prefs: undefined,
   } as unknown as IterationContext;
-  return { ic, pauses };
+  return { ic, pauses, deliveries };
 }
 
 test("stop guard: a stop capture pauses auto with CAPTURES.md deleted", async () => {
@@ -120,12 +121,13 @@ test("stop guard: a stop capture pauses auto with CAPTURES.md deleted", async ()
   const id = appendCapture(tmp, "halt execution");
   markCaptureResolved(tmp, id, "stop", "Halt", "User stop", "M005");
   rmSync(join(tmp, ".gsd", "CAPTURES.md"));
-  const { ic, pauses } = guardContext(tmp);
+  const { ic, pauses, deliveries } = guardContext(tmp);
 
   const result = await runGuards(ic, "M005");
 
   assert.deepEqual([result.action, result.action === "break" && result.reason], ["break", "user-stop"]);
   assert.equal(pauses.length, 1);
+  assert.deepEqual(deliveries[0]?.[5], { identity: { projectScope: tmp, sessionId: "stop-fixture-session", occurrence: { captureId: id, transition: "stop" } } });
   assert.equal(loadAllCaptures(tmp)[0]!.executed, true);
   assert.equal((await runGuards(ic, "M005")).action, "next", "the executed directive does not pause again");
   rmSync(tmp, { recursive: true, force: true });

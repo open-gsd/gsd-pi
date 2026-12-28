@@ -7,6 +7,7 @@ import { delimiter, resolve } from "node:path";
 import type { NotificationPreferences } from "./types.js";
 import { loadEffectiveGSDPreferences } from "./preferences.js";
 import { sendRemoteNotification as _sendRemoteNotification } from "../remote-questions/notify.js";
+import { notificationDeliveryKey, type NotificationDeliveryIdentity } from "./notification-identity.js";
 
 /** Swappable dispatcher for remote notifications — exported so tests can mock it. */
 export const remoteNotificationDispatcher = {
@@ -29,6 +30,33 @@ interface BellStream {
 
 const executablePathCache = new Map<string, string | null>();
 
+// This adapter only records remote transport attempts in this process. A replay
+// has no effect on the in-app history or the underlying action state.
+const REMOTE_OCCURRENCE_CAP = 256;
+const remoteOccurrences = new Map<string, object>();
+
+function dispatchRemoteNotification(title: string, message: string, identity?: NotificationDeliveryIdentity): void {
+  const key = identity ? notificationDeliveryKey(identity) : undefined;
+  if (key === undefined) {
+    // Unknown identity preserves the existing fire-and-forget behavior.
+    void remoteNotificationDispatcher.send(title, message).catch(() => {});
+    return;
+  }
+  if (remoteOccurrences.has(key)) return;
+  const admission = {};
+  remoteOccurrences.set(key, admission);
+  if (remoteOccurrences.size > REMOTE_OCCURRENCE_CAP) remoteOccurrences.delete(remoteOccurrences.keys().next().value!);
+  const release = () => {
+    // An evicted occurrence can be admitted again while its old attempt settles.
+    if (remoteOccurrences.get(key) === admission) remoteOccurrences.delete(key);
+  };
+  // In-flight repeats collapse; an unaccepted or failed attempt remains retryable.
+  void remoteNotificationDispatcher.send(title, message).then(accepted => {
+    if (!accepted) release();
+  }, release);
+}
+
+
 /**
  * Send a native desktop notification. Non-blocking, non-fatal.
  * macOS: osascript, Linux: notify-send, Windows: skipped.
@@ -39,7 +67,7 @@ export function sendDesktopNotification(
   level: NotifyLevel = "info",
   kind: NotificationKind = "complete",
   projectName?: string,
-  deps: { notifications?: NotificationPreferences } = {},
+  deps: { notifications?: NotificationPreferences; identity?: NotificationDeliveryIdentity } = {},
 ): void {
   // When a projectName is provided and the title is the default "GSD",
   // replace it with a project-qualified title for multi-project clarity.
@@ -51,7 +79,7 @@ export function sendDesktopNotification(
 
   // Remote notifications fire independently of desktop preferences.
   // sendRemoteNotification handles "not configured" gracefully (early return).
-  void remoteNotificationDispatcher.send(title, message).catch(() => {});
+  dispatchRemoteNotification(title, message, deps.identity);
 
   if (!shouldSendDesktopNotification(kind, notifications)) return;
 

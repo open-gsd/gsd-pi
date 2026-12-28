@@ -18,14 +18,14 @@ import { PER_REQUEST_TIMEOUT_MS } from "./types.js";
  * SECURITY: This is intentionally one-way. Never use remote channels
  * to collect secrets or sensitive values.
  */
-export async function sendRemoteNotification(title: string, message: string): Promise<void> {
+export async function sendRemoteNotification(title: string, message: string): Promise<boolean> {
   let config: ResolvedConfig | null;
   try {
     config = resolveRemoteConfig();
   } catch {
-    return; // Remote not configured — skip silently
+    return false; // Remote not configured — skip silently
   }
-  if (!config) return;
+  if (!config) return false;
 
   try {
     switch (config.channel) {
@@ -39,8 +39,10 @@ export async function sendRemoteNotification(title: string, message: string): Pr
         await sendTelegramNotification(config, title, message);
         break;
     }
+    return true; // Transport accepted it; this is not evidence that a person saw it.
   } catch {
     // Non-fatal — remote notifications are best-effort
+    return false;
   }
 }
 
@@ -58,6 +60,7 @@ async function sendSlackNotification(config: ResolvedConfig, title: string, mess
     signal: AbortSignal.timeout(PER_REQUEST_TIMEOUT_MS),
   });
   if (!response.ok) throw new Error(`Slack HTTP ${response.status}`);
+  if ((await response.json() as { ok?: boolean }).ok !== true) throw new Error("Slack did not accept the notification");
 }
 
 async function sendDiscordNotification(config: ResolvedConfig, title: string, message: string): Promise<void> {
@@ -87,4 +90,5 @@ async function sendTelegramNotification(config: ResolvedConfig, title: string, m
     signal: AbortSignal.timeout(PER_REQUEST_TIMEOUT_MS),
   });
   if (!response.ok) throw new Error(`Telegram HTTP ${response.status}`);
+  if ((await response.json() as { ok?: boolean }).ok !== true) throw new Error("Telegram did not accept the notification");
 }

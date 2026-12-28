@@ -7,6 +7,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@gsd/pi-coding-agent";
 
 import type { AutoSession } from "./session.js";
+import type { NotificationDeliveryIdentity } from "../notification-identity.js";
 import type { AutoTerminalOutcome } from "./contracts.js";
 import type { ErrorContext, IterationData, UnitPhaseResult } from "./types.js";
 import type { AutoPauseBlockerKind } from "../recovery-policy.js";
@@ -197,6 +198,7 @@ export interface LoopDeps {
     kind: string,
     category: string,
     projectName?: string,
+    deps?: { identity?: NotificationDeliveryIdentity },
   ) => void;
   setActiveMilestoneId: (basePath: string, mid: string) => void;
   pruneQueueOrder: (basePath: string, pendingIds: string[]) => void;
