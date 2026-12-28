@@ -540,8 +540,7 @@ async function runValidateMilestonePostCheck(
 
   const validationUnit = s.currentUnit;
   const validationBudget = verificationBudget(validationUnit.type, validationUnit.id);
-  // Artifact verification clears "verification" before this check. Preserve
-  // the verdict's one retry across dispatches until resolution or human review.
+  // Track repeated needs-attention verdicts until resolution or human review.
   const attentionBudget = { ...validationBudget, kind: "validation-attention" } as const;
   const releaseAttentionRetry = (): void => {
     if (!readUnitBudget(s.unclaimedUnitBudgets, attentionBudget)) return;
@@ -653,6 +652,7 @@ async function runValidateMilestonePostCheck(
 
   if (verdict !== "needs-remediation") {
     releaseAttentionRetry();
+    clearValidationRetry();
     await persistMilestoneValidationGate(
       "pass",
       "none",
@@ -670,6 +670,7 @@ async function runValidateMilestonePostCheck(
   // re-validate per the #3596/#3670 fix.
   if (incompleteSliceCount > 0) {
     releaseAttentionRetry();
+    clearValidationRetry();
     await persistMilestoneValidationGate(
       "pass",
       "none",

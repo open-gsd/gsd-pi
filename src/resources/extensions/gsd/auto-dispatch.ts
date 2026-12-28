@@ -105,7 +105,7 @@ import {
 } from "./verification-source-integrity.js";
 import { internalExecutionInvocation } from "./execution-invocation.js";
 import { readUnitBudget } from "./db/unit-dispatch-budgets.js";
-import { hasStoredPreExecutionRetry, readStoredCommitRepairRetry, readStoredUnitRetry } from "./db/unit-dispatch-retries.js";
+import { hasStoredPreExecutionRetry, readMilestoneValidationRetryState, readStoredCommitRepairRetry } from "./db/unit-dispatch-retries.js";
 import {
   grantMilestoneValidationWaiver,
   type MilestoneValidationWaiverReason,
@@ -1509,7 +1509,7 @@ export const DISPATCH_RULES: DispatchRule[] = [
       const trivialVariant = await getMilestonePipelineVariant(mid) === "trivial";
 
       if ((prefs?.phases?.skip_milestone_validation || trivialVariant) &&
-          !readStoredUnitRetry("validate-milestone", mid)) {
+          readMilestoneValidationRetryState(mid) !== "waiting") {
         const skipReason = trivialVariant ? "trivial-scope" : "preference";
         // Preview: skip the waiver commit but keep the downstream guarded
         // dispatch decision identical.

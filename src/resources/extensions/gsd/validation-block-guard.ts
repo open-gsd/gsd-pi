@@ -7,6 +7,7 @@ import { isInAutoWorktree } from "./auto-worktree-entry.js";
 import { getAutoWorktreePath } from "./auto-worktree-path-resolution.js";
 import { ensureDbOpen } from "./bootstrap/dynamic-tools.js";
 import { refreshWorkflowDatabaseFromDisk } from "./db-workspace.js";
+import { readMilestoneValidationRetryState } from "./db/unit-dispatch-retries.js";
 import { getIsolationMode } from "./preferences.js";
 import { deriveState, invalidateStateCache } from "./state.js";
 import type { GSDState } from "./types.js";
@@ -167,5 +168,9 @@ export async function getValidationBlockMessageForBase(
   refreshWorkflowDatabaseFromDisk();
   invalidateStateCache();
   const state = await deriveValidationBlockState(base);
+  if (/^ship(?:\s|$)/.test(attemptedCommand.trim()) && state.phase === "validating-milestone"
+      && state.activeMilestone && readMilestoneValidationRetryState(state.activeMilestone.id) === "waiting") {
+    return `/gsd ${attemptedCommand.trim()} cannot run because the active milestone is blocked by validation. Run /gsd auto to finish the second check.`;
+  }
   return formatValidationBlockedMessage(state, attemptedCommand);
 }

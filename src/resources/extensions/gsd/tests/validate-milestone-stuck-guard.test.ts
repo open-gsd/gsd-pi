@@ -12,7 +12,8 @@ import { AutoSession } from "../auto/session.ts";
 import { readSourceRevisionForRecord } from "../verification-source-integrity.ts";
 import { deriveStateFromDb } from "../state.ts";
 import { DISPATCH_RULES } from "../auto-dispatch.ts";
-import { readStoredUnitRetry } from "../db/unit-dispatch-retries.ts";
+import { getLatestForUnit, markCanceled } from "../db/unit-dispatches.ts";
+import { readStoredUnitRetry, storeUnitRetry } from "../db/unit-dispatch-retries.ts";
 import { claimTestDispatch } from "./helpers/unit-dispatch.ts";
 import { clearPathCache } from "../paths.ts";
 import {
@@ -20,6 +21,7 @@ import {
   openDatabase,
   closeDatabase,
   insertAssessment,
+  deleteAssessmentByScope,
   insertMilestone,
   insertSlice,
   executeDomainOperation,
@@ -227,20 +229,31 @@ describe("validate-milestone stuck-loop guard (#4094)", () => {
       insertSlice({ id: "S01", milestoneId: "M001", title: "Done", status: "complete" });
       writeCanonicalValidation("inconclusive", readSourceRevisionForRecord(tempDir, undefined) ?? undefined);
       writeValidationFile("needs-attention");
-      claimTestDispatch(tempDir, { milestoneId: "M001", unitType: "validate-milestone", unitId: "M001" });
+      const dispatch = claimTestDispatch(tempDir, { milestoneId: "M001", unitType: "validate-milestone", unitId: "M001" });
       const s = makeMockSession(tempDir, "validate-milestone", "M001");
       assert.equal(await runPostUnitVerification({ s, ctx: makeMockCtx(), pi: makeMockPi() } as VerificationContext, async () => {}), "retry");
       const rule = DISPATCH_RULES.find(candidate => candidate.name === "validating-milestone → validate-milestone");
       assert.ok(rule);
-      const state = await deriveStateFromDb(tempDir);
-      const result = await rule.match({
-        basePath: tempDir, mid: "M001", midTitle: title, state: { ...state, phase: "validating-milestone" },
+      const match = async () => rule.match({
+        basePath: tempDir, mid: "M001", midTitle: title, state: await deriveStateFromDb(tempDir),
         prefs: { phases: { skip_milestone_validation: skip === "preference" } },
       });
+      const result = await match();
       assert.equal(_getAdapter()!.prepare("SELECT * FROM workflow_waivers").all().length, 0);
       assert.equal(result?.action, "dispatch");
       assert.equal(result.unitType, "validate-milestone");
       assert.equal(result.unitId, "M001");
+
+      // Reassessment removes the verdict after an interrupted second check.
+      // The earlier dispatch still holds a retry, but it has already run.
+      dispatch.claimNext();
+      markCanceled(getLatestForUnit("M001")!.id, "crash-recovered");
+      deleteAssessmentByScope("M001", "milestone-validation");
+      invalidateAllCaches();
+      assert.ok(readStoredUnitRetry("validate-milestone", "M001"));
+      const afterReassessment = await match();
+      assert.equal(_getAdapter()!.prepare("SELECT * FROM workflow_waivers").all().length, 1);
+      assert.ok(afterReassessment?.action !== "dispatch" || afterReassessment.unitType !== "validate-milestone");
     });
   }
 
@@ -467,6 +480,9 @@ describe("validate-milestone stuck-loop guard (#4094)", () => {
     insertSlice({ id: "S02", milestoneId: "M001", title: "Remediation", status: "queued" });
     writeValidationFile("needs-remediation");
 
+    const dispatch = claimTestDispatch(tempDir, { milestoneId: "M001", unitType: "validate-milestone", unitId: "M001" });
+    storeUnitRetry("validate-milestone", { unitId: "M001", attempt: 1, failureContext: "needs-remediation" });
+    dispatch.claimNext();
     const ctx = makeMockCtx();
     const pi = makeMockPi();
     const pauseAutoMock = mock.fn(async () => {});
@@ -475,6 +491,7 @@ describe("validate-milestone stuck-loop guard (#4094)", () => {
     const result = await runPostUnitVerification({ s, ctx, pi } as VerificationContext, pauseAutoMock);
 
     assert.equal(result, "continue");
+    assert.equal(readStoredUnitRetry("validate-milestone", "M001"), null);
     assert.equal(pauseAutoMock.mock.callCount(), 0);
   });
 
@@ -483,6 +500,9 @@ describe("validate-milestone stuck-loop guard (#4094)", () => {
     insertSlice({ id: "S01", milestoneId: "M001", title: "Slice 1", status: "complete" });
     writeValidationFile("pass");
 
+    const dispatch = claimTestDispatch(tempDir, { milestoneId: "M001", unitType: "validate-milestone", unitId: "M001" });
+    storeUnitRetry("validate-milestone", { unitId: "M001", attempt: 1, failureContext: "needs-remediation" });
+    dispatch.claimNext();
     const ctx = makeMockCtx();
     const pi = makeMockPi();
     const pauseAutoMock = mock.fn(async () => {});
@@ -491,6 +511,7 @@ describe("validate-milestone stuck-loop guard (#4094)", () => {
     const result = await runPostUnitVerification({ s, ctx, pi } as VerificationContext, pauseAutoMock);
 
     assert.equal(result, "continue");
+    assert.equal(readStoredUnitRetry("validate-milestone", "M001"), null);
     assert.equal(pauseAutoMock.mock.callCount(), 0);
   });
 

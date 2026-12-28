@@ -32,7 +32,7 @@ import {
   type SliceRead,
   type TaskRead,
 } from '../../db/lifecycle-read.js';
-import { readPreviousUnitRetry, readStoredUnitRetry } from '../../db/unit-dispatch-retries.js';
+import { readMilestoneValidationRetryState } from '../../db/unit-dispatch-retries.js';
 import { readProjectMilestoneSequence } from '../../db/writers/project-milestone-sequence.js';
 import {
   readinessNeedsDiscussion,
@@ -300,12 +300,9 @@ async function handleAllSlicesDone(
   };
 
   // Let the validation gate run its stored check before blocking for a person.
-  if (verdict === undefined || (
-    (verdict === 'needs-attention' || verdict === 'needs-remediation') &&
-    readStoredUnitRetry('validate-milestone', activeMilestone.id) !== null &&
-    // A newer dispatch already started the retry, even if it crashed before closeout.
-    readPreviousUnitRetry('validate-milestone', activeMilestone.id) === null
-  )) {
+  const retry = verdict === 'needs-attention' || verdict === 'needs-remediation'
+    ? readMilestoneValidationRetryState(activeMilestone.id) : null;
+  if (verdict === undefined || retry === 'waiting') {
     return buildDerivedState(
       context,
       'validating-milestone',
@@ -313,6 +310,7 @@ async function handleAllSlicesDone(
     );
   }
 
+  const interruption = retry === 'interrupted' ? 'The second validation check was interrupted.\n' : '';
   // All roadmap slices are done (enforced by caller) and verdict is
   // needs-remediation — remediation cannot progress without new slices.
   // Return blocked instead of re-dispatching validate-milestone (#4506).
@@ -321,7 +319,7 @@ async function handleAllSlicesDone(
       context,
       'blocked',
       `Resolve ${activeMilestone.id} validation attention before proceeding.`,
-      { blockers: [formatNeedsAttentionBlocker(activeMilestone.id)] },
+      { blockers: [interruption + formatNeedsAttentionBlocker(activeMilestone.id)] },
     );
   }
 
@@ -330,7 +328,7 @@ async function handleAllSlicesDone(
       context,
       'blocked',
       `Resolve ${activeMilestone.id} remediation before proceeding.`,
-      { blockers: [formatNeedsRemediationBlocker(activeMilestone.id)] },
+      { blockers: [interruption + formatNeedsRemediationBlocker(activeMilestone.id)] },
     );
   }
 
