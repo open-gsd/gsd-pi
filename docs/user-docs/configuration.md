@@ -479,7 +479,9 @@ A post-unit hook with its own model tries that model and its listed fallbacks. I
 
 When OpenAI is unavailable, a name such as `openai/gpt-6.1-sol` can still resolve to `openrouter/openai/gpt-6.1-sol`. This can incur charges on OpenRouter.
 
-If a provider rejects your sign-in, GSD tries the models you listed for that step at other providers. This can include a paid model. Use `provider/model` to specify a route. A bare model name must match exactly one available provider. If none qualifies, GSD pauses. Run `/login` to restore access. A 403 permission error still pauses the run.
+When GSD recognizes a rejected sign-in, it tries the models you listed for that step at other providers. These can include paid models. For the rest of that run, recovery stays on the written routes even after a different error. It skips providers that refused sign-in and excludes profile defaults and the session fallback. A bare model name must match exactly one available provider.
+
+If no listed alternative qualifies, GSD pauses. Some expired sign-ins still pause, including a token refresh that reports `400 invalid_grant`. A 403 permission error also pauses the run. Use `/login` to restore access.
 
 ### Community Provider Extensions
 

@@ -433,3 +433,87 @@ test("3229: distinguish refused sign-ins from other errors", async () => {
     assert.equal(isAuthRejection(message), false, message);
   }
 });
+
+for (const laterError of ["429 rate limit exceeded", "400 invalid argument"]) {
+  test(`3229: ${laterError} after a refusal cannot add the session model`, async (t) => {
+    const h = harness(t, execChain(primary, alternative), [codex, listed, start], "execute-task");
+    await h.fail(expired);
+    await h.fail(laterError);
+    assert.deepEqual(h.set, [alternative]);
+    assert.equal(h.turns(), 1);
+  });
+
+  for (const type of ["hook/review", "execute-task"]) {
+    test(`3229: ${type} keeps the written route on ${laterError} after a refusal`, async (t) => {
+      const prefs = type === "execute-task" ? execChain : chain;
+      const h = harness(t, prefs(primary, "google/gem", alternative), [
+        codex, model("google/gem"), model("openrouter/" + alternative), start,
+      ], type);
+      await h.fail(expired);
+      await h.fail(laterError);
+      assert.deepEqual(h.set, ["google/gem"]);
+      assert.equal(h.turns(), 1);
+    });
+  }
+}
+
+test("3229: profile defaults cannot hide the written list after a refusal", async (t) => {
+  // The budget profile supplies execution_simple, which normally outranks execution.
+  const prefs = ["token_profile: budget", ...execChain(primary, alternative, "google/gem")];
+  const h = harness(t, prefs, [codex, listed, model("google/gem"), start], "execute-task-simple");
+  await h.fail(expired);
+  assert.deepEqual(h.set, [alternative]);
+  await h.fail("400 invalid argument");
+  assert.deepEqual(h.set, [alternative, "google/gem"]);
+});
+
+for (const message of [
+  "401 Your OpenAI account has been deactivated",
+  "401 This organization has been disabled",
+  "401 Your credit balance is too low",
+  "401 Payment required",
+]) {
+  test(`3229: pause on ${message}`, async (t) => {
+    const h = harness(t, chain(primary, alternative), [codex, listed, start]);
+    await h.fail(message);
+    assert.deepEqual(h.set, []);
+    assert.equal(h.turns(), 0);
+    assert.equal(autoSession.paused, true);
+  });
+}
+
+test("3229: a late refusal from the previous provider cannot reject the new provider", async (t) => {
+  const h = harness(t, chain(primary, alternative, "google/gem"), [codex, listed, model("google/gem")]);
+  const event = { messages: [{ role: "assistant", stopReason: "error", provider: codex.provider, errorMessage: expired }] };
+  await h.fail(expired, event);
+  await h.fail(expired, event);
+  assert.deepEqual(h.set, [alternative]);
+  assert.equal(h.turns(), 1);
+  assert.equal(autoSession.active, true);
+  assert.equal(h.notes.filter(note => note.includes("refused the sign-in")).length, 1);
+});
+
+for (const type of ["hook/review", "execute-task"]) {
+  test(`repeat: ${type} visits each entry once across repeated 400 errors`, async (t) => {
+    const prefs = type === "execute-task" ? execChain : chain;
+    const h = harness(t, prefs(primary, alternative, primary), [codex, listed, start], type);
+    for (let i = 0; i < 6 && autoSession.active; i++) await h.fail("400 invalid argument");
+    assert.deepEqual(h.set, [alternative, primary]);
+    assert.equal(h.turns(), 2);
+    assert.equal(autoSession.paused, true);
+  });
+}
+
+test("repeat: recovery reaches entries after the second occurrence before pausing", async (t) => {
+  const h = harness(t, chain(primary, alternative, primary, "google/gem"), [codex, listed, model("google/gem")]);
+  for (let i = 0; i < 6 && autoSession.active; i++) await h.fail("400 invalid argument");
+  assert.deepEqual(h.set, [alternative, primary, "google/gem"]);
+  assert.equal(autoSession.paused, true);
+});
+
+test("repeat: bare and qualified names for one model cannot restart the list", async (t) => {
+  const h = harness(t, chain(primary, alternative, codex.id), [codex, listed]);
+  for (let i = 0; i < 6 && autoSession.active; i++) await h.fail("400 invalid argument");
+  assert.deepEqual(h.set, [alternative, primary]);
+  assert.equal(autoSession.paused, true);
+});

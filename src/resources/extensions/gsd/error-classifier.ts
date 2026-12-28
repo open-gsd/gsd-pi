@@ -256,7 +256,7 @@ const TOKEN_REJECTION_RE =
 export function isAuthRejection(errorMsg: string, classification = classifyError(errorMsg)): boolean {
   return (classification.kind === "permanent" || classification.kind === "unknown")
     && !isTerminalToolSurfaceError(errorMsg)
-    && !/\b403\b|forbidden|billing|quota|suspended/i.test(errorMsg)
+    && !/\b403\b|forbidden|billing|quota|suspended|deactivated|disabled|credit|payment/i.test(errorMsg)
     && (AUTH_REJECTION_RE.test(errorMsg) || TOKEN_REJECTION_RE.test(errorMsg));
 }
 

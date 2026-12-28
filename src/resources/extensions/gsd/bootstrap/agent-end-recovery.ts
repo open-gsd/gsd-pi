@@ -147,7 +147,9 @@ type ProviderModelFallbackParams = {
 };
 
 // A resumed or repeated unit gets a new object, so a repaired sign-in is eligible again.
-const refusedProviders = new WeakMap<NonNullable<typeof autoSession.currentUnit>, Set<string>>();
+type UnitRun = NonNullable<typeof autoSession.currentUnit>;
+const refusedProviders = new WeakMap<UnitRun, Set<string>>();
+const nextRepeatedEntry = new WeakMap<UnitRun, number>();
 
 /** Try configured fallbacks, then the start model unless the hook has its own list. Returns true if switched. */
 async function tryProviderModelFallback(params: ProviderModelFallbackParams): Promise<boolean> {
@@ -163,22 +165,27 @@ async function tryProviderModelFallback(params: ProviderModelFallbackParams): Pr
     refusedProviders.set(unit, refused);
   }
 
-  // Profile defaults are not consent to switch providers after a sign-in refusal.
-  const modelConfig = resolveModelWithFallbacksForUnit(unitType, basePath, undefined, undefined, params.authRejected);
+  // Keep the same restrictions if a later turn fails for a different reason.
+  const strict = Boolean(refused);
+  const modelConfig = resolveModelWithFallbacksForUnit(unitType, basePath, undefined, undefined, strict);
   const availableModels = ctx.modelRegistry.getAvailable();
 
   if (modelConfig && modelConfig.fallbacks.length > 0) {
     const entries = [fallbackCandidate(modelConfig.primary), ...modelConfig.fallbacks.map(fallbackCandidate)]
       .map(entry => ({ ...entry, model: resolveModelId(entry.id, availableModels, rejectedProvider) }));
-    // Advance by position. Looking up each successive id can loop on duplicate entries.
-    // On a refusal, reconsider the list in order, excluding every refused provider.
+    // A provider/model pair alone cannot identify which occurrence failed on the next turn.
+    const routes = entries.map(({ id, model }) => model ? `${model.provider}/${model.id}` : id);
+    const repeated = new Set(routes).size < entries.length;
+    const resumeAt = repeated && unit ? nextRepeatedEntry.get(unit) : undefined;
     const failed = params.authRejected ? -1 : entries.findIndex(({ id, model }) => model
       ? model.provider === rejectedProvider && model.id === rejectedId
       : id === rejectedId || id === `${rejectedProvider}/${rejectedId}`);
-    for (const next of entries.slice(failed + 1)) {
+    for (let index = resumeAt ?? failed + 1; index < entries.length; index++) {
+      const next = entries[index]!;
+      if (repeated && unit) nextRepeatedEntry.set(unit, index + 1);
       const candidate = next.model;
       if (!candidate || refused?.has(candidate.provider.toLowerCase())) continue;
-      if (params.authRejected) {
+      if (strict) {
         // Normal resolution accepts provider aliases and OpenRouter-style ids.
         // Here require the exact route or a bare id with one available provider.
         const id = next.id.trim().toLowerCase();
@@ -217,14 +224,15 @@ async function tryProviderModelFallback(params: ProviderModelFallbackParams): Pr
         }
       }
     }
+    // Once a repeated list has continued across turns, do not restart it via the session model.
+    if (resumeAt !== undefined) return false;
   }
 
-  if (params.authRejected || (unitType.startsWith("hook/") && modelConfig)) return false;
+  if (strict || (unitType.startsWith("hook/") && modelConfig)) return false;
 
   const sessionModel = getAutoModeStartModel();
   if (
     sessionModel &&
-    !refused?.has(sessionModel.provider.toLowerCase()) &&
     !(sessionModel.provider === rejectedProvider && sessionModel.id === rejectedId) &&
     !isModelUnavailable(basePath, sessionModel.provider, sessionModel.id)
   ) {
@@ -1013,6 +1021,9 @@ export async function handleAgentEnd(
     const signInError = rawErrorMsg || (/^\s*provider error\b/i.test(displayMsg) ? displayMsg : "");
     if (event.willRetry !== true && isAuthRejection(signInError, cls)) {
       const provider = ctx.model?.provider;
+      // A second copy of the previous provider's refusal can arrive after the switch.
+      const messageProvider = typeof lastMsg.provider === "string" ? lastMsg.provider.trim() : "";
+      if (provider && messageProvider && messageProvider !== provider) return;
       const switched = await tryProviderModelFallback({
         ctx,
         pi,
