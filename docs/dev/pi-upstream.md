@@ -88,7 +88,7 @@ git rm -r -q --cached "packages/pi-*" scripts/pi-overlay
 git checkout HEAD -- "packages/pi-*" scripts/pi-overlay
 ```
 
-The sync prepares the pinned version and the candidate in the same way: it moves the theme, removes the Pi modules that GSD owns and rewrites imports to our form (`.js`, `@gsd/*`). Then it joins each overlay file that Pi changed. An import that differs only in form is no conflict. Imports in `src/` are found by syntax, so text in strings and comments is no import. Only the package names (`@earendil-works/pi-*`) change everywhere. The sync and the installer refuse links in Pi's packages.
+The sync prepares the pinned version and the candidate in the same way: it moves the theme, removes the Pi modules that GSD owns and rewrites imports to our form (`.js`, `@gsd/*`). Then it joins each overlay file that Pi changed. An import that differs only in form is no conflict. Imports in `src/` are found by syntax, so text in strings and comments is no import. Only the package names (`@earendil-works/pi-*` and the older `@mariozechner/pi-*`) change everywhere. The sync and the installer refuse links in Pi's packages.
 
 The command returns 1 if one of these lists has an entry:
 
@@ -124,7 +124,7 @@ pnpm install --lockfile-only
 pnpm install --frozen-lockfile
 ```
 
-The installer replaces engine source, tests, catalog, schemas, install lock, the coding agent's `docs/`, `scripts/generate-references.ts` and the changelog. GSD keeps its other scripts, binary entry points, workspace configuration and test runners. Review the change in `pnpm-lock.yaml`.
+The installer replaces engine source, tests, catalog, schemas, install lock, the changelog, and `docs/` and `scripts/generate-references.ts` of each package that has them. Today that is only the coding agent. GSD keeps its other scripts, binary entry points, workspace configuration and test runners. Review the change in `pnpm-lock.yaml`.
 
 ### 4. Generate the model data
 
