@@ -8,6 +8,9 @@ This changelog starts from the `open-gsd/gsd-pi` ownership baseline. Earlier pro
 
 ## [Unreleased]
 
+### Fixed
+- Command values use the tools in `allowedCommandPrefixes` from global settings, or in `GSD_ALLOWED_COMMAND_PREFIXES`. Add your tool there. An empty list in the settings turns command values off. Put pipes into a script. Package refs use letters, digits and `._/@+-` and cannot start with a hyphen.
+
 ## [1.24.0] - 2026-12-28
 
 ### Breaking Changes

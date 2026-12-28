@@ -268,7 +268,7 @@ Configuration for `pi.registerProvider()`.
 | `isReady` | `() => boolean` | No | Readiness check before auth checks. Called synchronously, once per model, from the UI: it must not block (no sync child processes or I/O). Answer from a cache and refresh it in the background. |
 | `settleReadiness` | `() => Promise<unknown>` | No | Async companion to `isReady`. Resolves once `isReady()` reflects a current readiness probe. Awaited at startup and before readiness-gated actions, so a cold cache is not mistaken for "not ready". |
 | `baseUrl` | `string` | Conditional | API endpoint. Required when defining models. |
-| `apiKey` | `string` | Conditional | API key or env var name. Required when defining models (unless OAuth). |
+| `apiKey` | `string` | Conditional | Literal API key or environment variable reference such as `$PROXY_API_KEY`. Required when defining models (unless OAuth). |
 | `api` | `Api` | Conditional | API type (`"anthropic-messages"`, `"openai-responses"`, etc.). Required at provider or model level. |
 | `streamSimple` | `(model, context, options?) => AssistantMessageEventStream` | No | Custom API stream handler |
 | `headers` | `Record<string, string>` | No | Custom request headers |
