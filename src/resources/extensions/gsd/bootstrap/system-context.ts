@@ -14,7 +14,7 @@ import { resolveAllSkillReferences, renderPreferencesForSystemPrompt, loadEffect
 import { renderRuntimeContractForSystemPrompt } from "../runtime-contract.js";
 import { resolveModelWithFallbacksForUnit } from "../preferences-models.js";
 import { gsdRoot, resolveGsdRootFile, resolveSliceFile, resolveTaskFile, resolveTaskFiles, resolveTasksDir, relSliceFile, relSlicePath, relTaskFile } from "../paths.js";
-import { extractIntroAndRules } from "../knowledge-parser.js";
+import { cleanKnowledgeText, extractIntroAndRules, fitRules, knowledgeCharLimit } from "../knowledge-parser.js";
 import { knowledgeUnavailableBlock, readKnowledgeMarkdown, readUnimportedPatternsAndLessons } from "../knowledge-projection.js";
 import { isDbAvailable } from "../gsd-db.js";
 import { ensureCodebaseMapFresh, readCodebaseMap } from "../codebase-generator.js";
@@ -39,10 +39,8 @@ import { discoverAgents } from "../../subagent/agents.js";
 export { GSD_CONTEXT_MESSAGE_SENTINEL };
 
 const DEFAULT_CONTEXT_MESSAGE_MAX_CHARS = 4_000;
-const DEFAULT_KNOWLEDGE_MAX_CHARS = 12_000;
 const DEFAULT_CODEBASE_MAX_CHARS = 8_000;
 const MIN_CONTEXT_MESSAGE_MAX_CHARS = 1_000;
-const MIN_KNOWLEDGE_MAX_CHARS = 1_000;
 
 const CONTEXT_MAINTENANCE_KEY_SEPARATOR = "\0";
 const contextMaintenanceCompletedForSession = new Set<string>();
@@ -692,7 +690,7 @@ export function loadKnowledgeBlock(gsdHomeDir: string, cwd: string): { block: st
   const globalKnowledgePath = join(gsdHomeDir, "agent", "KNOWLEDGE.md");
   if (existsSync(globalKnowledgePath)) {
     try {
-      const content = readFileSync(globalKnowledgePath, "utf-8").trim();
+      const content = cleanKnowledgeText(readFileSync(globalKnowledgePath, "utf-8")).trim();
       if (content) {
         globalSizeKb = Buffer.byteLength(content, "utf-8") / 1024;
         globalKnowledge = content;
@@ -727,36 +725,21 @@ export function loadKnowledgeBlock(gsdHomeDir: string, cwd: string): { block: st
     return { block: "", globalSizeKb: 0 };
   }
 
-  const parts: string[] = [];
-  if (globalKnowledge) {
-    parts.push(`## Global Knowledge\nSource: \`${globalKnowledgePath}\`\n\n${globalKnowledge}`);
+  // When both do not fit, each one is sure of half the limit.
+  const globalHead = globalKnowledge ? `## Global Knowledge\nSource: \`${globalKnowledgePath}\`\n\n` : "";
+  const projectHead = projectKnowledge ? `## Project Knowledge\nSource: \`${knowledgePath}\`\n\n` : "";
+  const separator = globalKnowledge && projectKnowledge ? "\n\n" : "";
+  const limit = knowledgeCharLimit();
+  if (limit !== null) {
+    const room = limit - globalHead.length - projectHead.length - separator.length;
+    projectKnowledge = fitRules(projectKnowledge, Math.max(Math.floor(room / 2), room - globalKnowledge.length)).text;
+    globalKnowledge = fitRules(globalKnowledge, room - projectKnowledge.length).text;
   }
-  if (projectKnowledge) {
-    parts.push(`## Project Knowledge\nSource: \`${knowledgePath}\`\n\n${projectKnowledge}`);
-  }
-  const body = limitKnowledgeBlock(parts.join("\n\n"), getKnowledgeCharLimit());
+  const body = `${globalHead}${globalKnowledge}${separator}${projectHead}${projectKnowledge}`;
   return {
     block: `\n\n[KNOWLEDGE — Rules from KNOWLEDGE.md (Patterns and Lessons reach the LLM via the memory block)]\n\n${body}`,
     globalSizeKb,
   };
-}
-
-function getKnowledgeCharLimit(): number | null {
-  const raw = process.env.PI_GSD_KNOWLEDGE_MAX_CHARS;
-  if (!raw) return DEFAULT_KNOWLEDGE_MAX_CHARS;
-  if (raw === "0") return null;
-  const parsed = Number(raw);
-  if (!Number.isFinite(parsed) || parsed < MIN_KNOWLEDGE_MAX_CHARS) {
-    return DEFAULT_KNOWLEDGE_MAX_CHARS;
-  }
-  return Math.floor(parsed);
-}
-
-function limitKnowledgeBlock(content: string, limit: number | null): string {
-  if (!limit || content.length <= limit) return content;
-  const suffix = "\n\n[Knowledge Truncated]\nFull KNOWLEDGE.md content remains available at the source path(s) above; read on demand only if this excerpt lacks a required rule.";
-  const headBudget = Math.max(0, limit - suffix.length);
-  return `${content.slice(0, headBudget).trimEnd()}${suffix}`;
 }
 
 function buildWorktreeContextBlock(basePath: string): string {

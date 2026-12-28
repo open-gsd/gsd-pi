@@ -12,11 +12,54 @@ import { join, dirname } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 
-import { buildExecuteTaskPrompt, buildPlanSlicePrompt, buildReactiveExecutePrompt, buildResearchSlicePrompt, inlineDependencySummaries } from "../auto-prompts.js";
+import type { ExtensionContext } from "@gsd/pi-coding-agent";
+
+import {
+  buildCompleteMilestonePrompt,
+  buildCompleteSlicePrompt,
+  buildDiscussMilestonePrompt,
+  buildDiscussProjectPrompt,
+  buildDiscussRequirementsPrompt,
+  buildExecuteTaskPrompt,
+  buildGateEvaluatePrompt,
+  buildParallelResearchSlicesPrompt,
+  buildPlanMilestonePrompt,
+  buildPlanSlicePrompt,
+  buildReactiveExecutePrompt,
+  buildReassessRoadmapPrompt,
+  buildRefineSlicePrompt,
+  buildReplanSlicePrompt,
+  buildResearchMilestonePrompt,
+  buildResearchProjectPrompt,
+  buildResearchSlicePrompt,
+  buildRewriteDocsPrompt,
+  buildRunUatPrompt,
+  buildTaskRecoveryReplanPrompt,
+  buildValidateMilestonePrompt,
+  buildWorkflowPreferencesPrompt,
+  inlineDependencySummaries,
+} from "../auto-prompts.js";
+import { _flushDeferredContextMaintenanceForTest, buildBeforeAgentStartResult } from "../bootstrap/system-context.js";
+import { executeDomainOperation } from "../db/domain-operation.js";
+import { adoptOrTransitionLifecycle, readDomainOperationFence } from "../db/writers/lifecycle-commands.js";
+import { postUnitPostVerification, type PostUnitContext } from "../auto-post-unit.js";
+import { AutoSession } from "../auto/session.js";
+import { appendCapture } from "../captures.js";
+import { listQueuedSidecarItems } from "../db/unit-dispatch-sidecars.js";
+import { createMemory } from "../memory-store.js";
+import { buildQuickTaskPrompt } from "../triage-resolution.js";
+import { resolveManifest } from "../unit-context-manifest.js";
+import { UNIT_REGISTRY } from "../unit-registry.js";
+import { _resetLogs, peekLogs } from "../workflow-logger.js";
+import { claimTaskAttempt, settleTaskAttempt } from "../task-execution-domain-operation.js";
+import { recordFailureAndSelectRecovery } from "../task-recovery-domain-operation.js";
+import { renderKnowledgeProjection } from "../knowledge-projection.js";
+import { createWorkspace, scopeMilestone } from "../workspace.js";
 import { buildDiscussSlicePrompt } from "../guided-flow.js";
 import { computeBudgets, truncateAtSectionBoundary } from "../context-budget.js";
 import { relSlicePath } from "../paths.js";
 import {
+  _getAdapter,
   closeDatabase,
   insertArtifact,
   insertMilestone,
@@ -893,5 +936,368 @@ describe("prompt-budget: discuss-slice inline cap (039)", () => {
     } finally {
       cleanup(base);
     }
+  });
+});
+
+// ─── project rules in unit prompts (#3300) ────────────────────────────────────
+
+/** The KNOWLEDGE.md row of rule `n`. Every rule holds the word "billing", which a unit title can hold too. */
+function ruleRow(n: number): string {
+  const id = `K${String(n).padStart(3, "0")}`;
+  return `| ${id} | project | Rule ${id}: billing code must keep the total of every invoice in cents and must never round before the last step of the sum | Rounding early changed totals in release ${n} and a customer saw it | 2026-01-01 |`;
+}
+
+function ruleRows(count: number): string[] {
+  return Array.from({ length: count }, (_, i) => ruleRow(i + 1));
+}
+
+function saveRules(count: number): void {
+  for (let n = 1; n <= count; n++) {
+    const [id, scopeText, rule, why, added] = ruleRow(n).slice(2, -2).split(" | ");
+    createMemory({
+      category: "rule",
+      content: rule!,
+      scope: "project",
+      structuredFields: { sourceKnowledgeId: id, scopeText, rule, why, added },
+    });
+  }
+}
+
+/** Every line of the prompt that starts like a rule row. Prompt files can have CRLF line ends. */
+function shownRuleRows(prompt: string): string[] {
+  return prompt.split(/\r?\n/).filter((line) => /^\|\s*K\d+/.test(line));
+}
+
+function setupRulesFixture(ruleCount: number): string {
+  const base = createFixtureBase();
+  const sliceDir = join(base, ".gsd", "milestones", "M001", "slices", "S01");
+  mkdirSync(join(sliceDir, "tasks"), { recursive: true });
+  writeFileSync(join(base, ".gsd", "milestones", "M001", "M001-ROADMAP.md"), "# Roadmap\n\n- [ ] **S01: Billing totals** `risk:low`\n");
+  writeFileSync(join(sliceDir, "S01-PLAN.md"), "# Slice Plan\n\n## Tasks\n\n- [ ] **T01: Billing sum** `est:15m`\n");
+  writeFileSync(join(sliceDir, "S01-UAT.md"), "# UAT\n");
+  writeFileSync(join(sliceDir, "tasks", "T01-PLAN.md"), "# Task Plan\n");
+  openDatabase(join(base, ".gsd", "gsd.db"));
+  saveMilestoneFilesAsArtifacts(base);
+  insertMilestone({ id: "M001", title: "Billing export", status: "active" });
+  insertSlice({ milestoneId: "M001", id: "S01", title: "Billing totals", status: "in_progress", risk: "low", depends: [] });
+  insertTask({ milestoneId: "M001", sliceId: "S01", id: "T01", title: "Billing sum", status: "pending" });
+  saveRules(ruleCount);
+  return base;
+}
+
+/** Leave task T01 with a failed Attempt whose recovery asks for a new plan. */
+function seedPendingReplan(): void {
+  const db = _getAdapter()!;
+  db.exec(`
+    INSERT INTO workers (worker_id, host, pid, started_at, version, last_heartbeat_at, status, project_root_realpath)
+    VALUES ('worker-1', 'test-host', 1, '2026-01-01T00:00:00.000Z', 'test', '2026-01-01T00:00:00.000Z', 'active', '/tmp/project');
+    INSERT INTO milestone_leases (milestone_id, worker_id, fencing_token, acquired_at, expires_at, status)
+    VALUES ('M001', 'worker-1', 7, '2026-01-01T00:00:00.000Z', '2099-01-01T00:00:00.000Z', 'held');
+    INSERT INTO unit_dispatches (trace_id, turn_id, worker_id, milestone_lease_token, milestone_id, slice_id, task_id, unit_type, unit_id, status, attempt_n, started_at)
+    VALUES ('trace', 'turn', 'worker-1', 7, 'M001', 'S01', 'T01', 'execute-task', 'M001/S01/T01', 'claimed', 1, '2026-01-01T00:00:00.000Z');
+  `);
+  const invocation = (key: string) => ({
+    idempotencyKey: key, sourceTransport: "internal" as const, actorType: "agent", actorId: "agent", traceId: key, turnId: key,
+  });
+  const fence = readDomainOperationFence();
+  executeDomainOperation({
+    operationType: "test.task.ready",
+    idempotencyKey: "ready",
+    expectedRevision: fence.revision,
+    expectedAuthorityEpoch: fence.authorityEpoch,
+    actorType: "test",
+    sourceTransport: "test",
+    payload: {},
+  }, (context) => {
+    adoptOrTransitionLifecycle(context, { itemKind: "task", milestoneId: "M001", sliceId: "S01", taskId: "T01", lifecycleStatus: "ready" });
+    return {
+      events: [{ eventType: "test.task.ready", entityType: "task", entityId: "M001/S01/T01", payload: {}, destinations: ["test"] }],
+      projections: [{ projectionKey: "test/task/ready", projectionKind: "test", rendererVersion: "1" }],
+    };
+  });
+  const claim = claimTaskAttempt({
+    invocation: invocation("claim"),
+    task: { milestoneId: "M001", sliceId: "S01", taskId: "T01" },
+    workerId: "worker-1",
+    milestoneLeaseToken: 7,
+    coordinationDispatchId: Number(db.prepare("SELECT id FROM unit_dispatches").get()!["id"]),
+  });
+  const settled = settleTaskAttempt({
+    invocation: invocation("settle"), attemptId: claim.attemptId, outcome: "failed", failureClass: "tool-unavailable", summary: "failed", output: {},
+  });
+  const recovery = recordFailureAndSelectRecovery({
+    invocation: invocation("recover"),
+    attemptId: claim.attemptId,
+    resultId: settled.resultId,
+    owner: "agent",
+    classification: { failureKind: "plan-invalid" },
+    summary: "The plan is not valid",
+    evidence: {},
+    rationale: "Write a new plan",
+  });
+  assert.equal(recovery.action, "replan");
+}
+
+/** The prompt that auto mode queues after a step when a capture waits for triage. */
+async function queuedTriagePrompt(base: string): Promise<string> {
+  appendCapture(base, "Check the billing totals");
+  const s = new AutoSession();
+  s.basePath = base;
+  s.active = true;
+  s.currentMilestoneId = "M001";
+  s.currentUnit = { type: "execute-task", id: "M001/S01/T01", startedAt: Date.now() };
+  await postUnitPostVerification({
+    s,
+    ctx: { ui: { notify: () => {}, setStatus: () => {}, setWidget: () => {}, setFooter: () => {} }, model: { id: "test-model" } },
+    pi: { sendMessage: async () => {}, setModel: async () => true },
+    buildSnapshotOpts: () => ({}),
+    lockBase: () => base,
+    stopAuto: async () => {},
+    pauseAuto: async () => {},
+    updateProgressWidget: () => {},
+  } as unknown as PostUnitContext);
+  const item = listQueuedSidecarItems().find((queued) => queued.unitType === "triage-captures");
+  assert.ok(item, "no triage step is queued");
+  return item.prompt;
+}
+
+const RULE_PROMPTS: Record<string, (base: string, title: string) => Promise<string>> = {
+  "research-milestone": (base, title) => buildResearchMilestonePrompt("M001", title, base),
+  "discuss-milestone": (base, title) => buildDiscussMilestonePrompt("M001", title, base),
+  "discuss-milestone (headless)": (base, title) => buildDiscussMilestonePrompt("M001", title, base, "false", { headless: true }),
+  "discuss-project": (base) => buildDiscussProjectPrompt(base),
+  "discuss-requirements": (base) => buildDiscussRequirementsPrompt(base),
+  "research-project": (base) => buildResearchProjectPrompt(base),
+  "triage-captures": (base) => queuedTriagePrompt(base),
+  "quick-task": async (base, title) =>
+    buildQuickTaskPrompt({ id: "CAP-1", text: title, timestamp: "2026-01-01T00:00:00.000Z", status: "resolved", classification: "quick-task" }, base),
+  "plan-milestone": (base, title) => buildPlanMilestonePrompt("M001", title, base, scopeMilestone(createWorkspace(base), "M001")),
+  "research-slice": (base, title) => buildResearchSlicePrompt("M001", title, "S01", title, base),
+  "plan-slice": (base, title) => buildPlanSlicePrompt("M001", title, "S01", title, base),
+  "refine-slice": (base, title) => buildRefineSlicePrompt("M001", title, "S01", title, base),
+  "replan-slice": (base, title) => buildReplanSlicePrompt("M001", title, "S01", title, base),
+  "gate-evaluate": (base, title) => buildGateEvaluatePrompt("M001", title, "S01", title, base),
+  "execute-task": (base, title) => buildExecuteTaskPrompt("M001", "S01", title, "T01", title, base),
+  "execute-task (minimal)": (base, title) => buildExecuteTaskPrompt("M001", "S01", title, "T01", title, base, "minimal"),
+  "reactive-execute": (base, title) => buildReactiveExecutePrompt("M001", title, "S01", title, ["T01"], base),
+  "replan-task": (base, title) => {
+    seedPendingReplan();
+    return buildTaskRecoveryReplanPrompt("M001", "S01", title, "T01", title, base);
+  },
+  "complete-slice": (base, title) => buildCompleteSlicePrompt("M001", title, "S01", title, base),
+  "run-uat": (base, title) => buildRunUatPrompt("M001", "S01", "S01-UAT.md", "# UAT\n", base),
+  "reassess-roadmap": (base, title) => buildReassessRoadmapPrompt("M001", title, "S01", base),
+  "validate-milestone": (base, title) => buildValidateMilestonePrompt("M001", title, base),
+  "complete-milestone": (base, title) => buildCompleteMilestonePrompt("M001", title, base),
+  "rewrite-docs": (base, title) => buildRewriteDocsPrompt("M001", title, { id: "S01", title }, base, []),
+};
+
+/** Unit types that auto mode does not start. */
+const NOT_STARTED_BY_AUTO_MODE = new Set([
+  "discuss-slice", // only the guided flow starts it
+  "execute-task-simple", // a model tier of execute-task, nothing starts it
+]);
+
+describe("prompt-budget: project rules (#3300)", () => {
+  const originalLimit = process.env.PI_GSD_KNOWLEDGE_MAX_CHARS;
+  beforeEach(() => { delete process.env.PI_GSD_KNOWLEDGE_MAX_CHARS; });
+  afterEach(() => {
+    if (originalLimit === undefined) delete process.env.PI_GSD_KNOWLEDGE_MAX_CHARS;
+    else process.env.PI_GSD_KNOWLEDGE_MAX_CHARS = originalLimit;
+  });
+
+  for (const [unit, build] of Object.entries(RULE_PROMPTS)) {
+    it(`${unit}: 40 rules are all there, whole`, async (t) => {
+      const base = setupRulesFixture(40);
+      t.after(() => cleanup(base));
+      assert.deepEqual(shownRuleRows(await build(base, "Login page")), ruleRows(40));
+    });
+
+    it(`${unit}: with 200 rules only whole rows, the newest ones, and the missing ids are named`, async (t) => {
+      const base = setupRulesFixture(200);
+      t.after(() => cleanup(base));
+      // The title matches the rules, so a keyword lookup must not send them a second time.
+      const prompt = await build(base, "Billing export");
+      const shown = shownRuleRows(prompt);
+      assert.ok(shown.length > 40, `only ${shown.length} rules fit`);
+      assert.deepEqual(shown, ruleRows(200).slice(-shown.length));
+      const missing = 200 - shown.length;
+      assert.ok(prompt.includes(`${missing} of 200 rules are not shown: K${missing}, K${missing - 1}, `));
+      const block = prompt.slice(prompt.indexOf("### Project Rules"), prompt.indexOf("Read the source path above"));
+      assert.ok(block.length <= 12_000, `the rules block has ${block.length} characters`);
+    });
+  }
+
+  for (const unitType of Object.keys(UNIT_REGISTRY).filter((type) => !NOT_STARTED_BY_AUTO_MODE.has(type))) {
+    it(`${unitType}: a step gets the rules once, or its manifest says "none"`, async (t) => {
+      if (resolveManifest(unitType)?.knowledge === "none") return;
+      const builders = Object.entries(RULE_PROMPTS).filter(([name]) => name.split(" (")[0] === unitType);
+      assert.ok(builders.length > 0, `add the prompt of the new step ${unitType} to RULE_PROMPTS`);
+      for (const [name, build] of builders) {
+        const base = setupRulesFixture(3);
+        t.after(() => cleanup(base));
+        const prompt = await build(base, "Billing export");
+        assert.deepEqual(shownRuleRows(prompt), ruleRows(3), name);
+        assert.equal(prompt.split("### Project Rules").length - 1, 1, name);
+        cleanup(base);
+      }
+    });
+  }
+
+  it("rule rows are found in a prompt file with CRLF line ends", async (t) => {
+    const base = setupRulesFixture(3);
+    t.after(() => cleanup(base));
+    const prompt = await RULE_PROMPTS["execute-task"]!(base, "Billing export");
+    assert.deepEqual(shownRuleRows(prompt.replace(/\r?\n/g, "\r\n")), ruleRows(3));
+  });
+
+  it("an empty KNOWLEDGE.md with CRLF line ends gives no block", async (t) => {
+    const base = setupRulesFixture(0);
+    t.after(() => cleanup(base));
+    const { content } = renderKnowledgeProjection(base);
+    writeFileSync(join(base, ".gsd", "KNOWLEDGE.md"), content.replace(/\n/g, "\r\n"));
+    for (const [name, build] of Object.entries(RULE_PROMPTS)) {
+      if (name === "replan-task") continue;
+      assert.doesNotMatch(await build(base, "Billing export"), /### Project (Rules|Knowledge)/, name);
+    }
+  });
+
+  it("a KNOWLEDGE.md with CRLF line ends and an open code fence does not hide the rules or the rest", async (t) => {
+    const base = setupRulesFixture(3);
+    t.after(() => cleanup(base));
+    writeFileSync(join(base, ".gsd", "KNOWLEDGE.md"), "Our notes\r\n\r\n```sh\r\nmake test\r\n\r\n## Rules\r\n\r\nA note with a list:\r\n\r\n~~~\r\nopen\r\n");
+    for (const when of ["before a render", "after a render"]) {
+      const prompt = await RULE_PROMPTS["replan-slice"]!(base, "Billing export");
+      const block = prompt.slice(prompt.indexOf("### Project Rules"));
+      assert.ok(block.includes(`\n\nOur notes\n\n\`\`\`sh\nmake test\n\`\`\`\n\n## Rules\n`), when);
+      assert.ok(block.includes(`${ruleRow(3)}\n\nA note with a list:\n\n~~~\nopen\n~~~\n`), when);
+      assert.deepEqual(shownRuleRows(prompt), ruleRows(3), when);
+      renderKnowledgeProjection(base);
+    }
+  });
+
+  for (const [name, file] of Object.entries({
+    "an open fence in the intro and a bare fence line in a later section":
+      `Our notes\n\n\`\`\`\nmake test\n\n## Rules\n\n${ruleRows(60).join("\n")}\n\n## Patterns\n\nSee:\n\n\`\`\`\ncode\n`,
+    "an open fence above the rows of the Rules section":
+      `Our notes\n\n## Rules\n\n\`\`\`\n${ruleRows(60).join("\n")}\n`,
+  })) {
+    it(`60 rules that are only in the file are shown or named: ${name}`, async (t) => {
+      const base = setupRulesFixture(0);
+      t.after(() => cleanup(base));
+      writeFileSync(join(base, ".gsd", "KNOWLEDGE.md"), file);
+      const prompt = await RULE_PROMPTS["replan-slice"]!(base, "Billing export");
+      const shown = shownRuleRows(prompt);
+      assert.ok(shown.length > 40 && shown.length < 60, `${shown.length} rules are shown`);
+      assert.deepEqual(shown, ruleRows(60).slice(-shown.length));
+      const missing = Array.from({ length: 60 - shown.length }, (_, i) => `K${String(60 - shown.length - i).padStart(3, "0")}`);
+      assert.ok(prompt.includes(`${missing.length} of 60 rules are not shown: ${missing.join(", ")}.`));
+      const block = prompt.slice(prompt.indexOf("### Project Rules"), prompt.indexOf("Read the source path above"));
+      assert.equal((block.match(/^```/gm) ?? []).length % 2, 0, "a fence is open");
+    });
+  }
+
+  it("the Patterns and Lessons of execute-task hold at most 3,000 characters with their header", async (t) => {
+    const base = setupRulesFixture(0);
+    t.after(() => cleanup(base));
+    writeFileSync(join(base, ".gsd", "KNOWLEDGE.md"), `## Patterns\n\n${"A line of notes\n".repeat(400)}`);
+    const prompt = await RULE_PROMPTS["execute-task"]!(base, "Billing export");
+    const last = "Read the source path above if you need the rest.";
+    const block = prompt.slice(prompt.indexOf("### Project Knowledge"), prompt.indexOf(last) + last.length);
+    assert.ok(block.length > 2_900 && block.length <= 3_000, `the block has ${block.length} characters`);
+  });
+
+  it("the knowledge is read once per prompt", async (t) => {
+    const base = setupRulesFixture(3);
+    t.after(() => cleanup(base));
+    _getAdapter()!.exec("ALTER TABLE memories RENAME TO memories_gone");
+    for (const [name, build] of Object.entries(RULE_PROMPTS)) {
+      if (name === "replan-task" || name === "triage-captures") continue;
+      _resetLogs();
+      const prompt = await build(base, "Billing export");
+      assert.equal(peekLogs().filter((entry) => /project knowledge read failed/.test(entry.message)).length, 1, name);
+      assert.equal(prompt.split("Project Knowledge unavailable").length - 1, 1, name);
+    }
+    _resetLogs();
+  });
+
+  it("a spec over the 20,000 character limit does not push out a rule", async (t) => {
+    const base = setupRulesFixture(40);
+    t.after(() => cleanup(base));
+    const body = `# UAT\n\n${Array.from({ length: 60 }, (_, i) => `### Check ${i}\n\n${"detail ".repeat(140)}`).join("\n\n")}`;
+    const prompt = await buildRunUatPrompt("M001", "S01", "S01-UAT.md", body, base);
+    assert.match(prompt, /\[\.\.\.truncated/, "the spec must be over the limit");
+    assert.deepEqual(shownRuleRows(prompt), ruleRows(40));
+  });
+
+  it("execute-task keeps Patterns and Lessons and does not repeat the rules with them", async (t) => {
+    const base = setupRulesFixture(2);
+    t.after(() => cleanup(base));
+    createMemory({ category: "pattern", content: "Repository pattern", scope: "project", structuredFields: { sourceKnowledgeId: "P001", pattern: "Repository pattern" } });
+    createMemory({ category: "gotcha", content: "Cache was stale", scope: "project", structuredFields: { sourceKnowledgeId: "L001", whatHappened: "Cache was stale" } });
+    const prompt = await RULE_PROMPTS["execute-task"]!(base, "Billing export");
+    assert.match(prompt, /^\| P001 \| Repository pattern \|/m);
+    assert.match(prompt, /^\| L001 \| Cache was stale \|/m);
+    assert.deepEqual(shownRuleRows(prompt), ruleRows(2));
+  });
+
+  it("a nested prompt has no rules, and the subagent gets all of them when it starts", async (t) => {
+    const base = setupRulesFixture(40);
+    const home = mkdtempSync(join(tmpdir(), "gsd-prompt-budget-home-"));
+    const originalHome = process.env.GSD_HOME;
+    process.env.GSD_HOME = home;
+    t.after(async () => {
+      await _flushDeferredContextMaintenanceForTest(base);
+      if (originalHome === undefined) delete process.env.GSD_HOME;
+      else process.env.GSD_HOME = originalHome;
+      cleanup(base);
+      cleanup(home);
+    });
+    const nested = await buildParallelResearchSlicesPrompt("M001", "Billing export", [{ id: "S01", title: "Billing totals" }], base);
+    assert.match(nested, /Billing totals/);
+    assert.deepEqual(shownRuleRows(nested), []);
+
+    closeDatabase();
+    const started = await buildBeforeAgentStartResult(
+      { prompt: nested, systemPrompt: "base" },
+      { projectRoot: base, ui: { notify: () => undefined } } as unknown as ExtensionContext,
+    );
+    assert.deepEqual(shownRuleRows(started?.systemPrompt ?? ""), ruleRows(40));
+  });
+
+  it("no rules: no block", async (t) => {
+    const base = setupRulesFixture(0);
+    t.after(() => cleanup(base));
+    // A rendered file with empty tables is not a rule either.
+    writeFileSync(join(base, ".gsd", "KNOWLEDGE.md"), "## Rules\n\n| # | Scope | Rule | Why | Added |\n|---|-------|------|-----|-------|\n");
+    for (const build of [RULE_PROMPTS["plan-slice"]!, RULE_PROMPTS["execute-task"]!, RULE_PROMPTS["run-uat"]!]) {
+      assert.doesNotMatch(await build(base, "Billing export"), /### Project (Rules|Knowledge)/);
+    }
+  });
+
+  it("a unit whose manifest says no knowledge gets no block", async (t) => {
+    const base = setupRulesFixture(2);
+    t.after(() => cleanup(base));
+    assert.deepEqual(shownRuleRows(await buildWorkflowPreferencesPrompt(base)), []);
+  });
+
+  it("database closed or not readable: the prompt says so and does not use the file", async (t) => {
+    const base = setupRulesFixture(2);
+    t.after(() => cleanup(base));
+    writeFileSync(join(base, ".gsd", "KNOWLEDGE.md"), `# Project Knowledge\n\n## Rules\n\n${ruleRow(9)}\n`);
+
+    _getAdapter()!.exec("ALTER TABLE memories RENAME TO memories_gone");
+    const broken = await RULE_PROMPTS["replan-slice"]!(base, "Billing export");
+    assert.match(broken, /Project Knowledge unavailable: DB read failed/);
+    assert.deepEqual(shownRuleRows(broken), []);
+
+    closeDatabase();
+    const closed = await RULE_PROMPTS["run-uat"]!(base, "Billing export");
+    assert.match(closed, /Project Knowledge unavailable: workflow DB is unavailable/);
+    assert.deepEqual(shownRuleRows(closed), []);
+
+    // This prompt also looks up patterns by title; the message is there once.
+    const planSlice = await RULE_PROMPTS["plan-slice"]!(base, "Billing export");
+    assert.equal(planSlice.split("Project Knowledge unavailable").length - 1, 1);
   });
 });

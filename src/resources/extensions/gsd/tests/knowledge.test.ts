@@ -15,6 +15,8 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync } from 'nod
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { GSD_ROOT_FILES, resolveGsdRootFile } from '../paths.ts';
+import { KNOWLEDGE_DEFAULT_INTRO, cleanKnowledgeText, extractIntroAndRules, fitRules, hasKnowledgeText, knowledgeCharLimit, parseKnowledgeRows } from '../knowledge-parser.ts';
+import { readKnowledgeMarkdown } from '../knowledge-projection.ts';
 import { inlineGsdRootFile, inlineKnowledgeBudgeted } from '../auto-prompts.ts';
 import { loadKnowledgeBlock } from '../bootstrap/system-context.ts';
 import { aggregatePriorContext } from '../preparation.ts';
@@ -485,4 +487,210 @@ test('inlineKnowledgeBudgeted: reads the database when the file is stale', async
 
   closeDatabase();
   rmSync(tmp, { recursive: true, force: true });
+});
+
+test('inlineKnowledgeBudgeted: cuts at a line end and leaves the Rules section to the rules block', async (t) => {
+  const tmp = realpathSync(mkdtempSync(join(tmpdir(), 'gsd-knowledge-')));
+  mkdirSync(join(tmp, '.gsd'), { recursive: true });
+  openDatabase(join(tmp, '.gsd', 'gsd.db'));
+  t.after(() => {
+    closeDatabase();
+    rmSync(tmp, { recursive: true, force: true });
+  });
+  createMemory({
+    category: 'rule',
+    content: 'Database rule',
+    scope: 'project',
+    structuredFields: { sourceKnowledgeId: 'K001', rule: 'Database rule' },
+  });
+  for (let n = 1; n <= 20; n++) {
+    const pattern = `Database pattern ${n} with some more words`;
+    createMemory({ category: 'pattern', content: pattern, scope: 'project', structuredFields: { sourceKnowledgeId: `P${String(n).padStart(3, '0')}`, pattern } });
+  }
+
+  const result = (await inlineKnowledgeBudgeted(tmp, ['database'], { maxChars: 600 }))!;
+
+  const rows = result.split('\n').filter((line) => /^\| P\d+/.test(line));
+  assert.ok(rows.length > 2);
+  for (const row of rows) assert.match(row, /^\| P\d+ \| Database pattern \d+ with some more words \| — \| — \|$/);
+  assert.match(result, /\[\.\.\.truncated \d+ chars/);
+  assert.ok(!result.includes('K001'));
+});
+
+// ─── fitRules — issue #3300 ─────────────────────────────────────────────────
+
+const RULES_HEAD = '## Rules\n\n| # | Scope | Rule | Why | Added |\n|---|-------|------|-----|-------|';
+
+test('fitRules: content that fits exactly, or has no limit, is returned unchanged', () => {
+  const content = `# Project Knowledge\n\n${RULES_HEAD}\n| K001 | project | one | — | — |\n${'| K002 | project | two | — | — |\n'.repeat(30)}`;
+  assert.deepEqual(fitRules(content, content.length), { text: content, total: 31, omitted: [] });
+  assert.deepEqual(fitRules(content, null), { text: content, total: 31, omitted: [] });
+  assert.notEqual(fitRules(content, content.length - 1).text, content);
+});
+
+test('fitRules: a rule longer than the limit is left out and named, the others stay whole', () => {
+  const escaped = '| K001 | project | use a \\| b, not a or b | — | — |';
+  const long = `| K002 | project | ${'long '.repeat(400)}| — | — |`;
+  const last = '| K003 | project | three | — | — |';
+  const { text, total, omitted } = fitRules([RULES_HEAD, escaped, long, last].join('\n'), 1_000);
+  assert.equal(total, 3);
+  assert.deepEqual(omitted, ['K002']);
+  assert.deepEqual(text.split('\n').filter((line) => /^\| K/.test(line)), [escaped, last]);
+  assert.match(text, /\[Knowledge Truncated\]\n1 of 3 rules are not shown: K002\.\n/);
+  assert.ok(text.length <= 1_000);
+});
+
+test('fitRules: rules come before other text, newest id first, at most 20 missing ids are named', () => {
+  const row = (id: string) => `| ${id} | project | ${'x'.repeat(80)} | — | — |`;
+  const ids = [...Array.from({ length: 60 }, (_, i) => `K${950 + i}`), 'MEM007'].sort();
+  const content = `Intro ${'text '.repeat(100)}\n\n${RULES_HEAD}\n${ids.map(row).join('\n')}\n\nA note`;
+  const { text, omitted } = fitRules(content, 1_500);
+  // K1009 is newer than K999, although it sorts before it as text.
+  const shown = text.split('\n').filter((line) => line.startsWith('| K') || line.startsWith('| MEM'));
+  assert.ok(shown.includes(row('MEM007')));
+  assert.ok(shown.includes(row('K1009')));
+  assert.ok(!shown.includes(row('K999')));
+  assert.equal(shown.length + omitted.length, 61);
+  assert.ok(!text.includes('Intro'));
+  assert.match(text, /Read the source path above if you need the rest\.$/);
+  assert.match(text, new RegExp(`${omitted.length} of 61 rules are not shown: (K\\d+, ){20}and ${omitted.length - 20} more\\.`));
+  assert.ok(text.length <= 1_500);
+});
+
+test('fitRules: the text never exceeds the limit, also when the missing ids are very long', () => {
+  const ids = Array.from({ length: 20 }, (_, i) => `K${'9'.repeat(150)}${i}`);
+  const content = [RULES_HEAD, ...ids.map((id) => `| ${id} | project | ${'x'.repeat(900)} | — | — |`), 'A note'].join('\n');
+  for (const limit of [0, 20, 100, 200, 500, 1_000, 3_000, 12_000]) {
+    const { text, omitted } = fitRules(content, limit);
+    assert.ok(text.length <= limit, `${text.length} characters for a limit of ${limit}`);
+    assert.ok(omitted.length > 0);
+    if (limit >= 200) assert.ok(text.includes(`${omitted.length} of 20 rules are not shown`), `limit ${limit}`);
+  }
+});
+
+test('fitRules: the order of the ids does not depend on the language of the computer', (t) => {
+  t.mock.method(String.prototype, 'localeCompare', () => { throw new Error('uses the language of the computer'); });
+  const row = (id: string) => `| ${id} | project | ${'x'.repeat(300)} | — | — |`;
+  const { omitted } = fitRules([RULES_HEAD, ...['K0100', 'K099', 'K1000', 'K9', 'MEM002', 'MEM010'].map(row)].join('\n'), 1_000);
+  assert.deepEqual(omitted, ['K1000', 'K0100', 'K099', 'K9']);
+});
+
+/** True when a Markdown reader still is in a code fence after the text. */
+function endsInFence(text: string): boolean {
+  return (text.match(/^\s*```/gm) ?? []).length % 2 === 1;
+}
+
+test('fitRules: a cut never leaves a code fence open', () => {
+  const fence = ['```sh', '## Step', ...Array.from({ length: 30 }, (_, i) => `echo step ${i}`), '```'].join('\n');
+  const rule = '| K001 | project | one | — | — |';
+  const content = [`# Project Knowledge`, '', fence, '', RULES_HEAD, rule, '', 'text '.repeat(100)].join('\n');
+  for (let limit = 250; limit < content.length; limit += 10) {
+    const { text } = fitRules(content, limit);
+    assert.ok(text.length <= limit, `limit ${limit}`);
+    assert.ok(text.includes(`\n${rule}\n`), `limit ${limit}`);
+    assert.equal(endsInFence(text.slice(0, text.indexOf('## Rules'))), false, `limit ${limit}`);
+  }
+});
+
+test('fitRules: a rule in a code fence is shown whole or named', () => {
+  const rows = Array.from({ length: 60 }, (_, i) => `| K${100 + i} | project | ${'x'.repeat(80)} | — | — |`);
+  const [head, ...table] = RULES_HEAD.split('\n\n');
+  for (const content of [
+    `${head}\n\n\`\`\`\n${table}\n${rows.join('\n')}\n\`\`\`\n`,
+    `${head}\n\n\`\`\`\n## Step\n${table}\n${rows.join('\n')}`,
+  ]) {
+    const { text, total, omitted } = fitRules(content, 2_000);
+    const shown = text.split('\n').filter((line) => line.startsWith('| K'));
+    assert.equal(total, 60);
+    assert.deepEqual(shown, rows.slice(-shown.length));
+    assert.ok(shown.length > 10);
+    assert.equal(omitted.length, 60 - shown.length);
+    assert.ok(text.includes(`${omitted.length} of 60 rules are not shown: ${omitted[0]}, `));
+    assert.equal(endsInFence(text), false);
+    assert.ok(text.length <= 2_000);
+  }
+});
+
+// ─── code fences and line ends in KNOWLEDGE.md ──────────────────────────────
+
+test('in a code fence only a known heading starts a section', () => {
+  const row = (id: string) => `| ${id} | project | one | — | — |`;
+  const rules = `${RULES_HEAD}\n${row('K001')}\n\n~~~\n## Notes\n  ## Step\n${row('K002')}\n~~~\n${row('K003')}`;
+  assert.equal(extractIntroAndRules(`Intro\n\n${rules}\n\n## Notes\n${row('K004')}`), `Intro\n\n${rules}\n`);
+  assert.deepEqual(parseKnowledgeRows(`${rules}\n\n## Notes\n${row('K004')}`).map((r) => r.id), ['K001', 'K002', 'K003']);
+  // The fence of the intro is open, or pairs with one that comes later: the rules are not code.
+  for (const later of ['', '\n\n## Patterns\n\n```\ncode\n```', '\n\n## Lessons Learned\n\n```']) {
+    const content = `Intro\n\n\`\`\`\nmake\n\n${rules}${later}`;
+    assert.equal(extractIntroAndRules(content), `Intro\n\n\`\`\`\nmake\n\n${rules}\n`);
+    assert.deepEqual(parseKnowledgeRows(content).map((r) => r.id), ['K001', 'K002', 'K003']);
+  }
+});
+
+test('cleanKnowledgeText: a code fence is closed before a known heading and at the end', () => {
+  const rules = `${RULES_HEAD}\n| K001 | project | one | — | — |`;
+  assert.equal(cleanKnowledgeText(`Intro\n\n\`\`\`sh\nmake\n${rules}`), `Intro\n\n\`\`\`sh\nmake\n\`\`\`\n${rules}`);
+  for (const later of ['```\ncode\n```', '```ts\ncode\n```']) {
+    assert.equal(cleanKnowledgeText(`Intro\n\n\`\`\`\nmake\n${rules}\n\n${later}`), `Intro\n\n\`\`\`\nmake\n\`\`\`\n${rules}\n\n${later}`);
+  }
+  assert.equal(cleanKnowledgeText('- step\n\n  ~~~~sh\n  make'), '- step\n\n  ~~~~sh\n  make\n  ~~~~');
+  const closed = '````md\n```ts\ncode\n## Step\n```\n````\n\nUse ```x``` here.';
+  assert.equal(cleanKnowledgeText(closed), closed);
+  assert.equal(cleanKnowledgeText('one\r\ntwo\rthree'), 'one\ntwo\nthree');
+});
+
+test('hasKnowledgeText: the default intro with CRLF line ends is no knowledge', () => {
+  const empty = `${KNOWLEDGE_DEFAULT_INTRO}\n\n${RULES_HEAD}\n`.replace(/\n/g, '\r\n');
+  assert.equal(hasKnowledgeText(empty), false);
+  assert.equal(hasKnowledgeText(`${empty}A note\r\n`), true);
+});
+
+test('100,000 lines of KNOWLEDGE.md are read in less than 200 ms', (t) => {
+  const tmp = realpathSync(mkdtempSync(join(tmpdir(), 'gsd-knowledge-')));
+  mkdirSync(join(tmp, '.gsd'), { recursive: true });
+  openDatabase(join(tmp, '.gsd', 'gsd.db'));
+  t.after(() => {
+    closeDatabase();
+    rmSync(tmp, { recursive: true, force: true });
+  });
+  for (const piece of ['```sh\nmake\n## Step\n\n', '```\n## Rules\n~~~\n## Patterns\n']) {
+    writeFileSync(join(tmp, '.gsd', 'KNOWLEDGE.md'), `Notes\n\n${piece.repeat(25_000)}`);
+    // The best of three runs: another process on the computer can slow down one of them.
+    const times = [1, 2, 3].map(() => {
+      const start = performance.now();
+      const rules = extractIntroAndRules(readKnowledgeMarkdown(tmp));
+      assert.equal(hasKnowledgeText(rules), true);
+      assert.ok(fitRules(rules, 12_000).text.length <= 12_000);
+      return performance.now() - start;
+    });
+    assert.ok(Math.min(...times) < 200, `${JSON.stringify(piece)}: ${times.map(Math.round).join(', ')} ms`);
+  }
+});
+
+test('inlineKnowledgeBudgeted: a cut inside a code fence closes the fence', async (t) => {
+  const tmp = realpathSync(mkdtempSync(join(tmpdir(), 'gsd-knowledge-')));
+  mkdirSync(join(tmp, '.gsd'), { recursive: true });
+  openDatabase(join(tmp, '.gsd', 'gsd.db'));
+  t.after(() => {
+    closeDatabase();
+    rmSync(tmp, { recursive: true, force: true });
+  });
+  writeFileSync(join(tmp, '.gsd', 'KNOWLEDGE.md'), `## Database notes\n\n\`\`\`sql\n${'SELECT 1;\n'.repeat(80)}\`\`\`\n`);
+
+  const result = (await inlineKnowledgeBudgeted(tmp, ['database'], { maxChars: 300 }))!;
+
+  assert.match(result, /SELECT 1;\n```\n\n\[\.\.\.truncated/);
+});
+
+test('knowledgeCharLimit: default 12,000, "0" is no limit, a value under 1,000 is ignored', (t) => {
+  const original = process.env.PI_GSD_KNOWLEDGE_MAX_CHARS;
+  t.after(() => {
+    if (original === undefined) delete process.env.PI_GSD_KNOWLEDGE_MAX_CHARS;
+    else process.env.PI_GSD_KNOWLEDGE_MAX_CHARS = original;
+  });
+  delete process.env.PI_GSD_KNOWLEDGE_MAX_CHARS;
+  assert.equal(knowledgeCharLimit(), 12_000);
+  for (const [value, expected] of [['0', null], ['500', 12_000], ['abc', 12_000], ['5000', 5_000]] as const) {
+    process.env.PI_GSD_KNOWLEDGE_MAX_CHARS = value;
+    assert.equal(knowledgeCharLimit(), expected);
+  }
 });

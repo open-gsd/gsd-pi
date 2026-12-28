@@ -34,10 +34,14 @@ import {
   KNOWLEDGE_DEFAULT_INTRO,
   KNOWLEDGE_SECTIONS,
   KNOWLEDGE_TABLE_BY_CATEGORY,
+  TABLE_HEAD_LINE,
+  cleanKnowledgeText,
   knowledgeMdPath,
   knowledgeMemoryCells,
   parseKnowledgeRows,
+  readKnowledgeLines,
   readKnowledgeMd,
+  type KnowledgeLine,
   type KnowledgeTable,
 } from "./knowledge-parser.js";
 
@@ -136,37 +140,31 @@ interface FileProse {
  * `## ` section. The KNOWLEDGE import does not carry them, so the render keeps
  * them verbatim and never drops them.
  */
-function fileProse(existing: string): FileProse {
-  const lines = existing.split("\n");
-  const firstHeading = lines.findIndex((l) => l.trim().startsWith("## "));
-  const intro = lines.slice(0, firstHeading === -1 ? lines.length : firstHeading).join("\n").trim();
+function fileProse(lines: KnowledgeLine[]): FileProse {
+  const intro: string[] = [];
   const notes: Record<KnowledgeTable, string[]> = { rules: [], patterns: [], lessons: [] };
   const otherSections: string[][] = [];
   let section: (typeof KNOWLEDGE_SECTIONS)[number] | undefined;
-  let other: string[] | undefined;
-  for (const line of firstHeading === -1 ? [] : lines.slice(firstHeading)) {
-    const trimmed = line.trim();
-    if (trimmed.startsWith("## ")) {
+  let other = intro;
+  for (const { text, heading, open } of lines) {
+    const trimmed = text.trim();
+    if (heading) {
       section = KNOWLEDGE_SECTIONS.find((s) => s.heading === trimmed);
-      other = section ? undefined : [line];
-      if (other) otherSections.push(other);
-      continue;
+      if (!section) otherSections.push(other = [text]);
+    } else if (!section) {
+      other.push(text);
+    } else {
+      // Rows, and table heads outside a code fence, are rendered from the database.
+      const isRow = trimmed.startsWith("|") && new RegExp(`^\\|\\s*(${section.idPrefix}|MEM)\\d+\\s*\\|`).test(trimmed);
+      if (!isRow && (open || !TABLE_HEAD_LINE.test(trimmed))) notes[section.table].push(text);
     }
-    if (other) {
-      other.push(line);
-      continue;
-    }
-    if (!section) continue;
-    // Table lines (header, separator, K/P/L### and memory-id rows) are rendered from rows.
-    if (new RegExp(`^\\|\\s*(#|-+|${section.idPrefix}\\d+|MEM\\d+)\\s*\\|`).test(trimmed)) continue;
-    notes[section.table].push(line);
   }
   // Blank lines inside a note block are kept; the ones around it are layout.
   for (const table of Object.keys(notes) as KnowledgeTable[]) {
     const text = notes[table].join("\n").replace(/^\s*\n/, "").trimEnd();
     notes[table] = text.trim() ? text.split("\n") : [];
   }
-  return { intro, notes, otherSections: otherSections.map((s) => s.join("\n").trim()) };
+  return { intro: intro.join("\n").trim(), notes, otherSections: otherSections.map((s) => s.join("\n").trim()) };
 }
 
 /**
@@ -188,9 +186,9 @@ function knowledgeRows(existing: string): Record<KnowledgeTable, RenderRow[]> {
   return rows;
 }
 
-function buildKnowledgeMarkdown(existing: string): { content: string; empty: boolean } {
+function buildKnowledgeMarkdown(existing: string, lines: KnowledgeLine[]): { content: string; empty: boolean } {
   const rows = knowledgeRows(existing);
-  const { intro, notes, otherSections } = fileProse(existing);
+  const { intro, notes, otherSections } = fileProse(lines);
   const sections = KNOWLEDGE_SECTIONS.map(({ table }) => {
     const { heading, header, separator } = TABLES[table];
     const tableRows = rows[table].map((row) => `| ${row.cells.map(escapeCell).join(" | ")} |`);
@@ -238,7 +236,8 @@ export function readLocalKnowledgeIndex(basePath: string): { contents: Array<{ c
  * there is no knowledge to show. Throws when the database is not available.
  */
 export function readKnowledgeMarkdown(basePath: string): string {
-  const { content, empty } = buildKnowledgeMarkdown(readKnowledgeMd(basePath));
+  const existing = cleanKnowledgeText(readKnowledgeMd(basePath));
+  const { content, empty } = buildKnowledgeMarkdown(existing, readKnowledgeLines(existing));
   return empty ? "" : content;
 }
 
@@ -285,7 +284,10 @@ export function readUnimportedPatternsAndLessons(basePath: string): string {
  */
 export function renderKnowledgeProjection(basePath: string, bridgeBasePath = basePath): KnowledgeProjectionResult {
   const existing = readKnowledgeMd(basePath);
-  const { content } = buildKnowledgeMarkdown(existing || readKnowledgeMd(bridgeBasePath));
+  const source = existing || readKnowledgeMd(bridgeBasePath);
+  // The text of the user stays as it is: no line ends are changed and no code fence is closed.
+  const lines = source.split("\n").map((text) => ({ text, heading: text.trim().startsWith("## ") }));
+  const { content } = buildKnowledgeMarkdown(source, lines);
   const path = knowledgeMdPath(basePath);
   const written = content !== existing;
   if (written) writeProjectionFileSync(dirname(gsdRoot(basePath)), path, content, []);

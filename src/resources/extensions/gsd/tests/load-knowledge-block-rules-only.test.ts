@@ -268,3 +268,126 @@ test("loadKnowledgeBlock injects only Rules when project KNOWLEDGE.md has no Pat
     cleanup(base, home);
   }
 });
+
+// ─── more knowledge than the limit (#3300) ─────────────────────────────────
+
+function ruleRow(n: number): string {
+  const id = `K${String(n).padStart(3, "0")}`;
+  return `| ${id} | project | Rule ${id}: keep the total of every invoice in cents and never round before the last step of the sum | Rounding early changed totals in release ${n} and a customer saw it | 2026-01-01 |`;
+}
+
+function saveRules(count: number): string[] {
+  const rows = Array.from({ length: count }, (_, i) => ruleRow(i + 1));
+  for (const row of rows) {
+    const [id, scopeText, rule, why, added] = row.slice(2, -2).split(" | ");
+    createMemory({
+      category: "rule",
+      content: rule!,
+      scope: "project",
+      structuredFields: { sourceKnowledgeId: id, scopeText, rule, why, added },
+    });
+  }
+  return rows;
+}
+
+/** Load the block with the default limit, or with `limit`, and return its body (the text under the block heading). */
+function loadBody(t: { after(fn: () => void): void }, base: string, home: string, limit?: string): string {
+  const original = process.env.PI_GSD_KNOWLEDGE_MAX_CHARS;
+  if (limit === undefined) delete process.env.PI_GSD_KNOWLEDGE_MAX_CHARS;
+  else process.env.PI_GSD_KNOWLEDGE_MAX_CHARS = limit;
+  t.after(() => {
+    if (original === undefined) delete process.env.PI_GSD_KNOWLEDGE_MAX_CHARS;
+    else process.env.PI_GSD_KNOWLEDGE_MAX_CHARS = original;
+  });
+  const { block } = loadKnowledgeBlock(home, base);
+  return block.slice(block.indexOf("## "));
+}
+
+const shownRuleRows = (text: string): string[] => text.split(/\r?\n/).filter((line) => /^\|\s*K\d+/.test(line));
+
+test("loadKnowledgeBlock with 200 rules shows whole rows, the newest ones, inside the limit", (t) => {
+  const base = makeTmpProject();
+  const home = makeTmpHome();
+  t.after(() => cleanup(base, home));
+  const rows = saveRules(200);
+
+  const body = loadBody(t, base, home);
+
+  const shown = shownRuleRows(body);
+  assert.ok(shown.length > 40, `only ${shown.length} rules fit`);
+  assert.deepEqual(shown, rows.slice(-shown.length));
+  assert.match(body, new RegExp(`${200 - shown.length} of 200 rules are not shown: K${200 - shown.length}, `));
+  assert.ok(body.length <= 12_000, `the body has ${body.length} characters`);
+});
+
+test("loadKnowledgeBlock keeps half of the limit for project rules when the global file is large", (t) => {
+  const base = makeTmpProject();
+  const home = makeTmpHome();
+  t.after(() => cleanup(base, home));
+  const rows = saveRules(200);
+  const globalLines = Array.from({ length: 400 }, (_, i) => `- Global note ${i}: ${"text ".repeat(15)}end`);
+  writeFileSync(join(home, "agent", "KNOWLEDGE.md"), globalLines.join("\n"), "utf-8");
+
+  const body = loadBody(t, base, home);
+
+  const shown = shownRuleRows(body);
+  assert.ok(shown.length > 20, `only ${shown.length} rules fit`);
+  assert.deepEqual(shown, rows.slice(-shown.length));
+  const shownGlobal = body.split("\n").filter((line) => line.startsWith("- Global note"));
+  assert.ok(shownGlobal.length > 40, `only ${shownGlobal.length} global lines fit`);
+  assert.deepEqual(shownGlobal, globalLines.slice(0, shownGlobal.length));
+  assert.ok(body.length <= 12_000, `the body has ${body.length} characters`);
+});
+
+test("loadKnowledgeBlock gives project rules the room that a small global file leaves", (t) => {
+  const base = makeTmpProject();
+  const home = makeTmpHome();
+  t.after(() => cleanup(base, home));
+  const rows = saveRules(40);
+  writeFileSync(join(home, "agent", "KNOWLEDGE.md"), "- One global note", "utf-8");
+
+  const body = loadBody(t, base, home);
+
+  assert.match(body, /- One global note/);
+  assert.deepEqual(shownRuleRows(body), rows);
+  assert.equal(body.includes("[Knowledge Truncated]"), false);
+});
+
+test("loadKnowledgeBlock with the smallest limit still shows a rule and a global line", (t) => {
+  const base = makeTmpProject();
+  const home = makeTmpHome();
+  t.after(() => cleanup(base, home));
+  for (let n = 1; n <= 30; n++) {
+    const id = `K${String(n).padStart(3, "0")}`;
+    createMemory({
+      category: "rule",
+      content: `Rule ${id}: keep the total of every invoice in cents`,
+      scope: "project",
+      structuredFields: { sourceKnowledgeId: id, scopeText: "project", rule: `Rule ${id}: keep the total of every invoice in cents`, why: "Totals changed", added: "2026-01-01" },
+    });
+  }
+  const globalLines = Array.from({ length: 100 }, (_, i) => `- Global note ${i}: ${"text ".repeat(10)}end`);
+  writeFileSync(join(home, "agent", "KNOWLEDGE.md"), globalLines.join("\n"), "utf-8");
+
+  const body = loadBody(t, base, home, "1000");
+
+  assert.ok(body.length <= 1_000, `the body has ${body.length} characters`);
+  assert.match(shownRuleRows(body).at(-1) ?? "", /^\| K030 \| project \| Rule K030: .* \| 2026-01-01 \|$/);
+  assert.ok(body.split("\n").includes(globalLines[0]!), "no global line is shown");
+});
+
+test("loadKnowledgeBlock reads files with CRLF line ends and open code fences", (t) => {
+  const base = makeTmpProject();
+  const home = makeTmpHome();
+  t.after(() => cleanup(base, home));
+  const rows = saveRules(2);
+  writeFileSync(join(home, "agent", "KNOWLEDGE.md"), "Global\r\n\r\n```sh\r\nmake\r\n", "utf-8");
+  writeFileSync(join(base, ".gsd", "KNOWLEDGE.md"), "Our notes\r\n\r\n```sh\r\nmake test\r\n\r\n## Rules\r\n", "utf-8");
+
+  const body = loadBody(t, base, home);
+
+  assert.equal(body.includes("\r"), false);
+  assert.match(body, /Global\n\n```sh\nmake\n```\n\n## Project Knowledge/);
+  assert.match(body, /Our notes\n\n```sh\nmake test\n```\n\n## Rules/);
+  assert.deepEqual(shownRuleRows(body), rows);
+});
