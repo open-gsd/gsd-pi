@@ -28,7 +28,7 @@ GSD_SMOKE_BINARY="$(pwd)/dist/loader.js" pnpm run test:e2e:external-cli
 This file requires `GSD_SMOKE_BINARY`. It uses the Claude Code program bundled
 with the target's pinned Agent SDK. A local Messages API asks for Bash, then
 `gsd_decision_save` through the real workflow MCP server, then sends the answer.
-One prompt needs three HTTP requests. The test checks the order of the two
+One prompt needs three Messages requests. The test checks the order of the two
 successful tool results, a single Bash write, one decision in SQLite and the
 final answer. Replaying the prompt or either tool fails the test.
 
@@ -40,9 +40,10 @@ Claude text and JSON print cases.
 
 No account or provider key is needed. The child starts with an isolated home
 and an allowlist of environment variables. A Node preload rejects TCP
-connections outside the fixture's `127.0.0.1` listener. The SDK runs in bare
-mode to avoid plugin updates. Sign-in, newer standalone CLIs and real model
-responses remain outside this test.
+connections from Node processes to anything but the fixture's `127.0.0.1`
+listener. Native programs such as Git Bash and gsd-browser are not covered.
+The SDK runs in bare mode to avoid plugin updates. Sign-in, newer standalone
+CLIs and real model responses remain outside this test.
 
 ### Docker e2e (separate suite)
 

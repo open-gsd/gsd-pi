@@ -434,9 +434,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: blacksmith-4vcpu-windows-2025
-          - os: macos-15
+        os: [blacksmith-4vcpu-windows-2025, macos-15]
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout repository without GITHUB_TOKEN

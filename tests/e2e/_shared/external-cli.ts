@@ -8,7 +8,9 @@ import type { TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
-import { createTmpProject, gsdAsync, smokeBinaryAvailable, stripAnsi } from "./index.ts";
+import { processStartIdentity } from "../../../src/resources/extensions/gsd/process-start-identity.ts";
+import { redactSecrets } from "../../../src/resources/extensions/gsd/redact-secrets.ts";
+import { type AsyncChild, createTmpProject, gsdAsync, smokeBinaryAvailable, stripAnsi } from "./index.ts";
 
 const windows = process.platform === "win32";
 export const answer = "ANSWER-ONCE";
@@ -83,7 +85,8 @@ async function messagesApi(t: TestContext) {
 
 // Loaded by GSD and its Node children, including the SDK's cli.js. Block TCP
 // before DNS and leave evidence even if a client catches the connection error.
-function guard(url: string, home: string) {
+export function guard(url: string, home: string) {
+	const identityModule = fileURLToPath(new URL("../../../src/resources/extensions/gsd/process-start-identity.ts", import.meta.url));
 	return `
 const fs = require("node:fs");
 const { Socket } = require("node:net");
@@ -91,7 +94,14 @@ const home = ${JSON.stringify(home)};
 const url = ${JSON.stringify(url)};
 const pid = home + "/pid-" + process.pid;
 if (require("node:worker_threads").isMainThread) {
+	const identity = require(${JSON.stringify(identityModule)}).processStartIdentity(process.pid);
+	fs.writeFileSync(pid + ".start", identity ?? "");
 	fs.writeFileSync(pid, "");
+	// Only the guarded process can signal itself. A PID can be reused
+	// between checking its start time and sending a signal from the parent.
+	if (identity) fs.watchFile(pid + ".stop", { persistent: false, interval: 50 }, stat => {
+		if (stat.nlink) process.kill(process.pid, "SIGKILL");
+	});
 	process.on("exit", () => fs.writeFileSync(pid, "exiting"));
 }
 function reject(reason) {
@@ -103,7 +113,7 @@ if (process.env.ANTHROPIC_BASE_URL !== url && (sdk || process.env.REAL_CLI)) {
 	reject("Unexpected or missing API URL");
 }
 // The Agent SDK deliberately removes NODE_OPTIONS. Put the guard back on
-// the actual spawn, including Windows where the SDK skips claude.cmd.
+// the actual spawn, including Windows, where GSD starts the SDK's cli.js instead of claude.cmd.
 const cp = require("node:child_process");
 const required = ["NODE_OPTIONS", "GIT_CEILING_DIRECTORIES", "GSD_HOME", "TMPDIR"];
 const isolation = Object.fromEntries(required.map(key => [key, process.env[key]]));
@@ -146,6 +156,49 @@ else {
 }
 `;
 
+// Include the RPC and MCP grandchildren. A headless interrupt can return
+// before RPC has stopped, and the SDK can leave a child on a failed turn.
+export async function stopChildren(home: string) {
+	for (const file of readdirSync(home).filter(name => /^pid-\d+$/.test(name))) {
+		const pid = Number(file.slice(4));
+		assert.ok(Number.isSafeInteger(pid) && pid > 1);
+		const marker = join(home, file);
+		const start = existsSync(marker + ".start") && readFileSync(marker + ".start", "utf8");
+		// Missing start times and recycled PIDs are never evidence of ownership.
+		if (start && processStartIdentity(pid) === start) {
+			if (!readFileSync(marker, "utf8")) writeFileSync(marker + ".stop", "");
+			const deadline = Date.now() + 5_000;
+			while (processStartIdentity(pid) === start) {
+				assert.ok(Date.now() < deadline, `process ${pid} did not stop`);
+				await delay(20);
+			}
+		}
+		for (const suffix of ["", ".start", ".stop"]) rmSync(marker + suffix, { force: true });
+	}
+}
+
+function outputTail(text: string) {
+	// Filter complete lines before truncating, so a long credential cannot lose its label.
+	return stripAnsi(text).trimEnd().split(/\r?\n/).slice(-5).map(line => {
+		if (/key|token|secret|passw|auth|bearer|credential|cookie|sk-|[\w+/=.-]{32,}/i.test(line)) return "[redacted]";
+		return redactSecrets(line).slice(-300);
+	}).join("\n") || "(empty)";
+}
+
+function diagnostics(proc: Pick<AsyncChild, "stdout" | "stderr">) {
+	return `stdout:\n${outputTail(proc.stdout())}\nstderr:\n${outputTail(proc.stderr())}`;
+}
+
+export async function waitForClose(proc: Pick<AsyncChild, "child" | "stdout" | "stderr">, timeoutMs = 90_000) {
+	const signal = AbortSignal.timeout(timeoutMs);
+	try {
+		return await once(proc.child, "close", { signal });
+	} catch (error) {
+		if (!signal.aborted) throw error;
+		throw new Error(`CLI did not close within ${timeoutMs}ms\n${diagnostics(proc)}`);
+	}
+}
+
 export async function externalCli(t: TestContext) {
 	const binary = smokeBinaryAvailable();
 	assert.ok(binary.ok, binary.reason);
@@ -153,28 +206,8 @@ export async function externalCli(t: TestContext) {
 	const cli = join(dirname(sdk), "cli.js");
 	const { url, requests } = await messagesApi(t);
 	const { dir: home, cleanup } = createTmpProject();
-	// Include the RPC and MCP grandchildren. A headless interrupt can return
-	// before RPC has stopped, and the SDK can leave a child on a failed turn.
-	async function stopChildren() {
-		for (const file of readdirSync(home).filter(name => /^pid-\d+$/.test(name))) {
-			const pid = Number(file.slice(4));
-			assert.ok(Number.isSafeInteger(pid) && pid > 1);
-			try {
-				if (!readFileSync(join(home, file), "utf8")) process.kill(pid, "SIGKILL");
-				// A signal can return before file handles are released.
-				const deadline = Date.now() + 5_000;
-				while (process.kill(pid, 0)) {
-					assert.ok(Date.now() < deadline, `process ${pid} did not stop`);
-					await delay(20);
-				}
-			} catch (error) {
-				if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
-			}
-			rmSync(join(home, file), { force: true });
-		}
-	}
 	t.after(async () => {
-		await stopChildren();
+		await stopChildren(home);
 		const blocked = join(home, "blocked");
 		const violations = existsSync(blocked) ? readFileSync(blocked, "utf8") : "";
 		cleanup();
@@ -226,16 +259,21 @@ esac
 	async function run(args: string[], auto = false) {
 		const proc = gsdAsync(args, { cwd: project.dir }, { env });
 		proc.child.stdin?.end();
-		const closed = once(proc.child, "close", { signal: AbortSignal.timeout(90_000) });
-		if (auto) {
+		async function interruptAfterTurn() {
+			if (!auto) return;
 			// One complete agent turn, including the tool results. A second
 			// initial request already proves replay, so stop on that too.
-			await proc.waitFor(({ stdout }) =>
-				requests.length > 3 || /"type":"agent_end".*\n/.test(stdout), 70_000);
+			try {
+				await proc.waitFor(({ stdout }) =>
+					requests.length > 3 || /"type":"agent_end".*\n/.test(stdout), 70_000);
+			} catch {
+				// waitFor includes both raw streams in its error.
+				throw new Error(`CLI exited early or did not finish its first turn within 70000ms\n${diagnostics(proc)}`);
+			}
 			await proc.kill();
 		}
-		const [code] = await closed;
-		await stopChildren();
+		const [[code]] = await Promise.all([waitForClose(proc), interruptAfterTurn()]);
+		await stopChildren(home);
 		return { code, stdout: stripAnsi(proc.stdout()), stderr: stripAnsi(proc.stderr()) };
 	}
 	function check(provider: "Claude" | "Cursor") {
