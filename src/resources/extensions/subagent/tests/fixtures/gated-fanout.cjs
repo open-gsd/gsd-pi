@@ -14,10 +14,15 @@ function emit(text, cost, tool = false) {
     usage: { input: 100, output: 10, cacheRead: 0, cacheWrite: 0, cost: { total: cost }, totalTokens: 110 },
   } }) + "\n");
 }
-emit(`working slot-${slot}`, 0.01, true);
+let emitted = false;
 const deadline = Date.now() + 15000;
 const timer = setInterval(() => {
-  if (fs.existsSync(path.join(process.cwd(), `release-${slot}`)) || fs.existsSync(path.join(process.cwd(), "release-all"))) {
+  const releaseAll = fs.existsSync(path.join(process.cwd(), "release-all"));
+  if (!emitted && (releaseAll || fs.existsSync(path.join(process.cwd(), `allow-stdout-${slot}`)))) {
+    emitted = true;
+    emit(`working slot-${slot}`, 0.01, true);
+  }
+  if (emitted && (releaseAll || fs.existsSync(path.join(process.cwd(), `release-${slot}`)))) {
     clearInterval(timer);
     emit(`finished slot-${slot}`, 0.02);
     process.exitCode = 0;

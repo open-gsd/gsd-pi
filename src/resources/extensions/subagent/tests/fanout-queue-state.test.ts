@@ -45,6 +45,25 @@ for (const background of [true, false]) {
       execution = tool.execute("queue-probe", { action: "launch", background, tasks }, undefined,
         (partial: any) => { latest = structuredClone(partial); }, { cwd, hasUI: true, sessionManager });
       if (background) await execution;
+      // Observe all four claimed slots while their real child processes are
+      // alive but deliberately silent. A provider event would independently
+      // replace the queued placeholder, masking a missing scheduler promotion.
+      const silent = await waitFor(() => {
+        return [1, 2, 3, 4].every(slot => existsSync(join(cwd, `started-${slot}`))) ? store.list()[0] : undefined;
+      });
+      assert.deepEqual(silent.children.map(child => child.status), ["running", "running", "running", "running", "queued"]);
+      assert.ok(silent.children.every(child => (child.usage?.turns ?? 0) === 0), "no provider event has been emitted");
+      assert.equal(existsSync(join(cwd, "started-5")), false);
+      if (!background) {
+        assert.match(latest.content[0].text, /4 running, 1 queued/);
+        for (const expanded of [true, false]) {
+          const text = tool.renderResult(latest, { expanded }, theme).render(400).join("\n");
+          assert.match(text, /4 running, 1 queued/);
+          assert.equal((text.match(/\(running\.\.\.\)/g) ?? []).length, 4);
+          assert.match(text, /5 pending usage/);
+        }
+      }
+      for (let slot = 1; slot <= 4; slot++) writeFileSync(join(cwd, `allow-stdout-${slot}`), "");
       const mid = await waitFor(() => {
         const record = store.list()[0];
         return record?.children.slice(0, 4).every(child => child.usage?.turns === 1) ? record : undefined;
@@ -67,6 +86,25 @@ for (const background of [true, false]) {
         }
       }
       writeFileSync(join(cwd, "release-1"), "");
+      // The scheduler must promote the fifth slot when the first exits,
+      // not when the fifth provider eventually emits an event.
+      const fifthSilent = await waitFor(() => {
+        return existsSync(join(cwd, "started-5")) ? store.get(mid.runId) : undefined;
+      });
+      assert.deepEqual(fifthSilent.children.map(child => child.status), ["succeeded", "running", "running", "running", "running"]);
+      assert.equal(fifthSilent.children[4].usage?.turns ?? 0, 0);
+      assert.equal(fifthSilent.children[4].completedAt, undefined);
+      if (!background) {
+        assert.match(latest.content[0].text, /1\/5 done, 4 running/);
+        assert.doesNotMatch(latest.content[0].text, /queued/);
+        for (const expanded of [true, false]) {
+          const text = tool.renderResult(latest, { expanded }, theme).render(400).join("\n");
+          assert.doesNotMatch(text, /\(queued/);
+          assert.match(text, /\(running\.\.\.\)/);
+          assert.match(text, /1 pending usage/);
+        }
+      }
+      writeFileSync(join(cwd, "allow-stdout-5"), "");
       const next = await waitFor(() => {
         const record = store.get(mid.runId);
         return record?.children[4].usage?.turns === 1 ? record : undefined;
