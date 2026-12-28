@@ -2197,12 +2197,18 @@ export default function (pi: ExtensionAPI) {
 						const queued = allResults.filter((r) => r.queued === true && r.exitCode === -1).length;
 						const running = allResults.filter((r) => r.exitCode === -1 && !r.queued).length;
 						const done = allResults.filter((r) => r.exitCode !== -1).length;
-						batchOnUpdate({
+						const update: AgentToolResult<SubagentDetails> = {
 							content: [
 								{ type: "text", text: `Parallel: ${done}/${allResults.length} done, ${running} running${queued ? `, ${queued} queued` : ""}...` },
 							],
 							details: makeDetails("parallel")([...allResults]),
-						});
+						};
+						try {
+							batchOnUpdate(update);
+						} catch {
+							// Progress delivery is observational. A stale UI callback
+							// must not strand registered workers or interrupt the batch.
+						}
 					}
 				};
 
