@@ -5,6 +5,7 @@ import { afterEach, describe, it } from "node:test";
 
 import {
 	formatWorkerElapsed,
+	formatWorkerModelTokens,
 	getActiveWorkers,
 	getHostTaskBatchStats,
 	getWorkerBatches,
@@ -135,5 +136,25 @@ describe("worker registry — host task workers (#2533)", () => {
 
 		updateWorkerIdentity(id, { reportedModel: undefined });
 		assert.equal(row?.reportedModel, undefined, "a replacement attempt can clear stale reported identity");
+	});
+});
+
+
+describe("selection provenance display (#2817)", () => {
+	it("retains legacy identity without inventing a source", () => {
+		assert.equal(formatWorkerModelTokens({model:"legacy",reportedModel:"reported",thinking:"high"}),
+			"legacy ← reported · high");
+	});
+	it("ignores malformed optional provenance in older persisted records", () => {
+		assert.equal(formatWorkerModelTokens({
+			model:"legacy",modelSelection:{source:123,requested:"fake"} as any,
+			thinking:"high",thinkingSelection:{source:"child-default",requested:"fake"} as any,
+		}), "legacy · high");
+	});
+	it("does not imply an explicit model request or accepted thinking for a child default", () => {
+		assert.equal(formatWorkerModelTokens({
+			modelSelection:{source:"child-default",observed:"observed-id"},
+			thinkingSelection:{source:"child-default"},
+		}), "model: child default · observed: observed-id · thinking: child default");
 	});
 });

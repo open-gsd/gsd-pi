@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { SessionManager } from "@gsd/pi-coding-agent";
 import { shellEscape } from "../cmux/index.js";
-import type { AgentConfig } from "./agents.js";
+import { normalizeAgentModel, type AgentConfig } from "./agents.js";
 
 export const SUBAGENT_CHILD_ENV_VAR = "GSD_SUBAGENT_CHILD";
 export const SUBAGENT_CHILD_ENV_VALUE = "1";
@@ -115,6 +115,39 @@ export function resolveSubagentProjectRoot(defaultCwd: string, sourceCwd: string
 	return isWithin(parent, source) ? parent : source;
 }
 
+export type SubagentSelectionSource = "dispatch-override" | "role-frontmatter" | "child-default";
+
+export interface SubagentSelection {
+	source: SubagentSelectionSource;
+	requested?: string;
+}
+
+export interface SubagentModelSelection extends SubagentSelection {
+	/** Assistant-message model ID, not proof of provider entitlement or accepted effort. */
+	observed?: string;
+}
+
+/** Preserve dispatch precedence and record only the actual requested CLI flags.
+ * No flag means the child resolves its own defaults. The bootstrap policy is
+ * advisory; an override does not identify whether a human or policy chose it.
+ */
+export function resolveSubagentSelections(
+	agent: AgentConfig | undefined,
+	modelOverride?: string,
+	thinkingOverride?: string,
+): { modelSelection: SubagentModelSelection; thinkingSelection: SubagentSelection } {
+	const select = (override: string | undefined, role: string | undefined): SubagentSelection => {
+		const requested = override ?? role;
+		return requested
+			? { source: override !== undefined ? "dispatch-override" : "role-frontmatter", requested }
+			: { source: "child-default" };
+	};
+	return {
+		modelSelection: select(modelOverride, normalizeAgentModel(agent?.model)),
+		thinkingSelection: select(thinkingOverride, agent?.thinking),
+	};
+}
+
 export function buildSubagentProcessArgs(
 	agent: AgentConfig,
 	task: string,
@@ -130,12 +163,11 @@ export function buildSubagentProcessArgs(
 	} else {
 		args.push("--no-session");
 	}
-	const effectiveModel = modelOverride ?? agent.model;
-	if (effectiveModel) args.push("--model", effectiveModel);
+	const { modelSelection, thinkingSelection } = resolveSubagentSelections(agent, modelOverride, thinkingOverride);
+	if (modelSelection.requested) args.push("--model", modelSelection.requested);
 	// Reasoning effort travels with the model (ADR-026 / #508). The child CLI
 	// validates `--thinking` and clamps to the resolved model at dispatch.
-	const effectiveThinking = thinkingOverride ?? agent.thinking;
-	if (effectiveThinking) args.push("--thinking", effectiveThinking);
+	if (thinkingSelection.requested) args.push("--thinking", thinkingSelection.requested);
 	if (agent.tools && agent.tools.length > 0) args.push("--tools", agent.tools.join(","));
 	if (tmpPromptPath) args.push("--append-system-prompt", tmpPromptPath);
 	args.push(`Task: ${task}`);

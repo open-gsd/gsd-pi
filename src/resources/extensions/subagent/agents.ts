@@ -63,6 +63,12 @@ function parseAgentTools(value: string | string[] | undefined): string[] | undef
 	return undefined;
 }
 
+/** The inherit marker is a role declaration, not a model ID sent to the child CLI. */
+export function normalizeAgentModel(value: unknown): string | undefined {
+	if (typeof value !== "string" || !value.trim() || value.trim() === "inherit") return undefined;
+	return value;
+}
+
 function loadAgentsFromDir(dir: string, source: "user" | "project"): AgentConfig[] {
 	const agents: AgentConfig[] = [];
 
@@ -102,7 +108,7 @@ function loadAgentsFromDir(dir: string, source: "user" | "project"): AgentConfig
 			name: frontmatter.name,
 			description: frontmatter.description,
 			tools: tools && tools.length > 0 ? tools : undefined,
-			model: frontmatter.model,
+			model: normalizeAgentModel(frontmatter.model),
 			thinking: typeof frontmatter.thinking === "string" ? frontmatter.thinking : undefined,
 			conflictsWith,
 			systemPrompt: body,

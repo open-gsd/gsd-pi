@@ -96,6 +96,47 @@ describe("background batch dispatch", () => {
 		return JSON.parse(readFileSync(join(harness.runStoreDir, `${runId}.json`), "utf-8"));
 	}
 
+	it("persists requested selection source separately from the observed child model", async () => {
+		const cwd = freshEnv();
+		for (const [name, model, thinking] of [["echo-a", "inherit", "high"], ["echo-b", "provider/pin", "medium"]]) {
+			writeFileSync(join(cwd, ".gsd", "agents", `${name}.md`),
+				["---", `name: ${name}`, "description: synthetic selection fixture", `model: ${model}`, `thinking: ${thinking}`, "---"].join("\n"));
+		}
+		const fixture = join(cwd, "selection-fixture.cjs");
+		writeFileSync(fixture, `const argv=process.argv.slice(2); const flag=(name)=>argv.includes(name)?argv[argv.indexOf(name)+1]:null; console.log(JSON.stringify({type:"message_end",message:{role:"assistant",model:"fixture-observed",content:[{type:"text",text:JSON.stringify({model:flag("--model"),thinking:flag("--thinking")})}],stopReason:"stop"}}));`);
+		process.env.GSD_BIN_PATH = fixture;
+		const harness = makeHarness();
+		const result = await harness.execute({ action:"launch", background:true, tasks:[
+			{agent:"echo-a",task:"inherit"},
+			{agent:"echo-b",task:"role"},
+			{agent:"echo-b",task:"override",model:"provider/override",thinking:"low"},
+		]}, {cwd,hasUI:true});
+		const runId = /Started background subagent run (\S+)\./.exec(result.content[0].text)?.[1];
+		assert.ok(runId);
+		const record = await waitFor(() => {
+			const current=readRecord(harness,runId);
+			return current.status==="succeeded" ? current : undefined;
+		});
+		assert.deepEqual(record.children.map((c:any)=>JSON.parse(c.output)), [
+			{model:null,thinking:"high"},{model:"provider/pin",thinking:"medium"},{model:"provider/override",thinking:"low"},
+		]);
+		assert.deepEqual(record.children.map((c:any)=>c.modelSelection), [
+			{source:"child-default",observed:"fixture-observed"},
+			{source:"role-frontmatter",requested:"provider/pin",observed:"fixture-observed"},
+			{source:"dispatch-override",requested:"provider/override",observed:"fixture-observed"},
+		]);
+		assert.deepEqual(record.children.map((c:any)=>c.thinkingSelection), [
+			{source:"role-frontmatter",requested:"high"},{source:"role-frontmatter",requested:"medium"},{source:"dispatch-override",requested:"low"},
+		]);
+		const status = await harness.execute({ action:"status", runId }, {cwd,hasUI:true});
+		const text = status.content[0].text;
+		assert.match(text, /model: child default · observed: fixture-observed · thinking request: high \(role frontmatter\)/);
+		assert.match(text, /model request: provider\/pin \(role frontmatter\) · observed: fixture-observed/);
+		assert.match(text, /model request: provider\/override \(dispatch override\) · observed: fixture-observed · thinking request: low/);
+		assert.doesNotMatch(text, /accepted effort|provider accepted/);
+
+	});
+
 	it("launches a parallel batch detached with per-child tracking and one aggregate wake", async () => {
 		const cwd = freshEnv();
 		const harness = makeHarness();

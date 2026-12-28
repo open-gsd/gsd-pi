@@ -21,6 +21,7 @@ import {
   hasFrontmatterModelAgent,
   _flushDeferredContextMaintenanceForTest,
 } from "../bootstrap/system-context.ts";
+import { discoverAgents } from "../../subagent/agents.js";
 import { clearGSDPreferencesCache } from "../preferences.ts";
 import { closeDatabase, isDbAvailable } from "../gsd-db.ts";
 import { invalidateStateCache } from "../state.ts";
@@ -271,4 +272,15 @@ test("hasFrontmatterModelAgent detects project agents with and without declared 
     "utf-8",
   );
   assert.equal(hasFrontmatterModelAgent(harness.base), true);
+});
+
+test("#2817 explicit inherit is model-less for policy guidance, but a pinned user role remains reachable", (t) => {
+  const harness = makeHarness(t, { agentFrontmatter: "model: inherit" });
+  assert.equal(hasFrontmatterModelAgent(harness.base), false);
+  mkdirSync(join(harness.base, ".gsd-home", "agent", "agents"), { recursive: true });
+  writeFileSync(join(harness.base, ".gsd-home", "agent", "agents", "reviewer.md"),
+    ["---", "name: reviewer", "description: Pinned user role", "model: provider/pin", "---"].join("\n"), "utf-8");
+  assert.equal(hasFrontmatterModelAgent(harness.base), true, "user scope still reaches the pinned role");
+  assert.equal(discoverAgents(harness.base, "both").agents.find(a => a.name === "reviewer")?.model, undefined, "project inherit wins in both scope");
+  assert.equal(discoverAgents(harness.base, "user").agents.find(a => a.name === "reviewer")?.model, "provider/pin");
 });

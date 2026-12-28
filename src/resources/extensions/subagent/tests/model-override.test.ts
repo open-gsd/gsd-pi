@@ -45,6 +45,18 @@ describe("buildSubagentProcessArgs model override", () => {
 		assert.equal(args[modelIndex + 1], "model-b");
 	});
 
+	it("treats a role's explicit inherit marker as no model flag", () => {
+		const args = buildSubagentProcessArgs(makeAgent({ model: "inherit" }), "task", null);
+		assert.equal(args.includes("--model"), false);
+	});
+
+	it("preserves an explicit dispatch override of an inherited role", () => {
+		const args = buildSubagentProcessArgs(makeAgent({ model: "inherit", thinking: "high" }),
+			"task", null, "provider/override", "low");
+		assert.equal(args[args.indexOf("--model") + 1], "provider/override");
+		assert.equal(args[args.indexOf("--thinking") + 1], "low");
+	});
+
 	it("uses override even when agent has no model", () => {
 		const agent = makeAgent({ model: undefined });
 		const args = buildSubagentProcessArgs(agent, "task", null, "model-override");
