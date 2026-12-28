@@ -23,7 +23,7 @@ Maintainer runs NPM Publish (workflow_dispatch) with channel = dev | next | late
         ├── channel=dev    → publish + verify @dev from main
         ├── channel=next   → publish + verify @next from the next branch
         └── channel=latest → publish + verify @dev from main FIRST,
-                             then plan release + build native binaries,
+                             then plan release + build and check all five native binaries,
                              then WAIT for the `prod` environment approval,
                              then publish @latest, tag, GitHub Release, Docker
 ```
@@ -76,7 +76,7 @@ docker run --rm -v $(pwd):/workspace ghcr.io/open-gsd/gsd-pi:<version> --version
 | Workflow | File | Trigger | Purpose |
 |----------|------|---------|---------|
 | CI | `ci.yml` | PR + push to `main`/`dev`/`test`/`hotfix/**` (+ manual dispatch) | Build, test, typecheck — **the merge gate** |
-| NPM Publish | `npm-publish.yml` | `workflow_dispatch` only | **The only workflow that publishes to npm.** Publishes `@dev` or `@next`; for `@latest`, publishes and verifies `@dev` first, then waits for `prod` approval |
+| NPM Publish | `npm-publish.yml` | `workflow_dispatch` only | Publishes `@dev` or `@next`. For `@latest`, verifies `@dev`, builds and checks all five native binaries, then waits for `prod` approval |
 | Builder Image | `pipeline.yml` | After CI completes on `main`, or manual dispatch | Rebuilds `ghcr.io/open-gsd/gsd-ci-builder:latest` when `Dockerfile`, `package.json`, or `pipeline.yml` changed. Publishes nothing to npm |
 | Native Binaries | `build-native.yml` | `workflow_dispatch` only | Cross-compile platform binaries; optional token-auth bootstrap publish |
 | Model Catalog | `update-model-catalog.yml` | Weekly (Tuesday 09:17 UTC) + manual dispatch | Updates the generated model catalog and opens a PR for human review |
@@ -179,9 +179,11 @@ Nothing moves to `@latest` as a side effect of this. A production release is a s
 ### Publishing a Production Release (`@latest`)
 
 1. In GitHub Actions, run **NPM Publish** with `channel=latest`. This always uses `main`, ignoring the `ref` input. Leave `production_version` blank for automatic versioning. To choose the version for this run only, enter a stable `X.Y.Z` without a `v` prefix. Production planning rejects versions at or below either the latest stable tag or the package version. If you start a new run to finish a failed release, enter the same version again. The log shows both the automatic and selected versions. Breaking changes still appear first.
-2. The workflow publishes and verifies `@dev` from `main` first (the same `prerelease-publish` + `prerelease-verify` jobs), then `prod-release-plan` generates the changelog and computes the version, and `prod-native-build` builds all five native binaries.
-3. `prod-release` targets the `prod` environment and shows "Waiting for review". Click **Review deployments** → select `prod` → **Approve**.
-4. After approval the workflow re-checks that `main` has not moved, bumps and commits the version, publishes the matching `@opengsd/engine-*` packages, verifies they are visible on npm, publishes the `@opengsd` workspace packages, publishes `@opengsd/gsd-pi@latest`, runs `verify-npm-release.mjs`, pushes the release commit and `v<version>` tag, creates the GitHub Release, pushes the Docker images, and opens a back-merge PR from `main` into `next` if needed.
+2. By default, `prerelease-publish` publishes `@dev` from `main`. On a [resumed run](#recover-a-dev-artifact-after-registry-validation), `prerelease-resume` recovers the existing package. Once `prerelease-verify` passes, `prod-release-plan` generates the changelog and computes the version.
+3. `prod-native-build` builds all five native binaries. It builds the Apple silicon and Intel binaries on `macos-15` for macOS 11 and later, and the Linux x64 binary on `ubuntu-24.04`.
+4. `prod-native-check` downloads the native artifacts and checks that all five `gsd_engine.node` files are present and nonempty. If any file is missing or empty, the workflow stops before requesting production approval.
+5. `prod-release` targets the `prod` environment and shows "Waiting for review". Click **Review deployments** → select `prod` → **Approve**.
+6. After approval the workflow re-checks that `main` has not moved, bumps and commits the version, publishes the matching `@opengsd/engine-*` packages, verifies they are visible on npm, publishes the `@opengsd` workspace packages, publishes `@opengsd/gsd-pi@latest`, runs `verify-npm-release.mjs`, pushes the release commit and `v<version>` tag, creates the GitHub Release, pushes the Docker images, and opens a back-merge PR from `main` into `next` if needed.
 
 If a step fails after the version is already on npm, the dist-tag may be left behind — trusted publishing cannot move it. Move it by hand:
 
