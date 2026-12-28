@@ -295,6 +295,25 @@ const primary = "openai-codex/gpt-6.2-sol";
 const alternative = "openai/gpt-6.1-sol";
 
 for (const type of ["hook/review", "execute-task"]) {
+  test(`3229: ${type} handles a first refusal from a provider other than the current one`, async (t) => {
+    const prefs = type === "execute-task" ? execChain : chain;
+    const router = model("router/auto");
+    const h = harness(t, prefs("router/auto", alternative), [router, listed, start], type, router);
+    const event = { messages: [{ role: "assistant", stopReason: "error", provider: codex.provider, errorMessage: expired }] };
+    await h.fail(expired, event);
+    assert.deepEqual(h.set, [alternative]);
+    assert.equal(h.turns(), 1);
+    assert.ok(h.notes.some(note =>
+      note.includes("openai-codex refused the sign-in") && note.includes("/login to repair openai-codex")
+    ));
+
+    await h.fail(expired, event);
+    assert.deepEqual(h.set, [alternative]);
+    assert.equal(h.turns(), 1);
+    assert.equal(autoSession.active, true);
+    assert.equal(h.notes.filter(note => note.includes("refused the sign-in")).length, 1);
+  });
+
   test(`3229: ${type} continues on a listed provider after a sign-in expires`, async (t) => {
     const prefs = type === "execute-task" ? execChain(primary, alternative) : chain(primary, alternative);
     const h = harness(t, prefs, [codex, listed, start], type);

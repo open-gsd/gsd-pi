@@ -143,7 +143,7 @@ type ProviderModelFallbackParams = {
   basePath?: string;
   unitType?: string;
   switchedNotify: (label: string) => void;
-  authRejected?: boolean;
+  refusedProvider?: string;
 };
 
 // A resumed or repeated unit gets a new object, so a repaired sign-in is eligible again.
@@ -158,10 +158,10 @@ async function tryProviderModelFallback(params: ProviderModelFallbackParams): Pr
 
   const unit = autoSession.currentUnit;
   let refused = unit && refusedProviders.get(unit);
-  if (params.authRejected) {
-    if (!unit || !rejectedProvider) return false;
+  if (params.refusedProvider) {
+    if (!unit) return false;
     refused ??= new Set<string>();
-    refused.add(rejectedProvider.toLowerCase());
+    refused.add(params.refusedProvider.toLowerCase());
     refusedProviders.set(unit, refused);
   }
 
@@ -177,7 +177,7 @@ async function tryProviderModelFallback(params: ProviderModelFallbackParams): Pr
     const routes = entries.map(({ id, model }) => model ? `${model.provider}/${model.id}` : id);
     const repeated = new Set(routes).size < entries.length;
     const resumeAt = repeated && unit ? nextRepeatedEntry.get(unit) : undefined;
-    const failed = params.authRejected ? -1 : entries.findIndex(({ id, model }) => model
+    const failed = params.refusedProvider ? -1 : entries.findIndex(({ id, model }) => model
       ? model.provider === rejectedProvider && model.id === rejectedId
       : id === rejectedId || id === `${rejectedProvider}/${rejectedId}`);
     for (let index = resumeAt ?? failed + 1; index < entries.length; index++) {
@@ -1020,19 +1020,20 @@ export async function handleAgentEnd(
     // Assistant prose alone must never authorize a paid fallback.
     const signInError = rawErrorMsg || (/^\s*provider error\b/i.test(displayMsg) ? displayMsg : "");
     if (event.willRetry !== true && isAuthRejection(signInError, cls)) {
-      const provider = ctx.model?.provider;
-      // A second copy of the previous provider's refusal can arrive after the switch.
+      // The current model may have changed since the request. Ignore only a repeat refusal in this run.
       const messageProvider = typeof lastMsg.provider === "string" ? lastMsg.provider.trim() : "";
-      if (provider && messageProvider && messageProvider !== provider) return;
-      const switched = await tryProviderModelFallback({
+      const provider = messageProvider || ctx.model?.provider;
+      const unit = autoSession.currentUnit;
+      if (unit && provider && refusedProviders.get(unit)?.has(provider.toLowerCase())) return;
+      const switched = provider && await tryProviderModelFallback({
         ctx,
         pi,
         onFallback,
-        rejectedProvider: provider,
+        rejectedProvider: ctx.model?.provider,
         rejectedId: ctx.model?.id,
         basePath: autoSession.basePath,
         unitType: currentUnit?.type,
-        authRejected: true,
+        refusedProvider: provider,
         switchedNotify: (label) => ctx.ui.notify(
           `${provider} refused the sign-in. Switched to your listed fallback ${label}. Run /login to repair ${provider}.`,
           "warning",
