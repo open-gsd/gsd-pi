@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -23,13 +23,30 @@ function fixture(t: TestContext) {
     rmSync(home, { recursive: true, force: true });
   });
 
-  function start(pause = false) {
+  function start(pause = false, renameFailures = 0) {
     const loader = new URL("../resource-loader" + (import.meta.url.endsWith(".ts") ? ".ts" : ".js"), import.meta.url);
     const child = spawn(process.execPath, [...process.execArgv, "--input-type=module", "-e", `
       import { initResources, setBundledResourcesDirForTests, setAfterResourceSyncForTests,
         setGsdBrowserPackageSkillPathForTests } from "${loader.href}";
       import { appendFileSync, existsSync } from "node:fs";
+      import fs from "node:fs";
+      import { syncBuiltinESMExports } from "node:module";
       process.chdir(process.env.HOME);
+      if (${renameFailures}) {
+        const rename = fs.renameSync;
+        let attempts = 0;
+        fs.renameSync = (from, to) => {
+          if (to.endsWith("managed-resources.json")) {
+            appendFileSync("renames", "x");
+            if (attempts++ < ${renameFailures}) {
+              const code = ["EPERM", "EACCES", "EBUSY"][(attempts - 1) % 3];
+              throw Object.assign(new Error(code), { code });
+            }
+          }
+          return rename(from, to);
+        };
+        syncBuiltinESMExports();
+      }
       setBundledResourcesDirForTests("bundle");
       setGsdBrowserPackageSkillPathForTests(null);
       setAfterResourceSyncForTests(() => {
@@ -150,4 +167,63 @@ test("the managed version stays readable during a same-version repair", async t 
   await repair.finish();
   assert.equal(during, gsdVersion);
   assert.ok(!JSON.parse(readFileSync(path, "utf8")).incomplete);
+});
+
+for (const failures of [2, Infinity]) {
+  test(`manifest replacement ${failures === 2 ? "retries transient sharing errors" : "falls back to writing in place"}`, async t => {
+    const { agent, home, start } = fixture(t);
+    await start().finish();
+    rmSync(join(agent, "extensions/demo/index.ts"));
+    await start(false, failures).finish();
+    const attempts = readFileSync(join(home, "renames"), "utf8").length;
+    if (failures === 2) assert.equal(attempts, 4, "three attempts for the marker and one for completion");
+    else assert.ok(attempts >= 6 && attempts <= 20, "both writes have bounded retries");
+    assert.ok(!readdirSync(agent).some(name => name.endsWith(".tmp")));
+    await start().finish();
+    assert.equal(readFileSync(join(home, "copies"), "utf8"), "xx");
+  });
+}
+
+test("a reader holding the manifest open does not block a repair", async t => {
+  const { agent, home, start } = fixture(t);
+  await start().finish();
+  rmSync(join(agent, "extensions/demo/index.ts"));
+  const reader = openSync(join(agent, "managed-resources.json"), "r");
+  const repair = start();
+  await repair.closed;
+  closeSync(reader);
+  await repair.finish();
+  await start().finish();
+  assert.equal(readFileSync(join(home, "copies"), "utf8"), "xx");
+});
+
+test("warm startup prunes removed extensions, stale siblings and exact shared skill copies", async t => {
+  const { agent, home, custom, start } = fixture(t);
+  writeFileSync(join(home, "bundle/extensions/top.js"), "complete");
+  await start().finish();
+  const path = join(agent, "managed-resources.json");
+  const manifest = JSON.parse(readFileSync(path, "utf8"));
+  manifest.installedExtensionDirs.push("removed");
+  writeFileSync(path, JSON.stringify(manifest));
+  mkdirSync(join(agent, "extensions/removed"));
+  writeFileSync(join(agent, "extensions/top.ts"), "stale");
+  const shared = join(home, ".agents/skills/demo");
+  mkdirSync(shared, { recursive: true });
+  writeFileSync(join(shared, "SKILL.md"), "complete");
+  await start().finish();
+  const entries = readdirSync(join(agent, "extensions"));
+  assert.ok(!entries.includes("removed"));
+  assert.ok(!entries.includes("top.ts"));
+  assert.ok(!readdirSync(join(home, ".agents/skills")).includes("demo"));
+  assert.equal(readFileSync(custom, "utf8"), "user");
+  assert.equal(readFileSync(join(home, "copies"), "utf8"), "x");
+});
+
+test("manifest replacement and direct write failures do not stop startup", async t => {
+  const { agent, skill, start } = fixture(t);
+  // A directory prevents both rename-over and write-in-place on every OS.
+  mkdirSync(join(agent, "managed-resources.json"));
+  await start().finish();
+  assert.equal(readFileSync(skill, "utf8"), "complete");
+  assert.ok(!readdirSync(agent).some(name => name.endsWith(".tmp")));
 });

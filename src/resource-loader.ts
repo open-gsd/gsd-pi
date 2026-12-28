@@ -134,17 +134,30 @@ function buildManagedResourceManifest(contentHash: string): ManagedResourceManif
   }
 }
 
-// Publish both states by rename so even an older CLI always sees a full version.
+// Prefer atomic replacement so readers always see a complete version. Windows
+// readers can prevent replacement while still allowing an in-place write.
 function writeManagedResourceManifest(agentDir: string, manifest: ManagedResourceManifest): void {
   const path = getManagedResourceManifestPath(agentDir)
   const pending = `${path}.${randomUUID()}.tmp`
+  const content = JSON.stringify(manifest)
   try {
-    writeFileSync(pending, JSON.stringify(manifest))
-    renameSync(pending, path)
-  } catch (error) {
-    rmSync(pending, { force: true })
-    throw error
-  }
+    writeFileSync(pending, content)
+    for (let attempt = 1; ; attempt++) {
+      try {
+        renameSync(pending, path)
+        return
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code
+        if (attempt >= 5 || (code !== 'EPERM' && code !== 'EACCES' && code !== 'EBUSY')) break
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10 * attempt)
+      }
+    }
+  } catch { /* The directory may also prevent creating a temporary file. */ }
+
+  try {
+    writeFileSync(path, content)
+  } catch { /* An unavailable version file must not prevent startup. */ }
+  try { rmSync(pending, { force: true }) } catch { /* best effort */ }
 }
 
 export function readManagedResourceVersion(agentDir: string): string | null {
@@ -751,8 +764,9 @@ export function initResources(agentDir: string, skillsDir: string = join(agentDi
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return true
       throw error
     }
-    // A broken dependency link still needs repair even when the bundle matches.
-    ensureNodeModulesSymlink(agentDir)
+    // Stale siblings are pruned by syncResourceDir on the refresh path.
+    pruneStaleSiblingFiles(bundledExtensionsDir, join(agentDir, 'extensions'))
+    maintainResourceDirectories(agentDir, skillsDir, manifest)
     return false
   }
 
@@ -772,7 +786,6 @@ export function initResources(agentDir: string, skillsDir: string = join(agentDi
 // place so waiters always lock the same file. Load SQLite only on refresh.
 function tryResourceLock(agentDir: string): DatabaseSync | undefined {
   let lock: DatabaseSync | undefined
-  let announced = false
   try {
     const { DatabaseSync } = requireFromResourceLoader('node:sqlite') as typeof import('node:sqlite')
     lock = new DatabaseSync(join(agentDir, '.managed-resources.lock'))
@@ -781,22 +794,28 @@ function tryResourceLock(agentDir: string): DatabaseSync | undefined {
     } catch (error) {
       if ((error as { errcode?: number }).errcode !== 5) throw error // SQLITE_BUSY
       console.error('[gsd] Waiting for another session to finish updating resources.')
-      announced = true
       lock.exec('PRAGMA busy_timeout = 58000; BEGIN IMMEDIATE')
     }
     return lock
   } catch {
     try { lock?.close() } catch { /* best effort */ }
-    if (!announced) console.error('[gsd] Continuing without the resource lock.')
+    console.error('[gsd] Continuing without the resource lock.')
     return undefined
   }
+}
+
+function maintainResourceDirectories(
+  agentDir: string, skillsDir: string, manifest: ManagedResourceManifest | null,
+): void {
+  pruneRemovedBundledExtensions(manifest, agentDir)
+  ensureNodeModulesSymlink(agentDir)
+  if (resolve(skillsDir) === resolve(join(agentDir, 'skills'))) cleanupBundledSkillsFromEcosystemDir()
 }
 
 function refreshResources(
   agentDir: string, skillsDir: string, currentHash: string, manifest: ManagedResourceManifest | null,
 ): void {
   const extensionsDir = join(agentDir, 'extensions')
-  const usingManagedSkillsDir = resolve(skillsDir) === resolve(join(agentDir, 'skills'))
 
   // Preserve the version gate while making interrupted same-version repairs
   // retryable, even once all extension names have reappeared.
@@ -805,9 +824,7 @@ function refreshResources(
     ...manifest, gsdVersion: next.gsdVersion, packageName: next.packageName,
     contentHash: undefined, incomplete: true,
   })
-  pruneRemovedBundledExtensions(manifest, agentDir)
-  ensureNodeModulesSymlink(agentDir)
-  if (usingManagedSkillsDir) cleanupBundledSkillsFromEcosystemDir()
+  maintainResourceDirectories(agentDir, skillsDir, manifest)
 
   syncResourceDir(bundledExtensionsDir, extensionsDir)
   syncResourceDir(join(resourcesDir, 'shared'), join(agentDir, 'shared'))
