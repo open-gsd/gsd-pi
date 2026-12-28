@@ -93,23 +93,21 @@ export function buildMemoryLLMCall(ctx: ExtensionContext): LLMCallFn | null {
 
     const selectedModel = model as Model<Api>;
 
-    // Resolve API key via modelRegistry so OAuth tokens (auth.json) are used.
-    // Without this, streamSimpleAnthropic only checks env vars via getEnvApiKey,
-    // which returns undefined for OAuth users (Claude Max / Claude Pro).
-    // See: https://github.com/open-gsd/gsd-pi/issues/2959
-    const resolvedKeyPromise = ctx.modelRegistry.getApiKey(selectedModel).catch(() => undefined);
-    // Expose on the returned fn so tests can await resolution deterministically
-    // (avoids arbitrary setTimeout polling for an internal microtask).
-    const llmCall = async (system: string, user: string): Promise<string> => {
+    // Resolve the key and its account address together. A failed renewal must stop this call.
+    const pendingAuth = ctx.modelRegistry.getApiKeyAndHeaders(selectedModel);
+    const llmCall: LLMCallFn = async (system, user) => {
       const { completeSimple } = await import('@gsd/pi-ai');
-      const resolvedApiKey = await resolvedKeyPromise;
-      const result: AssistantMessage = await completeSimple(selectedModel, {
+      const auth = await pendingAuth;
+      if (!auth.ok) throw new Error(auth.error);
+      const requestModel = auth.baseUrl ? { ...selectedModel, baseUrl: auth.baseUrl } : selectedModel;
+      const result: AssistantMessage = await completeSimple(requestModel, {
         systemPrompt: system,
         messages: [{ role: 'user', content: [{ type: 'text', text: user }], timestamp: Date.now() }],
       }, {
         maxTokens: 2048,
         temperature: 0,
-        ...(resolvedApiKey ? { apiKey: resolvedApiKey } : {}),
+        apiKey: auth.apiKey,
+        headers: auth.headers,
       });
 
       // Extract text from response
@@ -120,7 +118,7 @@ export function buildMemoryLLMCall(ctx: ExtensionContext): LLMCallFn | null {
     };
     // Attach the in-flight API-key resolution so tests (and callers) can
     // `await llmCall.apiKeyReady` rather than relying on setTimeout polling.
-    (llmCall as LLMCallFn & { apiKeyReady?: Promise<string | undefined> }).apiKeyReady = resolvedKeyPromise;
+    llmCall.apiKeyReady = pendingAuth.then(auth => auth.ok ? auth.apiKey : undefined, () => undefined);
     return llmCall;
   } catch {
     return null;

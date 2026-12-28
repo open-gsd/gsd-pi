@@ -133,8 +133,8 @@ export interface AgentSessionHost {
 	handlePostAgentRun(): Promise<boolean>;
 	flushPendingBashMessages(): void;
 	checkCompaction(assistantMessage: AssistantMessage, skipAbortedCheck?: boolean): Promise<boolean>;
-	getCompactionRequestAuth(model: Model<any>): Promise<{ apiKey?: string; headers?: Record<string, string> }>;
-	getRequiredRequestAuth(model: Model<any>): Promise<{ apiKey: string; headers?: Record<string, string> }>;
+	getCompactionRequestAuth(model: Model<any>): Promise<{ apiKey?: string; headers?: Record<string, string>; baseUrl?: string }>;
+	getRequiredRequestAuth(model: Model<any>): Promise<{ apiKey: string; headers?: Record<string, string>; baseUrl?: string }>;
 	emitModelSelect(
 		nextModel: Model<any>,
 		previousModel: Model<any> | undefined,

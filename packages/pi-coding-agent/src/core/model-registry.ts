@@ -25,7 +25,9 @@ import type {
 	Provider,
 	ProviderHeaders,
 } from "@gsd/pi-ai";
+import { ModelsError } from "@gsd/pi-ai";
 import { registerApiProvider } from "@gsd/pi-ai/compat";
+import { getOAuthProvider } from "@gsd/pi-ai/oauth";
 import { gsdFakeInstall } from "@gsd/pi-ai/providers/gsd-fake";
 import type { AuthStorage } from "./auth-storage.js";
 import type { DiscoveryResult } from "./model-discovery.js";
@@ -43,6 +45,8 @@ import {
 } from "./provider-readiness.js";
 
 export type { ProviderAuthMode } from "./provider-readiness.js";
+
+const XAI_API_BASE_URL = "https://api.x.ai/v1";
 
 type GsdProviderConfigInput = ProviderConfigInput & Partial<ProviderReadinessConfig>;
 
@@ -158,12 +162,12 @@ export class ModelRegistry {
 	}
 
 	getProviderAuthMode(provider: string): ProviderAuthMode {
-		const mode = this.registeredProviders.get(provider)?.authMode;
-		if (mode) return mode;
+		// Login offers the provider's supported method even before the first credential exists.
 		if (provider === "gsd-fake") return "none";
-		if (this.runtime.isUsingOAuth(provider)) return "oauth";
-		if (this.runtime.hasConfiguredAuth(provider)) return "apiKey";
-		return "none";
+		const config = this.registeredProviders.get(provider);
+		if (config?.authMode) return config.authMode;
+		if (config?.oauth || getOAuthProvider(provider) || this.runtime.isUsingOAuth(provider)) return "oauth";
+		return "apiKey";
 	}
 
 	isAllLocalChain(): boolean {
@@ -221,14 +225,21 @@ export class ModelRegistry {
 				}
 				return { ok: true, headers: compatibility.headers };
 			}
+			// The sign-in belongs to xAI even when a different API-key host is configured.
+			const baseUrl = model.provider === "xai" && resolution.source === "OAuth"
+				? XAI_API_BASE_URL
+				: resolution.auth.baseUrl;
 			return {
 				ok: true,
 				apiKey: resolution.auth.apiKey,
 				headers: resolution.auth.headers,
-				...(resolution.auth.baseUrl ? { baseUrl: resolution.auth.baseUrl } : {}),
+				...(baseUrl ? { baseUrl } : {}),
 				env: resolution.env,
 			};
 		} catch (error) {
+			if (error instanceof ModelsError && error.code === "oauth") {
+				return { ok: false, error: `Sign-in for ${model.provider} could not be renewed. Run /login.` };
+			}
 			const cause = error instanceof Error ? error.cause : undefined;
 			const message =
 				cause instanceof Error ? cause.message : error instanceof Error ? error.message : String(error);
@@ -250,18 +261,24 @@ export class ModelRegistry {
 		return this.runtime.getProvider(provider);
 	}
 
+	/** Direct registry streams bypass getApiKeyAndHeaders. Explicit keys retain their configured endpoint. */
+	private requestModel<TApi extends Api>(model: Model<TApi>, apiKey?: string): Model<TApi> {
+		if (model.provider !== "xai" || apiKey !== undefined || !this.isUsingOAuth(model)) return model;
+		return { ...model, baseUrl: XAI_API_BASE_URL };
+	}
+
 	/** Stream through the configured provider with request-time authentication. */
 	stream<TApi extends Api>(
 		model: Model<TApi>,
 		context: Context,
 		options?: ModelsApiStreamOptions<TApi>,
 	): AssistantMessageEventStream {
-		return this.runtime.stream(model, context, options);
+		return this.runtime.stream(this.requestModel(model, options?.apiKey), context, options);
 	}
 
 	/** Stream with provider-neutral options and request-time authentication. */
 	streamSimple(model: Model<Api>, context: Context, options?: ModelsSimpleStreamOptions): AssistantMessageEventStream {
-		return this.runtime.streamSimple(model, context, options);
+		return this.runtime.streamSimple(this.requestModel(model, options?.apiKey), context, options);
 	}
 
 	complete<TApi extends Api>(
@@ -269,7 +286,7 @@ export class ModelRegistry {
 		context: Context,
 		options?: ModelsApiStreamOptions<TApi>,
 	): Promise<AssistantMessage> {
-		return this.runtime.complete(model, context, options);
+		return this.runtime.complete(this.requestModel(model, options?.apiKey), context, options);
 	}
 
 	/** Every known model of a type (chat, image, classifier), optionally for one provider. */
@@ -348,9 +365,11 @@ export class ModelRegistry {
 				this.providerRequestConfigs.set(providerOrName, { apiKey: config.apiKey });
 			}
 			this.runtime.registerProvider(providerOrName, config);
+			if (config.oauth) this.storedAuthStorage?.setExtensionOAuth(providerOrName, true);
 			return;
 		}
 		this.runtime.registerNativeProvider(providerOrName);
+		this.storedAuthStorage?.setExtensionOAuth(providerOrName.id, !!providerOrName.auth.oauth);
 	}
 
 	isProviderRequestReady(provider: string): boolean {
@@ -368,6 +387,7 @@ export class ModelRegistry {
 		this.registeredProviders.delete(providerName);
 		this.providerRequestConfigs.delete(providerName);
 		this.runtime.unregisterProvider(providerName);
+		this.storedAuthStorage?.setExtensionOAuth?.(providerName, false);
 	}
 
 	private upsertRegisteredProvider(providerName: string, config: GsdProviderConfigInput): void {

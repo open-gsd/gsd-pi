@@ -51,6 +51,7 @@ export class AgentSessionModelModule {
 	async getRequiredRequestAuth(model: Model<any>): Promise<{
 		apiKey: string;
 		headers?: Record<string, string>;
+		baseUrl?: string;
 	}> {
 		const result = await this.host.modelRegistry.getApiKeyAndHeaders(model);
 		if (!result.ok) {
@@ -60,7 +61,7 @@ export class AgentSessionModelModule {
 			throw new Error(result.error);
 		}
 		if (result.apiKey) {
-			return { apiKey: result.apiKey, headers: toRecordHeaders(result.headers) };
+			return { apiKey: result.apiKey, headers: toRecordHeaders(result.headers), baseUrl: result.baseUrl };
 		}
 
 		const isOAuth = this.host.modelRegistry.isUsingOAuth(model);
@@ -77,13 +78,14 @@ export class AgentSessionModelModule {
 	async getCompactionRequestAuth(model: Model<any>): Promise<{
 		apiKey?: string;
 		headers?: Record<string, string>;
+		baseUrl?: string;
 	}> {
 		if (this.host.agent.streamFunction === streamSimple) {
 			return this.getRequiredRequestAuth(model);
 		}
 
 		const result = await this.host.modelRegistry.getApiKeyAndHeaders(model);
-		return result.ok ? { apiKey: result.apiKey, headers: toRecordHeaders(result.headers) } : {};
+		return result.ok ? { apiKey: result.apiKey, headers: toRecordHeaders(result.headers), baseUrl: result.baseUrl } : {};
 	}
 
 	async emitModelSelect(
