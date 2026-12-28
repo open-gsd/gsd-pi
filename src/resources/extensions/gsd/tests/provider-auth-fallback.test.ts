@@ -3,12 +3,15 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
+import { Agent } from "@gsd/pi-agent-core";
+import { createFauxCore, fauxAssistantMessage, fauxToolCall } from "@gsd/pi-ai";
 import { AuthStorage } from "@gsd/pi-coding-agent/core/auth-storage.js";
 import { ModelRegistry } from "@gsd/pi-coding-agent/core/model-registry.js";
+import { Type } from "typebox";
 import { isAuthRejection } from "../error-classifier.ts";
 import { autoSession } from "../auto-runtime-state.ts";
 import { _resetPendingResolve, _setCurrentResolve } from "../auto/resolve.ts";
-import { clearTemporaryModelBlocksForTest } from "../blocked-models.ts";
+import { clearTemporaryModelBlocksForTest, isModelBlocked } from "../blocked-models.ts";
 import { handleAgentEnd, resetTransientRetryState } from "../bootstrap/agent-end-recovery.ts";
 import { dispatchHookUnit } from "../auto.ts";
 import { closeDatabase, openDatabase } from "../gsd-db.ts";
@@ -650,5 +653,185 @@ test("repeat: bare and qualified names for one model cannot restart the list", a
   const h = harness(t, chain(primary, alternative, codex.id), [codex, listed]);
   for (let i = 0; i < 6 && autoSession.active; i++) await h.fail("400 invalid argument");
   assert.deepEqual(h.set, [alternative, primary]);
+  assert.equal(autoSession.paused, true);
+});
+
+const session = `${start.provider}/${start.id}`;
+const rejected = "400 invalid argument";
+const overloaded = "503 Service Unavailable";
+
+function taskFallback(t: TestContext, current = codex) {
+  return harness(t, execChain(primary, alternative), [codex, listed, start], "execute-task", current);
+}
+
+for (const error of [
+  rejected,
+  "No API key for provider: openai-codex",
+  "Schema overload: consecutive tool validation failures exceeded cap",
+  "Model not supported on your plan",
+]) {
+  test(`3471: pause after the list and session model reject the request: ${error}`, async (t) => {
+    const h = taskFallback(t);
+    for (let i = 0; i < 3; i++) await h.fail(error);
+    assert.deepEqual(h.set, [alternative, session]);
+    assert.equal(h.turns(), 2);
+    assert.equal(autoSession.paused, true);
+    assert.ok(h.notes.some(note => note.includes(error)));
+  });
+
+  test(`3471: after a user switch, remember the model that sent the request: ${error}`, async (t) => {
+    const h = taskFallback(t);
+    h.ctx.model = listed;
+    await h.fail(error, { messages: [{
+      role: "assistant", stopReason: "error", errorMessage: error, provider: codex.provider, model: codex.id,
+    }] });
+    assert.deepEqual(h.set, [alternative]);
+    assert.equal(isModelBlocked(h.base, listed.provider, listed.id), false);
+    assert.equal(isModelBlocked(h.base, codex.provider, codex.id), error === "Model not supported on your plan");
+    await h.fail(rejected);
+    await h.fail(rejected);
+    assert.deepEqual(h.set, [alternative, session]);
+    assert.equal(autoSession.paused, true);
+  });
+}
+
+test("3471: a session model that failed first is skipped after the list", async (t) => {
+  const h = taskFallback(t, start);
+  for (let i = 0; i < 3; i++) await h.fail(rejected);
+  assert.deepEqual(h.set, [primary, alternative]);
+  assert.equal(autoSession.paused, true);
+});
+
+test("3471: failed tools, prose and a previous turn's work do not reopen the list", async (t) => {
+  const h = taskFallback(t);
+  await h.fail(rejected);
+  const error = { role: "assistant", stopReason: "error", errorMessage: rejected };
+  await h.fail(rejected, { abortOrigin: "programmatic", messages: [{ role: "toolResult", isError: false }, error] });
+  await h.fail(rejected, { messages: [
+    { role: "toolResult", isError: true },
+    { role: "assistant", content: [{ type: "text", text: "Trying again." }] },
+    error,
+  ] });
+  await h.fail(rejected);
+  assert.deepEqual(h.set, [alternative, session]);
+  assert.equal(autoSession.paused, true);
+});
+
+for (const willRetry of [false, true]) {
+  test(`3471: a successful tool lets the primary try again (core retry: ${willRetry})`, async (t) => {
+    const h = taskFallback(t);
+    await h.fail(rejected);
+    const errorMessage = willRetry ? overloaded : rejected;
+    await h.fail(errorMessage, { willRetry, messages: [
+      { role: "toolResult", isError: false },
+      { role: "assistant", stopReason: "error", errorMessage },
+    ] });
+    if (willRetry) await h.fail(rejected);
+    await h.fail(rejected);
+    assert.deepEqual(h.set, [alternative, session, primary]);
+    await h.fail(rejected);
+    assert.deepEqual(h.set, [alternative, session, primary]);
+    assert.equal(autoSession.paused, true);
+  });
+}
+
+for (const failure of ["schema overload", "400"] as const) {
+  test(`3471: a good read before every ${failure} can reopen the list only once`, async (t) => {
+    const h = taskFallback(t);
+    let requests = 0;
+    let reads = 0;
+    for (let run = 0; run < 5 && autoSession.active; run++) {
+      const provider = createFauxCore({ provider: h.ctx.model.provider, models: [h.ctx.model] });
+      const read = (args: { path?: string }) => fauxAssistantMessage(fauxToolCall("read", args), { stopReason: "toolUse" });
+      const failures = failure === "400"
+        ? [fauxAssistantMessage("", { stopReason: "error", errorMessage: rejected })]
+        : [read({}), read({}), read({})];
+      provider.setResponses([read({ path: "file" }), ...failures]);
+      const agent = new Agent({
+        streamFn: provider.streamSimple,
+        initialState: {
+          model: provider.getModel(),
+          tools: [{
+            name: "read", label: "read", description: "Read a file",
+            parameters: Type.Object({ path: Type.String() }),
+            async execute() {
+              reads++;
+              return { content: [{ type: "text", text: "contents" }], details: {} };
+            },
+          }],
+        },
+      });
+      agent.subscribe(event => {
+        if (event.type === "agent_end") return handleAgentEnd(h.pi, event, h.ctx);
+      });
+      await agent.prompt("Continue");
+      await new Promise(resolve => setTimeout(resolve, 0));
+      requests += provider.state.callCount;
+    }
+    assert.equal(autoSession.paused, true);
+    assert.deepEqual(h.set, [alternative, session, primary]);
+    assert.equal(h.turns(), 3);
+    assert.ok(h.notes.some(note => note.includes(failure === "400" ? rejected : "Schema overload")));
+    assert.equal(reads, 4);
+    assert.equal(requests, failure === "400" ? 8 : 16);
+  });
+}
+
+test("3471: a new run of the same task starts with an empty rejection list", async (t) => {
+  const h = taskFallback(t);
+  await h.fail(rejected);
+  await h.fail(rejected);
+  assert.ok(autoSession.currentUnit);
+  autoSession.currentUnit = { ...autoSession.currentUnit };
+  await h.fail(rejected);
+  assert.deepEqual(h.set, [alternative, session, primary]);
+});
+
+test("3471: overload waits when the session and primary models already rejected the request", async (t) => {
+  const h = taskFallback(t, start);
+  await h.fail(rejected);
+  await h.fail(rejected);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  await handleAgentEnd(h.pi, {
+    willRetry: false,
+    messages: [{ role: "assistant", stopReason: "error", errorMessage: overloaded }],
+  }, h.ctx);
+  assert.deepEqual(h.set, [primary, alternative]);
+  assert.equal(autoSession.paused, true);
+  assert.ok(h.notes.some(note => note.includes("Auto-resuming")));
+});
+
+test("3471: rate limits still hand the cooldown to the auto loop", async (t) => {
+  const h = taskFallback(t);
+  let delay: number | undefined;
+  _setCurrentResolve(result => { delay = result.errorContext?.retryAfterMs; });
+  for (let i = 0; i < 3; i++) await h.fail("429 rate limit exceeded");
+  assert.deepEqual(h.set, [alternative, session]);
+  assert.ok(delay && delay > 0);
+  assert.equal(autoSession.paused, false);
+});
+
+for (const [errorMessage, attempts] of [[overloaded, 1], ["network error", 3]] as const) {
+  test(`3471: ${errorMessage} keeps its retry and switch order`, async (t) => {
+    const h = taskFallback(t);
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    for (let i = 1; i <= 3 * attempts; i++) {
+      await handleAgentEnd(h.pi, {
+        willRetry: false,
+        messages: [{ role: "assistant", stopReason: "error", errorMessage, retryAfterMs: 100 }],
+      }, h.ctx);
+      t.mock.timers.tick(200);
+      assert.equal(h.set.length, Math.floor(i / attempts));
+      assert.equal(h.turns(), i);
+    }
+    assert.deepEqual(h.set, [alternative, session, primary]);
+  });
+}
+
+test("3471: rejection is specific to both the provider and model id", async (t) => {
+  const sameId = "openai/gpt-6.2-sol";
+  const h = harness(t, execChain(primary, sameId, alternative), [codex, model(sameId), listed, start], "execute-task");
+  for (let i = 0; i < 4; i++) await h.fail(rejected);
+  assert.deepEqual(h.set, [sameId, alternative, session]);
   assert.equal(autoSession.paused, true);
 });
