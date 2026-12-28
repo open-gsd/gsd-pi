@@ -383,6 +383,7 @@ interface InlineStyleContext {
 interface RenderedBlock {
 	/** Width and type of the following block (which decides the spacing) that the lines were rendered for. */
 	width: number;
+	wrapWidth: number;
 	nextTokenType: string | undefined;
 	lines: string[];
 	/** Highlighted lines of the block's code, keyed by language and source; they survive a resize or new spacing. */
@@ -514,10 +515,15 @@ export class Markdown implements Component {
 		for (let i = 0; i < tokens.length; i++) {
 			const token = tokens[i];
 			const nextTokenType = tokens[i + 1]?.type;
+			// Only authored top-level paragraph blocks take the opt-in measure (#2931).
+			// Keep the full content allocation for token layout and frame padding.
+			const wrapWidth = token.type === "paragraph" && this.proseMeasure > 0
+				? Math.max(1, Math.min(contentWidth, this.proseMeasure))
+				: contentWidth;
 			const reused = reuseBlocks ? (blocks.get(token.raw) ?? previousBlocks?.get(token.raw)) : undefined;
-			const block = reused ?? { width: -1, nextTokenType, lines: [], highlightedCode: new Map() };
-			if (block.width !== width || block.nextTokenType !== nextTokenType) {
-				this.renderBlock(block, token, nextTokenType, width, contentWidth);
+			const block = reused ?? { width: -1, wrapWidth: -1, nextTokenType, lines: [], highlightedCode: new Map() };
+			if (block.width !== width || block.wrapWidth !== wrapWidth || block.nextTokenType !== nextTokenType) {
+				this.renderBlock(block, token, nextTokenType, width, contentWidth, wrapWidth);
 			}
 			if (reuseBlocks) blocks.set(token.raw, block);
 			for (const line of block.lines) {
@@ -554,6 +560,7 @@ export class Markdown implements Component {
 		nextTokenType: string | undefined,
 		width: number,
 		contentWidth: number,
+		wrapWidth: number,
 	): void {
 		this.blockHighlightedCode = block.highlightedCode;
 		const leftMargin = " ".repeat(this.paddingX);
@@ -569,7 +576,7 @@ export class Markdown implements Component {
 				lines.push(line);
 				continue;
 			}
-			for (const wrappedLine of wrapTextWithAnsi(line, contentWidth)) {
+			for (const wrappedLine of wrapTextWithAnsi(line, wrapWidth)) {
 				const lineWithMargins = leftMargin + wrappedLine + rightMargin;
 				if (bgFn) {
 					lines.push(applyBackgroundToLine(lineWithMargins, width, bgFn));
@@ -584,6 +591,7 @@ export class Markdown implements Component {
 		flattenLines(lines);
 		block.lines = lines;
 		block.width = width;
+		block.wrapWidth = wrapWidth;
 		block.nextTokenType = nextTokenType;
 	}
 
