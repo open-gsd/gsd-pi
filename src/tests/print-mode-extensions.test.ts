@@ -72,7 +72,7 @@ for (const [mode, args] of [
       ['user-path', userPath], // user settings path
       ['user-package', userPackage], // user settings package
     ].map(([id, selected]) => {
-      const local = extension(project, id, id, pair)
+      const local = extension(project, id, id, ['project-one.js', 'project-two.js'])
       const configured = extension(root, id, 'configured-' + id)
       return { id, selected, local, configured }
     })
