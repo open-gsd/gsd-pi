@@ -142,16 +142,18 @@ function upstreamChanged(pinned, candidate, file) {
   return !readFileSync(before).equals(readFileSync(after))
 }
 
-// Join GSD's overlay file into the staged candidate. Returns false if a person must resolve it.
+// Join GSD's overlay file into the staged candidate. Returns the review list for the file, or null if
+// the overlay already holds the result.
 function joinOverlay({ overlay, pinned, candidate, labels }) {
   // Pi added or removed the file. There is no common version to join from.
-  if (!existsSync(pinned) || !existsSync(candidate)) return false
+  if (!existsSync(pinned) || !existsSync(candidate)) return 'conflicts'
   const result = spawnSync('git', ['merge-file', '-p', '--diff3', ...labels.flatMap((label) => ['-L', label]), overlay, pinned, candidate], { maxBuffer: 64 * 1024 * 1024 })
   if (result.error) throw result.error
   // The status is the number of conflicts, at most 127. Above that, Git could not join the file.
-  if (result.status > 127) return false
+  if (result.status > 127) return 'conflicts'
   writeFileSync(candidate, result.stdout)
-  return result.status === 0
+  if (result.status) return 'conflicts'
+  return result.stdout.equals(readFileSync(overlay)) ? null : 'joined'
 }
 
 // Files that the seam deletes and that Pi changed, added or removed. Import form does not count.
@@ -289,7 +291,7 @@ function syncAll(destRoot, config, files, ref, owned) {
   // Before the first write: staging must not read, copy or change anything through a link.
   for (const root of [upstreamRoot, pinned].filter(Boolean)) assertNoLinks(root, Object.keys(config.packageMap))
   const overlayRoot = join(ROOT, config.overlayDir || 'scripts/pi-overlay')
-  const review = { conflicts: [], joined: [], hostFiles: [], newImports: [] }
+  const review = { conflicts: [], joined: [], hostFiles: [], newImports: [], staleDeletes: [] }
   let pinnedStage = null
   if (pinned) {
     pinnedStage = mkdtempSync(join(tmpdir(), 'pi-pinned-'))
@@ -324,18 +326,19 @@ function syncAll(destRoot, config, files, ref, owned) {
     const changed = pkgFiles.filter((file) => upstreamChanged(before, after, file))
     applyOverlay(join(overlayRoot, targetPath), after, pkgFiles.filter((file) => !changed.includes(file)))
     for (const file of changed) {
-      const clean = joinOverlay({
+      const list = joinOverlay({
         overlay: join(overlayRoot, targetPath, file),
         pinned: join(before, file),
         candidate: join(after, file),
         labels: ['GSD', `Pi ${config.pinnedRef}`, `Pi ${ref}`],
       })
-      review[clean ? 'joined' : 'conflicts'].push(`${targetPath}/${file}`)
+      if (list) review[list].push(`${targetPath}/${file}`)
     }
     if (seam) {
       const [oldSrc, newSrc] = [pinned, upstreamRoot].map((root) => join(root, upstreamPath, 'src'))
       const known = importsOfDeletedFiles(oldSrc, seam)
       review.hostFiles.push(...changedHostFiles(oldSrc, newSrc, seam).map((file) => `${upstreamPath}/src/${file}`))
+      review.staleDeletes.push(...seam.postVendorDeletes.filter((path) => existsSync(join(oldSrc, path)) && !existsSync(join(newSrc, path))))
       review.newImports.push(...[...importsOfDeletedFiles(newSrc, seam)].filter((entry) => !known.has(entry)).map((entry) => `${targetPath}/src/${entry}`))
     }
   }
@@ -346,9 +349,10 @@ function syncAll(destRoot, config, files, ref, owned) {
 function reportReview(review, pinnedRef, ref) {
   for (const [title, entries] of [
     ['Conflicts with GSD files. Resolve the marked lines, or decide about the file that Pi added or removed', review.conflicts],
-    ['Joined with GSD files without a conflict. Read them before use', review.joined],
+    ['Joined with GSD files without a conflict. Read them, copy them to scripts/pi-overlay and stage again until this list is empty', review.joined],
     ['Pi changed these files, but GSD deletes them and has its own code or none. Decide what to carry over', review.hostFiles],
     ['New imports of files that GSD deletes. The build or verify:pi-boundary fails until an overlay file replaces them', review.newImports],
+    ['Pi moved or removed these paths, so the delete list no longer finds them. Update postVendorDeletes in scripts/pi-seam.json', review.staleDeletes],
   ]) {
     if (!entries.length) continue
     process.stderr.write(`\n${title} (${entries.length}):\n${entries.map((entry) => `  ${entry}\n`).join('')}`)

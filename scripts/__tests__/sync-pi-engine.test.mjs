@@ -540,6 +540,20 @@ test('staging moves theme imports by their target', (t) => {
   assert.equal(read('src/theme/theme.ts'), 'import { a } from "../config.js"\nimport { b } from "./b.js"\n')
 })
 
+test('staging does not list a join that the overlay already holds', (t) => {
+  const pinned = 'const first = 1\n\n\n\nconst last = 1\n'
+  const { result, list } = stageRelease(t, {
+    pinned: { 'src/done.ts': pinned, 'src/open.ts': pinned },
+    candidate: { 'src/done.ts': pinned.replace('first = 1', 'first = 2'), 'src/open.ts': pinned.replace('first = 1', 'first = 2') },
+    overlay: {
+      'src/done.ts': 'const first = 2\n\n\n\nconst last = "gsd"\n',
+      'src/open.ts': 'const first = 1\n\n\n\nconst last = "gsd"\n',
+    },
+  })
+  assert.deepEqual(list('Joined with GSD files'), ['packages/pi-coding-agent/src/open.ts'])
+  assert.match(result.stderr, /copy them to scripts\/pi-overlay and stage again/)
+})
+
 test('staging ignores Windows line ends in Pi', (t) => {
   const { result, read } = stageRelease(t, {
     pinned: { 'src/a.ts': 'const a = 1\nconst b = 1\n' },
@@ -548,6 +562,15 @@ test('staging ignores Windows line ends in Pi', (t) => {
   })
   assert.equal(result.status, 0, result.stderr)
   assert.equal(read('src/a.ts'), 'const a = "gsd"\nconst b = 1\n')
+})
+
+test('staging warns when Pi moved a path that the delete list names', (t) => {
+  const { result, list } = stageRelease(t, {
+    pinned: { 'src/core/agent-session.ts': 'x\n', 'src/core/sdk.ts': 'x\n' },
+    candidate: { 'src/core/session/agent-session.ts': 'x\n', 'src/core/sdk.ts': 'x\n' },
+  })
+  assert.equal(result.status, 1)
+  assert.deepEqual(list('Pi moved or removed these paths'), ['core/agent-session.ts'])
 })
 
 for (const path of ['src/core/linked.ts', 'src/core/folder', 'docs/bad\u202e\nname.md']) {
