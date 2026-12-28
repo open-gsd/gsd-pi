@@ -783,10 +783,10 @@ async function dispatchWorkflow(
     return false;
   }
 
-  // Model selection can already narrow the active tools. Restore the user's
-  // original surface even if preparation fails or startup loses ownership.
-  const savedTools = {
-    tools: [...pi.getActiveTools()],
+  // The early snapshot is only a fallback if model selection doesn't finish.
+  let toolsBeforeScope: string[] | undefined = [...pi.getActiveTools()];
+  let removedBySelection: string[] = [];
+  const savedSkills = {
     visibleSkills: typeof pi.getVisibleSkills === "function" ? pi.getVisibleSkills() : undefined,
     restoreVisibleSkills: typeof pi.setVisibleSkills === "function",
   };
@@ -801,7 +801,14 @@ async function dispatchWorkflow(
         prefs, /* verbose */ false, /* autoModeStartModel */ null,
         /* retryContext */ undefined, /* isAutoMode */ false,
       );
-      if (!isCurrent()) return false;
+      if (result.toolsBeforeAdjustment) {
+        const active = new Set(pi.getActiveTools());
+        removedBySelection = result.toolsBeforeAdjustment.filter(name => !active.has(name));
+      }
+      // Until scoping starts, even a cancelled dispatch should keep newly registered tools.
+      const current = isCurrent();
+      if (result.appliedModel || current) toolsBeforeScope = undefined;
+      if (!current) return false;
       if (result.appliedModel) {
         debugLog("guided-flow-model-applied", {
           unitType,
@@ -872,6 +879,7 @@ async function dispatchWorkflow(
       if (claim.kind === "claimed") claimed = claim;
     }
 
+    toolsBeforeScope = [...pi.getActiveTools()];
     // Limit this guided turn to its workflow tools to keep provider schemas small (#2949).
     if (unitType?.startsWith("discuss-") && !isFullGsdToolSurfaceRequested()) {
       // Keep all non-GSD tools (builtins, other extensions) and only the
@@ -971,10 +979,10 @@ async function dispatchWorkflow(
     }
     throw err;
   } finally {
-    // Restore full tool/skill surface after the turn completes. Awaiting
-    // sendMessage ensures scoped skills stay in _baseSystemPrompt through
-    // before_agent_start (#3628, skill token savings).
-    restoreGsdWorkflowTools(pi, savedTools);
+    restoreGsdWorkflowTools(pi, {
+      ...savedSkills,
+      tools: [...new Set([...(toolsBeforeScope ?? pi.getActiveTools()), ...removedBySelection])],
+    });
   }
   return true;
 }

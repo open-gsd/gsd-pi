@@ -16,17 +16,28 @@ import { createAutoStartupOwnership } from "../resources/extensions/gsd/auto/sta
 import { registerHooks } from "../resources/extensions/gsd/bootstrap/register-hooks.js";
 import { _dispatchWorkflowForTest } from "../resources/extensions/gsd/guided-flow.js";
 import { loadPrompt } from "../resources/extensions/gsd/prompt-loader.js";
+import { BRAVE_TOOL_NAMES, registerNativeSearchHooks } from "../resources/extensions/search-the-web/native-search.js";
 
 const workflowTools = [
   "gsd_plan_slice", "gsd_summary_save", "gsd_milestone_generate_id", "gsd_milestone_set_dependencies",
   "gsd_requirement_save", "gsd_decision_save", "gsd_milestone_reorder", "gsd_milestone_park", "gsd_skip_slice",
 ];
 
-for (const behavior of ["healthy", "throwing", "null-returning"]) {
-  test(`guided planning restores chat, queue and rethink request tools with a ${behavior} listener`, async (t) => {
+for (const { scenario, listener, claude, lateTool, outcome } of [
+  { scenario: "healthy listener" },
+  { scenario: "throwing listener", listener: "throw" },
+  { scenario: "null-returning listener", listener: "null" },
+  { scenario: "switch from Claude", claude: "chat" },
+  { scenario: "switch to Claude", claude: "plan" },
+  { scenario: "late tool", lateTool: true },
+  { scenario: "late tool and failed step", lateTool: true, outcome: "fail" },
+  { scenario: "late tool and cancelled step", lateTool: true, outcome: "cancel" },
+]) {
+  test(`guided planning preserves chat, queue and rethink request tools (${scenario})`, async (t) => {
+    const searchKey = ["BRAVE", "API", "KEY"].join("_");
     const dir = mkdtempSync(join(tmpdir(), "guided-tools-"));
     const previous = process.cwd();
-    const vars = ["GSD_HOME", "GSD_WORKFLOW_PATH", "GSD_GUIDED_MCP_BLOCKING", "PI_GSD_FULL_TOOLS"];
+    const vars = ["GSD_HOME", "GSD_WORKFLOW_PATH", "GSD_GUIDED_MCP_BLOCKING", "PI_GSD_FULL_TOOLS", searchKey, "PREFER_BRAVE_SEARCH"];
     const saved = vars.map((key) => process.env[key]);
     t.after(() => {
       process.chdir(previous);
@@ -41,6 +52,10 @@ for (const behavior of ["healthy", "throwing", "null-returning"]) {
     process.env.GSD_WORKFLOW_PATH = join(dir, "workflow.md");
     process.env.GSD_GUIDED_MCP_BLOCKING = "0";
     delete process.env.PI_GSD_FULL_TOOLS;
+    if (claude) {
+      process.env[searchKey] = ["test", "search"].join("-");
+      delete process.env.PREFER_BRAVE_SEARCH;
+    }
     writeFileSync(process.env.GSD_WORKFLOW_PATH, "# Workflow");
     mkdirSync(join(dir, ".gsd"));
     writeFileSync(join(dir, ".gsd", "PREFERENCES.md"), "---\nmodels:\n  planning: fixture/plan\n---\n");
@@ -76,9 +91,25 @@ for (const behavior of ["healthy", "throwing", "null-returning"]) {
             return () => {};
           },
         } as ExtensionAPI, []);
+        if (claude) {
+          // Give the real search listener a Claude model while keeping both transports local.
+          registerNativeSearchHooks({
+            getActiveTools: () => api.getActiveTools(),
+            setActiveTools: (names) => api.setActiveTools(names),
+            on(event, handler) {
+              if (event !== "model_select") return;
+              api.on(event, (selection, ctx) => {
+                const model = selection.model.id === claude
+                  ? { ...selection.model, api: "anthropic-messages", provider: "anthropic" }
+                  : selection.model;
+                return handler({ ...selection, model }, ctx);
+              });
+            },
+          });
+        }
         api.on("adjust_tool_set", () => {
-          if (behavior === "throwing") throw new Error("fixture failure");
-          if (behavior === "null-returning") return null as never;
+          if (listener === "throw") throw new Error("fixture failure");
+          if (listener === "null") return null as never;
         });
       }],
     });
@@ -86,19 +117,54 @@ for (const behavior of ["healthy", "throwing", "null-returning"]) {
     const { session } = await createAgentSession({
       cwd: dir, agentDir: dir, authStorage, modelRegistry: registry, settingsManager, resourceLoader,
       sessionManager: SessionManager.inMemory(dir),
-      customTools: workflowTools.map((name) => ({
+      customTools: [...workflowTools, ...(claude ? BRAVE_TOOL_NAMES : [])].map((name) => ({
         name, label: name, description: name, parameters: Type.Object({}),
         execute: async () => ({ content: [], details: undefined }),
       })),
     });
     t.after(() => session.dispose());
+    if (claude) {
+      await session.extensionRunner.emit({ type: "model_select", model: session.model!, source: "restore" });
+    }
     const original = pi.getActiveTools().sort();
+    const expected = new Set(original);
+    if (claude) {
+      for (const name of BRAVE_TOOL_NAMES) {
+        assert.equal(original.includes(name), claude === "plan");
+        if (claude === "chat") expected.add(name);
+        else expected.delete(name);
+      }
+    }
+    if (lateTool) expected.add("late_tool");
     for (const name of workflowTools) assert.ok(original.includes(name), name);
     const ctx = session.extensionRunner.createContext();
-    const sent = await _dispatchWorkflowForTest(pi, "Plan a slice", "gsd-run", ctx, "plan-slice", {
-      basePath: dir, deps: { getDispatchReadinessError: () => null },
-    });
-    assert.equal(sent, true);
+    let current = true;
+    const scope = createAutoStartupOwnership(() => current);
+    const dispatch = () => scope.run(() => _dispatchWorkflowForTest(pi, "Plan a slice", "gsd-run", ctx, "plan-slice", {
+      basePath: dir,
+      deps: {
+        getDispatchReadinessError() {
+          if (lateTool) {
+            pi.registerTool({
+              name: "late_tool", label: "Late", description: "Late", parameters: Type.Object({}),
+              execute: async () => ({ content: [], details: undefined }),
+            });
+            assert.ok(pi.getActiveTools().includes("late_tool"));
+          }
+          if (outcome === "cancel") {
+            current = false;
+            scope.cancel();
+          }
+          return null;
+        },
+      },
+    }));
+    if (outcome === "fail") {
+      process.env.GSD_WORKFLOW_PATH = join(dir, "missing.md");
+      await assert.rejects(dispatch, { code: "ENOENT" });
+    } else {
+      assert.equal(await dispatch(), outcome !== "cancel");
+    }
     assert.equal(session.model?.id, "plan");
     await session.agent.waitForIdle();
     await session.prompt("What can we do next?");
@@ -109,9 +175,10 @@ for (const behavior of ["healthy", "throwing", "null-returning"]) {
       });
       await session.sendCustomMessage({ customType: `gsd-${name}`, content, display: false }, { triggerTurn: true });
     }
-    assert.equal(requests.length, 4);
-    assert.ok(requests[0].includes("gsd_plan_slice"), requests[0].join(","));
-    assert.deepEqual(requests.slice(1), [original, original, original]);
+    const sent = outcome === undefined;
+    assert.equal(requests.length, sent ? 4 : 3);
+    if (sent) assert.ok(requests[0].includes("gsd_plan_slice"), requests[0].join(","));
+    for (const request of requests.slice(-3)) assert.deepEqual(request, [...expected].sort());
   });
 }
 
