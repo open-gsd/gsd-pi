@@ -8,7 +8,7 @@ import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import test from "node:test";
 
-const reason = "GSD ended this turn: the model repeated the same tool call 3 times although GSD refused it. Send a new message to go on.";
+const reason = "GSD ended this turn after refusing the same tool call in at least three responses.";
 
 for (const mode of ["text", "json", "rpc"]) {
   test(`${mode} stops after four executions and three refusals without retrying`, async t => {

@@ -667,8 +667,7 @@ export async function runRpcMode(session: AgentSession): Promise<never> {
 			if (event.type === "agent_end" && currentRunId) {
 				const stats = session.getSessionStats();
 				const last = event.messages.findLast(message => message.role === "assistant");
-				const refused = !event.willRetry && last?.stopReason === "error"
-					&& REFUSED_CALL_STOP in last;
+				const refused = last && REFUSED_CALL_STOP in last;
 				const completionEvent = {
 					type: "execution_complete" as const,
 					runId: currentRunId,

@@ -1317,15 +1317,16 @@ export function registerHooks(
   registerPlanMilestoneSchemaRecovery(pi);
 
   const refusals = new RefusedCallGuard();
-  function registerToolCallGuard(handler: ExtensionHandler<ToolCallEvent, ToolCallEventResult>): void {
-    pi.on("tool_call", async (event, ctx) => {
+  type ToolCallHandler = ExtensionHandler<ToolCallEvent, ToolCallEventResult>;
+  function noteRefusals(handler: ToolCallHandler): ToolCallHandler {
+    return async (event, ctx) => {
       const auto = isAutoActive();
       const result = await handler(event, ctx);
       if (!auto && !event.parentToolCallId && result?.block) {
         refusals.record(event.toolCallId, event.toolName, event.input);
       }
       return result;
-    });
+    };
   }
 
   const refreshQuickOwner = async (ctx: ExtensionContext, basePath: string, afterReentry = false) => {
@@ -1356,7 +1357,6 @@ export function registerHooks(
     }
     applyWriteGateSessionBoundary("start", basePath);
     resetToolCallLoopGuard();
-    refusals.reset();
     clearNativeMilestoneStatusSourceRevisions();
     clearPendingModelRouting();
     await applyToolCallLoopGuardConfig(basePath);
@@ -1464,7 +1464,6 @@ export function registerHooks(
     const preserveCloseoutSurface = isAutoCompletionStopInProgress();
     initSessionNotifications(ctx);
     resetToolCallLoopGuard();
-    refusals.reset();
     clearNativeMilestoneStatusSourceRevisions();
     clearPendingModelRouting();
     await applyToolCallLoopGuardConfig(basePath);
@@ -1726,7 +1725,7 @@ export function registerHooks(
   pi.on("turn_end", (event, ctx) => {
     clearNativeMilestoneStatusSourceRevisions();
     const count = refusals.finish(event.toolResults);
-    if (count < 3 || isAutoActive() || ctx.signal?.aborted) return;
+    if (count < 3 || ctx.signal?.aborted) return;
     // Let queued steering arrive before stopping. A follow-up can stay queued
     // until the run ends, so it cannot veto the stop indefinitely.
     if (count === 3 && ctx.hasPendingMessages()) return;
@@ -1980,7 +1979,7 @@ export function registerHooks(
   // claude-code-cli by its PreToolUse hook (projection-write-guard.ts). The
   // write-gate arming concern has a universal mirror at tool_execution_start
   // below.
-  registerToolCallGuard(async (event, ctx) => {
+  pi.on("tool_call", noteRefusals(async (event, ctx) => {
     if (retry && retry.answered && "autoRetry" in event && (event as { autoRetry?: unknown }).autoRetry === true
       && !retry.failedSignal.aborted && ctx.signal && !ctx.signal.aborted && event.toolCallId.trim() && event.toolName.trim()) {
       clearRecoveredTurn(retry, ctx.model?.provider, ctx.model?.id);
@@ -2224,7 +2223,7 @@ export function registerHooks(
       const reason = blockedBashWriteReason(event.input.command);
       if (reason) return { block: true, reason };
     }
-  });
+  }));
 
   // ── Safety harness: evidence collection + destructive command blocking ──
   // Engine hook contract: tool_call is NATIVE_ONLY_TOOL_HOOKS. Evidence
@@ -2232,7 +2231,7 @@ export function registerHooks(
   // (safetyRecordToolCall dedupes by toolCallId); the destructive-command
   // hard gate has NO universal mirror — blocking is impossible once an
   // external engine has already executed the command.
-  registerToolCallGuard(async (event, ctx) => {
+  pi.on("tool_call", noteRefusals(async (event, ctx) => {
     markToolStart(event.toolCallId, event.toolName);
     safetyRecordToolCall(event.toolCallId, event.toolName, event.input as Record<string, unknown>);
 
@@ -2282,7 +2281,7 @@ export function registerHooks(
         return { block: true, reason };
       }
     }
-  });
+  }));
 
   // Engine hook contract: tool_result is NATIVE_ONLY_TOOL_HOOKS — external
   // engines skip it. Error classification and markToolEnd are mirrored

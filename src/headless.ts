@@ -1404,6 +1404,7 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): 
   const duration = ((Date.now() - startTime) / 1000).toFixed(1)
   const status = classifyHeadlessFinalStatus({ blocked, exitCode, timedOut, recentEvents })
 
+  if (refusedCallStop) process.stderr.write(`[headless] ${REFUSED_CALL_REASON}\n`)
   process.stderr.write(`[headless] Status: ${status}\n`)
   process.stderr.write(`[headless] Duration: ${duration}s\n`)
   process.stderr.write(`[headless] Events: ${totalEvents} total, ${toolCallCount} tool calls\n`)

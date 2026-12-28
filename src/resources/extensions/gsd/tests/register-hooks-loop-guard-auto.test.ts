@@ -1372,6 +1372,25 @@ for (const sequence of [["a"], ["a", "b"], ["a", "b", "c"], ["a", "write"]]) {
   });
 }
 
+test("three refusals in auto mode leave the turn to auto recovery", async t => {
+  const h = interactiveHarness(t);
+  autoSession.active = true;
+  t.after(() => autoSession.reset());
+  for (let i = 0; i < 3; i++) await h.refuse("a");
+  assert.equal(h.signal.aborted, false);
+});
+
+test("three refusals of the same destructive command stop the turn", async t => {
+  const h = interactiveHarness(t);
+  for (let i = 1; i <= 3; i++) {
+    await h.emitMessageStart();
+    const result = await h.emitToolCall("bash", { command: "terraform destroy" });
+    assert.match(result?.reason, /requires explicit human confirmation/);
+    await h.emitTurnEnd();
+    assert.equal(h.signal.aborted, i === 3);
+  }
+});
+
 test("a queued follow-up cannot keep refused calls running indefinitely", async t => {
   const h = interactiveHarness(t, true);
   for (let i = 0; i < 3; i++) await h.refuse("a");

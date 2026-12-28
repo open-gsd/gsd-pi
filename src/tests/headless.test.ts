@@ -22,6 +22,8 @@ for (const [command, outcome, code] of [
   ["status", "complete", 0],
   ["status", "error", 1],
   ["status", "refused call", 1],
+  ["auto", "refused call", 1],
+  ["next", "refused call", 1],
   ["fast status", "throw", 1],
   ["brief", "turn", 1],
   ["scan", "custom turn", 1],
@@ -131,8 +133,10 @@ for (const [command, outcome, code] of [
       if (outcome.endsWith("turn")) emit({ type: "execution_complete", status: "error" });
     });
     const args = ["node", "gsd", "headless", "--timeout", "2000", ...command.split(" ")];
+    if (command === "next") args.push("--verbose");
     await assert.rejects(runHeadless(parseHeadlessArgs(args)), { message: `exit ${code}` });
     assert.match(stderr, /last line of answer/);
+    assert.equal(stderr.split(REFUSED_CALL_REASON).length - 1, outcome === "refused call" ? 1 : 0);
     if (outcome === "refused call") assert.doesNotMatch(stderr, /Restarting/);
     if (outcome === "fixed key") assert.match(commandSignal, /^gsd-headless-command-.+/);
     assert.ok(!stderr.includes(commandSignal));

@@ -421,7 +421,7 @@ export interface RpcInitResult {
 // the wire and out of session files. Only the completion reason crosses RPC.
 export const REFUSED_CALL_STOP = Symbol.for("gsd.refusedCallStop");
 export const REFUSED_CALL_REASON =
-	"GSD ended this turn: the model repeated the same tool call 3 times although GSD refused it. Send a new message to go on.";
+	"GSD ended this turn after refusing the same tool call in at least three responses.";
 
 export interface RpcExecutionCompleteEvent {
 	type: "execution_complete";
