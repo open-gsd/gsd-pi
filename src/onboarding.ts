@@ -13,7 +13,8 @@
 import { execFile } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import type { AuthStorage } from '@gsd/pi-coding-agent'
+import { loginWithBrowser, OAuthLoginError } from '@gsd/agent-core/oauth-login.js'
+import type { AuthStorage, ModelRuntime } from '@gsd/pi-coding-agent'
 import { renderGsdPiLogo, GSD_PI_BRAND, GSD_WEBSITE } from './logo.js'
 import { agentDir } from './app-paths.js'
 import { isClaudeCliReady } from './claude-cli-check.js'
@@ -37,8 +38,6 @@ interface ToolKeyConfig {
 }
 
 type ApiKeyCredential = { type?: string; key?: string }
-type LoginProviderId = Parameters<AuthStorage["login"]>[0]
-type LoginCallbacks = Parameters<AuthStorage["login"]>[1]
 type SlackAuthTestResponse = { ok?: boolean; user?: string }
 type TelegramGetMeResponse = {
   ok?: boolean
@@ -60,6 +59,7 @@ type PicoModule = {
 }
 
 interface RunOnboardingOptions {
+  runtime?: ModelRuntime
   /** Show logo + intro banner. Disable when onboarding is launched inside an active TUI session. */
   showIntro?: boolean
 }
@@ -90,11 +90,11 @@ const TOOL_KEYS: ToolKeyConfig[] = [
 /**
  * Known LLM provider IDs that, if authed, mean the user doesn't need onboarding.
  * Sourced from the shared setup-catalog so adding a provider lands in one place.
- * 'anthropic-vertex' and 'ollama' aren't in PROVIDER_REGISTRY but are still
- * treated as "authed = no onboarding needed" for back-compat.
+ * Include browser and local providers that aren't in the catalog.
  */
 const LLM_PROVIDER_IDS = Array.from(new Set([
   ...getLlmProviderIds(),
+  'kimi-coding',
   'anthropic-vertex',
   'ollama',
 ]))
@@ -159,12 +159,16 @@ async function loadPico(): Promise<PicoModule> {
 
 /** Open a URL in the system browser (best-effort, non-blocking) */
 function openBrowser(url: string): void {
-  if (process.platform === 'win32') {
-    // PowerShell's Start-Process handles URLs with '&' safely; cmd /c start does not.
-    execFile('powershell', ['-c', `Start-Process '${url.replace(/'/g, "''")}'`], () => {})
-  } else {
-    const cmd = process.platform === 'darwin' ? 'open' : 'xdg-open'
-    execFile(cmd, [url], () => {})
+  try {
+    if (process.platform === 'win32') {
+      // PowerShell's Start-Process handles URLs with '&' safely; cmd /c start does not.
+      execFile('powershell', ['-c', `Start-Process '${url.replace(/'/g, "''")}'`], () => {})
+    } else {
+      const cmd = process.platform === 'darwin' ? 'open' : 'xdg-open'
+      execFile(cmd, [url], () => {})
+    }
+  } catch {
+    // The printed address is still usable when no browser can be launched.
   }
 }
 
@@ -311,7 +315,7 @@ export async function runOnboarding(
   const completedSteps: string[] = []
 
   // ── LLM Provider Selection ────────────────────────────────────────────────
-  const llmResult = await runStep(p, 'LLM setup failed', () => runLlmStep(p, pc, authStorage), {
+  const llmResult = await runStep(p, 'LLM setup failed', () => runLlmStep(p, pc, authStorage, opts.runtime), {
     cancelMessage: 'Setup cancelled — you can run /gsd onboarding --resume later.',
     errorInfo: 'You can configure your LLM provider later with /login inside GSD.',
   })
@@ -387,7 +391,7 @@ export async function runOnboarding(
 
 // ─── LLM Authentication Step ──────────────────────────────────────────────────
 
-export async function runLlmStep(p: ClackModule, pc: PicoModule, authStorage: AuthStorage): Promise<boolean> {
+export async function runLlmStep(p: ClackModule, pc: PicoModule, authStorage: AuthStorage, runtime?: ModelRuntime): Promise<boolean> {
   // Build the OAuth provider list dynamically from what's registered
   const oauthProviders = authStorage.getOAuthProviders()
   const oauthMap = new Map(oauthProviders.map(op => [op.id, op]))
@@ -445,7 +449,7 @@ export async function runLlmStep(p: ClackModule, pc: PicoModule, authStorage: Au
   }
 
   authOptions.push(
-    { value: 'browser', label: 'Sign in with your browser', hint: 'GitHub Copilot or ChatGPT/Codex' },
+    { value: 'browser', label: 'Sign in with your browser', hint: 'GitHub Copilot, ChatGPT/Codex, Grok or Kimi' },
     { value: 'api-key', label: 'Paste an API key', hint: 'from your provider dashboard' },
     { value: 'skip', label: 'Skip for now', hint: 'use /login inside GSD later' },
   )
@@ -502,13 +506,14 @@ export async function runLlmStep(p: ClackModule, pc: PicoModule, authStorage: Au
     const provider = await p.select({
       message: 'Choose provider',
       options: [
-	        { value: 'github-copilot', label: 'GitHub Copilot' },
-	        { value: 'openai-codex', label: 'ChatGPT Plus/Pro (Codex)' },
-	        { value: 'xai', label: 'Grok (SuperGrok / X Premium)' },
-	      ],
-	    })
+        { value: 'github-copilot', label: 'GitHub Copilot' },
+        { value: 'openai-codex', label: 'ChatGPT Plus/Pro (Codex)' },
+        { value: 'xai', label: 'Grok (SuperGrok / X Premium)' },
+        { value: 'kimi-coding', label: 'Kimi Code' },
+      ],
+    })
     if (p.isCancel(provider)) return false
-    return await runOAuthFlow(p, pc, authStorage, provider as string, oauthMap)
+    return runOAuthFlow(p, pc, authStorage, provider as string, oauthMap, runtime)
   }
 
   if (method === 'api-key') {
@@ -543,87 +548,104 @@ async function runOAuthFlow(
   pc: PicoModule,
   authStorage: AuthStorage,
   providerId: string,
-  oauthMap: Map<string, { id: string; name?: string; usesCallbackServer?: boolean }>,
+  oauthMap: Map<string, { name?: string }>,
+  runtime?: ModelRuntime,
 ): Promise<boolean> {
-  const providerInfo = oauthMap.get(providerId)
-  const providerName = providerInfo?.name ?? providerId
-  const usesCallbackServer = providerInfo?.usesCallbackServer ?? false
+  const providerName = oauthMap.get(providerId)?.name ?? providerId
+  const controller = new AbortController()
+  const cancel = () => controller.abort()
+  const spinner = p.spinner({ onCancel: cancel })
+  spinner.start('Starting sign-in...')
+  let spinning = true
+  function stopSpinner() {
+    if (!spinning) return
+    spinning = false
+    spinner.stop('Sign in with ' + providerName)
+  }
 
-  const s = p.spinner()
-  s.start(`Authenticating with ${providerName}...`)
+  function showBrowserLink(url: string, instructions: string) {
+    stopSpinner()
+    // A boxed note inserts line breaks and borders into long addresses.
+    process.stderr.write(instructions + '\n' + url + '\n')
+    openBrowser(url)
+  }
 
+  async function answer(pending: Promise<string | symbol>, signal: AbortSignal): Promise<string> {
+    const result = await pending
+    // The browser can win while the paste prompt is open.
+    signal.throwIfAborted()
+    if (p.isCancel(result)) {
+      cancel()
+      throw controller.signal.reason
+    }
+    return result as string
+  }
+
+  process.once('SIGINT', cancel)
   try {
-    const loginCallbacks: LoginCallbacks = {
-      onAuth: (info: { url: string; instructions?: string }) => {
-        s.stop(`Opening browser for ${providerName}`)
-        openBrowser(info.url)
-        p.log.info(`${pc.dim('URL:')} ${pc.cyan(info.url)}`)
-        if (info.instructions) {
-          p.log.info(pc.yellow(info.instructions))
-        }
+    if (!runtime) {
+      const { ModelRuntime } = await import('@gsd/pi-coding-agent/core/model-runtime.js')
+      runtime = await ModelRuntime.create({ credentials: authStorage, modelsPath: null, allowModelNetwork: false })
+    }
+    const result = await loginWithBrowser(runtime, providerId, {
+      signal: controller.signal,
+      onAuth: ({ url, instructions }) => {
+        showBrowserLink(url, instructions ?? 'Open this address in your browser')
       },
-      onPrompt: async (prompt: { message: string; placeholder?: string }) => {
-        const result = await p.text({
-          message: prompt.message,
-          placeholder: prompt.placeholder,
-        })
-        if (p.isCancel(result)) return ''
-        return result as string
+      onPrompt: ({ message, placeholder, allowEmpty }, signal) => {
+        stopSpinner()
+        return answer(allowEmpty ? p.text({ message, placeholder, signal }) : p.password({ message, signal }), signal)
       },
-      onProgress: (message: string) => {
+      onProgress: (message) => {
+        stopSpinner()
         p.log.step(pc.dim(message))
       },
-      onManualCodeInput: usesCallbackServer
-        ? async () => {
-            const result = await p.text({
-              message: 'Paste the redirect URL from your browser:',
-              placeholder: 'http://localhost:...',
-            })
-            if (p.isCancel(result)) return ''
-            return result as string
-          }
-        : undefined,
-      onDeviceCode: async (info) => {
-        p.log.info(`${pc.dim('Code:')} ${pc.cyan(info.userCode)}`)
-        p.log.info(`${pc.dim('URL:')} ${pc.cyan(info.verificationUri)}`)
-        openBrowser(info.verificationUri)
+      onManualCodeInput: (signal) => {
+        stopSpinner()
+        return answer(p.password({
+          message: 'If the browser cannot connect, paste the full address from the browser here.',
+          signal,
+        }), signal)
       },
-      onSelect: async (prompt) => {
-        const result = await p.select({
-          message: prompt.message,
-          options: prompt.options.map((option) => ({
-            value: option.id,
-            label: option.label,
-          })),
-        })
-        if (p.isCancel(result)) return prompt.options[0]?.id
-        return result as string
+      onDeviceCode: ({ verificationUri, userCode }) => {
+        showBrowserLink(verificationUri, 'Enter code ' + userCode)
       },
-    }
-
-    await authStorage.login(providerId as LoginProviderId, loginCallbacks)
+      onSelect: ({ message, options }, signal) => {
+        stopSpinner()
+        return answer(p.select({
+          message,
+          options: options.map(({ id, label }) => ({ value: id, label })),
+          signal,
+        }), signal)
+      },
+    })
+    stopSpinner()
     persistDefaultProvider(providerId)
-
-    p.log.success(`Authenticated with ${pc.green(providerName)}`)
+    p.log.success(result.status === 'saved_needs_restart' ? 'Signed in. Restart GSD to see the models.' : 'Signed in.')
     return true
   } catch (err) {
-    s.stop(`${providerName} authentication failed`)
-    const errorMsg = err instanceof Error ? err.message : String(err)
-    p.log.warn(`OAuth error: ${errorMsg}`)
-
-    // Offer retry or skip
-    const retry = await p.select({
-      message: 'What would you like to do?',
-      options: [
-        { value: 'retry', label: 'Try again' },
-        { value: 'skip', label: 'Skip — configure later with /login' },
-      ],
-    })
-
-    if (p.isCancel(retry) || retry === 'skip') return false
-    // Recursive retry
-    return runOAuthFlow(p, pc, authStorage, providerId, oauthMap)
+    stopSpinner()
+    if (err instanceof OAuthLoginError && err.kind === 'cancelled') {
+      p.log.info(err.message)
+      return false
+    }
+    p.log.warn(err instanceof OAuthLoginError ? err.message : 'Sign-in failed. Start again.')
+  } finally {
+    process.removeListener('SIGINT', cancel)
   }
+
+  // Offer retry or skip
+  const retry = await p.select({
+    message: 'What would you like to do?',
+    options: [
+      { value: 'retry', label: 'Try again' },
+      { value: 'skip', label: 'Skip — configure later with /login' },
+    ],
+  })
+
+  if (p.isCancel(retry) || retry === 'skip') return false
+  // Recursive retry
+  return runOAuthFlow(p, pc, authStorage, providerId, oauthMap, runtime)
 }
 
 // ─── API Key Flow ─────────────────────────────────────────────────────────────

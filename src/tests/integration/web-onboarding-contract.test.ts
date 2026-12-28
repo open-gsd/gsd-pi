@@ -1,7 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { setTimeout as delay } from "node:timers/promises";
+import { pathToFileURL } from "node:url";
+import lockfile from "proper-lockfile";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -866,3 +870,387 @@ test("logoutProvider throws for claude-code because configuredVia is external_cl
   const payload = (await response.json()) as any;
   assert.match(payload.error, /cannot be logged out from the browser surface/i);
 });
+
+function browserFixture(t: test.TestContext, scenario = "success") {
+  const fixture = makeWorkspaceFixture();
+  clearOnboardingEnv();
+  configureBridgeFixture(fixture, "sess-browser");
+  const authPath = join(fixture.sessionsDir, "auth.json");
+  const preload = join(fixture.sessionsDir, "provider.mjs");
+  const original = JSON.stringify({ other: { type: "api_key", key: ["other", "entry"].join("-") } });
+  writeFileSync(authPath, original);
+  const privateNames = [
+    "GSD_WEB_AUTH_TOKEN", "OPENAI_API_KEY", "KIMI_API_KEY", "ANTHROPIC_AUTH_TOKEN",
+    "COPILOT_GITHUB_TOKEN", "HF_TOKEN", "AWS_SECRET_ACCESS_KEY", "custom_api_key",
+  ];
+  const childEnv = scenario === "environment" ? {
+    ...Object.fromEntries(privateNames.map((name) => [name, ["fixture", "only"].join("-")])),
+    HOME: fixture.sessionsDir, TEMP: fixture.sessionsDir, TMP: fixture.sessionsDir,
+    HTTPS_PROXY: "https://example.org/proxy",
+    SSL_CERT_FILE: join(fixture.sessionsDir, "cert.pem"),
+  } : {};
+  writeFileSync(preload, `
+    import { pathToFileURL } from "node:url";
+    const scenario = ${JSON.stringify(scenario)};
+    if (scenario === "environment") {
+      const names = ${JSON.stringify(privateNames)};
+      if (names.some((name) => Object.hasOwn(process.env, name))) throw new Error();
+      if (process.env.HTTPS_PROXY !== "https://example.org/proxy" || !process.env.SSL_CERT_FILE?.endsWith("cert.pem")) throw new Error();
+      if (!process.env.PATH || !process.env.HOME || process.env.TEMP !== process.env.HOME || process.env.TMP !== process.env.HOME) throw new Error();
+    }
+    if (scenario === "late_exit" || scenario === "late_cancel") {
+      process.exitCode = 1;
+      if (scenario === "late_cancel") {
+        const { writeFileSync } = await import("node:fs");
+        // Keep the child alive after its final message so the parent can still cancel.
+        process.once("beforeExit", () => {
+          writeFileSync(process.argv[3] + ".done", "");
+          setTimeout(() => {}, 3000);
+        });
+      }
+    }
+    const runtimeDir = new URL("../../pi-coding-agent/dist/core/", pathToFileURL(process.argv[1]));
+    if (scenario === "store") {
+      const { AuthStorage } = await import(new URL("auth-storage.js", runtimeDir));
+      AuthStorage.prototype.modify = async () => { throw new Error("write failed"); };
+    }
+    if (scenario === "restart") {
+      const { ModelRuntime } = await import(new URL("model-runtime.js", runtimeDir));
+      const login = ModelRuntime.prototype.login;
+      ModelRuntime.prototype.login = async function(...args) {
+        await login.apply(this, args);
+        throw Object.assign(new Error(), { name: "CredentialSynchronizationError", operation: "login" });
+      };
+    }
+    if (scenario === "timeout") {
+      const schedule = globalThis.setTimeout;
+      globalThis.setTimeout = (fn, ms, ...args) => schedule(fn, ms === 900000 ? 50 : ms, ...args);
+    }
+    const privateValue = ["never", "return", "this"].join("-");
+    globalThis.fetch = async url => {
+      switch (new URL(url).pathname) {
+        case "/login/device/code": return Response.json({
+          device_code: privateValue, user_code: ["ABCD", "12345"].join("-"),
+          verification_uri: scenario === "http" ? "http://example.org/device" : "https://example.org/device",
+          interval: 1, expires_in: 30,
+        });
+        case "/login/oauth/access_token":
+          if (scenario === "network") return new Response(privateValue, { status: 503 });
+          if (!["success", "store", "restart", "late_exit", "late_cancel"].includes(scenario)) return Response.json({ error: scenario, error_description: privateValue });
+          return Response.json({ access_token: privateValue });
+        case "/copilot_internal/v2/token": return Response.json({ token: privateValue, expires_at: Date.now()/1000+3600 });
+        case "/models": return Response.json({ data: [] });
+        default: throw new Error("Unexpected request");
+      }
+    };
+  `);
+  let refreshes = 0;
+  onboarding.configureOnboardingServiceForTests({
+    authPath, getEnvApiKey: noEnvApiKey, isExternalCliProvider: () => false,
+    refreshBridgeAuth: async () => { refreshes++; },
+    env: {
+      ...process.env,
+      ...childEnv,
+      GSD_WEB_PACKAGE_ROOT: scenario === "missing" ? fixture.sessionsDir : repoRoot,
+      NODE_OPTIONS: ["--", "import=", pathToFileURL(preload).href].join(""),
+    },
+  });
+  t.after(async () => {
+    const service = onboarding.getOnboardingService();
+    const flow = (await service.getState()).activeFlow;
+    if (flow && ["running", "awaiting_input", "awaiting_browser_auth"].includes(flow.status)) {
+      await service.cancelProviderFlow(flow.flowId);
+    }
+    onboarding.resetOnboardingServiceForTests();
+    await bridge.resetBridgeServiceForTests();
+    restoreOnboardingEnv();
+    fixture.cleanup();
+  });
+  async function request(body?: object) {
+    const req = projectRequest(fixture.projectCwd, "/api/onboarding", body && { method: "POST", body: JSON.stringify(body) });
+    const response = await (body ? onboardingRoute.POST(req) : onboardingRoute.GET(req));
+    const text = await response.text();
+    assert.ok(!text.includes(["never", "return", "this"].join("-")));
+    return JSON.parse(text);
+  }
+  async function waitFor(status: string) {
+    for (let i = 0; i < 300; i++) {
+      const { onboarding: state } = await request();
+      if (scenario === "http") assert.equal(state.activeFlow.auth, null);
+      if (state.activeFlow.status === status) return state;
+      assert.notEqual(state.activeFlow.status, "failed", state.activeFlow.error);
+      await delay(50);
+    }
+    assert.fail("Sign-in did not reach " + status);
+  }
+  async function copilot() {
+    await request({ action: "start_provider_flow", providerId: "github-copilot" });
+    const { activeFlow } = await waitFor("awaiting_input");
+    assert.equal(activeFlow.prompt.allowEmpty, true);
+    await request({ action: "continue_provider_flow", flowId: activeFlow.flowId, input: "" });
+  }
+  async function sendHelperEvent(event: object) {
+    writeFileSync(preload, `
+      process.stdout.write(${JSON.stringify(JSON.stringify(event) + "\n")});
+      await new Promise((resolve) => setTimeout(resolve, 10000));
+      process.exit(0);
+    `);
+    await request({ action: "start_provider_flow", providerId: "github-copilot" });
+    for (let i = 0; i < 200; i++) {
+      const { onboarding } = await request();
+      if (onboarding.activeFlow.status !== "running") return onboarding.activeFlow;
+      await delay(25);
+    }
+    assert.fail("The helper did not respond");
+  }
+  return { authPath, original, request, waitFor, copilot, sendHelperEvent, refreshes: () => refreshes };
+}
+
+test("web Copilot accepts a blank domain, shows the device code and refreshes saved auth", async (t) => {
+  const web = browserFixture(t);
+  await web.copilot();
+  const { activeFlow } = await web.waitFor("awaiting_browser_auth");
+  assert.equal(activeFlow.auth.url, "https://example.org/device");
+  assert.equal(activeFlow.auth.instructions, "Enter code: " + ["ABCD", "12345"].join("-"));
+  const state = await web.waitFor("succeeded");
+  assert.equal(state.activeFlow.auth, null);
+  assert.equal(state.required.satisfiedBy.providerId, "github-copilot");
+  assert.equal(web.refreshes(), 1);
+  assert.equal(JSON.parse(readFileSync(web.authPath, "utf8"))["github-copilot"].type, "oauth");
+});
+
+for (const [scenario, message] of [
+  ["store", "Signed in, but the sign-in could not be saved. Check that auth.json can be written."],
+  ["timeout", "Sign-in timed out. Start again."],
+  ["access_denied", "Sign-in was refused. Nothing was changed."],
+  ["expired_token", "The sign-in code expired. Start again."],
+  ["network", "Could not reach github-copilot (HTTP 503)."],
+  ["invalid", "Sign-in failed. Start again."],
+  ["missing", "Sign-in could not start. Run gsd config in a terminal."],
+]) {
+  test("web sign-in keeps the old file and shows safe errors for " + scenario, async (t) => {
+    const web = browserFixture(t, scenario);
+    if (scenario === "missing" || scenario === "timeout") await web.request({ action: "start_provider_flow", providerId: "github-copilot" });
+    else await web.copilot();
+    const { activeFlow } = await web.waitFor("failed");
+    assert.equal(activeFlow.error, message);
+    assert.equal(activeFlow.auth, null);
+    assert.ok(readFileSync(web.authPath, "utf8") === web.original);
+    assert.equal(web.refreshes(), 0);
+  });
+}
+
+test("web sign-in reports a saved credential even if models need a restart", async (t) => {
+  const web = browserFixture(t, "restart");
+  await web.copilot();
+  const state = await web.waitFor("succeeded");
+  assert.equal(state.lastValidation.message, "Signed in. Restart GSD to see the models.");
+  assert.equal(state.required.satisfiedBy.providerId, "github-copilot");
+  assert.equal(web.refreshes(), 1);
+});
+
+test("web Codex replaces a pending sign-in, supports paste and cancels cleanly", async (t) => {
+  const web = browserFixture(t);
+  async function start() {
+    await web.request({ action: "start_provider_flow", providerId: "openai-codex" });
+    const { activeFlow } = await web.waitFor("awaiting_input");
+    assert.equal(activeFlow.prompt.kind, "manual_code");
+    assert.ok(activeFlow.auth.url);
+    return activeFlow.flowId;
+  }
+  const first = await start();
+  const second = await start();
+  assert.notEqual(first, second);
+  const { onboarding: cancelled } = await web.request({ action: "cancel_provider_flow", flowId: second });
+  assert.equal(cancelled.activeFlow.status, "cancelled");
+  assert.equal(cancelled.activeFlow.error, null);
+  assert.equal(cancelled.activeFlow.auth, null);
+  await web.request({
+    action: "continue_provider_flow", flowId: await start(),
+    input: "https://example.org/?code=" + ["never", "return", "this"].join("-") + "&state=wrong",
+  });
+  assert.equal((await web.waitFor("failed")).activeFlow.error, "That address does not belong to this sign-in. Start again.");
+  assert.ok(readFileSync(web.authPath, "utf8") === web.original);
+});
+
+test("web sign-in never reflects a bad flow id", async (t) => {
+  const web = browserFixture(t);
+  const result = await web.request({ action: "continue_provider_flow", flowId: ["never", "return", "this"].join("-"), input: "" });
+  assert.equal(result.error, "Sign-in failed. Start again.");
+});
+
+test("web key writes and logout respect the file lock and preserve concurrent changes", async (t) => {
+  const { createOnboardingAuthStorage } = await import("../../web/web-auth-storage.ts");
+  const dir = mkdtempSync(join(tmpdir(), "web-lock-"));
+  const path = join(dir, "auth.json");
+  const storage = createOnboardingAuthStorage(path);
+  const key = { type: "api_key" as const, key: ["test", "key"].join("-") };
+  const release = lockfile.lockSync(path);
+  t.after(() => {
+    if (lockfile.checkSync(path)) release();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  assert.throws(() => storage.set("openai", key));
+  assert.throws(() => storage.logout("openai"));
+  writeFileSync(path, JSON.stringify({ other: key }));
+  release();
+  storage.set("openai", key);
+  assert.ok(JSON.parse(readFileSync(path, "utf8")).other);
+  writeFileSync(path, JSON.stringify({ another: key, openai: key }));
+  storage.logout("openai");
+  assert.ok(JSON.parse(readFileSync(path, "utf8")).another);
+});
+
+test("web auth never replaces an unreadable file with an empty snapshot", async (t) => {
+  const { createOnboardingAuthStorage } = await import("../../web/web-auth-storage.ts");
+  const dir = mkdtempSync(join(tmpdir(), "web-invalid-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "auth.json");
+  const storage = createOnboardingAuthStorage(path);
+  for (const content of ["{", "null", "[]", ""]) {
+    writeFileSync(path, content);
+    assert.throws(() => storage.set("openai", { type: "api_key", key: ["test", "key"].join("-") }));
+    assert.throws(() => storage.logout("openai"));
+    assert.equal(readFileSync(path, "utf8"), content);
+  }
+});
+
+test("web Cancel dismisses a failed sign-in", async (t) => {
+  const web = browserFixture(t, "missing");
+  await web.request({ action: "start_provider_flow", providerId: "github-copilot" });
+  const { activeFlow } = await web.waitFor("failed");
+  const { onboarding } = await web.request({ action: "cancel_provider_flow", flowId: activeFlow.flowId });
+  assert.equal(onboarding.activeFlow.status, "cancelled");
+  assert.equal(onboarding.activeFlow.error, null);
+  assert.equal(onboarding.lastValidation, null);
+});
+
+test("web sign-in refuses a non-text answer without consuming the prompt", async (t) => {
+  const web = browserFixture(t);
+  await web.request({ action: "start_provider_flow", providerId: "github-copilot" });
+  const { activeFlow } = await web.waitFor("awaiting_input");
+  const action = { action: "continue_provider_flow", flowId: activeFlow.flowId };
+  const result = await web.request({ ...action, input: 17 });
+  const { onboarding } = await web.request();
+  assert.equal(onboarding.activeFlow.status, "awaiting_input");
+  assert.deepEqual(onboarding.activeFlow.prompt, activeFlow.prompt);
+  assert.equal(result.error, "Sign-in failed. Start again.");
+  await web.request({ ...action, input: "" });
+  await web.waitFor("awaiting_browser_auth");
+});
+
+for (const scenario of ["late_exit", "late_cancel"]) {
+  test("web sign-in keeps the saved result after " + scenario, async (t) => {
+    const web = browserFixture(t, scenario);
+    await web.copilot();
+    if (scenario === "late_cancel") {
+      const marker = web.authPath + ".done";
+      for (let i = 0; i < 300 && !existsSync(marker); i++) await delay(50);
+      assert.ok(existsSync(marker));
+      const { onboarding } = await web.request();
+      await web.request({ action: "cancel_provider_flow", flowId: onboarding.activeFlow.flowId });
+    }
+    const state = scenario === "late_exit" ? await web.waitFor("succeeded") : (await web.request()).onboarding;
+    assert.equal(JSON.parse(readFileSync(web.authPath, "utf8"))["github-copilot"].type, "oauth");
+    assert.equal(state.activeFlow.status, "succeeded");
+    assert.equal(state.lastValidation.persisted, true);
+    assert.equal(state.required.satisfiedBy.providerId, "github-copilot");
+    assert.equal(web.refreshes(), 1);
+  });
+}
+
+test("web key writes and logout retry a busy lock, then stop with a fixed error", async (t) => {
+  const { createOnboardingAuthStorage } = await import("../../web/web-auth-storage.ts");
+  const dir = mkdtempSync(join(tmpdir(), "web-retry-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "auth.json");
+  const storage = createOnboardingAuthStorage(path);
+  const lock = lockfile.lockSync;
+  let busy = 1;
+  const attempts = t.mock.method(lockfile, "lockSync", (...args: Parameters<typeof lock>) => {
+    if (busy-- > 0) throw Object.assign(new Error("busy"), { code: "ELOCKED" });
+    return lock(...args);
+  });
+  storage.set("openai", { type: "api_key", key: ["test", "entry"].join("-") });
+  assert.equal(storage.getCredentialsForProvider("openai").length, 1);
+  busy = 1;
+  storage.logout("openai");
+  assert.equal(storage.getCredentialsForProvider("openai").length, 0);
+  assert.equal(attempts.mock.callCount(), 4);
+  busy = 20;
+  assert.throws(() => storage.logout("openai"), { message: "Could not lock auth.json. Try again." });
+  assert.equal(attempts.mock.callCount(), 14);
+});
+
+test("web sign-in shows a space-separated device code in the copy box", () => {
+  const requireWeb = createRequire(join(repoRoot, "web/package.json"));
+  const { buildSync } = requireWeb("esbuild");
+  const { createElement } = requireWeb("react");
+  const { renderToStaticMarkup } = requireWeb("react-dom/server");
+  const { outputFiles } = buildSync({
+    entryPoints: ["web/components/gsd/onboarding/step-authenticate.tsx"],
+    bundle: true, platform: "node", packages: "external", write: false, jsx: "automatic", tsconfig: "web/tsconfig.json",
+  });
+  const component = { exports: {} as { StepAuthenticate: unknown } };
+  new Function("module", "exports", "require", outputFiles[0].text)(component, component.exports, requireWeb);
+  const provider = { id: "github-copilot", label: "Copilot", supports: { oauth: true, oauthAvailable: true } };
+  const code = ["ABCD", "1234"].join(" ");
+  const html = renderToStaticMarkup(createElement(component.exports.StepAuthenticate, {
+    provider, requestState: "idle", bridgeRefreshPhase: "idle",
+    activeFlow: {
+      providerId: provider.id, status: "awaiting_browser_auth", progress: [],
+      auth: { url: "https://example.org/device", instructions: "Enter code: " + code },
+    },
+  }));
+  assert.ok(html.includes(">" + code + "<"));
+});
+
+test("web helper keeps its runtime settings without inheriting provider credentials", async (t) => {
+  const web = browserFixture(t, "environment");
+  await web.request({ action: "start_provider_flow", providerId: "github-copilot" });
+  await web.waitFor("awaiting_input");
+});
+
+test("web refuses a blocked provider before starting a sign-in", async (t) => {
+  const web = browserFixture(t);
+  const result = await web.request({ action: "start_provider_flow", providerId: "anthropic" });
+  assert.equal(result.error, "Sign-in failed. Start again.");
+  assert.equal((await web.request()).onboarding.activeFlow, null);
+});
+
+test("web checks both Copilot and helper device links before display", async (t) => {
+  const web = browserFixture(t, "http");
+  await web.copilot();
+  const { activeFlow } = await web.waitFor("failed");
+  assert.equal(activeFlow.error, "Sign-in failed. Start again.");
+  assert.equal(activeFlow.auth, null);
+  const flow = await web.sendHelperEvent({
+    type: "device_code", userCode: "", verificationUri: "http://example.org/device",
+  });
+  assert.equal(flow.status, "failed");
+  assert.equal(flow.auth, null);
+});
+
+test("web accepts local HTTP sign-in links and refuses other HTTP hosts", async (t) => {
+  const web = browserFixture(t);
+  const local = await web.sendHelperEvent({ type: "auth", url: "http://127.0.0.1:1455/login" });
+  assert.equal(local.status, "awaiting_browser_auth");
+  await web.request({ action: "cancel_provider_flow", flowId: local.flowId });
+  const remote = await web.sendHelperEvent({ type: "auth", url: "http://example.org/login" });
+  assert.equal(remote.status, "failed");
+  assert.equal(remote.auth, null);
+});
+
+for (const type of ["auth", "device_code"]) {
+  test("web rejects oversized provider text for " + type, async (t) => {
+    const web = browserFixture(t);
+    const url = "https://example.org/login";
+    const text = "x".repeat(8000);
+    const flow = await web.sendHelperEvent(type === "auth"
+      ? { type, url, instructions: text }
+      : { type, verificationUri: url, userCode: text });
+    assert.equal(flow.status, "failed");
+    assert.equal(flow.auth, null);
+    assert.ok(!flow.error.includes(text));
+  });
+}

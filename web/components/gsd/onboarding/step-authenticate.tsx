@@ -62,14 +62,9 @@ function parseValidationError(raw: string | null | undefined): { title: string; 
   return { title: "Validation failed", detail: raw.length > 200 ? raw.slice(0, 200) + "…" : raw }
 }
 
-/** Extract a device code from instructions/prompt text */
+/** Only the device-code event has this instruction. Never match the paste prompt. */
 function extractDeviceCode(flow: WorkspaceOnboardingFlowState): string | null {
-  const sources = [flow.prompt?.message, flow.auth?.instructions].filter(Boolean)
-  for (const src of sources) {
-    const match = src?.match(/(?:code|Code)[:\s]+([A-Z0-9]{4}[-–][A-Z0-9]{4})/i)
-    if (match) return match[1]
-  }
-  return null
+  return flow.auth?.instructions?.match(/^Enter code: (.+)$/)?.[1] ?? null
 }
 
 // ─── Component ──────────────────────────────────────────────────────
@@ -124,7 +119,7 @@ export function StepAuthenticate({
   const hasApiKey = provider.supports.apiKey
 
   // Active flow state
-  const flowActive = activeFlow && activeFlow.providerId === provider.id && !canProceed
+  const flowActive = activeFlow && activeFlow.status !== "cancelled" && activeFlow.providerId === provider.id && !canProceed
   const flowFailed = flowActive && activeFlow.status === "failed"
   const flowRunning = flowActive && (activeFlow.status === "running" || activeFlow.status === "awaiting_browser_auth")
   const flowWaiting = flowActive && activeFlow.status === "awaiting_input"
@@ -164,7 +159,7 @@ export function StepAuthenticate({
         </h2>
         <p className="mt-2 max-w-sm text-sm leading-relaxed text-muted-foreground">
           {canProceed
-            ? "Authenticated and ready to go."
+            ? lastValidation?.method === "oauth" ? lastValidation.message : "Authenticated and ready to go."
             : isExternalCli
               ? "Authentication is handled by the Claude CLI. Make sure it is installed and signed in."
               : hasApiKey && hasOAuth
@@ -421,12 +416,15 @@ export function StepAuthenticate({
                       e.preventDefault()
                       if (!activeFlow.prompt?.allowEmpty && !flowInput.trim()) return
                       onSubmitFlowInput(activeFlow.flowId, flowInput)
+                      setFlowInput("")
                     }}
                   >
                     <div className="text-xs text-muted-foreground">{activeFlow.prompt.message}</div>
                     <div className="flex gap-2">
                       <Input
                         data-testid="onboarding-flow-input"
+                        type={activeFlow.prompt.kind === "manual_code" ? "password" : "text"}
+                        autoComplete="off"
                         value={flowInput}
                         onChange={(e) => setFlowInput(e.target.value)}
                         placeholder={activeFlow.prompt.placeholder || "Enter value"}

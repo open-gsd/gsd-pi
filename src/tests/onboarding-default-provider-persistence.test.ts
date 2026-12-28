@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process"
 import { mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { pathToFileURL } from "node:url"
 
 const resolveTsPath = join(process.cwd(), "src", "resources", "extensions", "gsd", "tests", "resolve-ts.mjs")
 
@@ -18,7 +19,7 @@ function runOnboardingFlow(gsdHome: string, answers: string[]): void {
       "--eval",
       `
         const answers = ${JSON.stringify(answers)};
-        const { runLlmStep } = await import(${JSON.stringify(join(process.cwd(), "src", "onboarding.ts"))});
+        const { runLlmStep } = await import(${JSON.stringify(pathToFileURL(join(process.cwd(), "src", "onboarding.ts")).href)});
         const p = {
           select: async () => answers.shift(),
           password: async () => answers.shift(),
@@ -31,14 +32,16 @@ function runOnboardingFlow(gsdHome: string, answers: string[]): void {
         const authStorage = {
           getOAuthProviders: () => [{ id: "openai-codex", name: "OpenAI Codex", usesCallbackServer: false }],
           hasAuth: () => false,
-          async login(providerId) {
-            if (providerId !== "openai-codex") throw new Error("unexpected OAuth provider " + providerId);
-          },
           set(providerId, value) {
             if (!providerId || !value?.key) throw new Error("api-key auth not stored");
           },
         };
-        const configured = await runLlmStep(p, pc, authStorage);
+        const runtime = {
+          async login(providerId) {
+            if (providerId !== "openai-codex") throw new Error("unexpected OAuth provider " + providerId);
+          },
+        };
+        const configured = await runLlmStep(p, pc, authStorage, runtime);
         if (!configured) throw new Error("onboarding flow did not complete");
       `,
     ],
@@ -60,7 +63,7 @@ test("onboarding persists defaultProvider for API-key flow", (t) => {
   const gsdHome = mkdtempSync(join(tmpdir(), "gsd-onboarding-api-key-"))
   t.after(() => rmSync(gsdHome, { recursive: true, force: true }))
 
-  runOnboardingFlow(gsdHome, ["api-key", "openai", "sk-test"])
+  runOnboardingFlow(gsdHome, ["api-key", "openai", ["sk", "test"].join("-")])
 
   const settings = JSON.parse(readFileSync(join(gsdHome, "agent", "settings.json"), "utf-8"))
   assert.equal(settings.defaultProvider, "openai")

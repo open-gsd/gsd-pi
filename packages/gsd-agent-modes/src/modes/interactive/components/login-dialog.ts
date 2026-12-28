@@ -1,10 +1,10 @@
 // GSD Login Dialog Component — OAuth login flow UI
 // Copyright (c) 2026 Jeremy McSpadden <jeremy@fluxlabs.net>
-import type { OAuthDeviceCodeInfo } from "@gsd/pi-ai";
+import type { OAuthDeviceCodeInfo, OAuthSelectPrompt } from "@gsd/pi-ai";
 import { getOAuthProviders } from "@gsd/pi-ai/oauth";
-import { Container, type Focusable, getEditorKeybindings, Input, Spacer, Text, truncateToWidth, type TUI } from "@gsd/pi-tui";
+import { Container, type Focusable, getEditorKeybindings, Input, SelectList, Spacer, Text, truncateToWidth, type TUI } from "@gsd/pi-tui";
 import * as childProcess from "node:child_process";
-import { theme } from "@gsd/pi-coding-agent/theme/theme.js";
+import { getSelectListTheme, theme } from "@gsd/pi-coding-agent/theme/theme.js";
 import { DynamicBorder } from "./dynamic-border.js";
 import { keyHint } from "./keybinding-hints.js";
 
@@ -50,7 +50,7 @@ type UrlOpenerSpawn = (
 	command: string,
 	args: readonly string[],
 	options: childProcess.SpawnOptions,
-) => Pick<childProcess.ChildProcess, "unref">;
+) => Pick<childProcess.ChildProcess, "unref"> & Partial<Pick<childProcess.ChildProcess, "once">>;
 
 export function openExternalUrl(url: string, spawnUrlOpener: UrlOpenerSpawn = childProcess.spawn): void {
 	const { command, args } = buildExternalUrlOpenCommand(url);
@@ -58,6 +58,7 @@ export function openExternalUrl(url: string, spawnUrlOpener: UrlOpenerSpawn = ch
 		detached: true,
 		stdio: "ignore",
 	});
+	child.once?.("error", () => {}); // The printed link is still usable without a browser.
 	child.unref();
 }
 
@@ -72,6 +73,7 @@ export function openExternalUrl(url: string, spawnUrlOpener: UrlOpenerSpawn = ch
 export class LoginDialogComponent extends Container implements Focusable {
 	private contentContainer: Container;
 	private input: Input;
+	private choices?: SelectList;
 	private tui: TUI;
 	private abortController = new AbortController();
 	private inputResolver?: (value: string) => void;
@@ -98,7 +100,13 @@ export class LoginDialogComponent extends Container implements Focusable {
 	) {
 		super();
 		this.tui = tui;
-		this.openUrl = options?.openUrl ?? openExternalUrl;
+		this.openUrl = (url) => {
+			try {
+				(options?.openUrl ?? openExternalUrl)(url);
+			} catch {
+				// Leave the URL available for manual sign-in.
+			}
+		};
 
 		const providerInfo = getOAuthProviders().find((p) => p.id === providerId);
 		const providerName = providerDisplayName || providerInfo?.name || providerId;
@@ -148,12 +156,12 @@ export class LoginDialogComponent extends Container implements Focusable {
 		}
 	}
 
-	private submitInput(): void {
+	private submitInput(value = this.input.getValue()): void {
 		if (!this.inputResolver) return;
 		const resolver = this.inputResolver;
 		this.inputResolver = undefined;
 		this.inputRejecter = undefined;
-		resolver(this.input.getValue());
+		resolver(value);
 	}
 
 	private cancel(): void {
@@ -247,10 +255,32 @@ export class LoginDialogComponent extends Container implements Focusable {
 		this.tui.requestRender();
 	}
 
+	async showSelect(prompt: OAuthSelectPrompt): Promise<string> {
+		this.rejectPending("Superseded by new input prompt");
+		this.contentContainer.clear();
+		this.contentContainer.addChild(new Text(prompt.message, 1, 0));
+		const items = prompt.options.map(({ id, label }) => ({ value: id, label }));
+		this.choices = new SelectList(items, items.length, getSelectListTheme());
+		this.choices.onSelect = (item) => this.submitInput(item.value);
+		this.choices.onCancel = () => this.cancel();
+		this.contentContainer.addChild(this.choices);
+		this.tui.requestRender();
+		try {
+			return await new Promise<string>((resolve, reject) => {
+				this.inputResolver = resolve;
+				this.inputRejecter = reject;
+			});
+		} finally {
+			this.choices = undefined;
+			this.contentContainer.clear();
+			this.tui.requestRender();
+		}
+	}
+
 	/**
 	 * Show input for manual code/URL entry (for callback server providers)
 	 */
-	showManualInput(prompt: string): Promise<string> {
+	async showManualInput(prompt: string, signal?: AbortSignal): Promise<string> {
 		// Reject any previous pending promise before creating a new one
 		this.rejectPending("Superseded by new input prompt");
 
@@ -260,10 +290,18 @@ export class LoginDialogComponent extends Container implements Focusable {
 		this.contentContainer.addChild(new Text(`(${keyHint("selectCancel", "to cancel")})`, 1, 0));
 		this.tui.requestRender();
 
-		return new Promise((resolve, reject) => {
-			this.inputResolver = resolve;
-			this.inputRejecter = reject;
-		});
+		const close = () => this.rejectPending("Prompt closed");
+		signal?.addEventListener("abort", close);
+		try {
+			return await new Promise<string>((resolve, reject) => {
+				this.inputResolver = resolve;
+				this.inputRejecter = reject;
+			});
+		} finally {
+			signal?.removeEventListener("abort", close);
+			this.contentContainer.clear();
+			this.tui.requestRender();
+		}
 	}
 
 	/**
@@ -325,6 +363,11 @@ export class LoginDialogComponent extends Container implements Focusable {
 
 		if (kb.matches(data, "selectCancel")) {
 			this.cancel();
+			return;
+		}
+
+		if (this.choices) {
+			this.choices.handleInput(data);
 			return;
 		}
 
