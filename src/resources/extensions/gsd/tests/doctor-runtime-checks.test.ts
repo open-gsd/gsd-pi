@@ -712,7 +712,11 @@ test("doctor recognizes v2-prefixed journal operations as real journals (R004)",
 // file in the journal folder only for a moment, so non-JSON .gsd* files
 // report only after the same waiting window as entries — a fresh one is
 // in-flight and stays silent.
-test("doctor's journal-wedge scan ignores foreign files and ages .gsd-namespace debris (R004)", async (t) => {
+// #3449 (landed on main after this review): a stop during a journal save
+// leaves the temporary copy that was never published; recovery skips it and
+// the last saved .json entry counts, so the scan skips that exact pattern at
+// any age instead of reporting a malformed journal recovery ignores.
+test("doctor's journal-wedge scan ignores foreign files, unpublished tmp copies, and ages .gsd-namespace debris (R004)", async (t) => {
   const dir = createGitProject();
   t.after(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -721,6 +725,12 @@ test("doctor's journal-wedge scan ignores foreign files and ages .gsd-namespace 
   writeFileSync(join(journalDir, ".DS_Store"), "binary junk \u0000\u0001");
   // Fresh .gsd-namespace file: an in-flight write artifact, never reported.
   writeFileSync(join(journalDir, ".gsd-projection-tmp-fresh-write-artifact"), "not json at all");
+  // An aged copy of the exact #3449 unpublished-tmp pattern: recovery skips
+  // it, so the scan stays silent at any age.
+  const tmpCopyName = ".gsd-projection-tmp-00000000-0000-0000-0000-00000000000d.json-1-2";
+  writeFileSync(join(journalDir, tmpCopyName), "not json at all");
+  const staleTmp = new Date(Date.now() - 300_000);
+  utimesSync(join(journalDir, tmpCopyName), staleTmp, staleTmp);
   // Aged .gsd-namespace file: a real interrupted artifact, reports as malformed.
   const agedName = ".gsd-interrupted-debris";
   writeFileSync(join(journalDir, agedName), "not json at all");
@@ -733,6 +743,8 @@ test("doctor's journal-wedge scan ignores foreign files and ages .gsd-namespace 
     "a foreign .DS_Store never lists as a malformed journal");
   assert.ok(!issues.some((candidate) => candidate.file?.endsWith(".gsd-projection-tmp-fresh-write-artifact")),
     "a fresh .gsd-namespace write artifact stays silent until the waiting window passes");
+  assert.ok(!issues.some((candidate) => candidate.file?.endsWith(tmpCopyName)),
+    "an aged unpublished #3449 tmp copy stays silent — recovery skips it and the last saved entry counts");
   const flagged = issues.find((candidate) => candidate.file?.endsWith(agedName));
   assert.ok(flagged, "an aged non-JSON .gsd-namespace file lists as malformed (recovery treats it as an invalid journal)");
   assert.match(flagged.message, /\.gsd namespace/);

@@ -648,6 +648,12 @@ export function scanProjectionJournalWedges(basePath: string): ProjectionJournal
     // files report only after the same waiting window as entries
     // (PROJECTION_JOURNAL_WEDGE_MIN_AGE_MS) — a fresh one is in-flight.
     if (!name.endsWith(".json")) {
+      // #3449: a stop during a journal save on macOS or Linux leaves the
+      // temporary copy that was never published; recovery skips it and the
+      // last saved .json entry counts, so the wedge scan skips it too
+      // instead of reporting a malformed journal recovery deliberately
+      // ignores.
+      if (/^\.gsd-projection-tmp-[0-9a-f-]{36}\.json-\d+-\d+$/u.test(name)) continue;
       if (name.startsWith(".gsd") && now - stat.mtimeMs >= PROJECTION_JOURNAL_WEDGE_MIN_AGE_MS) {
         malformed.push({ journalName: name, reason: "non-JSON file in the .gsd namespace (recovery treats it as an invalid journal)" });
       }
