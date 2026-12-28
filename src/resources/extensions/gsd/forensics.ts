@@ -778,14 +778,37 @@ function uniqueStartsByTime(rows: UnitMetrics[]): UnitMetrics[] {
   return Array.from(byStart.values());
 }
 
-function isNormalRepeatGroup(starts: UnitMetrics[], completedLimit: number): boolean {
+function isKnownOutcome(start: UnitMetrics): boolean {
+  return start.outcome === "completed" || start.outcome === "retry" || start.outcome === "paused";
+}
+
+function isNormalRepeatUnit(starts: UnitMetrics[], completedLimit: number): boolean {
   if (starts.length === 0) return false;
-  if (!starts.every((start) => start.outcome === "completed" || start.outcome === "retry" || start.outcome === "paused")) {
-    return false;
+  if (!starts.every(isKnownOutcome)) return false;
+  const ordered = [...starts].sort((a, b) => a.startedAt - b.startedAt);
+  const last = ordered[ordered.length - 1];
+  if (last?.outcome !== "completed" && last?.outcome !== "paused") return false;
+  const completed = ordered.filter((start) => start.outcome === "completed").length;
+  if (completed > completedLimit) return false;
+
+  let streakStart = 0;
+  if (last.outcome === "completed") {
+    for (let i = ordered.length - 2; i >= 0; i--) {
+      if (ordered[i]?.outcome === "completed") {
+        streakStart = i + 1;
+        break;
+      }
+    }
+  } else {
+    for (let i = ordered.length - 1; i >= 0; i--) {
+      if (ordered[i]?.outcome === "completed") {
+        streakStart = i + 1;
+        break;
+      }
+    }
   }
-  const completed = starts.filter((start) => start.outcome === "completed").length;
-  const repeats = starts.filter((start) => start.outcome === "retry" || start.outcome === "paused").length;
-  return completed <= completedLimit && repeats <= MAX_NORMAL_REPEATS;
+  const repeats = ordered.slice(streakStart).filter((start) => start.outcome === "retry" || start.outcome === "paused").length;
+  return repeats <= MAX_NORMAL_REPEATS;
 }
 
 /**
@@ -823,10 +846,12 @@ export function detectStuckLoops(units: UnitMetrics[], anomalies: ForensicAnomal
   for (const [key, sessionBuckets] of dispatchMap) {
     const isParallelResearchSentinel = key.endsWith("/parallel-research");
     const completedLimit = isParallelResearchSentinel ? 2 : 1;
+    const unitStarts = uniqueStartsByTime(Array.from(sessionBuckets.values()).flat());
+    const unitIsNormal = isNormalRepeatUnit(unitStarts, completedLimit);
     const countedBuckets = new Map<string, UnitMetrics[]>();
     for (const [sessionKey, rows] of sessionBuckets) {
       const starts = uniqueStartsByTime(rows);
-      if (isNormalRepeatGroup(starts, completedLimit)) continue;
+      if (unitIsNormal) continue;
       countedBuckets.set(sessionKey, starts);
     }
 

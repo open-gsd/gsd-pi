@@ -2091,7 +2091,7 @@ export async function autoLoop(
       if (finalizeStatus === "completed") checkpointStage("closeout");
       await closeRun("completed", "iteration-complete");
       if (outcomeUnit) {
-        if (finalizeStatus === "completed") {
+        if (finalizeStatus === "completed" && !s.paused) {
           recordUnitOutcome(outcomeUnit, "completed");
         } else if (finalizeReason === "verification-pause" && isNormalVerificationPause(outcomeUnit.id)) {
           recordUnitOutcome(outcomeUnit, "paused");

@@ -65,7 +65,8 @@ import { appendCapture, markCaptureResolved } from "../captures.js";
 import { autoSession } from "../auto-runtime-state.js";
 import { readUnitBudget, spendUnitBudget } from "../db/unit-dispatch-budgets.js";
 import { initMetrics, resetMetrics, snapshotUnitMetrics, loadLedgerFromDisk } from "../metrics.js";
-import { openAutoPause } from "../db/writers/auto-pauses.js";
+import { detectStuckLoops, type ForensicAnomaly } from "../forensics.js";
+import { closeAutoPause, openAutoPause } from "../db/writers/auto-pauses.js";
 import { TASK_ROUTE_CONFLICT_PREFIX } from "../auto-task-failure-route.js";
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -8344,7 +8345,7 @@ function makeOutcomeCtx() {
 }
 
 async function waitForUnitStart(): Promise<void> {
-  for (let i = 0; !_hasPendingResolveForTest() && i < 400; i++) {
+  for (let i = 0; !_hasPendingResolveForTest() && i < 1000; i++) {
     await new Promise((r) => setTimeout(r, 10));
   }
   assert.equal(_hasPendingResolveForTest(), true, "unit should be awaiting agent_end");
@@ -8377,10 +8378,15 @@ async function runOutcomeLoop(
     pauseMode?: "normal" | "refused-route" | "missing-row";
     retryStops?: boolean;
     stopDuringFinalize?: boolean;
+    userPauseDuringFinalize?: boolean;
+    hangPreVerificationOn?: number;
+    sessionKey?: string;
+    basePath?: string;
+    now?: number;
   },
 ): Promise<ReturnType<typeof makeLoopSession>> {
   _resetPendingResolve();
-  mock.timers.enable({ apis: ["Date"], now: 10_000 });
+  mock.timers.enable({ apis: ["Date"], now: opts.now ?? 10_000 });
   t.after(() => {
     mock.timers.reset();
     resetMetrics();
@@ -8388,14 +8394,34 @@ async function runOutcomeLoop(
 
   const ctx = makeOutcomeCtx();
   const pi = makeMockPi();
-  const s = makeLoopSession({ currentMilestoneId: "M001" });
-  openLoopDatabase(t, s);
-  insertMilestone({ id: "M001", title: "Test Milestone", status: "active" });
-  insertSlice({ id: "S01", milestoneId: "M001", title: "Test Slice", status: "pending" });
+  const s = makeLoopSession({
+    currentMilestoneId: "M001",
+    ...(opts.basePath ? { basePath: opts.basePath } : {}),
+  });
+  if (!opts.basePath) {
+    openLoopDatabase(t, s);
+    insertMilestone({ id: "M001", title: "Test Milestone", status: "active" });
+    insertSlice({ id: "S01", milestoneId: "M001", title: "Test Slice", status: "pending" });
+  } else {
+    openDatabase(join(s.basePath, ".gsd", "gsd.db"));
+    closeAutoPause();
+    t.after(() => {
+      try { closeDatabase(); } catch { /* noop */ }
+    });
+  }
   initMetrics(s.basePath);
+  const sessionKey = opts.sessionKey ?? "session-a";
 
   let verificationCalls = 0;
+  let preVerificationCalls = 0;
   const deps = makeMockDeps({
+    postUnitPreVerification: async () => {
+      preVerificationCalls++;
+      if (opts.hangPreVerificationOn === preVerificationCalls) {
+        await new Promise(() => {});
+      }
+      return "continue" as const;
+    },
     deriveState: async () => ({
       phase: "planning",
       activeMilestone: { id: "M001", title: "Test Milestone", status: "active" },
@@ -8410,7 +8436,7 @@ async function runOutcomeLoop(
       prompt: "plan the slice",
     }),
     closeoutUnit: async (_ctx, _base, unitType, unitId, startedAt) => {
-      snapshotUnitMetrics(ctx, unitType, unitId, startedAt, "test-model", { autoSessionKey: "session-a" });
+      snapshotUnitMetrics(ctx, unitType, unitId, startedAt, "test-model", { autoSessionKey: sessionKey });
     },
     getLedger: () => loadLedgerFromDisk(s.basePath),
     runPostUnitVerification: async (_vctx, pauseAuto) => {
@@ -8418,6 +8444,10 @@ async function runOutcomeLoop(
       if (opts.stopDuringFinalize) {
         s.active = false;
         return "abort" as const;
+      }
+      if (opts.userPauseDuringFinalize) {
+        await pauseAuto(ctx, pi, "user_request", { message: "user paused", category: "unknown" });
+        return "continue" as const;
       }
       const result = await opts.onVerification(verificationCalls, s);
       if (result === "pause") {
@@ -8477,6 +8507,7 @@ async function runOutcomeLoop(
     }]));
   }
   await loopPromise;
+  mock.timers.reset();
   return s;
 }
 
@@ -8551,6 +8582,115 @@ test("#3317 a retry stopped by the guard leaves the outcome absent", async (t) =
       };
       return "retry";
     },
+  });
+  assert.deepEqual(ledgerOutcomes(s.basePath), [undefined]);
+});
+
+function markRetry(session: ReturnType<typeof makeLoopSession>, attempt: number, label: string): void {
+  session.pendingVerificationRetry = {
+    unitId: OUTCOME_UNIT.unitId,
+    failureContext: `${label} attempt ${attempt}`,
+    attempt,
+  };
+  mock.timers.tick(3000);
+}
+
+function stuckFindings(basePath: string): ForensicAnomaly[] {
+  const anomalies: ForensicAnomaly[] = [];
+  detectStuckLoops(loadLedgerFromDisk(basePath)?.units ?? [], anomalies);
+  return anomalies;
+}
+
+test("#3317 retry retry abort stays reported after a pause rewrite", async (t) => {
+  const s = await runOutcomeLoop(t, {
+    dispatches: 3,
+    onVerification: (n, session) => {
+      if (n < 3) {
+        markRetry(session, n, "abort-chain");
+        return "retry";
+      }
+      return "abort";
+    },
+  });
+  const rows = loadLedgerFromDisk(s.basePath)?.units ?? [];
+  assert.equal(rows.length, 3);
+  assert.equal(rows[2]?.autoSessionKey, undefined, "the abort pause must rewrite the last row without a session id");
+  assert.equal(rows[2]?.outcome, undefined);
+  const findings = stuckFindings(s.basePath);
+  assert.equal(findings.length, 1, `abort after retries should stay reported: ${findings.map((a) => a.summary).join(", ")}`);
+});
+
+test("#3317 six resumed retry and pause starts stay reported", async (t) => {
+  let basePath: string | undefined;
+  for (let round = 0; round < 3; round++) {
+    const s = await runOutcomeLoop(t, {
+      dispatches: 2,
+      sessionKey: "session-a",
+      basePath,
+      now: 10_000 + round * 100_000,
+      onVerification: (n, session) => {
+        if (n === 1) {
+          markRetry(session, 1, `resume-${round}`);
+          return "retry";
+        }
+        return "pause";
+      },
+    });
+    basePath = s.basePath;
+    if (round < 2) closeDatabase();
+  }
+  const rows = loadLedgerFromDisk(basePath!)?.units ?? [];
+  assert.equal(rows.length, 6);
+  const findings = stuckFindings(basePath!);
+  assert.equal(findings.length, 1, `six unfinished starts should stay reported: ${findings.map((a) => a.summary).join(", ")}`);
+});
+
+test("#3317 nine starts across three retry retry pause sessions stay reported", async (t) => {
+  let basePath: string | undefined;
+  for (let round = 0; round < 3; round++) {
+    const s = await runOutcomeLoop(t, {
+      dispatches: 3,
+      sessionKey: `session-${round}`,
+      basePath,
+      now: 10_000 + round * 100_000,
+      onVerification: (n, session) => {
+        if (n < 3) {
+          markRetry(session, n, `session-${round}`);
+          return "retry";
+        }
+        return "pause";
+      },
+    });
+    basePath = s.basePath;
+    if (round < 2) closeDatabase();
+  }
+  const rows = loadLedgerFromDisk(basePath!)?.units ?? [];
+  assert.equal(rows.length, 9);
+  const findings = stuckFindings(basePath!);
+  assert.equal(findings.length, 1, `nine unfinished starts should stay reported: ${findings.map((a) => a.summary).join(", ")}`);
+});
+
+test("#3317 a finalize timeout after retries stays reported", { timeout: 120_000 }, async (t) => {
+  const s = await runOutcomeLoop(t, {
+    dispatches: 3,
+    hangPreVerificationOn: 3,
+    onVerification: (n, session) => {
+      markRetry(session, n, "timeout-chain");
+      return "retry";
+    },
+  });
+  const rows = loadLedgerFromDisk(s.basePath)?.units ?? [];
+  assert.equal(rows.length, 3);
+  assert.equal(rows[2]?.outcome, undefined);
+  const findings = stuckFindings(s.basePath);
+  assert.equal(findings.length, 1, `timeout after retries should stay reported: ${findings.map((a) => a.summary).join(", ")}`);
+});
+
+test("#3317 a user pause during finalize leaves the outcome absent", async (t) => {
+  const s = await runOutcomeLoop(t, {
+    dispatches: 1,
+    userPauseDuringFinalize: true,
+    onVerification: () => "continue",
   });
   assert.deepEqual(ledgerOutcomes(s.basePath), [undefined]);
 });

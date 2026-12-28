@@ -307,8 +307,10 @@ export function getLedger(): MetricsLedger | null {
 
 /**
  * Record how a start ended, after the outcome is known.
- * No ledger or no matching row is a no-op. A failed save is logged and
- * swallowed so a metrics write cannot turn a finished unit into an error.
+ * No ledger or no matching row is a no-op. A folder write that fails is
+ * silent, because saveMetricsLedger drops that error. A save that throws
+ * is logged and swallowed so a metrics write cannot turn a finished unit
+ * into an error.
  */
 export function recordUnitOutcome(
   key: { type: string; id: string; startedAt: number },
