@@ -1316,7 +1316,19 @@ export async function runSingleAgentInCmuxSplit(
 		}
 	};
 
+	const abortBeforeDispatch = (): SingleResult => {
+		currentResult.exitCode = 1;
+		currentResult.running = false;
+		currentResult.completedAt = Date.now();
+		currentResult.stderr = "cmux split execution timed out or was aborted";
+		currentResult.stopReason = "aborted";
+		return currentResult;
+	};
+
 	try {
+		// Cancellation may arrive while the split RPC is in flight. Never
+		// launch a child or send an interrupt to an idle, undispatched surface.
+		if (signal?.aborted) return abortBeforeDispatch();
 		// Bind before any await — see the direct-spawn path.
 		reconcileChildUsage(externalUsageSink, externalUsageKey, currentResult.usage);
 		if (agent.systemPrompt.trim()) {
@@ -1338,6 +1350,7 @@ export async function runSingleAgentInCmuxSplit(
 		const cmuxSurfaceId = isDirection
 			? await cmuxClient.createSplit(directionOrSurfaceId as "right" | "down" | "left" | "up")
 			: directionOrSurfaceId;
+		if (signal?.aborted) return abortBeforeDispatch();
 		if (!cmuxSurfaceId) {
 			return runSingleAgent(defaultCwd, agents, agentName, task, cwd, step, signal, onUpdate, makeDetails, options);
 		}
@@ -1401,8 +1414,12 @@ export async function runSingleAgentInCmuxSplit(
 		// line limit even when sendSurface acknowledges the transport write.
 		const launchScriptPath = path.join(tmpOutputDir, "launch.sh");
 		fs.writeFileSync(launchScriptPath, innerScript, { mode: 0o600 });
+		if (signal?.aborted) return abortBeforeDispatch();
 		const sent = await cmuxClient.sendSurface(cmuxSurfaceId, `bash -l ${bashPath(launchScriptPath)}`);
-		if (!sent) {
+		// A failed transport acknowledgement during cancellation does not prove
+		// that dispatch was never received; do not spawn a second direct child.
+		// Retain the existing interrupt/drain path for the attempted dispatch.
+		if (!sent && !signal?.aborted) {
 			return runSingleAgent(defaultCwd, agents, agentName, task, cwd, step, signal, onUpdate, makeDetails, options);
 		}
 		// #2713: the child is live in the split — start routing its forwarded
