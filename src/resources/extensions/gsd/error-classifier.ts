@@ -10,6 +10,7 @@
  * @see https://github.com/open-gsd/gsd-pi/issues/2577
  */
 
+import { isHardBillingError } from "@gsd/agent-core/provider-billing-error.js";
 import { TOOL_SURFACE_NOT_READY, isTerminalToolSurfaceError } from "./tool-surface-readiness.js";
 
 // ── ErrorClass discriminated union ──────────────────────────────────────────
@@ -47,16 +48,6 @@ export function resetRetryState(state: RetryState): void {
 // ── Classification ──────────────────────────────────────────────────────────
 
 const PERMANENT_RE = /auth|unauthorized|forbidden|invalid.*key|invalid.*api|billing|quota exceeded|account/i;
-// Explicit provider billing/quota codes require account or budget changes, not
-// backoff. HTTP 429 can carry these codes as well as transient throttling.
-const HARD_BILLING_CODE = "(?:insufficient_quota|credit_balance_exhausted|(?:api_key|project|organization)_spend_limit_exceeded)";
-// The Responses adapters expose either a structured code/type field in the
-// HTTP error body, or a code-prefixed error (optionally "Error Code") from a
-// failed streaming response.
-const HARD_BILLING_CODE_RE = new RegExp(
-  `(?:^\\s*(?:429[:\\s]+)?(?:Error Code\\s+)?${HARD_BILLING_CODE}(?:\\s*:|\\s*$)|"(?:code|type)"\\s*:\\s*"${HARD_BILLING_CODE}")`,
-  "i",
-);
 // Include provider-specific quota-window phrasing like:
 // - "You've hit your limit"
 // - "You've reached your limit"
@@ -179,7 +170,7 @@ export function classifyError(errorMsg: string, retryAfterMs?: number): ErrorCla
   // Check explicit hard billing codes before the generic 429/rate-limit rule.
   // Subscription usage windows and token-budget affordability errors remain
   // transient, so the existing model fallback/retry path still handles those.
-  if (HARD_BILLING_CODE_RE.test(errorMsg)) {
+  if (isHardBillingError(errorMsg)) {
     return { kind: "permanent" };
   }
 
@@ -279,7 +270,7 @@ export function isAuthRejection(errorMsg: string, classification = classifyError
   const failedRenewal = !!provider && errorMsg === signInRenewalMessage(provider);
   return (classification.kind === "permanent" || classification.kind === "unknown")
     && !isTerminalToolSurfaceError(errorMsg)
-    && !HARD_BILLING_CODE_RE.test(errorMsg)
+    && !isHardBillingError(errorMsg)
     && !/\b403\b|forbidden|billing|quota|suspended|deactivated|disabled|credit|payment/i.test(errorMsg)
     && (failedRenewal || AUTH_REJECTION_RE.test(errorMsg) || TOKEN_REJECTION_RE.test(errorMsg));
 }
