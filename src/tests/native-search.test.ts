@@ -9,6 +9,8 @@ import {
   supportsNativeWebSearch,
   type NativeSearchPI,
 } from "../resources/extensions/search-the-web/native-search.ts";
+import { isAnthropicApi } from "@gsd/pi-ai";
+import { getRegisteredApis } from "@gsd/pi-ai/providers/provider-capabilities";
 
 /**
  * Tests for native Anthropic web search injection.
@@ -1290,6 +1292,13 @@ test("anthropic-vertex is not a native web search provider", () => {
   assert.equal(supportsNativeWebSearch({ provider: "anthropic-vertex", api: "anthropic-vertex" }), false);
   assert.equal(supportsNativeWebSearch({ provider: "anthropic-vertex", api: "anthropic-messages" }), false);
   assert.equal(supportsNativeWebSearch({ provider: "anthropic", api: "anthropic-messages" }), true);
+});
+
+test("anthropic-vertex is no Anthropic API and has no capability entry", () => {
+  assert.equal(isAnthropicApi({ api: "anthropic-vertex" }), false);
+  assert.equal(isAnthropicApi({ api: "anthropic-messages" }), true);
+  assert.ok(!getRegisteredApis().includes("anthropic-vertex"));
+  assert.ok(getRegisteredApis().includes("google-vertex"));
 });
 
 test("#4478 vercel-ai-gateway with anthropic-messages api injects native web_search", async () => {

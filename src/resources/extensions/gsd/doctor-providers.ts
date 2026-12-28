@@ -17,10 +17,10 @@ import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import { AuthStorage } from "@gsd/pi-coding-agent";
 import { getEnvApiKey } from "@gsd/pi-ai";
+import { ANTHROPIC_VERTEX_ID, ANTHROPIC_VERTEX_NOTICE, parseModelsJson, runtimeModelsJsonPath, vertexHasModels } from "./anthropic-vertex.js";
 import { isCursorAgentReady, settleCursorAgentReadiness } from "../cursor-cli/readiness.js";
 import { loadEffectiveGSDPreferences } from "./preferences.js";
 import { getAuthPath, PROVIDER_REGISTRY, supportsBrowserOAuth, type ProviderCategory } from "./key-manager.js";
-import { ANTHROPIC_VERTEX_ID, ANTHROPIC_VERTEX_NOTICE } from "./setup-catalog.js";
 
 // ── Types ──────────────────────────────────────────────────────────────────────
 
@@ -263,11 +263,10 @@ async function loadCliBinaryPathCache(): Promise<Map<string, boolean>> {
 }
 
 function modelsJsonPaths(): string[] {
-  const home = homedir();
   return [
-    join(home, ".gsd", "agent", "models.json"),
+    runtimeModelsJsonPath(),
     // Keep parity with custom-provider discovery during auto bootstrap.
-    join(home, ".pi", "agent", "models.json"),
+    join(homedir(), ".pi", "agent", "models.json"),
   ];
 }
 
@@ -281,9 +280,7 @@ function hasModelsJsonApiKey(providerId: string): boolean {
   for (const path of modelsJsonPaths()) {
     if (!existsSync(path)) continue;
     try {
-      const parsed = JSON.parse(readFileSync(path, "utf-8")) as {
-        providers?: Record<string, { apiKey?: unknown }>;
-      };
+      const parsed = parseModelsJson(readFileSync(path, "utf-8"));
       const apiKey = parsed.providers?.[providerId]?.apiKey;
       if (typeof apiKey === "string" && apiKey.trim().length > 0) {
         return true;
@@ -299,9 +296,7 @@ async function loadModelsJsonApiKeyCache(): Promise<Set<string>> {
   const providersWithKeys = new Set<string>();
   for (const path of modelsJsonPaths()) {
     try {
-      const parsed = JSON.parse(await readFile(path, "utf-8")) as {
-        providers?: Record<string, { apiKey?: unknown }>;
-      };
+      const parsed = parseModelsJson(await readFile(path, "utf-8"));
       for (const [providerId, provider] of Object.entries(parsed.providers ?? {})) {
         const apiKey = provider.apiKey;
         if (typeof apiKey === "string" && apiKey.trim().length > 0) {
@@ -429,8 +424,8 @@ function checkLlmProviders(): ProviderCheckResult[] {
       });
       continue;
     }
-    // A stored sign-in does not help here. Only the user's own models.json entry can give it models.
-    if (providerId === ANTHROPIC_VERTEX_ID && !hasModelsJsonApiKey(providerId)) {
+    // Without a model, no sign-in or key helps.
+    if (providerId === ANTHROPIC_VERTEX_ID && !vertexHasModels()) {
       results.push({
         name: providerId,
         label: "Anthropic Vertex",
@@ -442,7 +437,7 @@ function checkLlmProviders(): ProviderCheckResult[] {
       continue;
     }
     const info = PROVIDER_REGISTRY.find(p => p.id === providerId);
-    const label = info?.label ?? providerId;
+    const label = providerId === ANTHROPIC_VERTEX_ID ? "Anthropic Vertex" : info?.label ?? providerId;
     const lookup = resolveKey(providerId);
 
     if (!lookup.found) {
@@ -470,7 +465,9 @@ function checkLlmProviders(): ProviderCheckResult[] {
         category: "llm",
         status: "error",
         message: `${label} — not configured`,
-        detail: info && supportsBrowserOAuth(info)
+        detail: providerId === ANTHROPIC_VERTEX_ID
+          ? "Add apiKey to its entry in models.json"
+          : info && supportsBrowserOAuth(info)
           ? `Run /gsd keys to authenticate`
           : `Set ${envVar} or run /gsd keys`,
         required: true,
@@ -683,7 +680,7 @@ export function summariseProviderIssues(results: ProviderCheckResult[]): string 
 
   const parts: string[] = [];
   if (errors.length > 0) {
-    parts.push(`✗ ${errors[0].label} ${errors[0].name === ANTHROPIC_VERTEX_ID ? "has no models" : "key missing"}`);
+    parts.push(`✗ ${errors[0].label} ${errors[0].message === ANTHROPIC_VERTEX_NOTICE ? "has no models" : "key missing"}`);
   }
   if (warnings.length > 0 && errors.length === 0) parts.push(`⚠ ${warnings[0].label} backed off`);
   if (errors.length + warnings.length > 1) parts.push(`(+${errors.length + warnings.length - 1} more)`);

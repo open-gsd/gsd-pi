@@ -455,10 +455,10 @@ if (packageCommandNames.has(cliFlags.messages[0] as PackageCommand)) {
 
 // `gsd config` — replay the setup wizard and exit
 if (cliFlags.messages[0] === 'config') {
-  const { AuthStorage } = await loadPiCodingAgentModule()
+  const { AuthStorage, SettingsManager } = await loadPiCodingAgentModule()
   const authStorage = AuthStorage.create(authFilePath)
   loadStoredEnvKeys(authStorage)
-  await runOnboarding(authStorage)
+  await runOnboarding(authStorage, { defaultProvider: SettingsManager.create(process.cwd(), agentDir).getDefaultProvider() })
   process.exit(0)
 }
 
