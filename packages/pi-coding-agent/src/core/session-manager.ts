@@ -782,11 +782,23 @@ function isSessionContent(value: unknown, allowed: readonly string[], allowStrin
 	});
 }
 
+/** Validate replayed system prompt sections and tool deltas, preserving arbitrary JSON Schema objects. */
+function isSessionSystemMessage(message: Record<string, unknown>): boolean {
+	return isSessionContent(message.content, TEXT_BLOCKS, true)
+		&& (message.sections === undefined || (isRecord(message.sections)
+			&& Object.values(message.sections).every(value => value === null || typeof value === "string")))
+		&& (message.toolsAdded === undefined || (Array.isArray(message.toolsAdded)
+			&& message.toolsAdded.every(tool => isRecord(tool) && typeof tool.name === "string"
+				&& typeof tool.description === "string" && isRecord(tool.parameters))))
+		&& (message.toolsRemoved === undefined || (Array.isArray(message.toolsRemoved)
+			&& message.toolsRemoved.every(tool => isRecord(tool) && typeof tool.name === "string")));
+}
+
 /** Validate supported native roles before exact open can repair a JSONL tail or migrate it. */
 function isExactSessionMessage(message: unknown, version: number): boolean {
 	if (!isRecord(message) || !finiteNumber(message.timestamp)) return false;
 	switch (message.role) {
-		case "system": return isSessionContent(message.content, TEXT_BLOCKS, true);
+		case "system": return isSessionSystemMessage(message);
 		case "user": return isSessionContent(message.content, TEXT_IMAGE_BLOCKS, true);
 		case "assistant":
 			return isSessionContent(message.content, ASSISTANT_BLOCKS, false) && isSessionUsage(message.usage)
@@ -914,7 +926,7 @@ function readExactSessionEntries(filePath: string): { entries: FileEntry[]; need
 			if (state === "visiting") throw exactSessionError("parent cycle detected");
 			if (state === "visited") break;
 			const parentId = parentsById.get(currentId);
-			if (parentId === undefined) break;
+			if (parentId === undefined) throw exactSessionError("missing parent entry");
 			states.set(currentId, "visiting");
 			path.push(currentId);
 			currentId = parentId;
