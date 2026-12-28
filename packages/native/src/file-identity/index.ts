@@ -20,6 +20,10 @@ export interface ProjectionRootIdentityLock {
   quarantineFile(relativePath: string, quarantinePath: string): string;
   quarantineFileIfIdentity(relativePath: string, quarantinePath: string, identity: string, placeholderIdentity: string, guardPath: string, guardIdentity: string): void;
   readFile(relativePath: string): Buffer;
+  /**
+   * Sorted names of one directory; "" is the locked root. On Unix, engines up
+   * to 1.23.0 list the root only once per lock: later root listings are empty.
+   */
   listDirectory(relativePath: string): string[];
   pathExists(relativePath: string): boolean;
   pathKind(relativePath: string): "file" | "directory";

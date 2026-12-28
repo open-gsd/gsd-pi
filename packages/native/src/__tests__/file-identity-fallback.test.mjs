@@ -116,6 +116,8 @@ test("projection root lock permits root writes, excludes a second owner, and rea
   lock.writeFile("PROJECT.md", Buffer.from("# Project\n"));
   assert.equal(lock.readFile("PROJECT.md").toString(), "# Project\n");
   assert.ok(lock.listDirectory("").includes("PROJECT.md"));
+  // The next listing of the root starts again; it does not continue at the end.
+  assert.ok(lock.listDirectory("").includes("PROJECT.md"));
 
   for (let acquisition = 2; acquisition <= 4; acquisition++) {
     lock.close();

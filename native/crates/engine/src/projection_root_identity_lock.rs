@@ -1158,6 +1158,11 @@ impl ProjectionRootIdentityLock {
                 format!("{relative_path}/entry")
             };
             let (parent, _) = self.open_parent(&synthetic, false)?;
+            // For the root this is a duplicate of the held handle, which
+            // shares its read position with every earlier listing.
+            if unsafe { libc::lseek(parent.as_raw_fd(), 0, libc::SEEK_SET) } < 0 {
+                return Err(projection_error(std::io::Error::last_os_error()));
+            }
             let descriptor = parent.into_raw_fd();
             let directory = unsafe { libc::fdopendir(descriptor) };
             if directory.is_null() {
@@ -6980,6 +6985,30 @@ mod tests {
             inode.to_owned(),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn list_directory_repeats_the_root_listing_within_one_lock() {
+        let root = TestRoot::new("root-listing");
+        root.write("one", b"1");
+        std::fs::create_dir(root.path().join("folder")).unwrap();
+        root.write("folder/inner", b"2");
+        let lock = open_lock(&root);
+
+        for _ in 0..3 {
+            assert_eq!(
+                lock.list_directory(String::new()).unwrap(),
+                ["folder", "one"]
+            );
+            assert_eq!(lock.list_directory("folder".to_owned()).unwrap(), ["inner"]);
+        }
+
+        root.write("two", b"3");
+        std::fs::remove_file(root.path().join("one")).unwrap();
+        assert_eq!(
+            lock.list_directory(String::new()).unwrap(),
+            ["folder", "two"]
+        );
     }
 
     #[test]
