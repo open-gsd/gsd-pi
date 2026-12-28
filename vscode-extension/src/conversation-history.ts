@@ -343,9 +343,12 @@ export class GsdConversationHistoryPanel implements vscode.Disposable {
 				default: return;
 			}
 			next = Math.max(0, Math.min(max, next));
-			if (next === current) return;
+			// scrollHeight/clientHeight are rounded, while scrollTop may be
+			// fractional. Leave near-boundary navigation to the host, and
+			// verify the browser actually moved before consuming the key.
+			if (Math.abs(next - current) <= 1) return;
 			region.scrollTop = next;
-			event.preventDefault();
+			if (region.scrollTop !== current) event.preventDefault();
 		});
 
 		// Native details/summary own disclosure state and keyboard handling.

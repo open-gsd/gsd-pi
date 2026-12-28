@@ -84,11 +84,24 @@ test("keyboard scrolling is scoped to the focused, scrollable disclosure body", 
 	assert.equal(press("End"), true);
 	assert.equal(focus.scrollTop, 600);
 	assert.equal(press("ArrowDown"), false, "at the edge, don't consume an unhandled key");
+	// Browsers expose a fractional scrollTop, but scrollHeight/clientHeight
+	// are rounded integers. At a fractional bottom the assignment may be
+	// clamped back to the same value; don't steal further navigation keys.
+	focus.scrollTop = 599.6;
+	assert.equal(press("ArrowDown"), false, "subpixel bottom is already the boundary");
+	assert.equal(press("End"), false);
+	assert.equal(focus.scrollTop, 599.6, "do not force rounding at the boundary");
+	focus.scrollTop = 600;
 	assert.equal(press("PageUp"), true);
 	assert.equal(focus.scrollTop, 300);
 	assert.equal(press("Home"), true);
 	assert.equal(focus.scrollTop, 0);
 	assert.equal(press("ArrowUp"), false);
+	focus.scrollTop = 0.4;
+	assert.equal(press("Home"), false, "subpixel top is already the boundary");
+	assert.equal(press("ArrowUp"), false);
+	assert.equal(focus.scrollTop, 0.4);
+	focus.scrollTop = 0;
 	for (const modifier of ["altKey", "ctrlKey", "metaKey", "shiftKey", "isComposing", "defaultPrevented"]) {
 		assert.equal(press("End", focus, { [modifier]: true }), false);
 	}
@@ -101,6 +114,10 @@ test("keyboard scrolling is scoped to the focused, scrollable disclosure body", 
 	assert.equal(toolBody.scrollTop, 600);
 	assert.equal(press("ArrowUp"), true);
 	assert.equal(toolBody.scrollTop, 560);
+	// A DOM may clamp or ignore writes even away from the nominal edge.
+	Object.defineProperty(toolBody, "scrollTop", { configurable: true, get: () => 560, set: () => {} });
+	assert.equal(press("PageUp"), false, "consume the event only after an actual scroll");
+	Object.defineProperty(toolBody, "scrollTop", { configurable: true, writable: true, value: 560 });
 	assert.equal(press("Tab"), false);
 	assert.equal(press("Enter"), false);
 	assert.equal(press(" "), false);
