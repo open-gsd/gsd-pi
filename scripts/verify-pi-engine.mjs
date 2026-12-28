@@ -31,6 +31,10 @@ try {
     }
   }
   console.log(`Pi ${config.pinnedRef} reproduced all ${packages.length} engine packages.`)
+} catch (error) {
+  // A command that failed has already printed the reason.
+  if (error.status === undefined) throw error
+  process.exitCode = 1
 } finally {
   rmSync(scratch, { recursive: true, force: true })
 }

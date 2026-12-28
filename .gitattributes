@@ -9,3 +9,6 @@ src/resources/extensions/gsd/tests/__fixtures__/legacy-import-corpus/**/*.md tex
 src/resources/extensions/gsd/tests/__fixtures__/legacy-import-corpus/**/*.txt text eol=lf
 src/resources/extensions/gsd/tests/__fixtures__/legacy-import-corpus/**/*.yaml text eol=lf
 src/resources/extensions/gsd/tests/__fixtures__/legacy-import-corpus/**/*.yml text eol=lf
+# Staging and verify:pi-engine compare these files byte by byte with Pi, which has LF everywhere.
+packages/pi-*/** text=auto eol=lf
+scripts/pi-overlay/** text=auto eol=lf

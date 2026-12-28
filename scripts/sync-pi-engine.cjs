@@ -33,6 +33,10 @@ const { moduleNames, normalizeSource, normalizeTest, rewriteModuleNames } = requ
 const { assertNoLinks, outsideRepo } = require('./pi-paths.cjs')
 
 const ROOT = join(__dirname, '..')
+const REFRESH = [
+  'git rm -r -q --cached "packages/pi-*" scripts/pi-overlay',
+  'git checkout HEAD -- "packages/pi-*" scripts/pi-overlay',
+]
 
 function parseArgs(argv) {
   const opts = { dryRun: false, dest: null, ref: null }
@@ -54,6 +58,12 @@ function checkDestination(dest) {
   const real = outsideRepo(ROOT, dest)
   if (existsSync(real) && readdirSync(real).length) throw new Error('--dest must be new or empty')
   return real
+}
+
+// .gitattributes keeps these files at LF, but Git leaves files from an earlier checkout as they are.
+function assertLineEndings(files) {
+  const file = files.find((path) => existsSync(join(ROOT, path)) && readFileSync(join(ROOT, path)).includes('\r\n'))
+  if (file) throw new Error(`${file} has Windows line endings from an earlier checkout: commit your changes, then run \`${REFRESH[0]}\` and \`${REFRESH[1]}\``)
 }
 
 function walkFiles(dir, fn) {
@@ -262,7 +272,7 @@ function main() {
   }
 
   const config = JSON.parse(readFileSync(join(__dirname, 'pi-upstream.json'), 'utf8'))
-  const { files } = loadOverlayFiles(ROOT)
+  const { files, overlayDir } = loadOverlayFiles(ROOT)
   const ref = opts.ref || config.pinnedRef
 
   if (opts.dryRun) {
@@ -273,6 +283,7 @@ function main() {
   }
 
   const destRoot = checkDestination(opts.dest)
+  assertLineEndings([...files.map((file) => `${overlayDir}/${file}`), ...files])
   const owned = []
   try {
     syncAll(destRoot, config, files, ref, owned)

@@ -630,3 +630,41 @@ for (const args of [['--ref'], ['--ref', ''], ['--ref=v2.0.0'], ['--ref', '--dry
     assert.equal(existsSync(dest), false)
   })
 }
+
+test('staging stops with one sentence if the overlay has Windows line endings', (t) => {
+  const files = { 'src/a.ts': 'const a = 1\nconst b = 1\n' }
+  const { result, dest } = stageRelease(t, {
+    pinned: files, candidate: files, overlay: { 'src/a.ts': 'const a = "gsd"\r\nconst b = 1\r\n' },
+  })
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /^scripts\/pi-overlay\/packages\/pi-coding-agent\/src\/a\.ts has Windows line endings [^\n]*git checkout HEAD[^\n]*\n$/)
+  assert.equal(existsSync(dest), false)
+})
+
+test('Git keeps the engine and the overlay at LF on Windows and leaves binary files alone', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'pi-attributes-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const git = (...args) => execFileSync('git', args, { cwd: root })
+  const text = 'a\nb\n'
+  const binary = Buffer.from('\0a\nb\r\n')
+  const packages = Object.values(require('../pi-upstream.json').packageMap)
+  const files = packages.flatMap((pkg) => [pkg, `scripts/pi-overlay/${pkg}`])
+  mkdirSync(join(root, 'source'))
+  copyFileSync(join(repo, '.gitattributes'), join(root, 'source/.gitattributes'))
+  writeTree(join(root, 'source'), Object.fromEntries([
+    ['other.txt', text],
+    ...files.flatMap((dir) => [[`${dir}/package.json`, text], [`${dir}/src/core/a.ts`, text], [`${dir}/test/data/image.png`, binary]]),
+  ]))
+  git('init', '-q', 'source')
+  git('-C', 'source', '-c', 'core.autocrlf=false', 'add', '.')
+  git('-C', 'source', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.org', 'commit', '-qm', 'files')
+  git('clone', '-q', '-c', 'core.autocrlf=true', 'source', 'windows')
+  const read = (file) => readFileSync(join(root, 'windows', file))
+  assert.equal(read('other.txt').toString(), 'a\r\nb\r\n')
+  for (const dir of files) {
+    assert.equal(read(`${dir}/package.json`).toString(), text, dir)
+    // allow-source-grep: the test wrote this file, and Git must not change it
+    assert.equal(read(`${dir}/src/core/a.ts`).toString(), text, dir)
+    assert.deepEqual(read(`${dir}/test/data/image.png`), binary, dir)
+  }
+})

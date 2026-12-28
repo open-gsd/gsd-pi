@@ -81,6 +81,13 @@ stage=$(mktemp -d)
 node scripts/sync-pi-engine.cjs --ref "$candidate" --dest "$stage"
 ```
 
+`.gitattributes` keeps the engine and the overlay at LF on every system. A checkout from before that rule can still have Windows line endings, and the sync and `verify:pi-engine` then stop. Commit your changes and write the files again:
+
+```bash
+git rm -r -q --cached "packages/pi-*" scripts/pi-overlay
+git checkout HEAD -- "packages/pi-*" scripts/pi-overlay
+```
+
 The sync prepares the pinned version and the candidate in the same way: it moves the theme, removes the Pi modules that GSD owns and rewrites imports to our form (`.js`, `@gsd/*`). Then it joins each overlay file that Pi changed. An import that differs only in form is no conflict. Imports in `src/` are found by syntax, so text in strings and comments is no import. Only the package names (`@earendil-works/pi-*`) change everywhere. The sync and the installer refuse links in Pi's packages.
 
 The command returns 1 if one of these lists has an entry:
