@@ -120,3 +120,10 @@ it("returns the completed result to direct callers", async () => {
 		isError: false, result: { content: [fauxText("src/index.ts")], terminate: true },
 	});
 });
+
+it.each([{ content: "" }, { content: [] }, {}])("keeps an empty completed result %j", async (externalResult) => {
+	const { requests, dispatched, results } = await run([{ ...save, externalResult }]);
+	expect(requests).toBe(1);
+	expect(dispatched).toEqual([]);
+	expect(results).toMatchObject([{ toolCallId: "save", isError: false, content: [fauxText("")] }]);
+});

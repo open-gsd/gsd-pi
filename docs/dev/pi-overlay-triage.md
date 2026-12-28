@@ -131,12 +131,13 @@ Overlay inventory for Pi v1.10.0. The v1.6.1 labels identify the migration that 
 | `packages/pi-ai/src/tool-result-content.ts` | keep-overlay | Tool content compatibility | no |
 | `packages/pi-ai/src/types.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
 | `packages/pi-ai/src/utils/agent-shim.ts` | keep-overlay | Agent loop compatibility | no |
-| `packages/pi-ai/src/utils/estimate.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
+| `packages/pi-ai/src/utils/estimate.ts` | keep-overlay | Use live context to limit the next response after a multi-call turn (#3459) | no |
 | `packages/pi-ai/src/utils/raw-sse-idle.ts` | keep-overlay | Bound pending body reads without timing consumer work (#2644) | no |
 | `packages/pi-ai/src/utils/mcp-tool-name.ts` | keep-overlay | MCP tool naming | no |
 | `packages/pi-ai/src/utils/moonshot-tool-schema.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
 | `packages/pi-ai/src/utils/normalize-tool-arguments.ts` | keep-overlay | Tool argument normalization | no |
 | `packages/pi-ai/src/utils/normalize-tool-result-content.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
+| `packages/pi-ai/src/utils/overflow.ts` | keep-overlay | Check silent overflow against live context across tool rounds (#2358, #3459) | no |
 | `packages/pi-ai/src/utils/repair-tool-json.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
 | `packages/pi-ai/src/utils/responses-idle.ts` | keep-overlay | Bound SDK event waits and preserve terminal response checks | no |
 | `packages/pi-ai/src/utils/string-enum.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |

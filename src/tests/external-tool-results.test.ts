@@ -1,50 +1,96 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createAgentSession } from "@gsd/agent-core";
-import { ModelRegistry, SessionManager, SettingsManager } from "@gsd/pi-coding-agent";
+import { DefaultResourceLoader, ModelRegistry, SessionManager, SettingsManager } from "@gsd/pi-coding-agent";
 import { AuthStorage } from "@gsd/pi-coding-agent/core/auth-storage.js";
 import { Type } from "@sinclair/typebox";
 import { streamViaClaudeCode } from "../resources/extensions/claude-code-cli/stream-adapter.js";
 import { streamViaCursorAgent } from "../resources/extensions/cursor-cli/stream-adapter.js";
+import registerGsd from "../resources/extensions/gsd/index.js";
+import { autoSession } from "../resources/extensions/gsd/auto-runtime-state.js";
+import { closeDatabase, openDatabase } from "../resources/extensions/gsd/gsd-db.js";
+import { makeTempRepo } from "../resources/extensions/gsd/tests/test-utils.js";
 
-for (const provider of ["claude-code", "cursor-agent"]) {
-  test(`${provider} saves completed tool results without running tools or repeating the turn (#3459)`, async t => {
-    const dir = mkdtempSync(join(tmpdir(), "external-results-"));
-    t.after(() => rmSync(dir, { recursive: true, force: true }));
+for (const { provider, mode } of [
+  { provider: "claude-code", mode: "short" },
+  { provider: "cursor-agent", mode: "short" },
+  { provider: "claude-code", mode: "long" },
+  { provider: "claude-code", mode: "auto" },
+]) {
+  test(`${provider} saves completed tool results once (#3459, ${mode})`, async t => {
+    const dir = mode === "auto" ? makeTempRepo("external-results-") : mkdtempSync(join(tmpdir(), "external-results-"));
+    const previous = process.cwd();
+    t.after(() => {
+      if (mode === "auto") {
+        autoSession.reset();
+        closeDatabase();
+        process.chdir(previous);
+      }
+      rmSync(dir, { recursive: true, force: true });
+    });
+    if (mode === "auto") {
+      autoSession.reset();
+      process.chdir(dir);
+      mkdirSync(join(dir, ".gsd"));
+      assert.ok(openDatabase(join(dir, ".gsd", "gsd.db")));
+    }
     const authStorage = AuthStorage.inMemory();
     const registry = await ModelRegistry.inMemory(authStorage);
     const names = ["foreign", "inspect", "append"];
+    const long = mode !== "short";
+    const tools = long
+      ? Array.from({ length: 20 }, (_, i) => ({ id: `read-${i}`, name: "inspect" }))
+      : names.map(name => ({ id: name, name }));
+    // Leave enough history to summarize if the session mistakes cumulative usage for overflow.
+    const output = (id: string) => "external " + id + (long ? "x".repeat(12_000) : "");
     const executed: string[] = [];
     let requests = 0;
     registry.registerProvider(provider, {
       authMode: "externalCli", api: "fixture", baseUrl: "local://fixture", isReady: () => true,
       models: [{
         id: "local", name: "local", reasoning: false, input: ["text"],
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 128000, maxTokens: 1024,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 1_000_000, maxTokens: 1024,
       }],
       streamSimple(model, context) {
         // A redundant request gets text only, so a regression cannot loop forever.
-        const calls = ++requests === 1 ? names : [];
+        const calls = ++requests === 1 ? tools : [];
         if (provider === "claude-code") {
           const options = {
             cwd: dir,
             _skipWorkflowMcpPreflightForTest: true,
             async *_sdkQueryForTest() {
-              const content = calls.map(name => ({ type: "tool_use", id: name, name, input: {} }));
-              yield { type: "assistant", parent_tool_use_id: null, message: { role: "assistant", content } };
-              const results = calls.map(id => ({ type: "tool_result", tool_use_id: id, content: "external " + id }));
-              yield { type: "user", parent_tool_use_id: null, message: { role: "user", content: results } };
-              yield { type: "result", subtype: "success", result: "done", usage: { input_tokens: 1, output_tokens: 1 } };
+              const usage = {
+                input_tokens: 1, output_tokens: 1,
+                cache_read_input_tokens: long ? 60_000 : 0, cache_creation_input_tokens: 0,
+              };
+              const batches = long ? calls.map(call => [call]) : [calls];
+              for (const batch of batches) {
+                const content = batch.map(({ id, name }) => ({ type: "tool_use", id, name, input: {} }));
+                yield { type: "assistant", parent_tool_use_id: null, message: { role: "assistant", content, usage } };
+                const results = batch.map(({ id }) => ({ type: "tool_result", tool_use_id: id, content: output(id) }));
+                yield { type: "user", parent_tool_use_id: null, message: { role: "user", content: results } };
+              }
+              const content = [{ type: "text", text: "done" }];
+              yield { type: "assistant", parent_tool_use_id: null, message: { role: "assistant", content, usage } };
+              // The SDK sums the tool rounds and the final answer in its terminal result.
+              const rounds = batches.length + 1;
+              yield {
+                type: "result", subtype: "success", result: "done", total_cost_usd: 0.25,
+                usage: {
+                  ...usage, input_tokens: rounds, output_tokens: rounds,
+                  cache_read_input_tokens: rounds * usage.cache_read_input_tokens,
+                },
+              };
             },
           };
           return streamViaClaudeCode(model, context, options);
         }
-        const lines = calls.flatMap(name => [
-          { type: "tool_call", id: name, name, input: {} },
-          { type: "tool_result", tool_call_id: name, content: "external " + name },
+        const lines = calls.flatMap(({ id, name }) => [
+          { type: "tool_call", id, name, input: {} },
+          { type: "tool_result", tool_call_id: id, content: output(id) },
         ]);
         const stdout = [...lines, { type: "assistant", message: { content: [{ type: "text", text: "done" }] } }]
           .map(line => JSON.stringify(line)).join("\n") + "\n";
@@ -56,9 +102,15 @@ for (const provider of ["claude-code", "cursor-agent"]) {
     });
     await registry.refresh({ allowNetwork: false });
     const sessionManager = SessionManager.create(dir, dir);
+    const settingsManager = SettingsManager.inMemory({ defaultProvider: provider, defaultModel: "local" });
+    const resourceLoader = new DefaultResourceLoader({
+      cwd: dir, agentDir: dir, settingsManager, noExtensions: true,
+      extensionFactories: mode === "auto" ? [registerGsd] : [],
+    });
+    await resourceLoader.reload();
     const { session } = await createAgentSession({
       cwd: dir, agentDir: dir, authStorage, modelRegistry: registry, sessionManager,
-      settingsManager: SettingsManager.inMemory({ defaultProvider: provider, defaultModel: "local" }),
+      settingsManager, resourceLoader,
       customTools: names.slice(1).map(name => ({
         name, label: name, description: name, parameters: Type.Object({}),
         async execute() {
@@ -69,16 +121,35 @@ for (const provider of ["claude-code", "cursor-agent"]) {
     });
     t.after(() => session.dispose());
     for (const name of names.slice(1)) assert.ok(session.getActiveToolNames().includes(name));
+    if (mode === "auto") {
+      assert.ok(session.extensionRunner.hasHandlers("session_before_compact"));
+      autoSession.active = true;
+      autoSession.basePath = autoSession.originalBasePath = dir;
+      autoSession.currentUnit = { type: "execute-task", id: "M001/S01/T01", startedAt: Date.now() };
+    }
+    const compactions: string[] = [];
+    session.subscribe(event => {
+      if (event.type === "compaction_start") compactions.push(event.reason);
+    });
     await session.prompt("Inspect and append");
     await session.agent.waitForIdle();
-    assert.deepEqual({ requests, executed }, { requests: 1, executed: [] });
+    const { toolCalls, toolResults, cost } = session.getSessionStats();
+    assert.deepEqual({ requests, executed, compactions, toolCalls, toolResults },
+      { requests: 1, executed: [], compactions: [], toolCalls: tools.length, toolResults: tools.length });
+    if (long) assert.equal(cost, 0.25);
 
     const file = sessionManager.getSessionFile();
     assert.ok(file);
     const { messages } = SessionManager.open(file).buildSessionContext();
-    assert.equal(messages.filter(m => m.role === "assistant").length, 1);
+    const assistants = messages.filter(m => m.role === "assistant");
+    assert.equal(assistants.length, 1);
+    if (long) {
+      assert.equal(assistants[0].usage.cacheRead, 1_260_000);
+      assert.equal(assistants[0].usage.cacheWrite, 0);
+      assert.equal(assistants[0].usage.liveContextTokens, 60_001);
+    }
     const results = messages.filter(m => m.role === "toolResult");
     assert.deepEqual(results.map(m => [m.toolCallId, m.content, m.isError]),
-      names.map(name => [name, [{ type: "text", text: "external " + name }], false]));
+      tools.map(({ id }) => [id, [{ type: "text", text: output(id) }], false]));
   });
 }

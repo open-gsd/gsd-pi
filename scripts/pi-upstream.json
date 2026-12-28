@@ -74,6 +74,7 @@
     "packages/pi-ai/src/utils/moonshot-tool-schema.ts",
     "packages/pi-ai/src/utils/normalize-tool-arguments.ts",
     "packages/pi-ai/src/utils/normalize-tool-result-content.ts",
+    "packages/pi-ai/src/utils/overflow.ts",
     "packages/pi-ai/src/utils/repair-tool-json.ts",
     "packages/pi-ai/src/utils/responses-idle.ts",
     "packages/pi-ai/src/utils/string-enum.ts",
