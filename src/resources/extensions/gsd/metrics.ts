@@ -69,7 +69,11 @@ export interface UnitMetrics {
   skills?: string[];       // skill names available/loaded during this unit (#599)
   cacheHitRate?: number;       // percentage 0-100, computed from cacheRead/(cacheRead+input)
   compressionSavings?: number; // percentage 0-100, char savings from prompt compression
+  /** How this start ended. Absent means unknown (crash, stop, or an older row). */
+  outcome?: "completed" | "retry" | "paused";
 }
+
+export type UnitOutcome = NonNullable<UnitMetrics["outcome"]>;
 
 /** Budget state passed to snapshotUnitMetrics for persistence in the metrics ledger. */
 export interface BudgetInfo {
@@ -299,6 +303,41 @@ export function snapshotUnitMetrics(
  */
 export function getLedger(): MetricsLedger | null {
   return ledger;
+}
+
+function saveErrorCode(err: unknown): string {
+  if (err && typeof err === "object" && "code" in err && typeof err.code === "string" && err.code.length > 0) {
+    return err.code;
+  }
+  return "unknown";
+}
+
+/**
+ * Record how a start ended, after the outcome is known.
+ * No ledger or no matching row is a no-op. A folder write that fails is
+ * silent, because saveMetricsLedger drops that error. A save that throws
+ * is logged and swallowed so a metrics write cannot turn a finished unit
+ * into an error. When the lock is not free, the outcome stays in memory
+ * and the next ordinary save stores it.
+ */
+export function recordUnitOutcome(
+  key: { type: string; id: string; startedAt: number },
+  outcome: UnitOutcome,
+): void {
+  if (!ledger) return;
+  const row = ledger.units.find(
+    (unit) => unit.type === key.type && unit.id === key.id && unit.startedAt === key.startedAt,
+  );
+  if (!row) return;
+  row.outcome = outcome;
+  try {
+    saveLedger(basePath, ledger, { requireLock: true });
+  } catch (err) {
+    logWarning(
+      "fs",
+      `recordUnitOutcome: could not save the ledger: ${saveErrorCode(err)}`,
+    );
+  }
 }
 
 // ─── Scope-aware API (canonical) ─────────────────────────────────────────────
@@ -956,12 +995,16 @@ function loadLedger(base: string): MetricsLedger {
  * produce duplicate entries on disk despite the in-memory idempotency guard
  * in snapshotUnitMetrics(). See #1943.
  */
-function deduplicateUnits(units: UnitMetrics[]): UnitMetrics[] {
+export function deduplicateUnits(units: UnitMetrics[]): UnitMetrics[] {
   const map = new Map<string, UnitMetrics>();
   for (const u of units) {
     const key = `${u.type}\0${u.id}\0${u.startedAt}`;
     const existing = map.get(key);
-    if (!existing || u.finishedAt > existing.finishedAt) {
+    if (
+      !existing ||
+      u.finishedAt > existing.finishedAt ||
+      (u.finishedAt === existing.finishedAt && u.outcome && !existing.outcome)
+    ) {
       map.set(key, u);
     }
   }
@@ -1067,7 +1110,7 @@ function releaseLock(lockPath: string): void {
  * within the timeout — better to potentially overwrite than to lose data
  * entirely.
  */
-function saveLedger(base: string, data: MetricsLedger): void {
+function saveLedger(base: string, data: MetricsLedger, options?: { requireLock?: boolean }): void {
   const path = metricsPath(base);
   const lockPath = join(gsdRoot(base), "runtime", "metrics.lock");
   mkdirSync(join(gsdRoot(base), "runtime"), { recursive: true });
@@ -1088,6 +1131,11 @@ function saveLedger(base: string, data: MetricsLedger): void {
     } finally {
       releaseLock(lockPath);
     }
+  } else if (options?.requireLock) {
+    // The outcome is optional. Leave the disk ledger alone so a peer row
+    // written by another session is not lost. The next ordinary save stores
+    // the outcome that is already in memory.
+    return;
   } else {
     // Lock could not be acquired within the timeout. Fall back to a direct
     // write (no cross-process merge) to avoid losing this worker's data

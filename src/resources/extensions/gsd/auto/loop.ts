@@ -101,7 +101,8 @@ import { createWorkflowTurnReporter } from "./workflow-turn-reporter.js";
 import { validateWorkflowSessionLock } from "./workflow-session-lock.js";
 import { kernelAdvance } from "./lifecycle-kernel.js";
 import { hasStoredCommitRepairRetry, releaseCommitRepairRetry, releaseUnitRetry } from "../db/unit-dispatch-retries.js";
-import { readLatestUserPauseForUnit } from "../db/writers/auto-pauses.js";
+import { readLatestUserPauseForUnit, readOpenAutoPause } from "../db/writers/auto-pauses.js";
+import { recordUnitOutcome } from "../metrics.js";
 import { settleSidecarItem } from "../db/writers/unit-dispatch-sidecars.js";
 import { maintainWorkerHeartbeat, runWithWorkerHeartbeat } from "./workflow-worker-heartbeat.js";
 import { gsdRoot } from "../paths.js";
@@ -157,6 +158,19 @@ import { IS_DISPATCH_OWNER_DEAD, IS_RUN_DISPATCH_OWNER_GONE, RECLAIM_DEAD_DISPAT
  */
 function resolvePresentVerificationFailureMarker(unitType: string, unitId: string, _basePath: string): string | null {
   return readStoredCloseoutRefusal(unitType, unitId);
+}
+
+/** Only a verification pause for this start can explain a normal repeat. */
+function isNormalVerificationPause(unit: { type: string; id: string; startedAt: number }): boolean {
+  try {
+    const pause = readOpenAutoPause();
+    if (!pause || pause.unitType !== unit.type || pause.unitId !== unit.id) return false;
+    if (!pause.blockerKind || pause.blockerKind === "user_request" || !pause.pauseReason) return false;
+    return !!pause.pausedAt && Date.parse(pause.pausedAt) >= unit.startedAt
+      && !pause.pauseReason.includes(TASK_ROUTE_CONFLICT_PREFIX);
+  } catch {
+    return false;
+  }
 }
 
 function resolveCompletionStopFromState(
@@ -1936,6 +1950,13 @@ export async function autoLoop(
         unitId: iterData.unitId,
       });
       const finalizeIterData = iterData;
+      // stopAuto sets stopInProgress before its first await. Reset clears the
+      // turn id, so a late finalizer cannot write after stop or into a new turn.
+      const canRecordOutcome = () => !s.stopInProgress && s.currentTurnId === turnId;
+      // Finalize and a pause clear s.currentUnit, so keep the ledger key first.
+      const outcomeUnit = s.currentUnit
+        ? { type: s.currentUnit.type, id: s.currentUnit.id, startedAt: s.currentUnit.startedAt }
+        : null;
       try {
         finalizeResult = await runWithWorkerHeartbeat(
           s,
@@ -2055,6 +2076,7 @@ export async function autoLoop(
           finishRetryCloseoutPause(retryStopReason);
           break;
         }
+        if (outcomeUnit && canRecordOutcome() && !s.paused) recordUnitOutcome(outcomeUnit, "retry");
         finishIncompleteIteration({
           status: "retry",
           reason: "finalize-retry",
@@ -2073,6 +2095,13 @@ export async function autoLoop(
 
       if (finalizeStatus === "completed") checkpointStage("closeout");
       await closeRun("completed", "iteration-complete");
+      if (outcomeUnit && canRecordOutcome()) {
+        if (finalizeStatus === "completed" && !s.paused) {
+          recordUnitOutcome(outcomeUnit, "completed");
+        } else if (finalizeReason === "verification-pause" && s.paused && isNormalVerificationPause(outcomeUnit)) {
+          recordUnitOutcome(outcomeUnit, "paused");
+        }
+      }
       completeIteration();
       finishTurn("completed", "none", undefined, null);
       if (finalizeDecision.action === "complete-and-break") {

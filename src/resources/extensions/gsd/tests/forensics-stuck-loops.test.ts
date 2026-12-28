@@ -229,6 +229,194 @@ test("#5072 detectStuckLoops allows two parallel-research sentinel dispatches", 
   assert.equal(anomalies.length, 0, "two parallel-research sentinel dispatches should not be flagged as a stuck loop");
 });
 
+const withOutcome = (
+  startedAt: number,
+  outcome: NonNullable<UnitMetrics["outcome"]>,
+  autoSessionKey?: string,
+) => makeUnit({ startedAt, finishedAt: startedAt + 500, autoSessionKey, outcome });
+
+test("#3317 retry then completed in one session is not a stuck loop", () => {
+  const anomalies: ForensicAnomaly[] = [];
+  detectStuckLoops([
+    withOutcome(1000, "retry", "session-a"),
+    withOutcome(2000, "completed", "session-a"),
+  ], anomalies);
+  assert.equal(anomalies.length, 0, `retry then success should not be reported: ${anomalies.map(a => a.summary).join(", ")}`);
+});
+
+test("#3317 three retries then completed is not a stuck loop", () => {
+  const anomalies: ForensicAnomaly[] = [];
+  detectStuckLoops([
+    withOutcome(1000, "retry", "session-a"),
+    withOutcome(2000, "retry", "session-a"),
+    withOutcome(3000, "retry", "session-a"),
+    withOutcome(4000, "completed", "session-a"),
+  ], anomalies);
+  assert.equal(anomalies.length, 0, `three retries then success should not be reported: ${anomalies.map(a => a.summary).join(", ")}`);
+});
+
+test("#3317 two pauses without a session id are not a stuck loop", () => {
+  const anomalies: ForensicAnomaly[] = [];
+  detectStuckLoops([
+    withOutcome(1000, "paused"),
+    withOutcome(2000, "paused"),
+  ], anomalies);
+  assert.equal(anomalies.length, 0, `two normal pauses should not be reported: ${anomalies.map(a => a.summary).join(", ")}`);
+});
+
+test("#3317 a new real loop is the first stuck-loop finding", () => {
+  const anomalies: ForensicAnomaly[] = [];
+  detectStuckLoops([
+    makeUnit({ type: "execute-task", id: "M001/S01/T01", startedAt: 1000, finishedAt: 1500, autoSessionKey: "old" }),
+    makeUnit({ type: "execute-task", id: "M001/S01/T01", startedAt: 2000, finishedAt: 2500, autoSessionKey: "old" }),
+    makeUnit({ type: "execute-task", id: "M002/S01/T01", startedAt: 9000, finishedAt: 9500, autoSessionKey: "new" }),
+    makeUnit({ type: "execute-task", id: "M002/S01/T01", startedAt: 10000, finishedAt: 10500, autoSessionKey: "new" }),
+  ], anomalies);
+  assert.equal(anomalies.length, 2);
+  assert.equal(anomalies[0]?.unitId, "M002/S01/T01", `newest loop should be first, got ${anomalies[0]?.unitId}`);
+  assert.equal(anomalies[1]?.unitId, "M001/S01/T01");
+});
+
+test("#3317 completed then completed stays reported", () => {
+  const anomalies: ForensicAnomaly[] = [];
+  detectStuckLoops([
+    withOutcome(1000, "completed", "session-a"),
+    withOutcome(2000, "completed", "session-a"),
+  ], anomalies);
+  assert.equal(anomalies.length, 1);
+  assert.ok(anomalies[0]?.summary.includes("2 times"));
+});
+
+test("#3317 retry then unknown stays reported", () => {
+  const anomalies: ForensicAnomaly[] = [];
+  detectStuckLoops([
+    withOutcome(1000, "retry", "session-a"),
+    makeUnit({ startedAt: 2000, finishedAt: 2500, autoSessionKey: "session-a" }),
+  ], anomalies);
+  assert.equal(anomalies.length, 1);
+  assert.ok(anomalies[0]?.summary.includes("2 times"));
+});
+
+test("#3317 an older duplicate cannot hide a newer unknown outcome", () => {
+  const newer = makeUnit({ startedAt: 2000, finishedAt: 3000 });
+  const older = withOutcome(2000, "completed");
+  for (const snapshots of [[newer, older], [older, newer]]) {
+    const anomalies: ForensicAnomaly[] = [];
+    detectStuckLoops([withOutcome(1000, "retry"), ...snapshots], anomalies);
+    assert.equal(anomalies.length, 1);
+    assert.match(anomalies[0].summary, /2 times/);
+  }
+});
+
+test("#3317 four retries then completed stays reported", () => {
+  const anomalies: ForensicAnomaly[] = [];
+  detectStuckLoops([
+    withOutcome(1000, "retry", "session-a"),
+    withOutcome(2000, "retry", "session-a"),
+    withOutcome(3000, "retry", "session-a"),
+    withOutcome(4000, "retry", "session-a"),
+    withOutcome(5000, "completed", "session-a"),
+  ], anomalies);
+  assert.equal(anomalies.length, 1);
+  assert.ok(anomalies[0]?.summary.includes("5 times"));
+  assert.equal(anomalies[0]?.severity, "error");
+});
+
+test("#3317 fourteen pauses stay reported with count 14", () => {
+  const anomalies: ForensicAnomaly[] = [];
+  const units = Array.from({ length: 14 }, (_, i) => withOutcome(1000 + i * 1000, "paused"));
+  detectStuckLoops(units, anomalies);
+  assert.equal(anomalies.length, 1);
+  assert.ok(anomalies[0]?.summary.includes("14 times"), anomalies[0]?.summary);
+  assert.equal(anomalies[0]?.severity, "error");
+});
+
+test("#3317 old rows without an outcome stay reported", () => {
+  const anomalies: ForensicAnomaly[] = [];
+  detectStuckLoops([at(1000, "session-a"), at(2000, "session-a")], anomalies);
+  assert.equal(anomalies.length, 1);
+  assert.ok(anomalies[0]?.summary.includes("2 times"));
+});
+
+test("#3317 one old row and one new row in the same group stay reported", () => {
+  const anomalies: ForensicAnomaly[] = [];
+  detectStuckLoops([
+    makeUnit({ startedAt: 1000, finishedAt: 1500, autoSessionKey: "session-a" }),
+    withOutcome(2000, "completed", "session-a"),
+  ], anomalies);
+  assert.equal(anomalies.length, 1);
+  assert.ok(anomalies[0]?.summary.includes("2 times"));
+});
+
+test("#3317 retry retry abort stays reported when the last row has no session id", () => {
+  const anomalies: ForensicAnomaly[] = [];
+  detectStuckLoops([
+    withOutcome(1000, "retry", "session-a"),
+    withOutcome(2000, "retry", "session-a"),
+    makeUnit({ startedAt: 3000, finishedAt: 3500 }),
+  ], anomalies);
+  assert.equal(anomalies.length, 1, `abort after retries should stay reported: ${anomalies.map(a => a.summary).join(", ")}`);
+  assert.ok(anomalies[0]?.summary.includes("2 times"), anomalies[0]?.summary);
+});
+
+test("#3317 six starts of retry then pause stay reported", () => {
+  const anomalies: ForensicAnomaly[] = [];
+  detectStuckLoops([
+    withOutcome(1000, "retry", "session-a"),
+    withOutcome(2000, "paused"),
+    withOutcome(3000, "retry", "session-a"),
+    withOutcome(4000, "paused"),
+    withOutcome(5000, "retry", "session-a"),
+    withOutcome(6000, "paused"),
+  ], anomalies);
+  assert.equal(anomalies.length, 1, `six unfinished starts should stay reported: ${anomalies.map(a => a.summary).join(", ")}`);
+  assert.equal(anomalies[0]?.severity, "error");
+});
+
+test("#3317 nine starts of retry retry pause stay reported", () => {
+  const anomalies: ForensicAnomaly[] = [];
+  detectStuckLoops([
+    withOutcome(1000, "retry", "session-a"),
+    withOutcome(2000, "retry", "session-a"),
+    withOutcome(3000, "paused"),
+    withOutcome(4000, "retry", "session-b"),
+    withOutcome(5000, "retry", "session-b"),
+    withOutcome(6000, "paused"),
+    withOutcome(7000, "retry", "session-c"),
+    withOutcome(8000, "retry", "session-c"),
+    withOutcome(9000, "paused"),
+  ], anomalies);
+  assert.equal(anomalies.length, 1, `nine unfinished starts should stay reported: ${anomalies.map(a => a.summary).join(", ")}`);
+  assert.equal(anomalies[0]?.severity, "error");
+});
+
+test("#3317 retry pause three times then completed then pause stays reported", () => {
+  const anomalies: ForensicAnomaly[] = [];
+  detectStuckLoops([
+    withOutcome(1000, "retry", "session-a"),
+    withOutcome(2000, "paused"),
+    withOutcome(3000, "retry", "session-a"),
+    withOutcome(4000, "paused"),
+    withOutcome(5000, "retry", "session-a"),
+    withOutcome(6000, "paused"),
+    withOutcome(7000, "completed", "session-a"),
+    withOutcome(8000, "paused"),
+  ], anomalies);
+  assert.equal(anomalies.length, 1, `a later pause must not hide the finding: ${anomalies.map(a => a.summary).join(", ")}`);
+  assert.ok(anomalies[0]?.summary.includes("4 times"), anomalies[0]?.summary);
+});
+
+test("#3317 a finalize timeout after retries stays reported", () => {
+  const anomalies: ForensicAnomaly[] = [];
+  detectStuckLoops([
+    withOutcome(1000, "retry", "session-a"),
+    withOutcome(2000, "retry", "session-a"),
+    makeUnit({ startedAt: 3000, finishedAt: 3500 }),
+  ], anomalies);
+  assert.equal(anomalies.length, 1, `timeout after retries should stay reported: ${anomalies.map(a => a.summary).join(", ")}`);
+  assert.ok(anomalies[0]?.summary.includes("2 times"), anomalies[0]?.summary);
+});
+
 test("#4711 detectWorktreeOrphans suggests doctor fix for completed unmerged branches", () => {
   const anomalies: ForensicAnomaly[] = [];
   const summary: WorktreeTelemetrySummary = {

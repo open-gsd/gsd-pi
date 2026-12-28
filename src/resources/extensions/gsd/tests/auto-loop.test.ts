@@ -64,6 +64,10 @@ import { CustomWorkflowEngine } from "../custom-workflow-engine.js";
 import { appendCapture, markCaptureResolved } from "../captures.js";
 import { autoSession } from "../auto-runtime-state.js";
 import { readUnitBudget, spendUnitBudget } from "../db/unit-dispatch-budgets.js";
+import { initMetrics, resetMetrics, snapshotUnitMetrics, loadLedgerFromDisk } from "../metrics.js";
+import { detectStuckLoops, type ForensicAnomaly } from "../forensics.js";
+import { closeAutoPause, openAutoPause } from "../db/writers/auto-pauses.js";
+import { TASK_ROUTE_CONFLICT_PREFIX } from "../auto-task-failure-route.js";
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -8306,3 +8310,545 @@ test("restart after a kill in the verify stage continues the unit at verificatio
   assert.equal(getDispatchStage(continued.id), "closeout");
   assert.equal(readUnitBudget(new Map(), budget), 1, "the budget the killed process spent is still spent");
 });
+
+// ─── Ledger outcomes for forensics (#3317) ────────────────────────────────
+
+const OUTCOME_UNIT = { unitType: "plan-slice", unitId: "M001/S01" };
+
+function outcomeSessionEntries() {
+  return [
+    {
+      type: "message",
+      id: "entry-0",
+      parentId: null,
+      timestamp: new Date().toISOString(),
+      message: {
+        role: "assistant",
+        content: [{ type: "toolCall", name: "read", id: "t1" }],
+        usage: {
+          input: 100, output: 50, cacheRead: 0, cacheWrite: 0, totalTokens: 150,
+          cost: { total: 0.02 },
+        },
+      },
+    },
+  ];
+}
+
+function makeOutcomeCtx() {
+  const ctx = makeMockCtx();
+  ctx.ui.setStatus = () => {};
+  ctx.sessionManager = {
+    getSessionFile: () => "/tmp/session.json",
+    getEntries: () => outcomeSessionEntries(),
+  };
+  return ctx;
+}
+
+async function waitForUnitStart(): Promise<void> {
+  for (let i = 0; !_hasPendingResolveForTest() && i < 1000; i++) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  assert.equal(_hasPendingResolveForTest(), true, "unit should be awaiting agent_end");
+}
+
+type OutcomePauseMode = "normal" | "refused-route" | "missing-row" | "user-request" | "other-unit" | "earlier-start";
+
+function writePauseRow(s: ReturnType<typeof makeLoopSession>, pauseReason: string, mode?: OutcomePauseMode): void {
+  openAutoPause({
+    blockerKind: mode === "user-request" ? "user_request" : "machine_fixable",
+    dispatchId: null,
+    milestoneId: "M001",
+    unitType: mode === "other-unit" ? "research-slice" : s.currentUnit?.type,
+    unitId: s.currentUnit?.id,
+    worktreePath: s.basePath,
+    originalBasePath: s.basePath,
+    stepMode: false,
+    sessionFile: null,
+    activeRunDir: null,
+    autoStartTime: s.autoStartTime,
+    milestoneLock: null,
+    pauseReason,
+    pausedAt: new Date(mode === "earlier-start" ? s.currentUnit.startedAt - 1 : Date.now()).toISOString(),
+  });
+}
+
+async function runOutcomeLoop(
+  t: TestContext,
+  opts: {
+    dispatches: number;
+    onVerification: (n: number, s: ReturnType<typeof makeLoopSession>) => Promise<"continue" | "retry" | "pause" | "abort"> | "continue" | "retry" | "pause" | "abort";
+    pauseMode?: OutcomePauseMode;
+    projectSetup?: boolean;
+    retryStops?: boolean;
+    stopDuringFinalize?: boolean;
+    userPauseDuringFinalize?: boolean;
+    userStopDuringFinalize?: boolean;
+    milestoneComplete?: boolean;
+    hangPreVerificationOn?: number;
+    sessionKey?: string;
+    basePath?: string;
+    now?: number;
+  },
+): Promise<ReturnType<typeof makeLoopSession>> {
+  _resetPendingResolve();
+  mock.timers.enable({ apis: ["Date"], now: opts.now ?? 10_000 });
+  t.after(() => {
+    mock.timers.reset();
+    resetMetrics();
+  });
+
+  const ctx = makeOutcomeCtx();
+  const pi = makeMockPi();
+  const s = makeLoopSession({
+    currentMilestoneId: opts.projectSetup ? null : "M001",
+    ...(opts.basePath ? { basePath: opts.basePath } : {}),
+  });
+  if (opts.milestoneComplete) {
+    s.milestoneMergedInPhases = true;
+  }
+  if (!opts.basePath) {
+    openLoopDatabase(t, s);
+    if (!opts.projectSetup) {
+      insertMilestone({ id: "M001", title: "Test Milestone", status: "active" });
+      insertSlice({ id: "S01", milestoneId: "M001", title: "Test Slice", status: "pending" });
+    }
+  } else {
+    openDatabase(join(s.basePath, ".gsd", "gsd.db"));
+    closeAutoPause();
+    t.after(() => {
+      try { closeDatabase(); } catch { /* noop */ }
+    });
+  }
+  initMetrics(s.basePath);
+  const sessionKey = opts.sessionKey ?? "session-a";
+
+  let verificationCalls = 0;
+  let preVerificationCalls = 0;
+  const deps = makeMockDeps({
+    postUnitPreVerification: async () => {
+      preVerificationCalls++;
+      if (opts.hangPreVerificationOn === preVerificationCalls) {
+        await new Promise(() => {});
+      }
+      return "continue" as const;
+    },
+    deriveState: async () => ({
+      phase: opts.milestoneComplete ? "completing-milestone" : "planning",
+      activeMilestone: { id: "M001", title: "Test Milestone", status: "active" },
+      activeSlice: opts.milestoneComplete ? null : { id: "S01", title: "Test Slice" },
+      registry: [{ id: "M001", status: "active" }],
+      blockers: [],
+    } as any),
+    resolveDispatch: async () => ({
+      action: "dispatch" as const,
+      unitType: opts.milestoneComplete ? "complete-milestone" : OUTCOME_UNIT.unitType,
+      unitId: opts.milestoneComplete ? "M001" : OUTCOME_UNIT.unitId,
+      prompt: opts.milestoneComplete ? "complete the milestone" : "plan the slice",
+    }),
+    closeoutUnit: async (_ctx, _base, unitType, unitId, startedAt) => {
+      snapshotUnitMetrics(ctx, unitType, unitId, startedAt, "test-model", { autoSessionKey: sessionKey });
+    },
+    getLedger: () => loadLedgerFromDisk(s.basePath),
+    runPostUnitVerification: async (_vctx, pauseAuto) => {
+      verificationCalls++;
+      if (opts.stopDuringFinalize) {
+        s.active = false;
+        return "abort" as const;
+      }
+      if (opts.userPauseDuringFinalize) {
+        await pauseAuto(ctx, pi, "user_request", { message: "user paused", category: "unknown" });
+        return "continue" as const;
+      }
+      if (opts.userStopDuringFinalize && verificationCalls >= 2) {
+        // resetAfterStop also clears the turn that was being finalized.
+        s.currentTurnId = null;
+        s.active = false;
+        s.paused = false;
+        s.currentMilestoneId = null;
+        s.clearCurrentUnit();
+        return "continue" as const;
+      }
+      const result = await opts.onVerification(verificationCalls, s);
+      if (result === "pause") {
+        await pauseAuto(ctx, pi, "machine_fixable", { message: "verification needs a person", category: "unknown" });
+      }
+      return result;
+    },
+    pauseAuto: async () => {
+      deps.callLog.push("pauseAuto");
+      mock.timers.tick(1000);
+      if (s.currentUnit) {
+        snapshotUnitMetrics(ctx, s.currentUnit.type, s.currentUnit.id, s.currentUnit.startedAt, "test-model");
+        if (opts.pauseMode !== "missing-row") {
+          writePauseRow(
+            s,
+            opts.pauseMode === "refused-route"
+              ? `${TASK_ROUTE_CONFLICT_PREFIX}another stored operation holds the route`
+              : "verification needs a person",
+            opts.pauseMode,
+          );
+        }
+        s.clearCurrentUnit();
+      }
+      s.active = false;
+      s.paused = true;
+    },
+  });
+
+  if (opts.projectSetup) {
+    s.orchestration = {
+      ...createLoopTestOrchestration(ctx, pi, s, deps),
+      advance: async () => ({
+        kind: "advanced",
+        unit: { unitType: "research-project", unitId: "RESEARCH-PROJECT" },
+        stateSnapshot: { phase: "pre-planning", activeMilestone: null, registry: [], blockers: [] },
+        dispatchId: 1,
+      }),
+    };
+  }
+  if (opts.retryStops) {
+    s.orchestration = {
+      start: async () => ({ kind: "started" as const }),
+      advance: async () => {
+        const state = await deps.deriveState(s.basePath);
+        return {
+          kind: "advanced" as const,
+          unit: OUTCOME_UNIT,
+          stateSnapshot: state,
+          dispatchId: 1,
+        };
+      },
+      settle: async () => {},
+      completeActiveUnit: async () => {},
+      retryActiveUnit: async () => {},
+      abandonActiveUnit: async () => {},
+      resume: async () => ({ kind: "resumed" as const }),
+      stop: async (reason: string) => ({ kind: "stopped" as const, reason }),
+      getStatus: () => ({ phase: verificationCalls > 0 ? "stopped" as const : "running" as const, transitionCount: 1 }),
+    };
+  }
+
+  const loopPromise = autoLoop(ctx, pi, s, deps);
+  for (let i = 0; i < opts.dispatches; i++) {
+    mock.timers.tick(1000);
+    await waitForUnitStart();
+    resolveAgentEnd(makeEvent([{
+      role: "assistant",
+      content: [{ type: "toolCall", name: "read", id: "t1" }],
+    }]));
+  }
+  await loopPromise;
+  mock.timers.reset();
+  return s;
+}
+
+function ledgerOutcomes(basePath: string): Array<string | undefined> {
+  return (loadLedgerFromDisk(basePath)?.units ?? []).map((unit) => unit.outcome);
+}
+
+test("#3317 retry then success records retry and completed", async (t) => {
+  const s = await runOutcomeLoop(t, {
+    dispatches: 2,
+    onVerification: (n, session) => {
+      if (n === 1) {
+        session.pendingVerificationRetry = {
+          unitId: OUTCOME_UNIT.unitId,
+          failureContext: "slice plan missing a task",
+          attempt: 1,
+        };
+        mock.timers.tick(3000);
+        return "retry";
+      }
+      session.active = false;
+      return "continue";
+    },
+  });
+  assert.deepEqual(ledgerOutcomes(s.basePath), ["retry", "completed"]);
+});
+
+test("#3317 a normal verification pause records paused", async (t) => {
+  const s = await runOutcomeLoop(t, {
+    dispatches: 1,
+    onVerification: () => "pause",
+  });
+  assert.deepEqual(ledgerOutcomes(s.basePath), ["paused"]);
+});
+
+test("#3317 a refused recovery route leaves the outcome absent", async (t) => {
+  const s = await runOutcomeLoop(t, {
+    dispatches: 1,
+    pauseMode: "refused-route",
+    onVerification: () => "pause",
+  });
+  assert.deepEqual(ledgerOutcomes(s.basePath), [undefined]);
+});
+
+test("#3317 a verification pause without a pause row leaves the outcome absent", async (t) => {
+  const s = await runOutcomeLoop(t, {
+    dispatches: 1,
+    pauseMode: "missing-row",
+    onVerification: () => "pause",
+  });
+  assert.deepEqual(ledgerOutcomes(s.basePath), [undefined]);
+});
+
+test("#3317 a stop during finalize leaves the outcome absent", async (t) => {
+  const s = await runOutcomeLoop(t, {
+    dispatches: 1,
+    stopDuringFinalize: true,
+    onVerification: () => "abort",
+  });
+  assert.deepEqual(ledgerOutcomes(s.basePath), [undefined]);
+});
+
+test("#3317 a retry stopped by the guard leaves the outcome absent", async (t) => {
+  const s = await runOutcomeLoop(t, {
+    dispatches: 1,
+    retryStops: true,
+    onVerification: (n, session) => {
+      session.pendingVerificationRetry = {
+        unitId: OUTCOME_UNIT.unitId,
+        failureContext: "slice plan missing a task",
+        attempt: 1,
+      };
+      return "retry";
+    },
+  });
+  assert.deepEqual(ledgerOutcomes(s.basePath), [undefined]);
+});
+
+function markRetry(session: ReturnType<typeof makeLoopSession>, attempt: number, label: string): void {
+  session.pendingVerificationRetry = {
+    unitId: OUTCOME_UNIT.unitId,
+    failureContext: `${label} attempt ${attempt}`,
+    attempt,
+  };
+  mock.timers.tick(3000);
+}
+
+function stuckFindings(basePath: string): ForensicAnomaly[] {
+  const anomalies: ForensicAnomaly[] = [];
+  detectStuckLoops(loadLedgerFromDisk(basePath)?.units ?? [], anomalies);
+  return anomalies;
+}
+
+test("#3317 retry retry abort stays reported after a pause rewrite", async (t) => {
+  const s = await runOutcomeLoop(t, {
+    dispatches: 3,
+    onVerification: (n, session) => {
+      if (n < 3) {
+        markRetry(session, n, "abort-chain");
+        return "retry";
+      }
+      return "abort";
+    },
+  });
+  const rows = loadLedgerFromDisk(s.basePath)?.units ?? [];
+  assert.equal(rows.length, 3);
+  assert.equal(rows[2]?.autoSessionKey, undefined, "the abort pause must rewrite the last row without a session id");
+  assert.equal(rows[2]?.outcome, undefined);
+  const findings = stuckFindings(s.basePath);
+  assert.equal(findings.length, 1, `abort after retries should stay reported: ${findings.map((a) => a.summary).join(", ")}`);
+});
+
+test("#3317 six resumed retry and pause starts stay reported", async (t) => {
+  let basePath: string | undefined;
+  for (let round = 0; round < 3; round++) {
+    const s = await runOutcomeLoop(t, {
+      dispatches: 2,
+      sessionKey: "session-a",
+      basePath,
+      now: 10_000 + round * 100_000,
+      onVerification: (n, session) => {
+        if (n === 1) {
+          markRetry(session, 1, `resume-${round}`);
+          return "retry";
+        }
+        return "pause";
+      },
+    });
+    basePath = s.basePath;
+    if (round < 2) closeDatabase();
+  }
+  const rows = loadLedgerFromDisk(basePath!)?.units ?? [];
+  assert.equal(rows.length, 6);
+  const findings = stuckFindings(basePath!);
+  assert.equal(findings.length, 1, `six unfinished starts should stay reported: ${findings.map((a) => a.summary).join(", ")}`);
+});
+
+test("#3317 nine starts across three retry retry pause sessions stay reported", async (t) => {
+  let basePath: string | undefined;
+  for (let round = 0; round < 3; round++) {
+    const s = await runOutcomeLoop(t, {
+      dispatches: 3,
+      sessionKey: `session-${round}`,
+      basePath,
+      now: 10_000 + round * 100_000,
+      onVerification: (n, session) => {
+        if (n < 3) {
+          markRetry(session, n, `session-${round}`);
+          return "retry";
+        }
+        return "pause";
+      },
+    });
+    basePath = s.basePath;
+    if (round < 2) closeDatabase();
+  }
+  const rows = loadLedgerFromDisk(basePath!)?.units ?? [];
+  assert.equal(rows.length, 9);
+  const findings = stuckFindings(basePath!);
+  assert.equal(findings.length, 1, `nine unfinished starts should stay reported: ${findings.map((a) => a.summary).join(", ")}`);
+});
+
+test("#3317 a finalize timeout after retries stays reported", { timeout: 120_000 }, async (t) => {
+  const s = await runOutcomeLoop(t, {
+    dispatches: 3,
+    hangPreVerificationOn: 3,
+    onVerification: (n, session) => {
+      markRetry(session, n, "timeout-chain");
+      return "retry";
+    },
+  });
+  const rows = loadLedgerFromDisk(s.basePath)?.units ?? [];
+  assert.equal(rows.length, 3);
+  assert.equal(rows[2]?.outcome, undefined);
+  const findings = stuckFindings(s.basePath);
+  assert.equal(findings.length, 1, `timeout after retries should stay reported: ${findings.map((a) => a.summary).join(", ")}`);
+});
+
+test("#3317 a user pause during finalize leaves the outcome absent", async (t) => {
+  const s = await runOutcomeLoop(t, {
+    dispatches: 1,
+    userPauseDuringFinalize: true,
+    onVerification: () => "continue",
+  });
+  assert.deepEqual(ledgerOutcomes(s.basePath), [undefined]);
+});
+
+test("#3317 retry pause three times then completed then pause stays reported with 4", async (t) => {
+  let basePath: string | undefined;
+  for (let round = 0; round < 3; round++) {
+    const s = await runOutcomeLoop(t, {
+      dispatches: 2,
+      sessionKey: "session-a",
+      basePath,
+      now: 10_000 + round * 100_000,
+      onVerification: (n, session) => {
+        if (n === 1) {
+          markRetry(session, 1, `shown-${round}`);
+          return "retry";
+        }
+        return "pause";
+      },
+    });
+    basePath = s.basePath;
+    closeDatabase();
+  }
+  {
+    const s = await runOutcomeLoop(t, {
+      dispatches: 1,
+      sessionKey: "session-a",
+      basePath,
+      now: 10_000 + 3 * 100_000,
+      onVerification: (_n, session) => {
+        session.active = false;
+        return "continue";
+      },
+    });
+    basePath = s.basePath;
+    const shown = stuckFindings(basePath!);
+    assert.equal(shown.length, 1, `the finding must be shown before the last pause: ${shown.map((a) => a.summary).join(", ")}`);
+    assert.ok(shown[0]?.summary.includes("4 times"), shown[0]?.summary);
+    closeDatabase();
+  }
+  const s = await runOutcomeLoop(t, {
+    dispatches: 1,
+    sessionKey: "session-a",
+    basePath,
+    now: 10_000 + 4 * 100_000,
+    onVerification: () => "pause",
+  });
+  const findings = stuckFindings(s.basePath);
+  assert.equal(findings.length, 1, `a later pause must not hide the finding: ${findings.map((a) => a.summary).join(", ")}`);
+  assert.ok(findings[0]?.summary.includes("4 times"), findings[0]?.summary);
+});
+
+test("#3317 a user stop during finalize leaves the outcome absent", async (t) => {
+  const s = await runOutcomeLoop(t, {
+    dispatches: 2,
+    onVerification: (n, session) => {
+      if (n === 1) {
+        markRetry(session, 1, "stop-during-finalize");
+        return "retry";
+      }
+      return "continue";
+    },
+    userStopDuringFinalize: true,
+  });
+  assert.deepEqual(ledgerOutcomes(s.basePath), ["retry", undefined]);
+});
+
+test("#3317 a finished milestone still records completed", async (t) => {
+  const s = await runOutcomeLoop(t, {
+    dispatches: 1,
+    milestoneComplete: true,
+    onVerification: () => "continue",
+  });
+  assert.deepEqual(ledgerOutcomes(s.basePath), ["completed"]);
+});
+
+test("#3317 project setup can finish before the first milestone", async (t) => {
+  const s = await runOutcomeLoop(t, {
+    dispatches: 1,
+    projectSetup: true,
+    onVerification: (_n, session) => {
+      session.active = false;
+      return "continue";
+    },
+  });
+  assert.equal(s.currentMilestoneId, null);
+  assert.deepEqual(ledgerOutcomes(s.basePath), ["completed"]);
+});
+
+test("#3317 a stop in progress before milestone cleanup keeps a repeated unit visible", async (t) => {
+  const s = await runOutcomeLoop(t, {
+    dispatches: 2,
+    onVerification: (n, session) => {
+      if (n === 1) {
+        markRetry(session, n, "stop-in-progress");
+        return "retry";
+      }
+      session.stopInProgress = true;
+      session.active = false;
+      return "continue";
+    },
+  });
+  assert.equal(s.currentMilestoneId, "M001");
+  assert.deepEqual(ledgerOutcomes(s.basePath), ["retry", undefined]);
+  assert.equal(stuckFindings(s.basePath).length, 1);
+});
+
+test("#3317 a stop during retry closeout leaves the outcome absent", async (t) => {
+  const s = await runOutcomeLoop(t, {
+    dispatches: 1,
+    onVerification: (n, session) => {
+      markRetry(session, n, "interrupted-retry");
+      session.stopInProgress = true;
+      session.active = false;
+      return "retry";
+    },
+  });
+  assert.deepEqual(ledgerOutcomes(s.basePath), [undefined]);
+});
+
+for (const pauseMode of ["user-request", "other-unit", "earlier-start"] as const) {
+  test(`#3317 verification cannot claim this pause (${pauseMode})`, async (t) => {
+    const s = await runOutcomeLoop(t, {
+      dispatches: 1,
+      pauseMode,
+      onVerification: () => "pause",
+    });
+    assert.deepEqual(ledgerOutcomes(s.basePath), [undefined]);
+  });
+}

@@ -126,11 +126,16 @@ test("real queued stop detaches before its first await and durably revokes befor
   const base = fixture(t), h = host(t, base), consent = attach(); pause(h.ctx, base);
   let calls = 0;
   assert.equal(auto._queueApprovedAutoRecoveryForTest(h.pi, RETRY, (...args) => { calls++; return auto.startAutoDetached(...args); }), true);
+  autoSession.currentTurnId = "interrupted-turn";
   const stopping = auto.stopAuto(h.ctx, h.pi, "User requested stop");
+  assert.equal(autoSession.stopInProgress, true);
+  assert.equal(autoSession.currentTurnId, "interrupted-turn");
   assert.equal(autoSession.autoRecoveryAuthorizationId, null);
   assert.equal(autoSession.autoRecoveryRunId, null); assert.equal(autoSession.autoRecoveryPending, null);
   assert.deepEqual(events("auto.recovery.revoked").map((e) => e.entity_id), [consent.authorizationId]);
   await stopping; await turn(); assert.equal(calls, 0);
+  assert.equal(autoSession.stopInProgress, false);
+  assert.equal(autoSession.currentTurnId, null);
   assert.equal(openWorkflowDatabase(base).ok, true);
   assert.equal(events("auto.recovery.revoked").length, 1);
 });
