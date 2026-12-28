@@ -38,6 +38,11 @@ is_web_file() {
 
 is_portability_file() {
   case "$1" in
+    # The weekly model catalog refresh changes only generated data.
+    packages/pi-ai/src/models.generated.ts|packages/pi-ai/src/providers/*.models.ts|packages/pi-ai/src/providers/data/*) return 1 ;;
+    scripts/pi-overlay/packages/pi-ai/src/models.generated.ts|scripts/pi-overlay/packages/pi-ai/src/providers/*.models.ts|scripts/pi-overlay/packages/pi-ai/src/providers/data/*) return 1 ;;
+    # The Pi engine has its own shell, path and terminal code for Windows.
+    packages/pi-*/src/*|scripts/pi-overlay/*) return 0 ;;
     native/*|packages/native/*|packages/pi-tui/native/*|src/loader*|src/native*|src/rtk*|scripts/install/rtk-archive*|scripts/install/rtk-release*|scripts/install/deps.js|src/tests/rtk-archive.test.ts|src/tests/windows-*|src/tests/integration/web-mode-windows-hide.test.ts|src/resources/extensions/gsd/validate-directory*|src/resources/extensions/gsd/tests/validate-directory.test.ts|src/resources/extensions/gsd/flat-phase-migration.ts|src/resources/extensions/gsd/managed-projection-history.ts|src/resources/extensions/gsd/tests/dispatch-during-migration.test.ts|src/resources/extensions/gsd/tests/flat-phase-migration.test.ts|src/resources/extensions/gsd/auto-worktree*|src/resources/extensions/gsd/workflow-mcp*|tsconfig*.json) return 0 ;;
     packages/*/tsconfig.json) return 0 ;;
     *) return 1 ;;
