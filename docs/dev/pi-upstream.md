@@ -73,29 +73,31 @@ node scripts/sync-pi-engine.cjs --dry-run
 
 ### 1. Stage the candidate
 
-Use a clean branch and an empty directory outside the repository. The sync reads both tags from the local cache or from temporary checkouts.
+Use a clean branch and a new or empty directory outside the repository. Set `candidate` to the new tag; the sync refuses a missing or malformed `--ref`. The sync reads both tags from the local cache or from temporary checkouts. The scripts use the repository's TypeScript, so run `pnpm install --frozen-lockfile` first.
 
 ```bash
+candidate=v1.12.0
 stage=$(mktemp -d)
 node scripts/sync-pi-engine.cjs --ref "$candidate" --dest "$stage"
 ```
 
-The sync prepares the pinned version and the candidate in the same way: it moves the theme, removes the Pi modules that GSD owns and rewrites imports to our form (`.js`, `@gsd/*`). Then it joins each overlay file that Pi changed. An import that differs only in form is no conflict.
+The sync prepares the pinned version and the candidate in the same way: it moves the theme, removes the Pi modules that GSD owns and rewrites imports to our form (`.js`, `@gsd/*`). Then it joins each overlay file that Pi changed. An import that differs only in form is no conflict. Imports in `src/` are found by syntax, so text in strings and comments is no import. Only the package names (`@earendil-works/pi-*`) change everywhere. The sync and the installer refuse links in Pi's packages.
 
 The command returns 1 if one of these lists has an entry:
 
 | List | What to do |
 |---|---|
 | Conflicts with GSD files | The staged file has conflict markers with the GSD, pinned and candidate versions. Resolve them. A file that Pi added or removed has no markers: decide whether GSD still needs its own version. |
-| Joined with GSD files | The staged file already holds both changes. Read it. A join without a conflict can still be wrong. |
+| Joined with GSD files | The staged file already holds both changes. Read it: a join without a conflict can still be wrong. Then copy it to `scripts/pi-overlay/` and stage again, in a new directory, until this list is empty. The pinned sync uses only the overlay, so a join that you do not copy is lost. |
 | Changed files that GSD deletes | The change does not arrive by itself. Decide whether `packages/gsd-agent-core`, `packages/gsd-agent-modes` or the CLI needs it. |
 | New imports of files that GSD deletes | Add an overlay file that does not need the deleted file. For a type, use `packages/pi-coding-agent/src/core/gsd-seam-types.ts`. The import rewrite points mapped names at `@gsd/agent-core`, and `verify:pi-boundary` refuses that in a Pi file that is not on its allowlist. |
+| Moved or removed paths of the delete list | Pi moved or removed a path in `postVendorDeletes` (`scripts/pi-seam.json`). Find its new place and update that list. Otherwise the moved file enters the engine and the two lists above miss it. |
 
 Check the release for new package exports. Keep the Pi-only Google AI Ultra client out of GSD. It needs separate OAuth registration. Preserve GSD's terminal renderer when reviewing upstream screen changes. Review changes to Pi's scripts separately.
 
 ### 2. Update the overlay and the pin
 
-1. Copy each resolved or joined file to its path under `scripts/pi-overlay/`.
+1. Copy each resolved or joined file to its path under `scripts/pi-overlay/`. The snapshot check refuses conflict markers. A resolved conflict can appear again when you stage again, if your result and Pi's file still differ in the same lines.
 2. For a new overlay file, also put the file at its path under `packages/` and add that path to `patchAllowlist`. The sync skips an entry that has no file in `packages/`.
 3. If a file now equals Pi's version, remove it from `scripts/pi-overlay/` and `patchAllowlist`.
 4. Update the rows in [pi-overlay-triage.md](./pi-overlay-triage.md). A test fails if an overlay file has no row.
