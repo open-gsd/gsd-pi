@@ -661,6 +661,7 @@ export function describeHeldProjectionChanges(basePath: string, held: readonly s
   return [
     `Projection files changed outside GSD: ${files}.`,
     "The database is authoritative, so GSD stopped before dispatch instead of overwriting them.",
+    "If `/gsd doctor` lists a recovery record for one of these files, resolve the record first; until then GSD cannot write that file.",
     "To keep the change, review it and run `/gsd recover` to import it through Import Preview.",
     "To discard it, run `/gsd rebuild markdown` (the changed bytes are kept under .gsd/quarantine/).",
   ].join(" ");

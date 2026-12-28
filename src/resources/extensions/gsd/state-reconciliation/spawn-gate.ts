@@ -6,6 +6,10 @@
 // production spawn sites (commands/handlers/parallel.ts and auto/phases.ts
 // startSliceParallel) share one contract.
 
+import { join } from "node:path";
+import { withProjectionMutation } from "../database-maintenance-fence.js";
+import { finishOpenProjectionMutations, pendingProjectionJournalEntry } from "../managed-projection-history.js";
+import { gsdProjectionRoot } from "../paths.js";
 import {
   reconcileBeforeDispatch,
   ReconciliationFailedError,
@@ -90,19 +94,37 @@ export async function reconcileBeforeSpawn(
 }
 
 /**
- * Read-only form of the pre-dispatch hold, for a dispatch that does not run
- * reconciliation (guided flow and /gsd dispatch). Returns the "changed outside
- * GSD" reason when a changed git-tracked projection must stop the dispatch,
- * else null. Nothing is moved or rendered, so a hand edit of an untracked
- * projection stays as it is.
+ * Guided flow and /gsd dispatch start work without reconciliation. Finish a
+ * stopped write before checking for tracked changes, but leave hand edits
+ * alone. The caller must stop if the write could not be finished.
  */
 export async function heldProjectionChangesBeforeDispatch(basePath: string): Promise<string | null> {
+  const compare = async () => {
+    try {
+      const { held } = await preserveProjectionEvidence(basePath, [], true, true);
+      return held.length > 0 ? describeHeldProjectionChanges(basePath, held) : null;
+    } catch (error) {
+      logWarning("reconcile", `Projection observation failed: ${(error as Error).message}`);
+      return null;
+    }
+  };
   try {
-    const { held } = await preserveProjectionEvidence(basePath, [], true, true);
-    return held.length > 0 ? describeHeldProjectionChanges(basePath, held) : null;
+    if (!pendingProjectionJournalEntry(basePath)) return compare();
+    return await withProjectionMutation(join(gsdProjectionRoot(basePath), "gsd.db"), async () => {
+      try {
+        finishOpenProjectionMutations(basePath);
+      } catch (error) {
+        // A later evidence check can fail after the last journal closed.
+        if (pendingProjectionJournalEntry(basePath)) throw error;
+        logWarning("reconcile", `Projection observation failed: ${(error as Error).message}`);
+      }
+      return compare();
+    });
   } catch (error) {
-    // Projection files are not workflow state: report the failure and go on.
-    logWarning("reconcile", `Projection observation failed: ${(error as Error).message}`);
-    return null;
+    const reason = error instanceof Error ? error.message : String(error);
+    if (reason.includes("Projection mutation remains fenced after the contention timeout")) {
+      return "Another GSD process is writing plan files, try again.";
+    }
+    return reason;
   }
 }
