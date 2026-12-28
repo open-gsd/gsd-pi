@@ -21,6 +21,7 @@ import { ChildProcess } from 'node:child_process'
 import { RpcClient } from '@gsd/agent-modes/modes/rpc/rpc-client.js'
 import { SessionManager } from '@gsd/pi-coding-agent'
 import type { SessionInfo } from '@gsd/pi-coding-agent'
+import { otherRoutesHint } from '@gsd/agent-core/named-provider.js'
 import { findModelOverride } from './cli-model-override.js'
 import { getProjectSessionsDir } from './project-sessions.js'
 import { loadAndValidateAnswerFile, AnswerInjector } from './headless-answers.js'
@@ -1254,8 +1255,10 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): 
   // CLI's warning-and-fallback behavior is unsafe for unattended prompts.
   if (options.model && extensionReadiness !== 'terminated' && !completed && !timedOut) {
     try {
-      const match = findModelOverride(await client.getAvailableModels(), options.model)
-      if (!match) throw new Error(`Model not found: ${options.model}. Use --list-models to see available models.`)
+      const { isCustomProvider } = await import('./resources/extensions/gsd/preferences-models.js')
+      const available = await client.getAvailableModels()
+      const match = findModelOverride(available, options.model, isCustomProvider)
+      if (!match) throw new Error(`Model not found: ${options.model}. Use --list-models to see available models.${otherRoutesHint(options.model, available)}`)
       await client.setModel(match.provider, match.id, { persist: false })
       if (options.thinking) await client.setThinkingLevel(options.thinking, { persist: false })
     } catch (err) {

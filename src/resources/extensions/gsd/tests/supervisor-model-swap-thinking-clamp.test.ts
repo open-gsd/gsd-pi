@@ -120,3 +120,21 @@ test("supervisor swap does not touch the thinking level when no model is configu
     cleanup(h);
   }
 });
+
+test("missing supervisor model warns with the gateway route before trying a fallback", async (t) => {
+  const h = makeHarness();
+  t.after(() => cleanup(h));
+  writeFileSync(join(h.home, "preferences.md"), [
+    "---", "auto_supervisor:", "  model:", "    model: openai/x", "    fallbacks: [missing, supervisor-fb]", "---",
+  ].join("\n"));
+  const notices: string[] = [];
+  h.ctx.ui.notify = (message: string) => notices.push(message);
+  h.ctx.modelRegistry.getAvailable = () => [
+    { provider: "openrouter", id: "openai/x" },
+    { provider: "anthropic", id: "supervisor-fb" },
+  ];
+  await applySupervisorModelIfConfigured(h.ctx, h.pi, h.base);
+  assert.deepEqual(h.setModelCalls.map(call => call[0]), [{ provider: "anthropic", id: "supervisor-fb" }]);
+  assert.match(notices[0], /openai\/x.*openrouter\/openai\/x/);
+  assert.match(notices[1], /missing/);
+});

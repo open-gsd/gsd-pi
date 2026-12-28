@@ -21,6 +21,7 @@ import type {
 } from "@gsd/pi-coding-agent";
 import { setBeforeAgentStartContext, terminateProcessTree } from "@gsd/pi-coding-agent";
 import { randomUUID } from "node:crypto";
+import { otherRoutesHint } from "@gsd/agent-core/named-provider.js";
 
 import { GSD_AUTO_MODE, recordAutoMode } from "../shared/gsd-session-metadata.js";
 import { deriveState, invalidateStateCache } from "./state.js";
@@ -4078,8 +4079,9 @@ export async function dispatchHookUnit(
       }
     }
     if (!applied) {
-      const message = `Hook ${hookName} not started: none of its listed models is available ` +
-        `(${modelCandidates.map(fallbackModelId).join(", ")}).`;
+      const ids = modelCandidates.map(fallbackModelId);
+      const hint = ids.map(id => otherRoutesHint(id, availableModels)).find(Boolean) ?? "";
+      const message = `Hook ${hookName} not started: none of its listed models is available (${ids.join(", ")}).${hint}`;
       ctx.ui.notify(message, "error");
       resetHookState();
       // Stopping would also clear saved hook state, including any gate block.

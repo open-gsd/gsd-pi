@@ -1,3 +1,4 @@
+import { otherRoutesHint } from "@gsd/agent-core/named-provider.js";
 import type { CommandAPI } from "../index.js";
 import type { ExtensionCommandContext } from "@gsd/pi-coding-agent";
 
@@ -176,7 +177,7 @@ export async function handleAutoCommand(trimmed: string, ctx: ExtensionCommandCo
       const availableModels = ctx.modelRegistry.getAvailable();
       const targetModel = resolveModelId(modelQuery, availableModels, ctx.model?.provider);
       if (!targetModel) {
-        ctx.ui.notify(`Model "${modelQuery}" not found. Use an exact provider/model or model ID.`, "error");
+        ctx.ui.notify(`Model "${modelQuery}" not found. Use an exact provider/model or model ID.${otherRoutesHint(modelQuery, availableModels)}`, "error");
         return true;
       }
 

@@ -10,6 +10,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync, rmSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { isConfiguredProvider } from "../configured-provider.ts";
 import { isCustomProvider } from "../preferences-models.ts";
 
 // ─── Test helpers ─────────────────────────────────────────────────────────────
@@ -321,6 +322,20 @@ describe("custom provider detection (#801)", () => {
       process.env.GSD_HOME = originalGsdHome;
     }
     try { rmSync(tmpGsdHome, { recursive: true, force: true }); } catch {}
+  });
+
+  it("keeps a runtime Ollama session ahead of preferences only when registered", () => {
+    const registry = { getAll: () => [{ provider: "ollama" }] };
+    assert.equal(isCustomProvider("ollama", registry), true);
+    assert.equal(isCustomProvider("Ollama", registry), true);
+    assert.equal(isCustomProvider("ollama"), false);
+  });
+
+  it("ignores blank provider names even if models.json contains an empty key", () => {
+    mkdirSync(join(tmpGsdHome, "agent"));
+    writeFileSync(join(tmpGsdHome, "agent", "models.json"), JSON.stringify({ providers: { "": {} } }));
+    assert.equal(isConfiguredProvider(""), false);
+    assert.equal(isConfiguredProvider("   "), false);
   });
 
   it("detects extension-registered providers that are not declared in models.json", () => {

@@ -249,7 +249,7 @@ test("3230 dispatch: a blocked start model is not replaced by any paid model", a
 });
 
 test("3230 manual: /gsd run-hook does not run on the session model", async (t) => {
-  const h = harness(t, chain("openai-codex/gpt-6.2-sol"), [start], "hook/review", start);
+  const h = harness(t, chain("openai-codex/gpt-6.2-sol"), [start, model("openrouter/openai-codex/gpt-6.2-sol")], "hook/review", start);
   autoSession.reset();
   openDatabase(join(h.base, ".gsd", "gsd.db"));
 
@@ -259,6 +259,7 @@ test("3230 manual: /gsd run-hook does not run on the session model", async (t) =
   const ok = await dispatchHookUnit(ctx, h.pi, "review", "plan-slice", "M001/S01", "Review", undefined, h.base);
   assert.equal(ok, false);
   assert.equal(autoSession.paused, true);
+  assert.match(h.notes.join("\n"), /Hook review not started.*openrouter\/openai-codex\/gpt-6\.2-sol/);
   assert.equal(h.turns(), 0);
   restoreHookState(h.base);
   assert.equal(getActiveHook()?.hookName, "review", "saved hook state must survive the refusal");
@@ -655,6 +656,39 @@ test("repeat: bare and qualified names for one model cannot restart the list", a
   assert.equal(autoSession.paused, true);
 });
 
+test("an unavailable tier pin warns about the gateway and falls back to the configured ceiling", async (t) => {
+  const ceiling = model("anthropic/claude-opus-4-6");
+  const h = harness(t, [
+    "token_profile: burn-max",
+    "dynamic_routing:",
+    "  enabled: true",
+    "  tier_models:",
+    "    light: openai/gpt-4o-mini",
+    "    standard: openai/gpt-4o-mini",
+    "    heavy: anthropic/claude-opus-4-6",
+  ], [model("openrouter/openai/gpt-4o-mini"), ceiling], "execute-task", ceiling, ceiling);
+  openDatabase(join(h.base, ".gsd", "gsd.db"));
+
+  const result = await h.select();
+  assert.equal(result.appliedModel?.provider, "anthropic");
+  assert.match(h.notes.join("\n"), /openrouter\/openai\/gpt-4o-mini/);
+});
+
+test("a named heavy tier ceiling uses the registry spelling on its own provider", async (t) => {
+  const ceiling = model("anthropic/claude-opus-4-6");
+  const h = harness(t, [
+    "token_profile: burn-max",
+    "dynamic_routing:",
+    "  enabled: true",
+    "  tier_models:",
+    "    heavy: anthropic/claude-opus-4.6",
+  ], [model("openrouter/anthropic/claude-opus-4.6"), ceiling, start], "plan-milestone", start, start);
+  openDatabase(join(h.base, ".gsd", "gsd.db"));
+  const result = await h.select();
+  assert.equal(result.appliedModel?.provider, "anthropic");
+  assert.equal(result.appliedModel?.id, ceiling.id);
+});
+
 const session = `${start.provider}/${start.id}`;
 const rejected = "400 invalid argument";
 const overloaded = "503 Service Unavailable";
@@ -832,6 +866,21 @@ test("3471: rejection is specific to both the provider and model id", async (t) 
   const h = harness(t, execChain(primary, sameId, alternative), [codex, model(sameId), listed, start], "execute-task");
   for (let i = 0; i < 4; i++) await h.fail(rejected);
   assert.deepEqual(h.set, [sameId, alternative, session]);
+  assert.equal(autoSession.paused, true);
+});
+
+test("3470/3471: repeated rejections pause without substituting a gateway or retrying the session model", async (t) => {
+  const missing = "openai-codex/missing";
+  const backup = "openai-codex/backup";
+  const h = harness(t, execChain(primary, missing, backup), [
+    codex, model("openrouter/" + missing), model(backup),
+  ], "execute-task", codex, codex);
+
+  await h.fail("400 invalid argument");
+  assert.deepEqual(h.set, [backup]);
+  await h.fail("400 invalid argument");
+  assert.deepEqual(h.set, [backup]);
+  assert.equal(h.turns(), 1);
   assert.equal(autoSession.paused, true);
 });
 
