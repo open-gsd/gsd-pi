@@ -613,9 +613,9 @@ test('fitRules: a rule in a code fence is shown whole or named', () => {
 
 // ─── code fences and line ends in KNOWLEDGE.md ──────────────────────────────
 
-test('in a code fence only a known heading at the start of a line starts a section', () => {
+test('in a code fence only a known heading starts a section', () => {
   const row = (id: string) => `| ${id} | project | one | — | — |`;
-  const rules = `${RULES_HEAD}\n${row('K001')}\n\n~~~\n## Notes\n  ## Patterns\n${row('K002')}\n~~~\n${row('K003')}`;
+  const rules = `${RULES_HEAD}\n${row('K001')}\n\n~~~\n## Notes\n  ## Step\n${row('K002')}\n~~~\n${row('K003')}`;
   assert.equal(extractIntroAndRules(`Intro\n\n${rules}\n\n## Notes\n${row('K004')}`), `Intro\n\n${rules}\n`);
   assert.deepEqual(parseKnowledgeRows(`${rules}\n\n## Notes\n${row('K004')}`).map((r) => r.id), ['K001', 'K002', 'K003']);
   // The fence of the intro is open, or pairs with one that comes later: the rules are not code.

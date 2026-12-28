@@ -1166,11 +1166,14 @@ describe("prompt-budget: project rules (#3300)", () => {
     const base = setupRulesFixture(3);
     t.after(() => cleanup(base));
     writeFileSync(join(base, ".gsd", "KNOWLEDGE.md"), "Our notes\r\n\r\n```sh\r\nmake test\r\n\r\n## Rules\r\n\r\nA note with a list:\r\n\r\n~~~\r\nopen\r\n");
-    const prompt = await RULE_PROMPTS["replan-slice"]!(base, "Billing export");
-    const block = prompt.slice(prompt.indexOf("### Project Rules"));
-    assert.ok(block.includes(`\n\nOur notes\n\n\`\`\`sh\nmake test\n\`\`\`\n\n## Rules\n`), block.slice(0, 400));
-    assert.ok(block.includes(`${ruleRow(3)}\n\nA note with a list:\n\n~~~\nopen\n~~~\n`));
-    assert.deepEqual(shownRuleRows(prompt), ruleRows(3));
+    for (const when of ["before a render", "after a render"]) {
+      const prompt = await RULE_PROMPTS["replan-slice"]!(base, "Billing export");
+      const block = prompt.slice(prompt.indexOf("### Project Rules"));
+      assert.ok(block.includes(`\n\nOur notes\n\n\`\`\`sh\nmake test\n\`\`\`\n\n## Rules\n`), when);
+      assert.ok(block.includes(`${ruleRow(3)}\n\nA note with a list:\n\n~~~\nopen\n~~~\n`), when);
+      assert.deepEqual(shownRuleRows(prompt), ruleRows(3), when);
+      renderKnowledgeProjection(base);
+    }
   });
 
   for (const [name, file] of Object.entries({

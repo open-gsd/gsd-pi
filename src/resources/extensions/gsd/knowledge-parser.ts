@@ -127,14 +127,15 @@ const FENCE_LINE = /^(\s*(?:(?:[-*+]|\d+[.)])\s+)*)(`{3,}|~{3,})(.*)$/;
 
 /**
  * Split knowledge text into lines and find its headings and code fences. A
- * known heading at the start of a line ends every code fence, so a fence
- * cannot hide a section. Any other `## ` line in a fence is plain text.
+ * known heading ends every code fence, so a fence cannot hide a section. Any
+ * other `## ` line in a fence is plain text.
  */
 export function readKnowledgeLines(content: string): KnowledgeLine[] {
   let open: string | undefined;
   return content.split(/\r\n?|\n/).map((text) => {
-    if (text.startsWith("## ") && KNOWLEDGE_SECTIONS.some((s) => s.heading === text.trimEnd())) open = undefined;
-    const heading = open === undefined && text.trim().startsWith("## ");
+    const trimmed = text.trim();
+    if (KNOWLEDGE_SECTIONS.some((s) => s.heading === trimmed)) open = undefined;
+    const heading = open === undefined && trimmed.startsWith("## ");
     const [, prefix = "", marker = "", info = ""] = FENCE_LINE.exec(text) ?? [];
     if (open === undefined) {
       if (marker && !(marker.startsWith("`") && info.includes("`"))) open = prefix.replace(/\S/g, " ") + marker;

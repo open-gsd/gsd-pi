@@ -385,6 +385,42 @@ test("a file without a Rules heading keeps all of its content in the render", ()
   }
 });
 
+for (const eol of ["\n", "\r\n"]) {
+  test(`a render keeps the text around an open code fence as it is, and a prompt closes the fence (${JSON.stringify(eol)})`, (t) => {
+    const base = makeTmpBase();
+    t.after(() => cleanup(base));
+    const lines = (...text: string[]) => text.join(eol);
+    const intro = lines("Our notes", "", "```sh", "make test");
+    const rulesNote = lines("A list:", "", "- step", "  ~~~", "  open");
+    const lessonsNote = lines("```", "last note");
+    const other = lines("## Deployment", "", "| # | Host |", "|---|------|", "| 1 | staging |", "", "```ts", "run()", "```");
+    const row = "| K001 | project | Use tabs | Style | 2026-01-01 |";
+    writeKnowledgeMd(base, [intro, other, `## Rules${eol}${eol}${row}`, rulesNote, "## Lessons Learned", lessonsNote].join(eol + eol) + eol);
+
+    const { content } = renderKnowledgeProjection(base);
+
+    // The same bytes as before code fences were looked at: only the tables and the order come from the render.
+    assert.equal(content, [
+      intro,
+      "## Rules",
+      `| # | Scope | Rule | Why | Added |\n|---|-------|------|-----|-------|\n${row}`,
+      rulesNote,
+      "## Patterns",
+      "| # | Pattern | Where | Notes |\n|---|---------|-------|-------|",
+      "## Lessons Learned",
+      "| # | What Happened | Root Cause | Fix | Scope |\n|---|--------------|------------|-----|-------|",
+      lessonsNote,
+      other,
+    ].join("\n\n") + "\n");
+    assert.equal(renderKnowledgeProjection(base).written, false, "the second render changes nothing");
+    assert.equal(readFileSync(knowledgeMdPath(base), "utf-8"), content);
+
+    const prompt = readKnowledgeMarkdown(base);
+    assert.ok(prompt.startsWith("Our notes\n\n```sh\nmake test\n```\n\n## Rules\n"), prompt);
+    assert.ok(prompt.includes(`${row}\n\nA list:\n\n- step\n  ~~~\n  open\n  ~~~\n\n## Patterns\n`), prompt);
+  });
+}
+
 test("a render records its baseline, so the next render does not quarantine GSD's own output", () => {
   const base = makeTmpBase();
   const quarantine = join(base, ".gsd", "quarantine");
