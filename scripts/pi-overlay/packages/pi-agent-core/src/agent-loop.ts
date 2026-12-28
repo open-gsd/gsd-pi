@@ -34,7 +34,7 @@ import type {
 
 export type AgentEventSink = (event: AgentEvent) => Promise<void> | void;
 
-/** Cap consecutive turns where every tool call fails preparation (schema / not-found). */
+/** Cap turns where every tool call fails preparation, including a thrown gate error. */
 export const MAX_CONSECUTIVE_VALIDATION_FAILURES = 3;
 
 const ZERO_USAGE = {
@@ -193,7 +193,7 @@ async function runLoop(
 	let config = initialConfig;
 	let lastCompletedTurn: PrepareNextTurnContext | undefined;
 	let explicitContinuation = false;
-	let consecutiveAllToolErrorTurns = 0;
+	let consecutiveInvalidTurns = 0;
 	// Check for steering messages at start (user may have typed while waiting)
 	let pendingMessages: AgentMessage[] = (await config.getSteeringMessages?.()) || [];
 
@@ -298,20 +298,24 @@ async function runLoop(
 					newMessages.push(result);
 				}
 
-				const allToolsFailed = toolResults.length > 0 && toolResults.every((result) => result.isError);
-				if (allToolsFailed) {
-					consecutiveAllToolErrorTurns++;
-				} else {
-					consecutiveAllToolErrorTurns = 0;
+				// Truncated responses skip preparation. Count their failed calls, too.
+				const invalidCallCount =
+					executedToolBatch.invalidCallCount ?? toolResults.filter((result) => result.isError).length;
+				// Cancellation takes priority even if a gate threw while handling the abort.
+				// A mixed turn neither advances nor clears the count.
+				if (signal?.aborted || invalidCallCount === 0) {
+					consecutiveInvalidTurns = 0;
+				} else if (invalidCallCount === toolResults.length) {
+					consecutiveInvalidTurns++;
 				}
 
-				if (consecutiveAllToolErrorTurns >= MAX_CONSECUTIVE_VALIDATION_FAILURES) {
+				if (consecutiveInvalidTurns >= MAX_CONSECUTIVE_VALIDATION_FAILURES) {
 					const stopMessage: AssistantMessage = {
 						role: "assistant",
 						content: [
 							{
 								type: "text",
-								text: `Agent stopped: ${consecutiveAllToolErrorTurns} consecutive turns with all tool calls failing. This usually means the model is repeatedly sending arguments that do not match the tool schema.`,
+								text: `Agent stopped: ${consecutiveInvalidTurns} consecutive turns with all tool calls failing. This usually means the model is repeatedly sending arguments that do not match the tool schema.`,
 							},
 						],
 						api: config.model.api,
@@ -337,7 +341,7 @@ async function runLoop(
 					return;
 				}
 			} else {
-				consecutiveAllToolErrorTurns = 0;
+				consecutiveInvalidTurns = 0;
 			}
 
 			lastCompletedTurn = {
@@ -596,6 +600,7 @@ async function executeToolCalls(
 }
 
 type ExecutedToolCallBatch = {
+	invalidCallCount?: number;
 	messages: ToolResultMessage[];
 	terminate: boolean;
 };
@@ -609,6 +614,7 @@ async function executeToolCallsSequential(
 	emit: AgentEventSink,
 ): Promise<ExecutedToolCallBatch> {
 	const finalizedCalls: FinalizedToolCallOutcome[] = [];
+	let invalidCallCount = 0;
 	const messages: ToolResultMessage[] = [];
 
 	for (const toolCall of toolCalls) {
@@ -622,6 +628,7 @@ async function executeToolCallsSequential(
 		const preparation = await prepareToolCall(currentContext, assistantMessage, toolCall, config, signal);
 		let finalized: FinalizedToolCallOutcome;
 		if (preparation.kind === "immediate") {
+			if (preparation.isError && preparation.countsTowardValidationFailure !== false) invalidCallCount++;
 			finalized = {
 				toolCall,
 				result: preparation.result,
@@ -648,6 +655,7 @@ async function executeToolCallsSequential(
 
 	return {
 		messages,
+		invalidCallCount,
 		terminate: shouldTerminateToolBatch(finalizedCalls),
 	};
 }
@@ -661,6 +669,7 @@ async function executeToolCallsParallel(
 	emit: AgentEventSink,
 ): Promise<ExecutedToolCallBatch> {
 	const finalizedCalls: FinalizedToolCallEntry[] = [];
+	let invalidCallCount = 0;
 
 	for (const toolCall of toolCalls) {
 		await emit({
@@ -672,6 +681,7 @@ async function executeToolCallsParallel(
 
 		const preparation = await prepareToolCall(currentContext, assistantMessage, toolCall, config, signal);
 		if (preparation.kind === "immediate") {
+			if (preparation.isError && preparation.countsTowardValidationFailure !== false) invalidCallCount++;
 			const finalized = {
 				toolCall,
 				result: preparation.result,
@@ -718,6 +728,7 @@ async function executeToolCallsParallel(
 
 	return {
 		messages,
+		invalidCallCount,
 		terminate: shouldTerminateToolBatch(orderedFinalizedCalls),
 	};
 }
@@ -730,6 +741,7 @@ type PreparedToolCall = {
 };
 
 type ImmediateToolCallOutcome = {
+	countsTowardValidationFailure?: false;
 	kind: "immediate";
 	result: AgentToolResult<any>;
 	isError: boolean;
@@ -823,6 +835,7 @@ async function prepareToolCall(
 					kind: "immediate",
 					result,
 					isError: true,
+					countsTowardValidationFailure: false,
 				};
 			}
 		}
