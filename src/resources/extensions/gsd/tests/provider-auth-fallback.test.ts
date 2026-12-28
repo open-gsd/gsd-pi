@@ -3,6 +3,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
+import { AuthStorage } from "@gsd/pi-coding-agent/core/auth-storage.js";
+import { ModelRegistry } from "@gsd/pi-coding-agent/core/model-registry.js";
+import { isAuthRejection } from "../error-classifier.ts";
 import { autoSession } from "../auto-runtime-state.ts";
 import { _resetPendingResolve, _setCurrentResolve } from "../auto/resolve.ts";
 import { clearTemporaryModelBlocksForTest } from "../blocked-models.ts";
@@ -295,6 +298,51 @@ const primary = "openai-codex/gpt-6.2-sol";
 const alternative = "openai/gpt-6.1-sol";
 
 for (const type of ["hook/review", "execute-task"]) {
+  for (const hasAlternative of [false, true]) {
+    test(`3229: ${type} handles a failed registry renewal ${hasAlternative ? "with" : "without"} a listed alternative`, async (t) => {
+      const storage = AuthStorage.inMemory({
+        [codex.provider]: [
+          { type: "api_key", key: ["unused", "key"].join("-") },
+          { type: "oauth", access: ["old", "access"].join("-"), refresh: ["old", "refresh"].join("-"), expires: 0 },
+        ],
+      });
+      const refresh = t.mock.method(globalThis, "fetch", async () => new Response("invalid_grant", { status: 400 }));
+      const registry = await ModelRegistry.inMemory(storage);
+      const current = registry.getAll().find(m => m.provider === codex.provider);
+      assert.ok(current);
+      const auth = await registry.getApiKeyAndHeaders(current);
+      assert.equal(refresh.mock.callCount(), 1);
+      assert.equal(auth.ok, false, "a saved key must not replace the failed sign-in");
+
+      const route = `${current.provider}/${current.id}`;
+      const prefs = type === "execute-task" ? execChain : chain;
+      const config = hasAlternative ? prefs(route, alternative)
+        : type === "execute-task" ? ["models:", `  execution: ${route}`] : chain(route);
+      const h = harness(t, config, [current, listed, start], type, current);
+      await h.fail(auth.error, {
+        messages: [{ role: "assistant", stopReason: "error", provider: current.provider, errorMessage: auth.error }],
+      });
+      assert.deepEqual(h.set, hasAlternative ? [alternative] : []);
+      assert.equal(h.turns(), hasAlternative ? 1 : 0);
+      assert.equal(autoSession.paused, !hasAlternative);
+      assert.equal(isAuthRejection(auth.error, undefined, current.provider), true);
+      assert.equal(isAuthRejection(auth.error, undefined, listed.provider), false);
+      assert.equal(isAuthRejection(auth.error + " More text", undefined, current.provider), false);
+    });
+  }
+}
+
+test("3229: the switch notice removes controls and limits the displayed provider name", async (t) => {
+  const h = harness(t, chain(primary, alternative), [codex, listed, start]);
+  const provider = "test\u001b\nprovider" + "x".repeat(200);
+  await h.fail(expired, {
+    messages: [{ role: "assistant", stopReason: "error", provider, errorMessage: expired }],
+  });
+  const name = ("test provider" + "x".repeat(200)).slice(0, 80);
+  assert.ok(h.notes.includes(`${name} refused the sign-in. Switched to your listed fallback ${alternative}. Run /login to repair ${name}.`));
+});
+
+for (const type of ["hook/review", "execute-task"]) {
   test(`3229: ${type} handles a first refusal from a provider other than the current one`, async (t) => {
     const prefs = type === "execute-task" ? execChain : chain;
     const router = model("router/auto");
@@ -438,8 +486,7 @@ test("3229: core retry and assistant prose do not trigger a second turn, an adap
   }
 });
 
-test("3229: distinguish refused sign-ins from other errors", async () => {
-  const { isAuthRejection } = await import("../error-classifier.ts");
+test("3229: distinguish refused sign-ins from other errors", () => {
   for (const message of [
     expired,
     "401 Unauthorized",

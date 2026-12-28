@@ -1,6 +1,7 @@
 // gsd-pi + src/resources/extensions/gsd/bootstrap/agent-end-recovery.ts - Handles provider and agent-end recovery for GSD auto-mode.
 
 import type { ExtensionAPI, ExtensionContext } from "@gsd/pi-coding-agent";
+import { replaceControlCharacters } from "@gsd/pi-tui";
 import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -1019,11 +1020,11 @@ export async function handleAgentEnd(
 
     // Assistant prose alone must never authorize a paid fallback.
     const signInError = rawErrorMsg || (/^\s*provider error\b/i.test(displayMsg) ? displayMsg : "");
-    if (event.willRetry !== true && isAuthRejection(signInError, cls)) {
+    const messageProvider = typeof lastMsg.provider === "string" ? lastMsg.provider.trim() : "";
+    const currentProvider = ctx.model?.provider?.trim();
+    const provider = messageProvider || currentProvider;
+    if (event.willRetry !== true && isAuthRejection(signInError, cls, provider)) {
       // Ignore late copies after a switch, but handle a new refusal if the user switched back.
-      const messageProvider = typeof lastMsg.provider === "string" ? lastMsg.provider.trim() : "";
-      const currentProvider = ctx.model?.provider?.trim();
-      const provider = messageProvider || currentProvider;
       const providerKey = provider?.toLowerCase();
       const unit = autoSession.currentUnit;
       if (unit && providerKey && providerKey !== currentProvider?.toLowerCase() &&
@@ -1037,10 +1038,14 @@ export async function handleAgentEnd(
         basePath: autoSession.basePath,
         unitType: currentUnit?.type,
         refusedProvider: provider,
-        switchedNotify: (label) => ctx.ui.notify(
-          `${provider} refused the sign-in. Switched to your listed fallback ${label}. Run /login to repair ${provider}.`,
-          "warning",
-        ),
+        switchedNotify: (label) => {
+          const name = replaceControlCharacters(provider).slice(0, 80);
+          const target = replaceControlCharacters(label).slice(0, 160);
+          ctx.ui.notify(
+            `${name} refused the sign-in. Switched to your listed fallback ${target}. Run /login to repair ${name}.`,
+            "warning",
+          );
+        },
       });
       if (switched) return;
     }

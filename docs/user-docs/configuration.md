@@ -481,7 +481,7 @@ When OpenAI is unavailable, a name such as `openai/gpt-6.1-sol` can still resolv
 
 When GSD recognizes a rejected sign-in, it tries the models you listed for that step at other providers. These can include paid models. For the rest of that run, recovery stays on the written routes even after a different error. It skips providers that refused sign-in and excludes profile defaults and the session fallback. A bare model name must match exactly one available provider.
 
-If no listed alternative qualifies, GSD pauses. Some expired sign-ins still pause, including a token refresh that reports `400 invalid_grant`. A 403 permission error also pauses the run. Use `/login` to restore access.
+GSD recognizes the model registry’s sign-in renewal failure. It does not substitute a saved key or an environment key from the same provider. If no listed alternative qualifies, GSD pauses. A 403 permission error or an unrecognized sign-in error also pauses the run. Use `/login` to restore access.
 
 ### Community Provider Extensions
 
