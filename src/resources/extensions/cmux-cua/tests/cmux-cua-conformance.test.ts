@@ -420,6 +420,48 @@ for (const stage of ["application", "window"] as const) {
 		});
 	}
 }
+guardTest("source partition selection/duplicate names and titles binds the explicitly chosen identities", async (t) => {
+	const app = { running: true, name: selectedWindow.appName, bundle_id: "synthetic.app" };
+	const window = { is_on_screen: true, app_name: selectedWindow.appName, title: selectedWindow.title };
+	const otherPid = selectedWindow.pid + 1;
+	const otherWindowId = selectedWindow.windowId + 1;
+	const f = await fixture({ call: (name) => {
+		if (name === "list_apps") return result({ apps: [{ ...app, pid: otherPid }, { ...app, pid: selectedWindow.pid }] });
+		if (name === "list_windows") return result({ windows: [
+			{ ...window, pid: otherPid, window_id: otherWindowId + 1 },
+			{ ...window, pid: selectedWindow.pid, window_id: otherWindowId },
+			{ ...window, pid: selectedWindow.pid, window_id: selectedWindow.windowId },
+			{ ...window, pid: selectedWindow.pid, window_id: otherWindowId + 2, is_on_screen: false },
+		] });
+		if (name === "get_window_state") return result(snapshot());
+		throw new Error("unexpected tool during selection");
+	} });
+	t.after(() => f.close());
+	f.session.target = null;
+	const offeredOptions: string[][] = [];
+	const ctx: ExtensionContext = { ...context, hasUI: true, isLocalInteractiveDesktop: true, ui: { ...context.ui, select: async (_title, options) => {
+		offeredOptions.push([...options]);
+		return options[1];
+	} } };
+	const output = await inspect(f.session, ctx);
+	assert.deepEqual(offeredOptions, [
+		[`PID ${otherPid}: ${app.name} (${app.bundle_id})`, `PID ${selectedWindow.pid}: ${app.name} (${app.bundle_id})`],
+		[`${window.title} [${otherWindowId}]`, `${window.title} [${selectedWindow.windowId}]`],
+	]);
+	assert.deepEqual(f.calls, [
+		{ name: "list_apps", args: {} },
+		{ name: "list_windows", args: { pid: selectedWindow.pid, on_screen_only: true } },
+		{ name: "get_window_state", args: { pid: selectedWindow.pid, window_id: selectedWindow.windowId, capture_mode: "ax", include_screenshot: false, max_elements: 200, max_depth: 8 } },
+	]);
+	assert.equal(f.session.grant?.target.pid, selectedWindow.pid);
+	assert.equal(f.session.grant?.target.windowId, selectedWindow.windowId);
+	assert.equal(f.session.grant?.target, f.session.target);
+	assert.equal(f.session.hadAction, false);
+	assert.equal(output.status, "ready");
+	assert.deepEqual(output.window, { app: app.name, title: window.title });
+	assert.equal(containsExactPid(output, selectedWindow.pid), false);
+	assert.equal(containsExactPid(output, otherPid), false);
+});
 for (const outcome of ["mismatch", "suspected noop", "degraded", "wrong observer role", "duplicate observer"] as const) {
 	guardTest(`source partition verification/${outcome} cannot authorize another action`, async (t) => {
 		let reads = 0;
