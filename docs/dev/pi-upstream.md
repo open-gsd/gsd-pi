@@ -71,32 +71,83 @@ Safe inspection does not write `packages/pi-*`:
 node scripts/sync-pi-engine.cjs --dry-run
 ```
 
-Stage the candidate in an empty directory outside the repository. Use a clean branch. The sync reads the tag from the local cache or a temporary checkout. It moves the theme, removes Pi modules owned by GSD and rewrites imports before applying GSD files.
+### 1. Stage the candidate
+
+Use a clean branch and an empty directory outside the repository. The sync reads both tags from the local cache or from temporary checkouts.
 
 ```bash
 stage=$(mktemp -d)
 node scripts/sync-pi-engine.cjs --ref "$candidate" --dest "$stage"
 ```
 
-If upstream changed an overlaid file, sync leaves the candidate version in the staging directory, lists the affected paths and returns a nonzero status. Compare the previous tag, the candidate and the GSD file. Carry forward only the required differences and update the matching files in `scripts/pi-overlay/`. Check the release for new package exports. Use the generated model data and hidden manifest from the corresponding published `@earendil-works/pi-ai` package. The upstream Git checkout omits them. Keep the Pi-only Google AI Ultra client out of GSD. It needs separate OAuth registration. Preserve GSD's terminal renderer when reviewing upstream screen changes.
+The sync prepares the pinned version and the candidate in the same way: it moves the theme, removes the Pi modules that GSD owns and rewrites imports to our form (`.js`, `@gsd/*`). Then it joins each overlay file that Pi changed. An import that differs only in form is no conflict.
 
-Once reviewed, update the tag and commit in `scripts/pi-upstream.json`, the engine version in `packages/pi-ai/src/utils/version.ts` and its overlay. Regenerate from the new pin into a fresh directory. Install only a successful pinned sync. The installer replaces engine source, tests, catalog, schemas, install lock and changelog. GSD retains its own scripts, binary entry points, workspace configuration and test runners. Review upstream script changes separately.
+The command returns 1 if one of these lists has an entry:
+
+| List | What to do |
+|---|---|
+| Conflicts with GSD files | The staged file has conflict markers with the GSD, pinned and candidate versions. Resolve them. A file that Pi added or removed has no markers: decide whether GSD still needs its own version. |
+| Joined with GSD files | The staged file already holds both changes. Read it. A join without a conflict can still be wrong. |
+| Changed files that GSD deletes | The change does not arrive by itself. Decide whether `packages/gsd-agent-core`, `packages/gsd-agent-modes` or the CLI needs it. |
+| New imports of files that GSD deletes | Add an overlay file that does not need the deleted file. For a type, use `packages/pi-coding-agent/src/core/gsd-seam-types.ts`. The import rewrite points mapped names at `@gsd/agent-core`, and `verify:pi-boundary` refuses that in a Pi file that is not on its allowlist. |
+
+Check the release for new package exports. Keep the Pi-only Google AI Ultra client out of GSD. It needs separate OAuth registration. Preserve GSD's terminal renderer when reviewing upstream screen changes. Review changes to Pi's scripts separately.
+
+### 2. Update the overlay and the pin
+
+1. Copy each resolved or joined file to its path under `scripts/pi-overlay/`.
+2. For a new overlay file, also put the file at its path under `packages/` and add that path to `patchAllowlist`. The sync skips an entry that has no file in `packages/`.
+3. If a file now equals Pi's version, remove it from `scripts/pi-overlay/` and `patchAllowlist`.
+4. Update the rows in [pi-overlay-triage.md](./pi-overlay-triage.md). A test fails if an overlay file has no row.
+5. Set `pinnedRef` and `pinnedCommit` in `scripts/pi-upstream.json`. Set the version in `packages/pi-ai/src/utils/version.ts` and its overlay copy.
+6. Compare the `pins` in `scripts/apply-gsd-pi-package-json.cjs` with the dependencies in Pi's `packages/coding-agent/package.json`. A pin overrides Pi's version, so an old pin silently holds a package back. Remove or raise it, and change `scripts/__tests__/apply-gsd-pi-package-json.test.mjs`.
+7. Update the version and commit in this document.
+
+### 3. Install the engine
+
+Generate the engine again from the new pin, in a fresh directory. Install only a successful pinned sync.
 
 ```bash
 stage=$(mktemp -d)
 node scripts/sync-pi-engine.cjs --dest "$stage" &&
   node scripts/install-pi-engine-from-dest.cjs --dest "$stage"
+pnpm install --lockfile-only
 pnpm install --frozen-lockfile
+```
+
+The installer replaces engine source, tests, catalog, schemas, install lock, the coding agent's `docs/`, `scripts/generate-references.ts` and the changelog. GSD keeps its other scripts, binary entry points, workspace configuration and test runners. Review the change in `pnpm-lock.yaml`.
+
+### 4. Generate the model data
+
+Pi's Git does not contain `packages/ai/src/providers/data`. After the install, the data is still from the old pin. Do not copy it from the published `@earendil-works/pi-ai` package, because that loses GSD's corrections in `packages/pi-ai/catalog/`. Generate it. This step needs internet access.
+
+```bash
+pnpm --filter @gsd/pi-ai run generate-models
+node scripts/check-pi-overlay-snapshot.cjs --refresh-catalog
+```
+
+### 5. Check the result
+
+```bash
 node scripts/check-pi-overlay-snapshot.cjs
-node --test scripts/__tests__/sync-pi-engine.test.mjs
+node scripts/check-pi-overlay-triage.cjs
+VERIFY_PI_PATCHES_BRANCH=1 pnpm run verify:pi-patches
+pnpm run verify:pi-boundary
+pnpm run verify:pi-engine
+node --test "scripts/__tests__/*.test.mjs"
 pnpm run build:core
 pnpm run typecheck:extensions
+pnpm --filter @gsd/pi-ai run test
 node --import tsx --test packages/gsd-agent-core/src/{agent-session,sdk}.test.ts src/tests/{model-registry-settle-readiness,provider-cli-readiness-all-models}.test.ts
 ```
 
-Run `pnpm run verify:pi-engine` after updating the pin. It runs the sync and installer in a temporary directory, then compares source, tests, catalogs, schemas, install locks and package manifests for all eight packages. The fast CI checks run this command too. A tag that resolves to a different commit fails before staging.
+`pnpm run verify:pi-engine` runs the sync and installer in a temporary directory, then compares source, tests, catalogs, schemas, install locks, documents, the reference generator and package manifests for all eight packages. The fast CI checks run this command too. A tag that resolves to a different commit fails before staging.
 
-The read-only [Check Pi upstream workflow](../../.github/workflows/pi-upstream.yml) runs on Mondays at 09:23 UTC and on manual dispatch. If npm latest differs from the pin, the job reports the candidate and stages it to list conflicts. A failed job calls for review. It never updates the pin, pushes code or opens a pull request. Use the steps above to review the candidate and remove overrides that now match upstream.
+A change in `packages/pi-*/src` or `scripts/pi-overlay` starts the Windows job in CI. A refresh of the generated model catalog alone does not. No pull request job runs on macOS for these paths, so check that system by hand.
+
+### Weekly check
+
+The read-only [Check Pi upstream workflow](../../.github/workflows/pi-upstream.yml) runs on Mondays at 09:23 UTC and on manual dispatch. If npm latest differs from the pin, the job reports the candidate and stages it to print the lists from step 1. A failed job calls for review. It never updates the pin, pushes code or opens a pull request. Use the steps above to review the candidate and remove overrides that now match upstream.
 
 `scripts/vendor-pi.cjs`, `scripts/vendor-pi-deps.cjs`, and `scripts/vendor-pi-coding-agent-core.cjs` are not the upgrade path. Do not run them when the cache was fetched at a tag other than the pinned ref. A mismatched cache exits non-zero before copying.
 
@@ -183,7 +234,7 @@ Docs and extension loader still accept `@mariozechner/pi-*` during transition. N
 
 ## Coding agent dependency patches
 
-`scripts/apply-gsd-pi-package-json.cjs` pins minimatch 11.0.10 and semver 7.8.6 when generating the workspace coding agent manifest. Keep the release version in the workspace and omit the manifest from the overlay. Retire these pins once upstream includes both fixes. The separate Pi installer lock follows the published agent’s requirements. Update it with the next Pi pin and mirror its lockfile under `scripts/pi-overlay/`.
+`scripts/apply-gsd-pi-package-json.cjs` pins minimatch 11.0.10 and semver 7.8.6 when generating the workspace coding agent manifest. Keep the release version in the workspace and omit the manifest from the overlay. Retire these pins once upstream includes both fixes. Compare them with Pi's dependencies in every update. The separate Pi installer lock follows the published agent’s requirements. Update it with the next Pi pin and mirror its lockfile under `scripts/pi-overlay/`.
 
 ## Known limitations after v0.75.5 vendor
 
