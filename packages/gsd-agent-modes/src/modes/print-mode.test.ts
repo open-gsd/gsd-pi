@@ -33,6 +33,18 @@ const toolResult = (id: string): AgentMessage => ({
 	timestamp: 0,
 });
 
+/** An assistant message with text and tool calls. The provider finished the calls in `external`. */
+const calling = (text: string, local: string[], external: string[], isError = false): AgentMessage => {
+	const message = assistant([text], { stopReason: local.length > 0 ? "toolUse" : "stop" }) as AssistantMessage;
+	for (const id of [...local, ...external]) {
+		message.content.push({
+			type: "toolCall", id, name: "Read", arguments: {},
+			...(external.includes(id) && { externalResult: { content: [{ type: "text", text: `output of ${id}` }], isError } }),
+		});
+	}
+	return message;
+};
+
 const custom: AgentMessage = {
 	role: "custom", customType: "notice", content: "a notice", display: true, timestamp: 0,
 };
@@ -101,6 +113,24 @@ const cases: { name: string; turn: AgentMessage[]; out?: string[]; err?: string[
 		turn: [assistant(["done"]), custom, toolResult("a")],
 	},
 	{ name: "prints nothing when a user message is last", turn: [assistant(["done"]), toolResult("a"), user("next")] },
+	{
+		name: "prints the answer when the provider finished every tool call",
+		turn: [calling("done", [], ["a", "b"]), toolResult("a"), toolResult("b")],
+		out: ["done"],
+	},
+	{
+		name: "prints the answer when a tool of the provider failed",
+		turn: [calling("no such file", [], ["a"], true), toolResult("a")],
+		out: ["no such file"],
+	},
+	{
+		name: "prints nothing when a local tool call is last",
+		turn: [calling("Checking now.", ["a"], []), toolResult("a")],
+	},
+	{
+		name: "prints nothing when one of several tool calls is local",
+		turn: [calling("Checking now.", ["a"], ["b"]), toolResult("a"), toolResult("b")],
+	},
 	{ name: "prints nothing for a command that adds no message", turn: [] },
 ];
 
