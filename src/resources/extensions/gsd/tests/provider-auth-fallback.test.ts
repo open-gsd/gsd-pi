@@ -838,14 +838,82 @@ test("3471: rejection is specific to both the provider and model id", async (t) 
 const quota = 'OpenAI API error (429): {"code":"insufficient_quota"}';
 const sibling = "openai/other";
 
+test("billing waits for the final session retry before switching", async t => {
+  const h = taskFallback(t);
+  const retries: TestModel[] = [];
+  const failure = { role: "assistant", stopReason: "error", errorMessage: quota, provider: codex.provider, model: codex.id };
+  for (let i = 0; i < 3; i++) {
+    await handleAgentEnd(h.pi, { willRetry: true, abortOrigin: "error", messages: [failure] },
+      h.ctx, undefined, model => retries.push(model));
+    assert.deepEqual(h.set, []);
+    assert.equal(autoSession.paused, false);
+    assert.equal(h.turns(), 0);
+  }
+  assert.deepEqual(retries, Array(3).fill({ provider: codex.provider, id: codex.id }));
+  await h.fail(quota, { willRetry: false, messages: [failure] });
+  assert.deepEqual(h.set, [alternative]);
+  assert.equal(h.turns(), 1);
+});
+
+test("billing without a fallback waits for retries and only tracks the current model", async t => {
+  const h = harness(t, chain(primary), [codex, start]);
+  const failure = { role: "assistant", stopReason: "error", errorMessage: quota, provider: codex.provider };
+  for (const id of [listed.id, undefined]) {
+    await handleAgentEnd(h.pi, { willRetry: true, messages: [{ ...failure, model: id }] },
+      h.ctx, undefined, () => assert.fail("retry model did not match"));
+    assert.equal(autoSession.paused, false);
+  }
+  await h.fail(quota, { willRetry: false });
+  assert.equal(autoSession.paused, true);
+  assert.equal(h.turns(), 0);
+});
+
+test("a server error on the fallback waits instead of returning to an exhausted provider", async t => {
+  const h = harness(t, execChain(alternative, sibling, primary), [listed, model(sibling), codex, start], "execute-task", listed);
+  await h.fail(quota);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  await handleAgentEnd(h.pi, {
+    willRetry: false,
+    messages: [{ role: "assistant", stopReason: "error", errorMessage: overloaded }],
+  }, h.ctx);
+  assert.deepEqual(h.set, [primary]);
+  assert.equal(autoSession.paused, true);
+  assert.ok(h.notes.some(note => note.includes("Auto-resuming")));
+});
+
+test("billing outside the list starts at its first model and never revisits a pair", async t => {
+  const h = harness(t, execChain(primary, sibling, sibling), [codex, model(sibling), listed, start], "execute-task", listed);
+  await h.fail(quota);
+  assert.deepEqual(h.set, [primary]);
+  await h.fail(quota);
+  assert.deepEqual(h.set, [primary, sibling]);
+  await h.fail(quota);
+  assert.equal(h.turns(), 2);
+  assert.equal(autoSession.paused, true);
+});
+
+test("a late billing error cannot displace a healthy fallback at the same provider", async t => {
+  const h = harness(t, execChain(alternative, sibling, "openai/last"),
+    [listed, model(sibling), model("openai/last")], "execute-task", listed);
+  const failure = { role: "assistant", stopReason: "error", errorMessage: quota, provider: listed.provider, model: listed.id };
+  await h.fail(quota, { messages: [failure] });
+  assert.deepEqual(h.set, [sibling]);
+  await h.fail(quota, { messages: [failure] });
+  assert.deepEqual(h.set, [sibling]);
+  assert.equal(h.turns(), 1);
+  assert.equal(autoSession.paused, false);
+  await h.fail(quota);
+  assert.deepEqual(h.set, [sibling, "openai/last"]);
+});
+
 test("billing prefers another listed provider and announces the selected model", async t => {
   const h = harness(t, execChain(alternative, sibling, primary), [listed, model(sibling), codex, start], "execute-task", listed);
-  await h.fail(quota, { willRetry: true });
+  await h.fail(quota, { willRetry: false });
   assert.equal(isModelTemporarilyUnavailable(h.base, listed.provider, listed.id), false);
   assert.deepEqual(h.set, [primary]);
   assert.equal(h.turns(), 1);
   assert.equal(autoSession.paused, false);
-  assert.ok(h.notes.some(note => note.includes(primary) && !note.includes("/login")));
+  assert.ok(h.notes.some(note => note.includes(primary) && note.includes(listed.provider + " ") && !note.includes("/login")));
 });
 
 test("billing can switch to another listed model at the same provider for a hook", async t => {
@@ -870,7 +938,7 @@ test("billing tries each route once across two empty accounts and a repeated lis
   assert.ok(h.notes.some(note => note.includes("project_spend_limit_exceeded")));
 });
 
-test("billing keeps a deferred same-provider fallback available after another provider fails", async t => {
+test("billing keeps a deferred same-provider fallback available after a second billing error", async t => {
   const h = harness(t, execChain(alternative, sibling, primary), [listed, model(sibling), codex, start], "execute-task", listed);
   await h.fail(quota);
   await h.fail("organization_spend_limit_exceeded");

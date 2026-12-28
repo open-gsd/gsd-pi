@@ -12,7 +12,6 @@ import {
 	buildSystemPrompt,
 	type BuildSystemPromptOptions,
 } from "@gsd/pi-coding-agent/core/system-prompt.js";
-import { isHardBillingError } from "../provider-billing.js";
 import { setAgentSystemPrompt } from "../agent-system-prompt.js";
 import type { AgentSessionHost } from "./agent-session-host.js";
 
@@ -505,8 +504,6 @@ export class AgentSessionPromptModule {
 	isRetryableError(message: AssistantMessage): boolean {
 		if (message.stopReason !== "error" || !message.errorMessage) return false;
 		if (message.errorMessage.startsWith("[length-halt]")) return false;
-		// A quota rejection can also be a 429. Leave switching or pausing to the caller.
-		if (isHardBillingError(message.errorMessage)) return false;
 
 		// Context overflow is handled by compaction, not retry
 		const contextWindow = this.host.model?.contextWindow ?? 0;

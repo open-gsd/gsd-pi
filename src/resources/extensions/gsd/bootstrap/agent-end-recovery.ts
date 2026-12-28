@@ -1,7 +1,6 @@
 // gsd-pi + src/resources/extensions/gsd/bootstrap/agent-end-recovery.ts - Handles provider and agent-end recovery for GSD auto-mode.
 
 import type { ExtensionAPI, ExtensionContext } from "@gsd/pi-coding-agent";
-import { isHardBillingError } from "@gsd/agent-core/provider-billing.js";
 import { replaceControlCharacters } from "@gsd/pi-tui";
 import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -47,6 +46,7 @@ import { resumeAutoAfterProviderDelay } from "./provider-error-resume.js";
 import {
   classifyError,
   isAuthRejection,
+  isHardBillingError,
   signInRenewalMessage,
   createRetryState,
   resetRetryState,
@@ -214,7 +214,7 @@ async function tryProviderModelFallback(params: ProviderModelFallbackParams): Pr
 
     // A different provider may have a separate budget. Keep list order within
     // each group and leave same-provider alternatives available on later turns.
-    const order = entries.map((_, i) => i).slice(billing ? 1 : start);
+    const order = entries.map((_, i) => i).slice(billing ? 0 : start);
     if (billing) {
       const { providers } = billing;
       const priority = (i: number) => Number(providers.has(entries[i]!.model?.provider ?? ""));
@@ -228,6 +228,8 @@ async function tryProviderModelFallback(params: ProviderModelFallbackParams): Pr
       if ((!repeated || billing) && rejected?.models.has(route)) continue;
       const candidate = next.model;
       if (!candidate || refused?.has(candidate.provider.toLowerCase())) continue;
+      // A transient failure elsewhere should keep its normal recovery path.
+      if (billing && !params.billingRejected && billing.providers.has(candidate.provider)) continue;
       if (strict) {
         // Normal resolution accepts provider aliases and OpenRouter-style ids.
         // Here require the exact route or a bare id with one available provider.
@@ -928,14 +930,18 @@ export async function handleAgentEnd(
       return;
     }
 
-    // ── 1b. Defer to Core RetryHandler for most transient errors ────────
+    // Assistant prose alone must never authorize a paid fallback.
+    const providerError = rawErrorMsg || (/^\s*provider error\b/i.test(displayMsg) ? displayMsg : "");
+    const billingRejected = cls.kind === "permanent" && isHardBillingError(providerError);
+
+    // ── 1b. Let the session finish retries before switching or pausing ──
     // Core retries transient failures in-session after this handler. Its
     // explicit willRetry=false signal hands exhausted retries off to model
     // fallback; legacy events still use the rendered-prefix compatibility check.
     // Keep rate limits on model fallback logic below (#4373).
     if (
-      event.willRetry !== false
-      && shouldDeferTransientErrorToCoreRetry(cls, rawErrorMsg, rawErrorMsg || displayMsg)
+      (billingRejected && event.willRetry === true)
+      || (event.willRetry !== false && shouldDeferTransientErrorToCoreRetry(cls, rawErrorMsg, rawErrorMsg || displayMsg))
     ) {
       if (event.willRetry === true && (!event.abortOrigin || event.abortOrigin === "error")
         && typeof lastMsg.provider === "string" && lastMsg.provider.trim() && ctx.model?.provider === lastMsg.provider
@@ -1076,16 +1082,18 @@ export async function handleAgentEnd(
       return;
     }
 
-    // Assistant prose alone must never authorize a paid fallback.
-    const providerError = rawErrorMsg || (/^\s*provider error\b/i.test(displayMsg) ? displayMsg : "");
-    if (cls.kind === "permanent" && isHardBillingError(providerError)) {
+    if (billingRejected && rejectedProvider && rejectedId) {
+      // A late copy of an old failure must not displace the new model.
+      const unit = autoSession.currentUnit;
+      if (unit && (ctx.model?.provider !== rejectedProvider || ctx.model.id !== rejectedId)
+        && billingAttempts.get(unit)?.models.has(`${rejectedProvider}/${rejectedId}`)) return;
       const switched = await tryProviderModelFallback({
         ctx, pi, onFallback, rejectedProvider, rejectedId,
         basePath: autoSession.basePath,
         unitType: currentUnit?.type,
         billingRejected: true,
         switchedNotify: label => ctx.ui.notify(
-          `Billing limit reached. Switched to your listed fallback ${displayProviderLabel(label, 160)}.`,
+          `${displayProviderLabel(rejectedProvider)} reported a billing limit. Switched to your listed fallback ${displayProviderLabel(label, 160)}.`,
           "warning",
         ),
       });
