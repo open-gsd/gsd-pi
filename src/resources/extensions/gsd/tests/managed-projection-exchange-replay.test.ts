@@ -19,7 +19,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 
 import {
@@ -895,3 +895,43 @@ test("journal replay checks saved exchange paths before resuming", (t) => {
   assert.throws(() => loadManagedProjectionPaths(f.base), /managed projection mutation is invalid/);
   assert.equal(readFileSync(join(f.rootPath, f.temporaryPath), "utf8"), "replacement\n");
 });
+
+function leftoverJournalCopy(t: TestContext) {
+  const f = journalFixture(t, "write");
+  const copy = join(dirname(f.mutation.journalPath), `.gsd-projection-tmp-${basename(f.mutation.journalPath)}-321-0`);
+  return { ...f, copy };
+}
+
+for (const saved of [true, false]) {
+  for (const bytes of ["", '{"operation":"v2-write",']) {
+    test(`a journal copy of ${bytes.length} bytes that was never published does not block replay ${saved ? "with" : "without"} a saved entry`, (t) => {
+      const { base, path, mutation, copy } = leftoverJournalCopy(t);
+      if (!saved) rmSync(mutation.journalPath);
+      writeFileSync(copy, bytes);
+      for (let pass = 0; pass < 2; pass++) {
+        assert.deepEqual(loadManagedProjectionPaths(base), saved ? ["notes/result.md"] : []);
+        assert.equal(readFileSync(path, "utf8"), saved ? "new" : "original");
+        assert.equal(existsSync(mutation.journalPath), false);
+        assert.equal(readFileSync(copy, "utf8"), bytes);
+        assert.deepEqual(loadUnboundProjectionEvidence(base), []);
+      }
+    });
+  }
+}
+
+for (const kind of ["folder", "link", "other ending", "other id", "no counter"]) {
+  test(`journal replay still stops at a leftover with ${kind}`, (t) => {
+    const { base, root, path, mutation, copy } = leftoverJournalCopy(t);
+    let name = copy;
+    if (kind === "other ending") name += ".bak";
+    if (kind === "other id") name = copy.replace("-tmp-", "-tmp-x");
+    if (kind === "no counter") name = copy.replace(/-0$/u, "");
+    if (kind === "folder") mkdirSync(name);
+    else if (kind === "link") symlinkSync(join(root, "notes"), name, process.platform === "win32" ? "junction" : "dir");
+    else writeFileSync(name, "keep");
+    assert.throws(() => loadManagedProjectionPaths(base), /journal is invalid|unsupported/u);
+    assert.ok(lstatSync(name));
+    assert.ok(existsSync(mutation.journalPath));
+    assert.equal(readFileSync(path, "utf8"), "original");
+  });
+}

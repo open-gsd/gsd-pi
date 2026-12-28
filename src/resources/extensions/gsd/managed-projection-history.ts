@@ -2301,6 +2301,10 @@ function recoverManagedProjectionMutations(
   if (!handle.pathExists(JOURNAL_LOGICAL_ROOT)) return;
   for (const name of handle.listDirectory(JOURNAL_LOGICAL_ROOT)) {
     if (!name.endsWith(".json")) {
+      // A stop during a journal save on macOS or Linux leaves the copy that
+      // was never published. The last saved .json entry counts.
+      if (/^\.gsd-projection-tmp-[0-9a-f-]{36}\.json-\d+-\d+$/u.test(name)
+        && handle.pathKind(`${JOURNAL_LOGICAL_ROOT}/${name}`) === "file") continue;
       // Files inside the .gsd namespace may be interrupted journal-bound
       // artifacts and stay fail-closed; clearly foreign files (e.g.
       // .DS_Store) must not wedge every projection operation forever.
