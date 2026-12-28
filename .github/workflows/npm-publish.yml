@@ -426,7 +426,7 @@ jobs:
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
         with:
-          shared-key: native-${{ matrix.platform }}
+          shared-key: native-${{ matrix.platform }}-${{ matrix.os }}
           workspaces: |
             native -> target
 

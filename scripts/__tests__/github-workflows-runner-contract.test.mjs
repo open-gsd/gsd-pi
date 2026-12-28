@@ -153,6 +153,12 @@ test("native Linux ARM64 build matrix uses a Rust target triple", () => {
 });
 
 for (const [file, job] of [["build-native", "build"], ["npm-publish", "prod-native-build"]]) {
+  test(file + " separates the native cache by platform and runner image", () => {
+    const workflow = YAML.parse(readFileSync(join(WORKFLOW_DIR, file + ".yml"), "utf8"));
+    const cache = workflow.jobs[job].steps.find((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
+    assert.equal(cache.with["shared-key"], "native-${{ matrix.platform }}-${{ matrix.os }}");
+  });
+
   test(file + " keeps Linux x64 and macOS build targets stable", () => {
     const workflow = YAML.parse(readFileSync(join(WORKFLOW_DIR, file + ".yml"), "utf8"));
     const build = workflow.jobs[job];
