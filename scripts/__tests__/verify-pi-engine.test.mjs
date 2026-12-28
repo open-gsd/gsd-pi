@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -48,6 +48,18 @@ test('the engine comparison names each path that is not the same', (t) => {
   ])
 })
 
+test('the engine comparison names a file whose name is not valid text', { skip: process.platform !== 'linux' && 'the system refuses such a name' }, (t) => {
+  const root = tempDir(t)
+  for (const base of ['here', 'there']) write(root, `${base}/pkg/equal.ts`)
+  for (const base of ['here', 'there']) {
+    const file = Buffer.concat([Buffer.from(join(root, base, 'pkg/extra-')), Buffer.from([0xff])])
+    writeFileSync(file, '')
+    const found = differences(join(root, 'here'), join(root, 'there'), 'pkg')
+    unlinkSync(file)
+    assert.deepEqual(found, ['"pkg/extra-\\ufffd" is in a folder, but its name is not valid text'])
+  }
+})
+
 // Runs the real check in a small repository, with stubs for staging and the installer.
 function verify(t, { install = '', sync = '', args = [] }) {
   const root = tempDir(t)
@@ -85,8 +97,11 @@ test('the engine check says that a command was killed', { skip: process.platform
   assert.match(result.stderr, /SIGKILL/)
 })
 
-test('the engine check adds nothing to the message of a command that failed', (t) => {
-  const result = verify(t, { sync: "console.error('reason'); process.exit(3)" })
-  assert.equal(result.status, 1)
-  assert.equal(result.stderr, 'reason\n')
+test('the engine check names a command that failed and its exit code in one line', (t) => {
+  for (const [sync, reason] of [['process.exit(4)', ''], ["console.error('reason'); process.exit(4)", 'reason\n']]) {
+    const result = verify(t, { sync })
+    assert.equal(result.status, 1)
+    assert.ok(result.stderr.startsWith(`${reason}Command failed: `), result.stderr)
+    assert.match(result.stderr.slice(reason.length), /^[^\n]*sync-pi-engine\.cjs[^\n]* \(exit code 4\)\n$/)
+  }
 })

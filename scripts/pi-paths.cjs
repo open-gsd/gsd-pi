@@ -52,7 +52,8 @@ function assertNoLinks(root, paths) {
 }
 
 // One line for each path that is not the same in both folders. A link is never the same.
-function differences(root, rebuilt, path) {
+// Only the path of the first call may be missing on both sides. A name from a folder list must exist.
+function differences(root, rebuilt, path, listed = false) {
   const [here, there] = [root, rebuilt].map((base) => {
     const stat = lstatSync(join(base, path), { throwIfNoEntry: false })
     return !stat ? 'missing' : stat.isFile() ? 'a file' : stat.isDirectory() ? 'a folder' : 'a link or a device'
@@ -60,8 +61,9 @@ function differences(root, rebuilt, path) {
   if (here !== there || here === 'a link or a device') return [`${printable(path)} is ${here} here and ${there} in the rebuilt engine`]
   if (here === 'a folder') {
     const names = new Set([root, rebuilt].flatMap((base) => readdirSync(join(base, path))))
-    return [...names].sort().flatMap((name) => differences(root, rebuilt, `${path}/${name}`))
+    return [...names].sort().flatMap((name) => differences(root, rebuilt, `${path}/${name}`, true))
   }
+  if (here === 'missing' && listed) return [`${printable(path)} is in a folder, but its name is not valid text`]
   if (here === 'missing' || readFileSync(join(root, path)).equals(readFileSync(join(rebuilt, path)))) return []
   return [`${printable(path)} has other content in the rebuilt engine`]
 }

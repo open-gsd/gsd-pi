@@ -31,8 +31,9 @@ try {
     process.exitCode = 1
   } else console.log(`Pi ${config.pinnedRef} reproduced all ${packages.length} engine packages.`)
 } catch (error) {
-  // A command with an exit code has already printed the reason. One that did not start or was killed has none.
+  // A command that did not start or was killed has no exit code.
   if (typeof error.status !== 'number') throw error
+  console.error(`${error.message} (exit code ${error.status})`)
   process.exitCode = 1
 } finally {
   rmSync(scratch, { recursive: true, force: true })
