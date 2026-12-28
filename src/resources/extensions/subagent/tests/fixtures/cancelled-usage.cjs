@@ -8,6 +8,12 @@ const countFile = path.join(dir, "attempt-count");
 const attempt = fs.existsSync(countFile) ? Number(fs.readFileSync(countFile, "utf8")) + 1 : 1;
 fs.writeFileSync(countFile, String(attempt));
 fs.writeFileSync(path.join(dir, "pid"), String(process.pid));
+// The isolated launch regression needs a real uncommitted tracked edit.
+const editFile = process.env.FIXTURE_CANCEL_EDIT_FILE;
+if (editFile) {
+	fs.writeFileSync(path.join(process.cwd(), editFile), "partial isolated child edit\n");
+	fs.writeFileSync(path.join(dir, "child-cwd"), fs.realpathSync(process.cwd()));
+}
 
 function emit(text, cost, stopReason) {
 	process.stdout.write(JSON.stringify({
