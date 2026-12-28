@@ -74,3 +74,13 @@ test("every row fits the width from 1 to 200 columns, timestamped", () => {
 		}
 	}
 });
+
+test("an async-only refresh does not relabel the stored facet with the new time", () => {
+	const lines = [
+		available("async jobs", "", "(snapshot, complete)", "1 running"),
+		available("subagent runs", "", "(stored, complete)", "1 running"),
+	];
+	const rows = producerFooterRows({ lines, refreshedAt: T + 60_000, storedRefreshedAt: T }, 120, ascii, stamp);
+	assert.match(rows[0]!, /as of 12:01/);
+	assert.match(rows[1]!, /stored, complete.*as of 12:00/);
+});

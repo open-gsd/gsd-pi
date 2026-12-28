@@ -55,6 +55,8 @@ export interface JobManagerOptions {
 	maxTotal?: number;         // default 100
 	evictionMs?: number;       // default 5 minutes
 	onJobComplete?: (job: Job) => void;
+	/** Invalidation only: consumers reread this manager’s authoritative snapshot. */
+	onJobsChanged?: () => void;
 }
 
 // ── Manager ────────────────────────────────────────────────────────────────
@@ -67,12 +69,14 @@ export class AsyncJobManager {
 	private maxTotal: number;
 	private evictionMs: number;
 	private onJobComplete?: (job: Job) => void;
+	private onJobsChanged?: () => void;
 
 	constructor(options: JobManagerOptions = {}) {
 		this.maxRunning = options.maxRunning ?? 15;
 		this.maxTotal = options.maxTotal ?? 100;
 		this.evictionMs = options.evictionMs ?? 5 * 60 * 1000;
 		this.onJobComplete = options.onJobComplete;
+		this.onJobsChanged = options.onJobsChanged;
 	}
 
 	/**
@@ -132,6 +136,7 @@ export class AsyncJobManager {
 				job.status = "completed";
 				job.resultText = resultText;
 				this.scheduleEviction(id);
+				this.notifyChanged();
 				this.deliverResult(job);
 			})
 			.catch((err) => {
@@ -143,10 +148,12 @@ export class AsyncJobManager {
 				job.status = "failed";
 				job.errorText = err instanceof Error ? err.message : String(err);
 				this.scheduleEviction(id);
+				this.notifyChanged();
 				this.deliverResult(job);
 			});
 
 		this.jobs.set(id, job);
+		this.notifyChanged();
 		return id;
 	}
 
@@ -162,6 +169,7 @@ export class AsyncJobManager {
 		job.errorText = "Cancelled by user";
 		job.abortController.abort();
 		this.scheduleEviction(id);
+		this.notifyChanged();
 		return "cancelled";
 	}
 
@@ -193,12 +201,15 @@ export class AsyncJobManager {
 		this.evictionTimers.clear();
 
 		// Abort all running jobs
+		let changed = false;
 		for (const job of this.jobs.values()) {
 			if (job.status === "running") {
 				job.status = "cancelled";
+				changed = true;
 				job.abortController.abort();
 			}
 		}
+		if (changed) this.notifyChanged();
 	}
 
 	// ── Private ────────────────────────────────────────────────────────────
@@ -216,6 +227,11 @@ export class AsyncJobManager {
 			clearTimeout(job.deliveryTimer);
 			job.deliveryTimer = undefined;
 		}
+	}
+
+	private notifyChanged(): void {
+		// A display observer cannot turn a successfully completed job into a failure.
+		try { this.onJobsChanged?.(); } catch { /* optional presentation */ }
 	}
 
 	private deliverResult(job: Job): void {
@@ -244,7 +260,7 @@ export class AsyncJobManager {
 
 		const timer = setTimeout(() => {
 			this.evictionTimers.delete(id);
-			this.jobs.delete(id);
+			if (this.jobs.delete(id)) this.notifyChanged();
 		}, this.evictionMs);
 		// Eviction is housekeeping; it should not keep short-lived test/CLI
 		// processes alive after the real work has finished.
@@ -267,6 +283,7 @@ export class AsyncJobManager {
 			if (timer) clearTimeout(timer);
 			this.evictionTimers.delete(oldest.id);
 			this.jobs.delete(oldest.id);
+			this.notifyChanged();
 		}
 	}
 }

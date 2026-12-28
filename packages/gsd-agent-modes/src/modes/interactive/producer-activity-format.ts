@@ -29,8 +29,8 @@ function formatOne(r: NativeProducerRead): ActivityFacetLine {
 	}
 	const items = Array.isArray(s.items) ? (s.items as Array<{ status?: unknown }>) : [];
 	const completeness = s.completeness === "partial" ? "partial" : "complete";
-	// Counts are a dated read, not a live stream: refreshes happen only at startup and
-	// owner transitions, so the qualifier says "snapshot" and the footer shows the time.
+	// Counts are dated reads, not a live stream. Async jobs may be reread on an
+	// owner invalidation; stored subagent runs do not establish live liveness.
 	const basis = r.name === "subagent_runs_snapshot" ? "stored" : "snapshot";
 	// Lifecycle counts stay separate so a terminal failure is never hidden behind
 	// a running total. Per-status counts are taken from the snapshot items.

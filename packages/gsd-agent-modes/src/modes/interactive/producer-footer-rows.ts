@@ -8,8 +8,8 @@ import type { ProducerActivityCache } from "./producer-activity-footer-cache.js"
  *
  * Rules, each covered by producer-footer-rows.test.ts:
  * - unavailable facets are rendered as unavailable, never as zero;
- * - the "as of" stamp is shown only on the first facet, and only when the cache
- *   has a refresh time;
+ * - shared read time is stamped on the first facet; a distinct stored read time
+ *   is preserved when only async jobs were refreshed;
  * - each facet is bounded to the width on its own (see producerFacetRows).
  */
 export function producerFooterRows(
@@ -20,5 +20,10 @@ export function producerFooterRows(
 ): string[] {
 	if (!snapshot || snapshot.lines.length === 0) return [];
 	const stamp = snapshot.refreshedAt != null ? ` (${formatStamp(snapshot.refreshedAt)})` : "";
+	if (snapshot.storedRefreshedAt != null && snapshot.storedRefreshedAt !== snapshot.refreshedAt && snapshot.lines.length > 1) {
+		const storedStamp = ` (${formatStamp(snapshot.storedRefreshedAt)})`;
+		return [...producerFacetRows(snapshot.lines.slice(0, 1), width, stamp, ops),
+			...producerFacetRows(snapshot.lines.slice(1), width, storedStamp, ops)];
+	}
 	return producerFacetRows(snapshot.lines, width, stamp, ops);
 }

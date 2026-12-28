@@ -224,6 +224,8 @@ export interface ExtensionUIContext {
 		dispose?: () => void,
 	): void;
 
+	/** GSD native-only invalidation: reread the current owner’s async-job snapshot. */
+	invalidateAsyncJobsSnapshot?(ownerSessionId: string): void;
 	/** Listen to raw terminal input (interactive mode only). Returns an unsubscribe function. */
 	onTerminalInput(handler: TerminalInputHandler): () => void;
 

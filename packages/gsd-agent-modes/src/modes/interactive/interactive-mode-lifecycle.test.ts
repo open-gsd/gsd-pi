@@ -124,3 +124,45 @@ describe("producer activity owner-transition overlap", () => {
 		assert.equal(mode.activeOwnerTransitions, 0);
 	});
 });
+
+describe("native async producer invalidation ownership", () => {
+	it("rereads only for the current active owner and discards queued stale owner callbacks", async () => {
+		const mode = Object.create(InteractiveMode.prototype) as any;
+		const cache = new ProducerActivityFooterCache();
+		let owner = "owner-a";
+		let reads = 0;
+		let renders = 0;
+		const runtime = { getRuntimeReadHandler: (name: string) => async () => {
+			reads++;
+			return { schemaVersion: 1, readAt: "2026-12-28T00:00:00Z", availability: "available", completeness: "complete", basis: name === "async_jobs_snapshot" ? "memory" : "persisted", items: [], gaps: [] };
+		} };
+		mode.producerActivity = cache;
+		mode.producerActivityActive = true;
+		mode.isShuttingDown = false;
+		mode.activeOwnerTransitions = 0;
+		mode.session = { sessionManager: { getSessionId: () => owner }, extensionRunner: runtime };
+		mode.ui = { requestRender: () => { renders++; } };
+		await cache.refresh(runtime, 1000);
+		mode.invalidateAsyncJobsSnapshot("foreign");
+		await new Promise(resolve => setImmediate(resolve));
+		assert.equal(reads, 2);
+		mode.invalidateAsyncJobsSnapshot(owner);
+		mode.invalidateAsyncJobsSnapshot(owner);
+		await new Promise(resolve => setImmediate(resolve));
+		assert.equal(reads, 3);
+		assert.equal(renders, 1);
+		mode.invalidateAsyncJobsSnapshot(owner);
+		mode.applyProducerActivityLifecycle({ type: "owner_generation_transition", phase: "starting" });
+		owner = "owner-b";
+		await new Promise(resolve => setImmediate(resolve));
+		assert.equal(reads, 3, "queued old-owner read cancelled at synchronous transition boundary");
+		mode.applyProducerActivityLifecycle({ type: "owner_generation_transition", phase: "settled" });
+		await new Promise(resolve => setImmediate(resolve));
+		assert.equal(reads, 5);
+		mode.invalidateAsyncJobsSnapshot("owner-a");
+		mode.producerActivityActive = false;
+		mode.invalidateAsyncJobsSnapshot(owner);
+		await new Promise(resolve => setImmediate(resolve));
+		assert.equal(reads, 5, "foreign and stopped callbacks do not cause reads");
+	});
+});

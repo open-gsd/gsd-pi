@@ -13,6 +13,7 @@ export function createExtensionUIContext(host: any): ExtensionUIContext {
 		onTerminalInput: (handler) => host.addExtensionTerminalInputListener(handler),
 		setStatus: (key, text) => host.setExtensionStatus(key, text),
 		setGsdProgress: (state, dispose) => host.setGsdProgress(state, dispose),
+		invalidateAsyncJobsSnapshot: (ownerSessionId) => host.invalidateAsyncJobsSnapshot(ownerSessionId),
 		setWorkingMessage: (message) => {
 			if (message === null || message === undefined) {
 				host.pendingWorkingMessage = null;
