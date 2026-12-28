@@ -35,6 +35,7 @@ interface HierarchyClaim {
   sourceAlias: string;
   title: string;
   heading: SourceLine;
+  slices: SliceClaim[];
   status?: string;
   statusLine?: SourceLine;
   teamId: boolean;
@@ -141,14 +142,52 @@ function directorySegment(path: string, layout: HierarchyLayout): string {
   return path.slice(prefix.length).split("/")[0];
 }
 
-function claimFor(file: SourceFile): HierarchyClaim | undefined {
+// Suppress only closed examples. Keep their lines available to the same
+// legacy reader so a hidden claim can still be reported before approval.
+function roadmapLines(input: readonly SourceLine[]) {
+  const hidden = new Set<SourceLine>();
+  let fence: FenceState | undefined;
+  let comment = false;
+  let start = 0;
+  for (const [i, { text }] of input.entries()) {
+    if (fence) fence = fenceTransition(fence, text);
+    else if (comment) comment = !text.includes("-->");
+    else {
+      // A backtick inside the info string means inline code.
+      if (/^ {0,3}`{3,}[^`]+`/u.test(text)) continue;
+      fence = fenceTransition(undefined, text);
+      if (!fence && !/^\s*<!--/u.test(text)) continue;
+      comment = !fence && !text.includes("-->");
+      start = i;
+    }
+    if (!comment && !fence) {
+      for (let j = start; j <= i; j++) hidden.add(input[j]);
+    }
+  }
+
+  const lines = input.filter((line) => !hidden.has(line));
+  const primary = /^##\s+(?:Slices|Slice Roadmap)\b/iu;
+  const heading = lines.some(({ text }) => primary.test(text)) ? primary : /^##\s+Slice (?:Overview|Table|Summary|Status)\b/iu;
+  let section: Set<SourceLine> | undefined;
+  let inside = false;
+  for (const line of input) {
+    if (!hidden.has(line) && /^#{1,2}\s+/u.test(line.text)) inside = heading.test(line.text);
+    if (inside) (section ??= new Set()).add(line);
+  }
+  const claims = roadmapSlices(input, section);
+  return { lines, section, claims, slices: claims.filter(({ line }) => !hidden.has(line)) };
+}
+
+function claimFor(file: SourceFile, diagnoses?: PendingDiagnosis[]): HierarchyClaim | undefined {
   const layout = layoutFor(file.entry.logical_path);
   if (layout === undefined || !roadmapPath(file.entry.logical_path) || file.encoding !== "utf-8") {
     return undefined;
   }
-  const canonicalHeading = firstMatch(file, /^#\s+((?:M)?\d+(?:-[a-z0-9]+)?):\s+(.+)$/u);
+  const roadmap = roadmapLines(file.lines);
+  const visible = { ...file, lines: roadmap.lines };
+  const canonicalHeading = firstMatch(visible, /^#\s+((?:M)?\d+(?:-[a-z0-9]+)?):\s+(.+)$/u);
   const legacyHeading = canonicalHeading === undefined
-    ? firstMatch(file, /^##\s+(?:✅\s+)?(v\d+(?:\.\d+)*)\s+milestone\s+\(\s*(CLOSED)\b[^)]*\)\s*$/iu)
+    ? firstMatch(visible, /^##\s+(?:✅\s+)?(v\d+(?:\.\d+)*)\s+milestone\s+\(\s*(CLOSED)\b[^)]*\)\s*$/iu)
     : undefined;
   const heading = canonicalHeading ?? legacyHeading;
   if (heading === undefined) return undefined;
@@ -157,9 +196,11 @@ function claimFor(file: SourceFile): HierarchyClaim | undefined {
   if (sourceAlias === undefined) return undefined;
   const canonicalId = canonicalMilestoneId(sourceAlias);
   if (canonicalId === undefined) return undefined;
-  const status = legacyHeading === undefined ? firstMatch(file, /^Status:\s*(\S.*?)\s*$/u) : undefined;
+  const status = legacyHeading === undefined ? firstMatch(visible, /^Status:\s*(\S.*?)\s*$/u) : undefined;
+  if (diagnoses) reportUnreadSlices(file, canonicalId, roadmap, diagnoses);
   return {
     file,
+    slices: roadmap.slices,
     layout,
     directory,
     canonicalId,
@@ -270,19 +311,60 @@ function emitMilestoneNarrative(
   return true;
 }
 
-function roadmapSlices(file: SourceFile): SliceClaim[] {
-  const claims: SliceClaim[] = [];
+function reportUnreadSlices(
+  file: SourceFile,
+  milestoneId: string | undefined,
+  roadmap: ReturnType<typeof roadmapLines>,
+  diagnoses: PendingDiagnosis[],
+): boolean {
+  const imported = new Set(milestoneId ? roadmap.slices.map(({ id }) => id) : []);
+  const declared = new Map(roadmap.claims.map(({ line, id }) => [line, id]));
+  const missing = new Set<string>();
+  let evidence: SourceLine | undefined;
+  // The header counter chooses one format and can pick IDs out of other
+  // table cells. Look only at the leading ID, with a separator or closing
+  // markup after it, so "S3 bucket" and "S05 of M002" remain ordinary text.
+  const marker = /^\s*(?:#{1,6}\s+|[-+*]\s+|\d+[.)]\s+|\|\s*)?(?:\[[ xX]\]\s*)?(?:\p{Extended_Pictographic}\uFE0F?\s*)?[\[*_~`]*(S\d+)(?=\s*(?:[:.|–—\]`*~_-]|$))/u;
   for (const line of file.lines) {
-    const currentChecklist = /^-\s+\[([ xX])\]\s+\*\*(S\d+):\s+(.+?)\*\*\s+`risk:([^`]+)`\s+`depends:\[([^\]]*)\]`$/u.exec(line.text);
+    const id = declared.get(line) ?? (!roadmap.section || roadmap.section.has(line) ? marker.exec(line.text)?.[1] : undefined);
+    if (!id || imported.has(id)) continue;
+    missing.add(id);
+    evidence ??= line;
+  }
+  if (!evidence) return false;
+  const message = milestoneId === undefined
+    ? `No milestone heading appears outside code or comments. Move the roadmap and slices ${[...missing].join(", ")} outside them or leave the file out.`
+    : `The roadmap for ${milestoneId} names slices the import cannot read: ${[...missing].join(", ")}. Under "## Slices", start a line outside code and comments with "- [ ] **S01: Title**" or [x] if it is done. You can also leave these slices out.`;
+  addDiagnosis(diagnoses, file, "unmodeled-roadmap-slices", message, { start: evidence.start, end: evidence.end });
+  return true;
+}
+
+function roadmapDependencies(text: string): string[] {
+  if (/^(?:none|-|—)$/iu.test(text.trim())) return [];
+  return text.split(",").map((value) => value.trim()).filter(Boolean);
+}
+
+function roadmapSlices(lines: readonly SourceLine[], section?: ReadonlySet<SourceLine>): SliceClaim[] {
+  const claims: SliceClaim[] = [];
+  let shortCount = 0;
+  for (const line of lines) {
+    const currentChecklist = /^-\s+\[([ xX])\]\s+\*\*(S\d+):\s+(.+?)\*\*(?:\s+(`\[sketch\]`))?(?:\s+`risk:([^`]+)`)?(?:\s+`depends:\[([^\]]*)\]`)?\s*$/u.exec(line.text);
     if (currentChecklist !== null) {
+      // The original full form is valid anywhere in a legacy roadmap.
+      const full = !currentChecklist[4] && currentChecklist[5] && currentChecklist[6] !== undefined;
+      if (!full && !section?.has(line)) continue;
+      if (!full) shortCount++;
       claims.push({
         id: currentChecklist[2],
         title: currentChecklist[3].trim(),
         status: currentChecklist[1].toLowerCase() === "x" ? "complete" : "pending",
         line,
         span: matchSpan(line, currentChecklist),
-        dependsOn: currentChecklist[5].split(",").map((value) => value.trim()).filter(Boolean),
-        risk: currentChecklist[4].trim(),
+        ...(currentChecklist[4] === undefined ? {} : { sketch: true }),
+        ...(currentChecklist[5] === undefined ? {} : { risk: currentChecklist[5].trim() }),
+        ...(currentChecklist[6] === undefined ? {} : {
+          dependsOn: roadmapDependencies(currentChecklist[6]),
+        }),
       });
       continue;
     }
@@ -306,25 +388,25 @@ function roadmapSlices(file: SourceFile): SliceClaim[] {
         status: table[3].toLowerCase() === "yes" ? "complete" : "pending",
         line,
         span: matchSpan(line, table),
-        dependsOn: table[4].trim().toLowerCase() === "none"
-          ? []
-          : table[4].split(",").map((value) => value.trim()).filter(Boolean),
+        dependsOn: roadmapDependencies(table[4]),
         risk: table[5].trim(),
       });
       continue;
     }
+    // Number legacy phase rows exactly as before, even beside new short entries.
     const legacyTable = /^\|\s*(S\d+|\d+(?:\.\d+)*)\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|$/iu.exec(line.text);
     if (legacyTable !== null) {
       claims.push({
         id: legacyTable[1].toUpperCase().startsWith("S")
           ? legacyTable[1].toUpperCase()
-          : `S${String(claims.length + 1).padStart(2, "0")}`,
+          : `S${String(claims.length - shortCount + 1).padStart(2, "0")}`,
         title: legacyTable[2].trim(),
         status: /^(?:✅\s*)?(?:complete|completed|done|closed)$/iu.test(legacyTable[3].trim())
           ? "complete"
           : "pending",
         line,
         span: matchSpan(line, legacyTable),
+        dependsOn: [],
       });
       continue;
     }
@@ -354,8 +436,8 @@ function roadmapSlices(file: SourceFile): SliceClaim[] {
   return claims;
 }
 
-function conflictingRoadmapSlices(left: SourceFile, right: SourceFile): boolean {
-  const comparable = (file: SourceFile) => roadmapSlices(file).map((slice) => ({
+function conflictingRoadmapSlices(left: HierarchyClaim, right: HierarchyClaim): boolean {
+  const comparable = (claim: HierarchyClaim) => claim.slices.map((slice) => ({
     id: slice.id,
     title: slice.title,
     status: slice.status,
@@ -699,7 +781,7 @@ function emitHybridClaim(
     ...(claim.status === undefined ? {} : { status: claim.status }),
     title: claim.title,
   }, reason, { start: claim.heading.start, end: claim.heading.end });
-  for (const slice of roadmapSlices(claim.file)) {
+  for (const slice of claim.slices) {
     addCandidate(candidates, claim.file, {
       kind: "slice",
       key: `${claim.canonicalId}/${slice.id}`,
@@ -709,6 +791,7 @@ function emitHybridClaim(
       status: slice.status,
       title: slice.title,
       ...(slice.risk === undefined ? {} : { risk: slice.risk }),
+      ...(slice.sketch ? { sketch: true } : {}),
       ...(slice.dependsOn === undefined || slice.dependsOn.length === 0 ? {} : { depends_on: slice.dependsOn }),
     }, reason, slice.span);
   }
@@ -776,7 +859,7 @@ function diagnoseHybridGroup(
     && flatClaim.status === undefined
     && nestedClaim.status === undefined
   ) {
-    if (conflictingRoadmapSlices(flatClaim.file, nestedClaim.file)) {
+    if (conflictingRoadmapSlices(flatClaim, nestedClaim)) {
       addDiagnosis(
         diagnoses,
         flatClaim.file,
@@ -915,7 +998,7 @@ function emitFlatRoadmap(
       vision.span,
     );
   }
-  for (const slice of roadmapSlices(claim.file)) {
+  for (const slice of claim.slices) {
     addCandidate(candidates, claim.file, {
       kind: "slice",
       key: `${claim.canonicalId}/${slice.id}`,
@@ -925,6 +1008,7 @@ function emitFlatRoadmap(
       status: slice.status,
       title: slice.title,
       ...(slice.risk === undefined ? {} : { risk: slice.risk }),
+      ...(slice.sketch ? { sketch: true } : {}),
       ...(slice.dependsOn === undefined || slice.dependsOn.length === 0 ? {} : { depends_on: slice.dependsOn }),
     }, "flat-slice-checklist", slice.span);
   }
@@ -944,7 +1028,7 @@ function expectedFlatParent(
       ? undefined
       : `T${String(Number(legacyFlatIdentity[1])).padStart(2, "0")}`);
   if (claim === undefined || taskId === undefined) return undefined;
-  const sliceIds = new Set(roadmapSlices(claim.file).map((slice) => slice.id));
+  const sliceIds = new Set(claim.slices.map((slice) => slice.id));
   if (sliceIds.size === 0) return undefined;
   return {
     milestoneId: claim.canonicalId,
@@ -1016,7 +1100,7 @@ function selectFlatSlicePlanParent(
   const headingSliceId = heading.match[1];
   const sliceIds = claim === undefined
     ? new Set<string>()
-    : new Set(roadmapSlices(claim.file).map((candidate) => candidate.id));
+    : new Set(claim.slices.map((candidate) => candidate.id));
   if (identity.contradictory) return { evidence: heading.line };
   if (claim === undefined || fileSliceId === undefined || !sliceIds.has(headingSliceId)) {
     return { evidence: heading.line };
@@ -1399,7 +1483,7 @@ function emitNestedRoadmap(claim: HierarchyClaim, candidates: PendingCandidate[]
     ...(claim.status === undefined ? {} : { status: claim.status }),
     title: claim.title,
   }, "nested-milestone-heading", { start: claim.heading.start, end: claim.heading.end });
-  const slices = roadmapSlices(claim.file);
+  const slices = claim.slices;
   for (const slice of slices) {
     let reason = "nested-roadmap-checklist";
     if (slice.risk !== undefined) reason = "nested-roadmap-table";
@@ -1412,9 +1496,7 @@ function emitNestedRoadmap(claim: HierarchyClaim, candidates: PendingCandidate[]
       status: slice.status,
       title: slice.title,
     };
-    if (reason === "nested-roadmap-checklist" || reason === "nested-roadmap-dependency-range" || reason === "nested-roadmap-table") {
-      normalized.depends_on = slice.dependsOn ?? [];
-    }
+    if (slice.dependsOn !== undefined) normalized.depends_on = slice.dependsOn;
     if (slice.risk !== undefined) normalized.risk = slice.risk;
     if (slice.sketch === true) {
       normalized.sketch = true;
@@ -1512,7 +1594,7 @@ export function interpretLegacyGsdHierarchyFiles(
   const files = decodedFiles.filter((file) => hierarchyPath(file.entry.logical_path));
   if (files.length === 0) return new Set();
   const handled = new Set(files.map((file) => file.entry.logical_path));
-  const claims = files.flatMap((file) => claimFor(file) ?? []);
+  const claims = files.flatMap((file) => claimFor(file, diagnoses) ?? []);
   const claimedSources = new Set(claims.map((claim) => claim.file.entry.source_id));
   for (const file of files) {
     if (
@@ -1521,6 +1603,8 @@ export function interpretLegacyGsdHierarchyFiles(
       && !claimedSources.has(file.entry.source_id)
     ) {
       file.outcome = "unparsed";
+      const roadmap = roadmapLines(file.lines);
+      if (roadmap.lines.length < file.lines.length && reportUnreadSlices(file, undefined, roadmap, diagnoses)) continue;
       const evidence = file.lines.find((line) => line.text.trim().length > 0);
       addDiagnosis(
         diagnoses,

@@ -972,6 +972,222 @@ describe('gsd-recover', async () => {
     }
   });
 
+  test('recover reads bold slice lines with optional metadata and trailing spaces', async (t) => {
+    const base = createFixtureBase();
+    t.after(() => { closeDatabase(); cleanup(base); });
+    writeFile(base, 'milestones/M001/M001-ROADMAP.md', [
+      '# M001: Import', '## Slices',
+      '- [ ] **S01: Template** `risk:low` `depends:[]`',
+      '- [x] **S02: Done**',
+      '- [ ] **S03: Extra space** `risk:medium` `depends:[S01]` ',
+      '- [ ] **S04: Risk only** `risk:high`',
+      '- [ ] **S05: Dependency only** `depends:[S02]`',
+      '- [ ] **S06: Future** `[sketch]` `depends:[S05]`',
+    ].join('\n'));
+    openDatabase(join(base, '.gsd', 'gsd.db'));
+    const { ctx, notes } = makeCtx();
+    await handleRecover(ctx, base, previewApproval(base));
+    assert.equal(notes.at(-1)?.kind, 'success', notes.at(-1)?.message);
+    assert.equal(getMilestoneSlices('M001').length, 6);
+    assert.equal(getSlice('M001', 'S01')?.title, 'Template');
+    assert.equal(getSlice('M001', 'S02')?.status, 'complete');
+    assert.deepEqual(getSlice('M001', 'S03')?.depends, ['S01']);
+    assert.equal(getSlice('M001', 'S04')?.risk, 'high');
+    assert.deepEqual(getSlice('M001', 'S05')?.depends, ['S02']);
+    assert.equal(getSlice('M001', 'S06')?.is_sketch, 1);
+    assert.deepEqual(getSlice('M001', 'S06')?.depends, ['S05']);
+  });
+
+  const firstSlice = '- [ ] **S01: Work** `risk:low` `depends:[]`';
+  const secondSlice = '- [ ] **S02: Ship** `risk:low` `depends:[S01]`';
+  const roadmapPath = 'milestones/M001/M001-ROADMAP.md';
+  const title = '# M001: Work';
+  const section = '## Slices';
+  const short = '- [ ] **S01: Work**';
+  const checked = '- [x] **S01: Work**';
+  const row = '| S01 | A | done |';
+  const nextRow = '| S02 | B | pending |';
+  const five = '| S01 | A | no | none | low |';
+  const fence = '```';
+
+  // Expected IDs after approval, then unread IDs and the first affected line.
+  const forms: [string, string[], string, string?, number?][] = [
+    ['full', [firstSlice], 'S01'],
+    ['short', [section, short], 'S01'],
+    ['sketch', [section, short + ' `[sketch]` `risk:low` `depends:[]`'], 'S01'],
+    ['trailing space', [section, firstSlice + ' '], 'S01'],
+    ['legacy checklist', ['- [ ] S01 Work'], 'S01'],
+    ['legacy prose', ['The milestone has one slice, S01 Work, for now.'], 'S01'],
+    ['legacy sketch', ['Sketch: S01 Work. Tasks are intentionally undecided.'], 'S01'],
+    ['three columns', [row, nextRow], 'S01 S02'],
+    ['five columns', [five], 'S01'],
+    ['numeric row after short', [section, '- [ ] **S02: New**', '| 1 | A | pending |'], 'S01 S02'],
+    ['inline code', [firstSlice, '```npm test``` runs it', secondSlice], 'S01 S02'],
+    ['unclosed before', [fence, firstSlice, secondSlice], 'S01 S02'],
+    ['unclosed between', [firstSlice, '~~~', secondSlice], 'S01 S02'],
+    ['bad closers', [firstSlice, fence, '```bash', '``` end', '    ```', secondSlice], 'S01 S02'],
+    ['whole file fenced', ['```markdown', title, section, firstSlice, fence], '', 'S01', 4],
+    ['fenced list', [section, '```markdown', firstSlice, secondSlice, fence], '', 'S01 S02', 4],
+    ['fenced table', [section, fence, '| Slice | Title | Status |', '|---|---|---|', row, nextRow, fence], '', 'S01 S02', 6],
+    ['fenced five columns', [section, fence, five, fence], '', 'S01', 4],
+    ['mixed fenced row', [section, firstSlice, fence, nextRow, fence], 'S01', 'S02', 5],
+    ['fenced duplicate', [section, fence, row, fence, firstSlice], 'S01'],
+    ['fenced row in Notes', [section, '## Notes', fence, row, fence], '', 'S01', 5],
+    ['fenced prose', ['## Notes', fence, 'The milestone has one slice, S01 Work, for now.', fence], '', 'S01', 4],
+    ['comment in Notes', [section, '## Notes', '<!--', firstSlice, '-->'], '', 'S01', 5],
+    ['comment', [section, '<!--', firstSlice, '-->'], '', 'S01', 4],
+    ['comment example', [section, '<!--', '- [ ] S05: Example', '-->'], '', 'S05', 4],
+    ['four spaces', [section, '- Phase one', '    ' + firstSlice, '    ' + secondSlice], '', 'S01 S02', 4],
+    ['tab', [section, '- Phase one', '\t' + firstSlice, '\t' + secondSlice], '', 'S01 S02', 4],
+    ['two spaces', [section, '  ' + firstSlice], '', 'S01', 3],
+    ['indented example', [section, '    - [ ] S04: Example'], '', 'S04', 3],
+    ['indented task', [section, firstSlice, '    - [ ] **T01: do it**'], 'S01'],
+    ['tabbed task', [section, firstSlice, '\t- [ ] **T01: do it**'], 'S01'],
+    ['acceptance', [section, firstSlice, '    - [ ] **Acceptance:** works'], 'S01'],
+    ['ambiguous bucket', [section, firstSlice, '    - [ ] **S3: bucket ready**'], 'S01', 'S3', 4],
+    ['progress', [section, firstSlice, secondSlice, '## Progress', checked], 'S01 S02'],
+    ['criteria', [section, firstSlice, secondSlice, '## Success Criteria', '- [ ] **S3: uploads work**'], 'S01 S02'],
+    ['other list', [section, firstSlice, '## Later', '- [ ] S07: consider later'], 'S01'],
+    ['checks without Slices', [firstSlice, '## Checks', '- [ ] **S3: uploads work**'], 'S01', 'S3', 4],
+    ['short without Slices', [short, '## Progress', checked], '', 'S01', 2],
+    ['definition of done', [firstSlice, secondSlice, '## Definition of Done', checked], 'S01 S02'],
+    ['third-level heading', ['### Slices', checked, firstSlice, secondSlice], 'S01 S02'],
+    ['translated heading', ['## Étapes', firstSlice, secondSlice, checked], 'S01 S02'],
+    ['Russian heading', ['## Этапы', checked, firstSlice], 'S01'],
+    ['Chinese heading', ['## 阶段', firstSlice, checked], 'S01'],
+    ['summary', [section, firstSlice, '## Slice Summary', checked, '- [ ] **S03: Extra**'], 'S01'],
+    ['slice roadmap', [section, 'See below.', '## Slice Roadmap', short], 'S01'],
+    ['task reference', [section, firstSlice, '- [ ] S03/T01 verified'], 'S01'],
+    ['bucket', [section, '- S3 bucket ready'], ''],
+    ['storage heading', [section, '### S3 storage notes'], ''],
+    ['cross-milestone', [section, '- S05 of M002 will use this'], ''],
+    ['second table', [section, firstSlice, '| Resource | ID |', '|---|---|', '| Bucket | S3 |'], 'S01'],
+    ['shell heading', [section, '```bash', '# S3 bucket layout', fence], ''],
+    ['title', ['# M001: S3 storage'], ''],
+    ['vision', ['**Vision:** S3 bucket ready'], ''],
+    ['demo', ['  > After this: S3 bucket ready'], ''],
+    ['sentence', ['The plan mentions S01 here.'], ''],
+    ['six columns', ['| S01 | A | pending | low | none | no |'], '', 'S01', 2],
+    ['mixed five columns', [section, '| ID | Title | Status | Risk | Depends |', '|---|---|---|---|---|', '| S01 | Work | Done | low | none |'], '', 'S01', 5],
+    ['numbered beside full', [section, firstSlice, '2. S02: B'], 'S01', 'S02', 4],
+    ['dash beside full', [section, firstSlice, '- S02 - B'], 'S01', 'S02', 4],
+    ['heading beside full', [section, firstSlice, '### S02 — B'], 'S01', 'S02', 4],
+    ['word in heading', [section, '### Slice 1: A'], ''],
+    ['word in checkbox', [section, '- [ ] Slice 1: A'], ''],
+  ];
+  for (const line of [
+    '* [ ] **S01: A**', '+ [ ] **S01: A**', '1. [ ] **S01: A**', '- **S01: A**', '**S01: A**',
+    '- S01: A', '##### S01: A', '- [x] ~~**S01: Done**~~', '### S01: Base', '- [x] S01: Done',
+    '- [ ] S01: Work', '1. S01: A', '1. **S01: A**', '- S01 - A', '- S01 — A', '- **S01** A',
+    '- **S01 — A**', '**S01** — A', '- ✅ S01: A', '- [S01: A](file.md)', '- [ ] [S01: A](file.md)',
+    '- [ ] `S01`: A', '- ~~S01: A~~', 'S01. A',
+  ]) forms.push([line, [section, line, '- [ ] **S02: Independent**'], 'S02', 'S01', 3]);
+
+  for (const marker of ['none', 'NONE', '-', '—']) {
+    forms.push(['empty dependency ' + marker, [firstSlice.replace('[]', '[' + marker + ']'), secondSlice], 'S01 S02']);
+  }
+  for (const marker of ['S99', 'S01-S02', 'n/a', '–', 'S01']) {
+    forms.push(['invalid dependency ' + marker, [firstSlice.replace('[]', '[' + marker + ']')], '', marker]);
+  }
+
+  for (const [name, lines, imported, missing, location] of forms) {
+    test('recover roadmap form ' + name, async (t) => {
+      const base = openRecoverFixture(t);
+      const content = lines.some(line => line.startsWith('# M001:')) ? lines : [title, ...lines];
+      writeFile(base, roadmapPath, content.join('\n'));
+      if (missing && !location) {
+        await approveExclusion(base, [missing === 'S01' ? /self-slice-dependency/ : /missing-slice-dependency/]);
+      } else if (missing) {
+        if (name === 'whole file fenced') {
+          await approveExclusion(base, [/ROADMAP.md:4\b/, /unmodeled-roadmap-slices/, /S01/]);
+          assert.equal(getMilestone('M001'), null);
+          return;
+        }
+        await approveExclusion(base, [
+          /1 item.*need a decision/, /unmodeled-roadmap-slices/, /\[x\] if it is done/,
+          new RegExp('ROADMAP.md:' + location + '\\b'), new RegExp('cannot read: ' + missing.replaceAll(' ', ', ') + '\\.'),
+        ]);
+      } else {
+        const { ctx, notes } = makeCtx();
+        await handleRecover(ctx, base, previewApproval(base));
+        assert.equal(notes.at(-1)?.kind, 'success', notes.at(-1)?.message);
+      }
+      assert.ok(getMilestone('M001'));
+      assert.deepEqual(getMilestoneSlices('M001').map(slice => slice.id).sort(), imported.split(' ').filter(Boolean));
+      if (lines.includes(firstSlice) && imported.includes('S01')) assert.equal(getSlice('M001', 'S01')?.status, 'pending');
+      if (name.startsWith('empty dependency')) assert.deepEqual(getSlice('M001', 'S01')?.depends, []);
+      if (lines.includes(secondSlice) && imported.includes('S02')) assert.deepEqual(getSlice('M001', 'S02')?.depends, ['S01']);
+    });
+  }
+
+  test('recover reports only fenced IDs that have no readable line outside', async (t) => {
+    const base = openRecoverFixture(t);
+    writeFile(base, roadmapPath, [
+      '# M001: Work', '## Slices',
+      '````md', '```', '- [x] **S02: Example** `risk:low` `depends:[]`', '````',
+      '  ~~~', '- [ ] S03: Example', '### S04: Example', '- [x] **S01: Example**', '  ~~~',
+      firstSlice,
+    ].join('\n'));
+    await approveExclusion(base, [/unmodeled-roadmap-slices/, /ROADMAP.md:5\b/, /cannot read: S02, S03, S04\./]);
+    assert.deepEqual(getMilestoneSlices('M001').map(slice => slice.id), ['S01']);
+    assert.equal(getSlice('M001', 'S01')?.status, 'pending');
+  });
+
+  test('recover can approve leaving out an unread slice and the slice that needs it', async (t) => {
+    const base = openRecoverFixture(t);
+    writeFile(base, roadmapPath, ['# M001: Work', '## Slices', '- [ ] S01: Base', secondSlice].join('\n'));
+    await approveExclusion(base, [/unmodeled-roadmap-slices/, /missing-slice-dependency/, /M001\/S02.*M001\/S01/]);
+    assert.ok(getMilestone('M001'));
+    assert.deepEqual(getMilestoneSlices('M001'), []);
+  });
+
+  for (const evidence of ['stored plan', 'stored task', 'incoming plan', 'incoming task']) {
+    test('recover does not turn planned work into a sketch with evidence from ' + evidence, async (t) => {
+      const base = openRecoverFixture(t);
+      if (evidence.startsWith('stored')) {
+        insertMilestone({ id: 'M001', title: 'Work' });
+        insertSlice({ milestoneId: 'M001', id: 'S01', title: 'Work',
+          planning: evidence === 'stored plan' ? { goal: 'Build' } : undefined });
+        if (evidence === 'stored task') insertTask({ milestoneId: 'M001', sliceId: 'S01', id: 'T01', title: 'Build' });
+      } else {
+        const detail = evidence === 'incoming plan' ? '**Goal:** Build' : '- [ ] **T01: Build**';
+        writeFile(base, 'milestones/M001/slices/S01/S01-PLAN.md', '# S01: Work\n' + detail);
+      }
+      writeFile(base, roadmapPath, '# M001: Work\n## Slices\n- [ ] **S01: Work** `[sketch]`');
+      if (evidence === 'incoming plan') {
+        await approveExclusion(base, [/ambiguous-task-membership/]);
+      } else {
+        const { ctx, notes } = makeCtx();
+        await handleRecover(ctx, base, previewApproval(base));
+        assert.equal(notes.at(-1)?.kind, 'success', notes.at(-1)?.message);
+      }
+      assert.equal(getSlice('M001', 'S01')?.is_sketch, 0);
+      if (evidence.endsWith('task')) assert.ok(getTask('M001', 'S01', 'T01'));
+      else assert.equal(getSlice('M001', 'S01')?.goal, 'Build');
+    });
+  }
+
+  for (const path of ['phases/01-work/01-ROADMAP.md', 'milestones/M001/M001-ROADMAP.md']) {
+    test(`recover restores a rendered sketch in ${path}`, async (t) => {
+      const base = createFixtureBase();
+      t.after(() => { closeDatabase(); cleanup(base); });
+      openDatabase(join(base, 'original.db'));
+      insertMilestone({ id: 'M001', title: 'Source' });
+      insertSlice({ milestoneId: 'M001', id: 'S01', title: 'Future', risk: 'low', isSketch: true });
+      const rendered = renderRoadmapContentFromDb('M001');
+      assert.ok(rendered);
+      assert.match(rendered, /\[sketch\]/);
+      closeDatabase();
+      writeFile(base, path, rendered);
+      openDatabase(join(base, '.gsd', 'gsd.db'));
+      const { ctx, notes } = makeCtx();
+      await handleRecover(ctx, base, previewApproval(base));
+      assert.equal(notes.at(-1)?.kind, 'success', notes.at(-1)?.message);
+      assert.equal(getSlice('M001', 'S01')?.is_sketch, 1);
+      assert.equal(getSlice('M001', 'S01')?.title, 'Future');
+    });
+  }
+
   test('handleRecover applies markdown after explicit confirmation without deleting existing authority', async () => {
     const base = createFixtureBase();
     try {

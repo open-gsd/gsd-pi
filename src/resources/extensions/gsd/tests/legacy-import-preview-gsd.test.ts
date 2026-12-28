@@ -1923,6 +1923,20 @@ describe("legacy .gsd captured-byte interpretation", () => {
     }
   });
 
+  test("reports all unmodeled slice ids and anchors the first matching line", (t) => {
+    const result = interpretLegacyGsdCapture(captureFiles(t, {
+      "phases/01-work/01-ROADMAP.md": [
+        "# M001: Work", "## Slices", "~~~", "- [ ] S03: Example", "~~~",
+        "- [ ] S03: Build", "- [x] S04: Ship",
+      ].join("\n"),
+    }));
+    const item = result.diagnoses.find((entry) => entry.code === "unmodeled-roadmap-slices");
+    assert.ok(item);
+    assert.equal(item.locator.line, 4);
+    assert.equal(item.raw_value, "- [ ] S03: Example");
+    assert.match(item.message, /S03.*S04/);
+  });
+
   test("fails closed on a recognized roadmap without a canonical heading", (t) => {
     const interpretation = interpretLegacyGsdCapture(captureFiles(t, {
       "milestones/M123/M123-ROADMAP.md": "# M123 malformed\n\n- [ ] S01 Work\n",
