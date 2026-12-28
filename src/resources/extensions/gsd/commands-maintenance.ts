@@ -30,6 +30,7 @@ import {
   loadVerifiedRecoverApplication,
   openWorkflowDatabase,
   prepareVerifiedRecoverApplication,
+  requireRecoverBackupPathBeforeOpen,
   resolvePreparedVerifiedRecoverApplication,
   startEmptyWorkflowDatabase,
   type PreparedVerifiedRecoverApplication,
@@ -760,6 +761,16 @@ export async function handleRecover(
   // The import open admits an empty database beside projections. When nothing
   // is applied the handle is closed, so later entry points judge it again.
   let openedForImport = false;
+  const applicationId = requestedApplication(args);
+  if (!applicationId) {
+    try {
+      requireRecoverBackupPathBeforeOpen(basePath);
+    } catch (err) {
+      if (!isStructuredLegacyImportError(err)) throw err;
+      ctx.ui.notify(`gsd recover failed: ${err.message}\n\n${formatLegacyImportError(err)}`, "error");
+      return;
+    }
+  }
   if (!dbAvailable()) {
     // Explicit import is the one operator path that may start an empty
     // database beside existing markdown.
@@ -790,7 +801,6 @@ export async function handleRecover(
   try {
     const action = parseLegacyImportRecoveryAction(args.trim().split(/\s+/u).filter(Boolean));
     const forwardRepairChoices = parseLegacyImportForwardRepairChoices(args);
-    const applicationId = requestedApplication(args);
     if (!applicationId && action !== "assess") {
       throw new Error("run gsd recover assessment first, then use its --application evidence");
     }

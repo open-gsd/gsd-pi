@@ -38,6 +38,8 @@ import {
 } from "./legacy-import-application.js";
 import {
   prepareLegacyImportBackup,
+  checkedLegacyImportBackupDirectory,
+  createLegacyImportBackupDirectory,
   sealLegacyImportVerifiedBackup,
   verifyLegacyImportBackupArtifact,
   isValidLegacyImportVerifiedBackup,
@@ -68,7 +70,8 @@ import {
   formatLegacyImportPreviewChoice,
 } from "./legacy-import-forward-repair-choice-token.js";
 import { drillLegacyImportBackupRestore } from "./legacy-import-restore-drill.js";
-import { inspectSqliteReadOnlySnapshot } from "./sqlite-readonly.js";
+import { getDatabaseReplacementPaths } from "./database-replacement-paths.js";
+import { inspectSqliteReadOnlySnapshot, openSqliteReadOnly } from "./sqlite-readonly.js";
 import { atomicWriteSync } from "./atomic-write.js";
 import { cutOverProjectAuthorityOnOpen } from "./authority-cutover-on-open.js";
 import { GSDError, GSD_STALE_STATE } from "./errors.js";
@@ -766,18 +769,24 @@ function revalidateVerifiedImportPreview(
   return revalidateLegacyImportPreview(previewInput, expected);
 }
 
+type VerifiedImportBackupLabel = "pre-recover" | "pre-migrate-import";
+
+export function requireVerifiedImportBackupPathFits(basePath: string, label: VerifiedImportBackupLabel): string {
+  const { projectGsd } = resolveWorkflowDatabaseLocation(basePath);
+  return checkedLegacyImportBackupDirectory(join(projectGsd, "backups"), label);
+}
+
 function prepareVerifiedImportEvidence(
   evidence: Pick<PreparedVerifiedRecoverApplication, "basePath" | "previewInput" | "preview">,
-  label: string,
+  label: VerifiedImportBackupLabel,
 ): {
   previewInput: LegacyImportPreviewCreateInput;
   preview: LegacyImportPreviewArtifact;
   backup: LegacyImportVerifiedBackup;
 } {
-  const location = resolveWorkflowDatabaseLocation(evidence.basePath);
+  const destinationDirectory = requireVerifiedImportBackupPathFits(evidence.basePath, label);
   const base = captureCurrentLegacyImportBaseSnapshot();
-  const destinationDirectory = join(location.projectGsd, "backups");
-  mkdirSync(destinationDirectory, { recursive: true });
+  createLegacyImportBackupDirectory(destinationDirectory);
   const backup = prepareLegacyImportBackup({
     preview: evidence.preview,
     base,
@@ -850,6 +859,7 @@ function prepareVerifiedRecoverEvidence(
   basePath: string,
   knowledgeFileRows: readonly string[] = [],
 ): PreparedVerifiedRecoverApplication {
+  requireVerifiedImportBackupPathFits(basePath, "pre-recover");
   const location = resolveWorkflowDatabaseLocation(basePath);
   const evidence = prepareVerifiedImportPreview(basePath, {
     roots: [
@@ -962,6 +972,7 @@ export function applyPreparedVerifiedRecoverApplication(
   approvedPreviewHash: string,
 ): VerifiedRecoverApplicationResult {
   requireApprovedRecoverPreview(evidence.preview, approvedPreviewHash);
+  requireVerifiedImportBackupPathFits(evidence.basePath, "pre-recover");
   const current = revalidateVerifiedImportPreview(
     evidence.basePath,
     evidence.previewInput,
@@ -1280,9 +1291,7 @@ export function loadVerifiedRecoverApplication(operationId: string): VerifiedRec
  * is reachable only through --application. Revisions are a strict sequence,
  * so at most one Application matches.
  */
-function retainedRecoverApplicationId(): string | null {
-  const database = _getAdapter();
-  if (!database) throw new Error("gsd recover lost its open project database");
+function retainedRecoverApplicationId(database: DbAdapter): string | null {
   const operationId = database.prepare(`SELECT application.operation_id
     FROM workflow_import_applications application
     JOIN workflow_operations operation USING (operation_id)
@@ -1301,11 +1310,37 @@ function retainedRecoverApplicationId(): string | null {
         SELECT 1 FROM workflow_import_restores restore
         WHERE restore.application_operation_id = application.operation_id
       )`).get()?.["operation_id"];
-  return typeof operationId === "string" ? operationId : retainedLegacyImportRestoreOperationId();
+  return typeof operationId === "string" ? operationId : null;
+}
+
+/** Opening the project can bind it, migrate it, or create a pending database.
+ * A retained recovery needs no new backup, even if the backup directory moved. */
+export function requireRecoverBackupPathBeforeOpen(basePath: string): void {
+  try {
+    requireVerifiedImportBackupPathFits(basePath, "pre-recover");
+  } catch (failure) {
+    const path = resolveProjectRootDbPath(basePath);
+    if (existsSync(getDatabaseReplacementPaths(path).activeIntentPath)) return;
+    if (existsSync(path)) {
+      try {
+        const { db } = openSqliteReadOnly(path, { immutable: !existsSync(`${path}-wal`) });
+        try {
+          if (retainedRecoverApplicationId(db) !== null) return;
+        } finally {
+          db.close();
+        }
+      } catch {
+        // No proof of a retained application. Keep the original path error.
+      }
+    }
+    throw failure;
+  }
 }
 
 export function loadRetainedVerifiedRecoverApplication(): VerifiedRecoverApplicationResult | null {
-  const operationId = retainedRecoverApplicationId();
+  const database = _getAdapter();
+  if (!database) throw new Error("gsd recover lost its open project database");
+  const operationId = retainedRecoverApplicationId(database) ?? retainedLegacyImportRestoreOperationId();
   return operationId === null ? null : loadVerifiedRecoverApplication(operationId);
 }
 
@@ -1527,6 +1562,7 @@ export function applyVerifiedMigrationApplication(
   artifactEvidence: readonly VerifiedMigrationArtifactEvidence[] = [],
   approvedPreviewHash?: string,
 ): VerifiedMigrationCounts {
+  requireVerifiedImportBackupPathFits(basePath, "pre-migrate-import");
   return withMigrationImportPreview(basePath, sourcePaths, sourceGsdRoot, artifactEvidence, (sealed) => {
     if (approvedPreviewHash !== undefined && migrationApprovalHash(sealed.preview) !== approvedPreviewHash) {
       throw new Error(

@@ -7,7 +7,7 @@ import { homedir } from "node:os";
 
 import { ensureDbOpen } from "../bootstrap/dynamic-tools.js";
 import { readCrashLock, isLockProcessAlive } from "../crash-recovery.js";
-import { openWorkflowDatabasePathOrNull, resolveProjectRootDbPath, restoreWorkflowDatabase } from "../db-workspace.js";
+import { openWorkflowDatabasePathOrNull, requireVerifiedImportBackupPathFits, resolveProjectRootDbPath, restoreWorkflowDatabase } from "../db-workspace.js";
 import { findStaleScopedPauses, readPausedSessionMetadata } from "../interrupted-session.js";
 import { listOpenAutoPauseScopes } from "../db/writers/auto-pauses.js";
 import { sidecarQueueScope } from "../db/unit-dispatch-sidecars.js";
@@ -186,6 +186,7 @@ export async function assertMigrationTargetAvailable(targetRoot: string): Promis
 
   // A target with no database has no pause row to read, and this check creates none.
   const hasDatabase = existsSync(resolveProjectRootDbPath(targetRoot));
+  if (hasDatabase) requireVerifiedImportBackupPathFits(targetRoot, "pre-migrate-import");
   const openBefore = openWorkflowDatabasePathOrNull();
   if (hasDatabase && !(await ensureDbOpen(targetRoot, { createEmptyAuthority: true }))) return;
 

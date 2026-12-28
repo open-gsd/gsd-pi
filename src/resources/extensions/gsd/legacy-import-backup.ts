@@ -3,7 +3,7 @@
 
 import { deepFreeze } from "./legacy-import-utils.js";
 
-import { createHash, randomUUID as createRandomUUID, type Hash } from "node:crypto";
+import { createHash, randomBytes, type Hash } from "node:crypto";
 import {
   closeSync,
   constants as fsConstants,
@@ -20,6 +20,7 @@ import {
   statSync,
   type BigIntStats,
 } from "node:fs";
+import { constants as osConstants } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import { syncDirectoryEntry } from "@gsd/native/directory-sync";
@@ -72,7 +73,14 @@ const CHECKPOINT_ATTEMPT_LIMIT = 3;
 const CHECKPOINT_RETRY_DELAY_MS = 25;
 const SNAPSHOT_FILE_NAME = "snapshot.sqlite";
 const SNAPSHOT_READ_BUFFER_SIZE = 64 * 1024;
-const STAGING_OWNER_PATTERN = /^(?<pid>[1-9][0-9]*)-(?<identity>[0-9a-f]{64})-(?<nonce>[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/u;
+// Recognize only complete old or new names. Never sweep an unknown format.
+const STAGING_OWNER_PATTERN = /^(?<pid>[1-9][0-9]*)-(?<identity>[0-9a-f]{16})-[0-9a-f]{8}$/u;
+const LEGACY_STAGING_OWNER_PATTERN = /^(?<pid>[1-9][0-9]*)-(?<identity>[0-9a-f]{64})-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
+// The longest database path SQLite can open together with its "-journal" file.
+// Reserve eight units for "-journal" out of 259 UTF-16 units on Windows
+// (MAX_PATH minus NUL) or 512 UTF-8 bytes on Unix.
+const SQLITE_PATH_LIMIT_WINDOWS = 251;
+const SQLITE_PATH_LIMIT_POSIX = 504;
 
 // Block the thread briefly between retries without spinning the CPU, matching
 // the synchronous retry pattern used by the file lock.
@@ -195,6 +203,7 @@ export type LegacyImportBackupErrorCode =
   | "LEGACY_IMPORT_BACKUP_IDENTITY_MISMATCH"
   | "LEGACY_IMPORT_BACKUP_DESTINATION_INVALID"
   | "LEGACY_IMPORT_BACKUP_DESTINATION_EXISTS"
+  | "LEGACY_IMPORT_BACKUP_DESTINATION_PATH_TOO_LONG"
   | "LEGACY_IMPORT_BACKUP_DESTINATION_ALIASES_DATABASE"
   | "LEGACY_IMPORT_BACKUP_SOURCE_OVERLAP"
   | "LEGACY_IMPORT_BACKUP_DATABASE_UNAVAILABLE"
@@ -636,6 +645,29 @@ function systemErrorCode(error: unknown): string | undefined {
   return typeof error.code === "string" ? error.code : undefined;
 }
 
+// Error messages and provider-supplied strings can quote database content.
+const SQLITE_BACKUP_CAUSES: Readonly<Record<number, string>> = {
+  3: "permission denied",
+  5: "database is locked",
+  6: "database table is locked",
+  8: "attempt to write a readonly database",
+  10: "disk I/O error",
+  11: "database disk image is malformed",
+  13: "database or disk is full",
+  14: "unable to open database file",
+  26: "file is not a database",
+};
+
+function failureCause(error: unknown): string {
+  const errcode = (error as { errcode?: unknown } | null)?.errcode;
+  if (typeof errcode === "number" && Number.isSafeInteger(errcode) && errcode > 0 && errcode <= 0xffff) {
+    const reason = SQLITE_BACKUP_CAUSES[errcode & 0xff];
+    return reason ? `SQLite error ${errcode} (${reason})` : `SQLite error ${errcode}`;
+  }
+  const code = systemErrorCode(error);
+  return code && Object.hasOwn(osConstants.errno, code) ? code : "unknown error";
+}
+
 function validBackupLabel(value: unknown): value is string {
   return typeof value === "string"
     && value.length <= 64
@@ -716,7 +748,7 @@ function canonicalPotentialPath(value: string): string {
         preflightFail(
           "destination",
           "LEGACY_IMPORT_BACKUP_DESTINATION_INVALID",
-          "legacy import source root could not be canonicalized",
+          `legacy import path could not be resolved: ${failureCause(error)}`,
         );
       }
       const parent = dirname(candidate);
@@ -724,7 +756,7 @@ function canonicalPotentialPath(value: string): string {
         preflightFail(
           "destination",
           "LEGACY_IMPORT_BACKUP_DESTINATION_INVALID",
-          "legacy import source root has no canonical existing ancestor",
+          "legacy import path has no canonical existing ancestor",
         );
       }
       suffix.unshift(basename(candidate));
@@ -767,6 +799,58 @@ interface LegacyImportBackupDestinationPin {
   label: string;
 }
 
+function publishedBackupPath(directory: string, label: string, backupId: LegacyImportSha256): string {
+  return join(directory, `${label}-${backupId.slice("sha256:".length)}.sqlite`);
+}
+
+/**
+ * Refuse a backup folder in which SQLite cannot open the published backup. That
+ * name is the longest database path of a backup: the staging name is shorter.
+ * It writes nothing, so a caller can ask before its first change.
+ */
+export function requireLegacyImportBackupPathFits(
+  destinationDirectory: string,
+  label: string,
+  platform: NodeJS.Platform = process.platform,
+): void {
+  const path = publishedBackupPath(destinationDirectory, label, `sha256:${"0".repeat(64)}`);
+  const windows = platform === "win32";
+  const length = windows ? path.length : Buffer.byteLength(path, "utf8");
+  const limit = windows ? SQLITE_PATH_LIMIT_WINDOWS : SQLITE_PATH_LIMIT_POSIX;
+  if (length <= limit) return;
+  const unit = windows ? "character" : "byte";
+  const excess = length - limit;
+  preflightFail(
+    "destination",
+    "LEGACY_IMPORT_BACKUP_DESTINATION_PATH_TOO_LONG",
+    `the path of the safety backup is too long: it needs ${length} ${unit}s and SQLite can open ${limit}. `
+    + `The backup folder is ${destinationDirectory}. Shorten the project or linked backup folder path by at least `
+    + `${excess} ${unit}${excess === 1 ? "" : "s"}. If GSD asks, run /gsd db bind in the moved project. Then retry. `
+    + "No database changes were made.",
+    false,
+    { path_length: length, path_limit: limit },
+  );
+}
+
+/** Resolve existing links even when the final directories do not exist yet. */
+export function checkedLegacyImportBackupDirectory(directory: string, label: string): string {
+  const canonical = canonicalPotentialPath(directory);
+  requireLegacyImportBackupPathFits(canonical, label);
+  return canonical;
+}
+
+export function createLegacyImportBackupDirectory(directory: string): void {
+  try {
+    mkdirSync(directory, { recursive: true });
+  } catch (error) {
+    preflightFail(
+      "destination",
+      "LEGACY_IMPORT_BACKUP_DESTINATION_INVALID",
+      `legacy import backup directory could not be created: ${failureCause(error)}`,
+    );
+  }
+}
+
 function requireSafeDestination(
   destinationDirectory: unknown,
   label: unknown,
@@ -801,6 +885,7 @@ function requireSafeDestination(
     );
   }
   requireNoSourceOverlap(canonicalDirectory, roots);
+  requireLegacyImportBackupPathFits(canonicalDirectory, label);
   return {
     directory: canonicalDirectory,
     identity: directoryIdentity,
@@ -1405,17 +1490,20 @@ function createPrivateStaging(
       "legacy import backup staging owner identity could not be proven",
     );
   }
+  // A matching prefix can only retain stale staging. Exclusive mkdir prevents
+  // two snapshots from ever sharing a directory, even on a nonce collision.
+  const owner = identity.slice("sha256:".length, "sha256:".length + 16);
   const directory = join(
     preflight.destination_directory,
-    `.${preflight.label}.staging-${process.pid}-${identity.slice("sha256:".length)}-${createRandomUUID()}`,
+    `.${preflight.label}.staging-${process.pid}-${owner}-${randomBytes(4).toString("hex")}`,
   );
   try {
     mkdirSync(directory, { mode: 0o700 });
-  } catch {
+  } catch (error) {
     preflightFail(
       "snapshot",
       "LEGACY_IMPORT_BACKUP_SNAPSHOT_FAILED",
-      "legacy import backup staging directory could not be created",
+      `legacy import backup staging directory could not be created: ${failureCause(error)}`,
     );
   }
   let canonicalDirectory: string;
@@ -1872,7 +1960,7 @@ function normalizeSnapshotFailure(error: unknown): LegacyImportBackupError {
   if (error instanceof LegacyImportBackupError) return error;
   return new LegacyImportBackupError(
     "LEGACY_IMPORT_BACKUP_SNAPSHOT_FAILED",
-    "legacy import backup snapshot creation failed",
+    `legacy import backup snapshot creation failed: ${failureCause(error)}`,
     {},
     "snapshot",
     isSqliteBusy(error),
@@ -2299,7 +2387,7 @@ export function _verifyLegacyImportBackupSnapshotForTest(
       }
       verificationFail(
         "LEGACY_IMPORT_BACKUP_OPEN_FAILED",
-        "legacy import backup could not be opened through an independent read-only connection",
+        `legacy import backup could not be opened through an independent read-only connection: ${failureCause(error)}`,
       );
     }
 
@@ -2515,7 +2603,7 @@ export function _verifyLegacyImportBackupArtifactForTest(
     }
     verificationFail(
       "LEGACY_IMPORT_BACKUP_OPEN_FAILED",
-      "legacy import backup artifact could not be opened independently",
+      `legacy import backup artifact could not be opened independently: ${failureCause(error)}`,
     );
   }
 
@@ -2730,9 +2818,10 @@ function sealPreparedBackup(
       ...sealInput,
       backup_ref: preflight.destination_path,
     }));
-    const finalPath = join(
+    const finalPath = publishedBackupPath(
       preflight.destination_directory,
-      `${preflight.label}-${identityCandidate.backup_id.slice("sha256:".length)}.sqlite`,
+      preflight.label,
+      identityCandidate.backup_id,
     );
     const sealed = sealLegacyImportVerifiedBackup({ ...sealInput, backup_ref: finalPath });
     if (sealed.backup_id !== identityCandidate.backup_id) {
@@ -2942,7 +3031,7 @@ function verifyExistingPublishedBackup(
     preparationFail(
       "publication",
       "LEGACY_IMPORT_BACKUP_PUBLICATION_COLLISION",
-      "existing legacy import backup could not be opened independently",
+      `existing legacy import backup could not be opened independently: ${failureCause(error)}`,
       { final_path: finalPath },
     );
   }
@@ -3093,7 +3182,7 @@ function publishPreparedBackup(
       preparationFail(
         "publication",
         "LEGACY_IMPORT_BACKUP_PUBLICATION_FAILED",
-        "legacy import backup could not be published atomically without replacement",
+        `legacy import backup could not be published atomically without replacement: ${failureCause(error)}`,
         { final_path: finalPath },
       );
     }
@@ -3161,7 +3250,8 @@ function sweepStaleStagingDirectories(
   const prefix = `.${preflight.label}.staging-`;
   for (const entry of entries) {
     if (!entry.startsWith(prefix)) continue;
-    const ownerMatch = STAGING_OWNER_PATTERN.exec(entry.slice(prefix.length));
+    const suffix = entry.slice(prefix.length);
+    const ownerMatch = STAGING_OWNER_PATTERN.exec(suffix) ?? LEGACY_STAGING_OWNER_PATTERN.exec(suffix);
     if (ownerMatch?.groups === undefined) continue;
     const ownerPid = Number(ownerMatch.groups["pid"]);
     if (!Number.isSafeInteger(ownerPid) || ownerPid <= 0) continue;
@@ -3174,10 +3264,7 @@ function sweepStaleStagingDirectories(
     }
     if (ownerProcessExists) {
       const ownerIdentity = processStartIdentity(ownerPid);
-      if (
-        ownerIdentity === null
-        || ownerIdentity === `sha256:${ownerMatch.groups["identity"]}`
-      ) continue;
+      if (ownerIdentity === null || ownerIdentity.startsWith(`sha256:${ownerMatch.groups["identity"]}`)) continue;
     }
     const stalePath = join(preflight.destination_directory, entry);
     let stat: BigIntStats;
