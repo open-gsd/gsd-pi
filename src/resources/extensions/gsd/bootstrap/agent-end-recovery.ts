@@ -152,11 +152,13 @@ type ProviderModelFallbackParams = {
   unitType?: string;
   switchedNotify: (label: string) => void;
   refusedProvider?: string;
+  requestRejected?: boolean;
 };
 
 // A resumed or repeated unit gets a new object, so a repaired sign-in is eligible again.
 type UnitRun = NonNullable<typeof autoSession.currentUnit>;
 const refusedProviders = new WeakMap<UnitRun, Set<string>>();
+const requestRejections = new WeakMap<UnitRun, { models: Set<string>; reopened: boolean }>();
 const nextRepeatedEntry = new WeakMap<UnitRun, number>();
 
 /** Try configured fallbacks, then the start model unless the hook has its own list. Returns true if switched. */
@@ -171,6 +173,14 @@ async function tryProviderModelFallback(params: ProviderModelFallbackParams): Pr
     refused ??= new Set<string>();
     refused.add(params.refusedProvider.toLowerCase());
     refusedProviders.set(unit, refused);
+  }
+
+  // The session model can be outside the list. Its failure must not restart the list.
+  let rejected = unit && requestRejections.get(unit);
+  if (params.requestRejected && unit && rejectedProvider && rejectedId) {
+    rejected ??= { models: new Set<string>(), reopened: false };
+    rejected.models.add(`${rejectedProvider}/${rejectedId}`);
+    requestRejections.set(unit, rejected);
   }
 
   // Keep the same restrictions if a later turn fails for a different reason.
@@ -191,6 +201,7 @@ async function tryProviderModelFallback(params: ProviderModelFallbackParams): Pr
     for (let index = resumeAt ?? failed + 1; index < entries.length; index++) {
       const next = entries[index]!;
       if (repeated && unit) nextRepeatedEntry.set(unit, index + 1);
+      if (!repeated && rejected?.models.has(routes[index]!)) continue;
       const candidate = next.model;
       if (!candidate || refused?.has(candidate.provider.toLowerCase())) continue;
       if (strict) {
@@ -242,6 +253,7 @@ async function tryProviderModelFallback(params: ProviderModelFallbackParams): Pr
   if (
     sessionModel &&
     !(sessionModel.provider === rejectedProvider && sessionModel.id === rejectedId) &&
+    !rejected?.models.has(`${sessionModel.provider}/${sessionModel.id}`) &&
     !isModelUnavailable(basePath, sessionModel.provider, sessionModel.id)
   ) {
     const startModel = availableModels.find(
@@ -311,6 +323,7 @@ async function pauseForProviderModelRejection(
     ctx,
     pi,
     onFallback: options.onFallback,
+    requestRejected: true,
     rejectedProvider,
     rejectedId,
     basePath,
@@ -674,6 +687,16 @@ export async function handleAgentEnd(
     return;
   }
 
+  // Count progress even before a core retry. A read on every failed turn
+  // must not keep reopening the list for the rest of the unit.
+  const rejected = autoSession.currentUnit && requestRejections.get(autoSession.currentUnit);
+  if (rejected && !rejected.reopened && event.messages.some(message =>
+    isObjectRecord(message) && message.role === "toolResult" && message.isError === false
+  )) {
+    rejected.models.clear();
+    rejected.reopened = true;
+  }
+
   // #2218 — A run killed by timeout carries the origin through the agent_end
   // seam (pi-agent-core → session bridge). It must surface as a timeout
   // cancellation — retryable, user-visible, ledger-recorded — instead of
@@ -802,14 +825,18 @@ export async function handleAgentEnd(
       return;
     }
 
+    // The user may have switched models while the request was in flight.
+    const messageProvider = typeof lastMsg.provider === "string" ? lastMsg.provider.trim() : "";
+    const messageModel = typeof lastMsg.model === "string" ? lastMsg.model.trim() : "";
+    const rejectedProvider = messageProvider && messageModel ? messageProvider : ctx.model?.provider;
+    const rejectedId = messageProvider && messageModel ? messageModel : ctx.model?.id;
+
     // ── 1a. Unsupported-model: provider rejected this model for the current
     //        account/plan at request time (#4513).  Persist a block so the
     //        same dead model isn't reselected on the next /gsd auto restart,
     //        then try a fallback before pausing.
     if (cls.kind === "unsupported-model") {
       const dash = getAutoDashboardData();
-      const rejectedProvider = ctx.model?.provider;
-      const rejectedId = ctx.model?.id;
       const blockedLabel = rejectedProvider && rejectedId ? `${rejectedProvider}/${rejectedId}` : "current model";
       await pauseForProviderModelRejection(ctx, pi, {
         onFallback,
@@ -841,8 +868,6 @@ export async function handleAgentEnd(
     //        block the model: payload/schema bugs may be fixed without changing models.
     if (cls.kind === "model-error") {
       const dash = getAutoDashboardData();
-      const rejectedProvider = ctx.model?.provider;
-      const rejectedId = ctx.model?.id;
       const unitType = dash.currentUnit?.type;
       const modelConfig = unitType ? resolveModelWithFallbacksForUnit(unitType) : undefined;
       const guidance = resolveProviderErrorGuidance({
@@ -909,8 +934,9 @@ export async function handleAgentEnd(
         ctx,
         pi,
         onFallback,
-        rejectedProvider: ctx.model?.provider,
-        rejectedId: ctx.model?.id,
+        requestRejected: true,
+        rejectedProvider,
+        rejectedId,
         basePath: dash.basePath,
         unitType: dash.currentUnit?.type,
         switchedNotify: (label) =>
@@ -1027,7 +1053,6 @@ export async function handleAgentEnd(
 
     // Assistant prose alone must never authorize a paid fallback.
     const signInError = rawErrorMsg || (/^\s*provider error\b/i.test(displayMsg) ? displayMsg : "");
-    const messageProvider = typeof lastMsg.provider === "string" ? lastMsg.provider.trim() : "";
     const currentProvider = ctx.model?.provider?.trim();
     const provider = messageProvider || currentProvider;
     const renewal = provider && signInError === signInRenewalMessage(provider);
