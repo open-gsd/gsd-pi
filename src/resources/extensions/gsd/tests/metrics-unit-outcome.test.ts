@@ -204,19 +204,17 @@ test("#3317 a failed folder write logs a warning with no path", () => {
     snapshotUnitMetrics(mockCtx(), "execute-task", "M001/S01/T01", 1000, "test-model");
     drainLogs();
     rmSync(join(base, ".gsd", "runtime"), { recursive: true, force: true });
-    chmodSync(join(base, ".gsd"), 0o555);
+    writeFileSync(join(base, ".gsd", "runtime"), "not a directory\n");
     recordUnitOutcome({ type: "execute-task", id: "M001/S01/T01", startedAt: 1000 }, "completed");
-    chmodSync(join(base, ".gsd"), 0o755);
 
     const warnings = drainLogs().filter((entry) => entry.message.includes("recordUnitOutcome"));
     assert.ok(warnings.length > 0, "a failed save must log a warning");
     for (const warning of warnings) {
       assert.equal(warning.message.includes(base), false, warning.message);
       assert.equal(warning.message.includes("/"), false, warning.message);
-      assert.match(warning.message, /EACCES|EPERM|EROFS|ENOENT|unknown/);
+      assert.match(warning.message, /EACCES|EPERM|EROFS|ENOENT|ENOTDIR|EEXIST|unknown/);
     }
   } finally {
-    try { chmodSync(join(base, ".gsd"), 0o755); } catch { /* restored before cleanup */ }
     resetMetrics();
     rmSync(base, { recursive: true, force: true });
   }
