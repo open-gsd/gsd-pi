@@ -4,23 +4,20 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os'
 import { join, relative, resolve } from 'node:path'
 import test from 'node:test'
+import { pathToFileURL } from 'node:url'
 import { discoverExtensionEntryPaths } from '../extension-discovery.ts'
-import { buildResourceLoader } from '../resource-loader.ts'
 
 for (const [mode, args] of [
   ['screen', []],
   ['print', ['-p']],
+  ['explicit bundled file', ['-p']],
   ['RPC', ['--mode', 'rpc']],
   ['bare headless child', ['--mode', 'rpc', '--bare', '--append-system-prompt', 'Child instructions']],
   ['subagent', ['--mode', 'json', '-p', '--no-session', '--append-system-prompt', 'prompt.txt']],
 ] as const) {
-  test(mode + ' loads the enabled installed extensions', async t => {
+  test(mode + ' loads the enabled installed extensions', t => {
     const home = realpathSync(mkdtempSync(join(tmpdir(), 'gsd-print-extensions-')))
-    const original = process.cwd()
-    t.after(() => {
-      process.chdir(original)
-      rmSync(home, { recursive: true, force: true })
-    })
+    t.after(() => rmSync(home, { recursive: true, force: true }))
     const cwd = join(home, 'project')
     const gsd = join(home, '.gsd')
     const agent = join(gsd, 'agent')
@@ -50,6 +47,12 @@ for (const [mode, args] of [
     const pair = ['one.js', 'two.js']
     extension(gsd, 'shared', 'installed', pair)
     const project = join(cwd, '.gsd')
+    extension(project, 'gsd')
+    extension(project, 'subagent')
+    const localContext = extension(gsd, 'context7', 'installed-context7')
+    const bundledContext = join(agent, 'extensions', 'context7')
+    const noManifest = extension(gsd, 'no-manifest')
+    rmSync(join(noManifest, 'extension-manifest.json'))
     extension(project, 'project-local', 'project-local', pair)
     extension(agent, 'project-local', 'agent-copy', pair)
     extension(gsd, 'dev', 'installed-copy', pair)
@@ -87,19 +90,49 @@ for (const [mode, args] of [
       'dev/one.js', 'dev/two.js', 'excluded-but-included', 'folder', 'installed/one.js', 'installed/two.js',
       'manual', 'project-local/one.js', 'project-local/two.js',
     ]
+    const useBundle = mode === 'explicit bundled file'
+    if (useBundle) paths.push(join(bundledContext, 'index.js'))
+    else expected.push('installed-context7')
+
     function check(warnings: string) {
-      assert.deepEqual(readFileSync(marker, 'utf8').trim().split('\n').sort(), expected)
+      assert.deepEqual(readFileSync(marker, 'utf8').trim().split('\n').sort(), expected.sort())
       const skipped = warnings.split('\n').filter(line => line.includes('Skipping duplicate extension'))
+      const [omitted, selected] = useBundle ? [localContext, bundledContext] : [bundledContext, localContext]
+      assert.equal(skipped.filter(line => line.includes(`'context7' at ${omitted}. Using ${selected}.`)).length, 1, warnings)
       for (const copy of ['agent-copy', 'bundled', 'installed-copy', 'other-copy', 'folder-copy']) {
         assert.equal(skipped.filter(line => line.includes(copy)).length, 1, warnings)
       }
     }
 
+    const env: NodeJS.ProcessEnv = {
+      GIT_CEILING_DIRECTORIES: home,
+      EXPECT_PROMPT: args.some(arg => arg === '--append-system-prompt') ? '1' : '',
+      PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: home, USERPROFILE: home,
+      TMPDIR: home, TEMP: home, TMP: home, GSD_HOME: gsd, GSD_SKIP_RTK_INSTALL: '1',
+      BARE: args.some(arg => arg === '--bare') ? '1' : '',
+    }
+    const options = { cwd, env, encoding: 'utf8', timeout: 30_000, killSignal: 'SIGKILL' } as const
     if (mode === 'screen') {
-      process.chdir(cwd)
-      const loader = await buildResourceLoader(agent, { additionalExtensionPaths: paths })
-      await loader.reload()
-      check(loader.getExtensions().warnings?.map(w => w.warning).join('\n') ?? '')
+      // Keep background listeners from the real bundled extensions out of the test runner.
+      const url = pathToFileURL(resolve('dist/resource-loader.js')).href
+      const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
+        import assert from 'node:assert/strict'
+        import { initResources, buildResourceLoader } from ${JSON.stringify(url)}
+        const [agent, ...additionalExtensionPaths] = process.argv.slice(1)
+        initResources(agent)
+        const loader = await buildResourceLoader(agent, { additionalExtensionPaths })
+        await loader.reload()
+        const { extensions, warnings, errors } = loader.getExtensions()
+        const core = extensions.find(ext => ext.commands.has('gsd'))
+        assert.ok(core?.tools.has('gsd_decision_save'), JSON.stringify(errors))
+        assert.ok(core.handlers.get('tool_call')?.length >= 2)
+        assert.ok(extensions.some(ext => ext.tools.has('subagent')))
+        for (const item of warnings ?? []) console.error(item.warning)
+        process.exit(0)
+      `, agent, ...paths], options)
+      assert.ifError(result.error)
+      assert.equal(result.status, 0, result.stderr)
+      check(result.stderr)
       return
     }
 
@@ -109,13 +142,18 @@ for (const [mode, args] of [
       'export default function (pi) {',
       '  pi.on("session_start", (_event, ctx) => {',
       '    if (process.env.EXPECT_PROMPT && !ctx.getSystemPrompt().includes("Child instructions")) process.exit(2)',
-      '    const listed = pi.getCommands().some(command => command.name === "skill:user-example")',
+      '    const commands = pi.getCommands().map(command => command.name)',
+      '    const tools = pi.getAllTools().map(tool => tool.name)',
+      '    if (!commands.includes("gsd") || !tools.includes("gsd_decision_save")) process.exit(4)',
+      '    if (!process.env.GSD_SUBAGENT_CHILD && !tools.includes("subagent")) process.exit(5)',
+      '    const listed = commands.includes("skill:user-example")',
       '    if (listed === (process.env.BARE === "1")) process.exit(3)',
       '    process.exit(0)',
       '  })',
       '}',
     ].join('\n'))
     if (mode === 'subagent') {
+      env.GSD_SUBAGENT_CHILD = '1'
       // The parent forwards every bundled path, remapped to the agent directory.
       const bundled = resolve('dist/resources/extensions')
       for (const file of discoverExtensionEntryPaths(bundled)) {
@@ -123,16 +161,8 @@ for (const [mode, args] of [
       }
     }
     paths.push(explicit)
-    const result = spawnSync(process.execPath, [resolve('dist/loader.js'), ...args, ...paths.flatMap(path => ['--extension', path])], {
-      cwd, encoding: 'utf8', timeout: 30_000, killSignal: 'SIGKILL',
-      env: {
-        GIT_CEILING_DIRECTORIES: home,
-        EXPECT_PROMPT: args.some(arg => arg === '--append-system-prompt') ? '1' : '',
-        PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: home, USERPROFILE: home,
-        TMPDIR: home, TEMP: home, TMP: home, GSD_HOME: gsd, GSD_SKIP_RTK_INSTALL: '1',
-        BARE: args.some(arg => arg === '--bare') ? '1' : '',
-      },
-    })
+    const extensionArgs = paths.flatMap(path => ['--extension', path])
+    const result = spawnSync(process.execPath, [resolve('dist/loader.js'), ...extensionArgs, ...args], options)
     assert.ifError(result.error)
     assert.equal(result.status, 0, result.stderr)
     check(result.stderr)

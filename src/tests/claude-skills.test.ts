@@ -49,6 +49,8 @@ test('Claude skills load after bundled skills and the cache agrees with the cata
 
 test('starting in the home directory loads the user skill once', async t => {
   const { home, agent } = fixture(t)
+  // When the folders coincide, only user settings should select the user skill.
+  writeFileSync(join(home, '.gsd', 'settings.json'), JSON.stringify({ skills: ['!user-skill'] }))
   process.chdir(home)
   const loader = await buildResourceLoader(agent)
   await loader.reload()
