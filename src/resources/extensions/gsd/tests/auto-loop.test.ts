@@ -8351,12 +8351,14 @@ async function waitForUnitStart(): Promise<void> {
   assert.equal(_hasPendingResolveForTest(), true, "unit should be awaiting agent_end");
 }
 
-function writePauseRow(s: ReturnType<typeof makeLoopSession>, pauseReason: string): void {
+type OutcomePauseMode = "normal" | "refused-route" | "missing-row" | "user-request" | "other-unit" | "earlier-start";
+
+function writePauseRow(s: ReturnType<typeof makeLoopSession>, pauseReason: string, mode?: OutcomePauseMode): void {
   openAutoPause({
-    blockerKind: "machine_fixable",
+    blockerKind: mode === "user-request" ? "user_request" : "machine_fixable",
     dispatchId: null,
     milestoneId: "M001",
-    unitType: s.currentUnit?.type,
+    unitType: mode === "other-unit" ? "research-slice" : s.currentUnit?.type,
     unitId: s.currentUnit?.id,
     worktreePath: s.basePath,
     originalBasePath: s.basePath,
@@ -8366,7 +8368,7 @@ function writePauseRow(s: ReturnType<typeof makeLoopSession>, pauseReason: strin
     autoStartTime: s.autoStartTime,
     milestoneLock: null,
     pauseReason,
-    pausedAt: new Date().toISOString(),
+    pausedAt: new Date(mode === "earlier-start" ? s.currentUnit.startedAt - 1 : Date.now()).toISOString(),
   });
 }
 
@@ -8375,7 +8377,8 @@ async function runOutcomeLoop(
   opts: {
     dispatches: number;
     onVerification: (n: number, s: ReturnType<typeof makeLoopSession>) => Promise<"continue" | "retry" | "pause" | "abort"> | "continue" | "retry" | "pause" | "abort";
-    pauseMode?: "normal" | "refused-route" | "missing-row";
+    pauseMode?: OutcomePauseMode;
+    projectSetup?: boolean;
     retryStops?: boolean;
     stopDuringFinalize?: boolean;
     userPauseDuringFinalize?: boolean;
@@ -8397,7 +8400,7 @@ async function runOutcomeLoop(
   const ctx = makeOutcomeCtx();
   const pi = makeMockPi();
   const s = makeLoopSession({
-    currentMilestoneId: "M001",
+    currentMilestoneId: opts.projectSetup ? null : "M001",
     ...(opts.basePath ? { basePath: opts.basePath } : {}),
   });
   if (opts.milestoneComplete) {
@@ -8405,8 +8408,10 @@ async function runOutcomeLoop(
   }
   if (!opts.basePath) {
     openLoopDatabase(t, s);
-    insertMilestone({ id: "M001", title: "Test Milestone", status: "active" });
-    insertSlice({ id: "S01", milestoneId: "M001", title: "Test Slice", status: "pending" });
+    if (!opts.projectSetup) {
+      insertMilestone({ id: "M001", title: "Test Milestone", status: "active" });
+      insertSlice({ id: "S01", milestoneId: "M001", title: "Test Slice", status: "pending" });
+    }
   } else {
     openDatabase(join(s.basePath, ".gsd", "gsd.db"));
     closeAutoPause();
@@ -8455,7 +8460,8 @@ async function runOutcomeLoop(
         return "continue" as const;
       }
       if (opts.userStopDuringFinalize && verificationCalls >= 2) {
-        // A stop resets the session: active false, paused false, milestone cleared.
+        // resetAfterStop also clears the turn that was being finalized.
+        s.currentTurnId = null;
         s.active = false;
         s.paused = false;
         s.currentMilestoneId = null;
@@ -8479,6 +8485,7 @@ async function runOutcomeLoop(
             opts.pauseMode === "refused-route"
               ? `${TASK_ROUTE_CONFLICT_PREFIX}another stored operation holds the route`
               : "verification needs a person",
+            opts.pauseMode,
           );
         }
         s.clearCurrentUnit();
@@ -8488,6 +8495,17 @@ async function runOutcomeLoop(
     },
   });
 
+  if (opts.projectSetup) {
+    s.orchestration = {
+      ...createLoopTestOrchestration(ctx, pi, s, deps),
+      advance: async () => ({
+        kind: "advanced",
+        unit: { unitType: "research-project", unitId: "RESEARCH-PROJECT" },
+        stateSnapshot: { phase: "pre-planning", activeMilestone: null, registry: [], blockers: [] },
+        dispatchId: 1,
+      }),
+    };
+  }
   if (opts.retryStops) {
     s.orchestration = {
       start: async () => ({ kind: "started" as const }),
@@ -8780,5 +8798,57 @@ test("#3317 a finished milestone still records completed", async (t) => {
   assert.deepEqual(ledgerOutcomes(s.basePath), ["completed"]);
 });
 
+test("#3317 project setup can finish before the first milestone", async (t) => {
+  const s = await runOutcomeLoop(t, {
+    dispatches: 1,
+    projectSetup: true,
+    onVerification: (_n, session) => {
+      session.active = false;
+      return "continue";
+    },
+  });
+  assert.equal(s.currentMilestoneId, null);
+  assert.deepEqual(ledgerOutcomes(s.basePath), ["completed"]);
+});
 
+test("#3317 a stop in progress before milestone cleanup keeps a repeated unit visible", async (t) => {
+  const s = await runOutcomeLoop(t, {
+    dispatches: 2,
+    onVerification: (n, session) => {
+      if (n === 1) {
+        markRetry(session, n, "stop-in-progress");
+        return "retry";
+      }
+      session.stopInProgress = true;
+      session.active = false;
+      return "continue";
+    },
+  });
+  assert.equal(s.currentMilestoneId, "M001");
+  assert.deepEqual(ledgerOutcomes(s.basePath), ["retry", undefined]);
+  assert.equal(stuckFindings(s.basePath).length, 1);
+});
 
+test("#3317 a stop during retry closeout leaves the outcome absent", async (t) => {
+  const s = await runOutcomeLoop(t, {
+    dispatches: 1,
+    onVerification: (n, session) => {
+      markRetry(session, n, "interrupted-retry");
+      session.stopInProgress = true;
+      session.active = false;
+      return "retry";
+    },
+  });
+  assert.deepEqual(ledgerOutcomes(s.basePath), [undefined]);
+});
+
+for (const pauseMode of ["user-request", "other-unit", "earlier-start"] as const) {
+  test(`#3317 verification cannot claim this pause (${pauseMode})`, async (t) => {
+    const s = await runOutcomeLoop(t, {
+      dispatches: 1,
+      pauseMode,
+      onVerification: () => "pause",
+    });
+    assert.deepEqual(ledgerOutcomes(s.basePath), [undefined]);
+  });
+}

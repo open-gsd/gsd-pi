@@ -297,6 +297,17 @@ test("#3317 retry then unknown stays reported", () => {
   assert.ok(anomalies[0]?.summary.includes("2 times"));
 });
 
+test("#3317 an older duplicate cannot hide a newer unknown outcome", () => {
+  const newer = makeUnit({ startedAt: 2000, finishedAt: 3000 });
+  const older = withOutcome(2000, "completed");
+  for (const snapshots of [[newer, older], [older, newer]]) {
+    const anomalies: ForensicAnomaly[] = [];
+    detectStuckLoops([withOutcome(1000, "retry"), ...snapshots], anomalies);
+    assert.equal(anomalies.length, 1);
+    assert.match(anomalies[0].summary, /2 times/);
+  }
+});
+
 test("#3317 four retries then completed stays reported", () => {
   const anomalies: ForensicAnomaly[] = [];
   detectStuckLoops([

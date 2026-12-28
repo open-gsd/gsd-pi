@@ -995,7 +995,7 @@ function loadLedger(base: string): MetricsLedger {
  * produce duplicate entries on disk despite the in-memory idempotency guard
  * in snapshotUnitMetrics(). See #1943.
  */
-function deduplicateUnits(units: UnitMetrics[]): UnitMetrics[] {
+export function deduplicateUnits(units: UnitMetrics[]): UnitMetrics[] {
   const map = new Map<string, UnitMetrics>();
   for (const u of units) {
     const key = `${u.type}\0${u.id}\0${u.startedAt}`;

@@ -160,12 +160,14 @@ function resolvePresentVerificationFailureMarker(unitType: string, unitId: strin
   return readStoredCloseoutRefusal(unitType, unitId);
 }
 
-/** A verification pause is normal when the open pause row is for this unit and is not a refused recovery route. */
-function isNormalVerificationPause(unitId: string): boolean {
+/** Only a verification pause for this start can explain a normal repeat. */
+function isNormalVerificationPause(unit: { type: string; id: string; startedAt: number }): boolean {
   try {
     const pause = readOpenAutoPause();
-    if (!pause || pause.unitId !== unitId) return false;
-    return !(pause.pauseReason ?? "").includes(TASK_ROUTE_CONFLICT_PREFIX);
+    if (!pause || pause.unitType !== unit.type || pause.unitId !== unit.id) return false;
+    if (!pause.blockerKind || pause.blockerKind === "user_request" || !pause.pauseReason) return false;
+    return !!pause.pausedAt && Date.parse(pause.pausedAt) >= unit.startedAt
+      && !pause.pauseReason.includes(TASK_ROUTE_CONFLICT_PREFIX);
   } catch {
     return false;
   }
@@ -1948,6 +1950,9 @@ export async function autoLoop(
         unitId: iterData.unitId,
       });
       const finalizeIterData = iterData;
+      // stopAuto sets stopInProgress before its first await. Reset clears the
+      // turn id, so a late finalizer cannot write after stop or into a new turn.
+      const canRecordOutcome = () => !s.stopInProgress && s.currentTurnId === turnId;
       // Finalize and a pause clear s.currentUnit, so keep the ledger key first.
       const outcomeUnit = s.currentUnit
         ? { type: s.currentUnit.type, id: s.currentUnit.id, startedAt: s.currentUnit.startedAt }
@@ -2071,7 +2076,7 @@ export async function autoLoop(
           finishRetryCloseoutPause(retryStopReason);
           break;
         }
-        if (outcomeUnit) recordUnitOutcome(outcomeUnit, "retry");
+        if (outcomeUnit && canRecordOutcome() && !s.paused) recordUnitOutcome(outcomeUnit, "retry");
         finishIncompleteIteration({
           status: "retry",
           reason: "finalize-retry",
@@ -2090,14 +2095,10 @@ export async function autoLoop(
 
       if (finalizeStatus === "completed") checkpointStage("closeout");
       await closeRun("completed", "iteration-complete");
-      if (outcomeUnit) {
-        // A user stop resets the session: paused is false and the milestone is cleared.
-        // A finished milestone still has its id here, because stopAuto waits until the
-        // iteration ends. Tests also end a real completion with the milestone still set.
-        const userStopped = !s.paused && s.currentMilestoneId == null && finalizeReason !== "milestone-complete";
-        if (finalizeStatus === "completed" && !s.paused && !userStopped) {
+      if (outcomeUnit && canRecordOutcome()) {
+        if (finalizeStatus === "completed" && !s.paused) {
           recordUnitOutcome(outcomeUnit, "completed");
-        } else if (finalizeReason === "verification-pause" && isNormalVerificationPause(outcomeUnit.id)) {
+        } else if (finalizeReason === "verification-pause" && s.paused && isNormalVerificationPause(outcomeUnit)) {
           recordUnitOutcome(outcomeUnit, "paused");
         }
       }

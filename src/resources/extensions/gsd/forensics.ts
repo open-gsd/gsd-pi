@@ -18,7 +18,7 @@ import { extractTrace, type ExecutionTrace } from "./session-forensics.js";
 import { nativeParseJsonlTail } from "./native-parser-bridge.js";
 import { MAX_JSONL_BYTES, parseJSONL } from "./jsonl-utils.js";
 import {
-  loadLedgerFromDisk, getAverageCostPerUnitType, getProjectTotals,
+  deduplicateUnits, loadLedgerFromDisk, getAverageCostPerUnitType, getProjectTotals,
   formatCost, formatTokenCount, type UnitMetrics, type MetricsLedger,
 } from "./metrics.js";
 import { readCrashLock, isLockProcessAlive, formatCrashInfo, type LockData } from "./crash-recovery.js";
@@ -767,17 +767,6 @@ function getDbCompletionCounts(): DbCompletionCounts | null {
 /** Largest built-in verification retry budget. More repeats than this stay reported. */
 const MAX_NORMAL_REPEATS = 3;
 
-function uniqueStartsByTime(rows: UnitMetrics[]): UnitMetrics[] {
-  const byStart = new Map<number, UnitMetrics>();
-  for (const row of rows) {
-    const existing = byStart.get(row.startedAt);
-    if (!existing || (row.outcome && !existing.outcome) || row.finishedAt > existing.finishedAt) {
-      byStart.set(row.startedAt, row);
-    }
-  }
-  return Array.from(byStart.values());
-}
-
 function isKnownOutcome(start: UnitMetrics): boolean {
   return start.outcome === "completed" || start.outcome === "retry" || start.outcome === "paused";
 }
@@ -830,12 +819,12 @@ export function detectStuckLoops(units: UnitMetrics[], anomalies: ForensicAnomal
   for (const [key, sessionBuckets] of dispatchMap) {
     const isParallelResearchSentinel = key.endsWith("/parallel-research");
     const completedLimit = isParallelResearchSentinel ? 2 : 1;
-    const unitStarts = uniqueStartsByTime(Array.from(sessionBuckets.values()).flat());
+    const unitStarts = deduplicateUnits(Array.from(sessionBuckets.values()).flat());
     const unitIsNormal = isNormalRepeatUnit(unitStarts, completedLimit);
     if (unitIsNormal) continue;
     const countedBuckets = new Map<string, UnitMetrics[]>();
     for (const [sessionKey, rows] of sessionBuckets) {
-      countedBuckets.set(sessionKey, uniqueStartsByTime(rows));
+      countedBuckets.set(sessionKey, deduplicateUnits(rows));
     }
 
     const hasSessionAwareData = Array.from(sessionBuckets.keys()).some((sessionKey) => sessionKey !== "__legacy__");
@@ -850,7 +839,7 @@ export function detectStuckLoops(units: UnitMetrics[], anomalies: ForensicAnomal
         ? Array.from(countedBuckets.values()).flat()
         : (countedBuckets.get("__legacy__") ?? []);
       const newestStart = countedRows.reduce((max, row) => Math.max(max, row.startedAt), 0);
-      const legacyCount = uniqueStartsByTime(sessionBuckets.get("__legacy__") ?? []).length;
+      const legacyCount = countedBuckets.get("__legacy__")?.length ?? 0;
       stuck.push({
         type: "stuck-loop",
         severity: count >= 3 ? "error" : "warning",
