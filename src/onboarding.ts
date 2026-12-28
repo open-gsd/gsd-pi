@@ -26,7 +26,7 @@ import {
   markStepSkipped,
   isOnboardingComplete,
 } from './resources/extensions/gsd/onboarding-state.js'
-import { getLlmProviderIds } from './resources/extensions/gsd/setup-catalog.js'
+import { ANTHROPIC_VERTEX_ID, ANTHROPIC_VERTEX_NOTICE, getLlmProviderIds } from './resources/extensions/gsd/setup-catalog.js'
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -60,6 +60,8 @@ type PicoModule = {
 
 interface RunOnboardingOptions {
   runtime?: ModelRuntime
+  /** Default provider from settings.json. */
+  defaultProvider?: string
   /** Show logo + intro banner. Disable when onboarding is launched inside an active TUI session. */
   showIntro?: boolean
 }
@@ -95,7 +97,6 @@ const TOOL_KEYS: ToolKeyConfig[] = [
 const LLM_PROVIDER_IDS = Array.from(new Set([
   ...getLlmProviderIds(),
   'kimi-coding',
-  'anthropic-vertex',
   'ollama',
 ]))
 
@@ -253,6 +254,11 @@ async function runStep<T>(
 
 // ─── Public API ───────────────────────────────────────────────────────────────
 
+/** True when the user's own models.json does not give Anthropic Vertex any models. */
+function vertexHasNoModels(runtime?: Pick<ModelRuntime, 'getModels'>): boolean {
+  return !runtime?.getModels(ANTHROPIC_VERTEX_ID).length
+}
+
 /**
  * Determine if the onboarding wizard should run.
  *
@@ -263,15 +269,20 @@ async function runStep<T>(
  * Returns false (skip wizard) when:
  * - Any LLM provider is already available via auth.json, env vars, runtime overrides, or fallback auth
  * - A default provider is already configured in settings (covers extension-based providers
- *   that may not require credentials in auth.json)
+ *   that may not require credentials in auth.json), except Anthropic Vertex without models
  * - Not a TTY (piped input, subagent, CI)
  */
-export function shouldRunOnboarding(authStorage: AuthStorage, settingsDefaultProvider?: string): boolean {
+export function shouldRunOnboarding(
+  authStorage: AuthStorage,
+  settingsDefaultProvider?: string,
+  runtime?: Pick<ModelRuntime, 'getModels'>,
+): boolean {
   if (!process.stdin.isTTY) return false
   // Explicit completion record wins — user has already finished onboarding (and
   // our flowVersion hasn't bumped since).
   if (isOnboardingComplete()) return false
-  if (settingsDefaultProvider) return false
+  const staleVertexDefault = settingsDefaultProvider === ANTHROPIC_VERTEX_ID && vertexHasNoModels(runtime)
+  if (settingsDefaultProvider && !staleVertexDefault) return false
   // Check if any LLM provider has credentials
   const hasLlmAuth = LLM_PROVIDER_IDS.some(id => authStorage.hasAuth(id))
   return !hasLlmAuth
@@ -315,7 +326,7 @@ export async function runOnboarding(
   const completedSteps: string[] = []
 
   // ── LLM Provider Selection ────────────────────────────────────────────────
-  const llmResult = await runStep(p, 'LLM setup failed', () => runLlmStep(p, pc, authStorage, opts.runtime), {
+  const llmResult = await runStep(p, 'LLM setup failed', () => runLlmStep(p, pc, authStorage, opts.runtime, opts.defaultProvider), {
     cancelMessage: 'Setup cancelled — you can run /gsd onboarding --resume later.',
     errorInfo: 'You can configure your LLM provider later with /login inside GSD.',
   })
@@ -391,7 +402,16 @@ export async function runOnboarding(
 
 // ─── LLM Authentication Step ──────────────────────────────────────────────────
 
-export async function runLlmStep(p: ClackModule, pc: PicoModule, authStorage: AuthStorage, runtime?: ModelRuntime): Promise<boolean> {
+export async function runLlmStep(
+  p: ClackModule,
+  pc: PicoModule,
+  authStorage: AuthStorage,
+  runtime?: ModelRuntime,
+  defaultProvider?: string,
+): Promise<boolean> {
+  const usedVertex = defaultProvider === ANTHROPIC_VERTEX_ID || authStorage.hasAuth(ANTHROPIC_VERTEX_ID)
+  if (usedVertex && vertexHasNoModels(runtime)) p.log.warn(ANTHROPIC_VERTEX_NOTICE)
+
   // Build the OAuth provider list dynamically from what's registered
   const oauthProviders = authStorage.getOAuthProviders()
   const oauthMap = new Map(oauthProviders.map(op => [op.id, op]))

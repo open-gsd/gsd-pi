@@ -6,6 +6,7 @@ import {
   BRAVE_TOOL_NAMES,
   CUSTOM_SEARCH_TOOL_NAMES,
   MAX_NATIVE_SEARCHES_PER_SESSION,
+  supportsNativeWebSearch,
   type NativeSearchPI,
 } from "../resources/extensions/search-the-web/native-search.ts";
 
@@ -1285,31 +1286,10 @@ test("#4478 claude-code OAuth provider injects native web_search", async () => {
   );
 });
 
-test("#4478 anthropic-vertex provider injects native web_search", async () => {
-  const pi = createMockPI();
-  registerNativeSearchHooks(pi);
-
-  await pi.fire("model_select", {
-    type: "model_select",
-    model: { provider: "anthropic-vertex", api: "anthropic-vertex", name: "claude-sonnet-4-6" },
-    previousModel: undefined,
-    source: "set",
-  });
-
-  const payload: Record<string, unknown> = {
-    model: "claude-sonnet-4-6",
-    tools: [{ name: "bash", type: "custom" }],
-  };
-  const result = await pi.fire("before_provider_request", {
-    type: "before_provider_request",
-    payload,
-    model: { provider: "anthropic-vertex", id: "claude-sonnet-4-6", api: "anthropic-vertex" },
-  });
-  const tools = ((result as any)?.tools ?? payload.tools) as any[];
-  assert.ok(
-    tools.some((t) => t.type === "web_search_20250305"),
-    "Should inject native web_search for anthropic-vertex",
-  );
+test("anthropic-vertex is not a native web search provider", () => {
+  assert.equal(supportsNativeWebSearch({ provider: "anthropic-vertex", api: "anthropic-vertex" }), false);
+  assert.equal(supportsNativeWebSearch({ provider: "anthropic-vertex", api: "anthropic-messages" }), false);
+  assert.equal(supportsNativeWebSearch({ provider: "anthropic", api: "anthropic-messages" }), true);
 });
 
 test("#4478 vercel-ai-gateway with anthropic-messages api injects native web_search", async () => {

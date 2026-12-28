@@ -12,7 +12,7 @@
  *   - summariseProviderIssues compaction
  */
 
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync, chmodSync } from "node:fs";
 import { delimiter, join } from "node:path";
@@ -639,76 +639,53 @@ test("runProviderChecks reports ok via Copilot auth.json for Anthropic", () => {
   });
 });
 
-test("runProviderChecks uses provider-qualified anthropic-vertex model IDs", () => {
-  const tmpHome = realpathSync(mkdtempSync(join(tmpdir(), "gsd-providers-vertex-prefix-home-")));
-  const repo = realpathSync(mkdtempSync(join(tmpdir(), "gsd-providers-vertex-prefix-repo-")));
+/** Run the checks in a throwaway project whose execution model is `models`, with the given files in ~/.gsd/agent. */
+function checkVertexProject(t: TestContext, models: string[], agentFiles: Record<string, unknown> = {}) {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "gsd-providers-vertex-home-")));
+  const repo = realpathSync(mkdtempSync(join(tmpdir(), "gsd-providers-vertex-repo-")));
+  t.after(() => {
+    rmSync(repo, { recursive: true, force: true });
+    rmSync(home, { recursive: true, force: true });
+  });
   mkdirSync(join(repo, ".gsd"), { recursive: true });
-  writeFileSync(
-    join(repo, ".gsd", "PREFERENCES.md"),
-    [
-      "---",
-      "token_profile: burn-max",
-      "models:",
-      "  execution: anthropic-vertex/claude-sonnet-4-6",
-      "---",
-      "",
-    ].join("\n"),
-  );
+  mkdirSync(join(home, ".gsd", "agent"), { recursive: true });
+  writeFileSync(join(repo, ".gsd", "PREFERENCES.md"), ["---", "token_profile: burn-max", "models:", ...models, "---", ""].join("\n"));
+  for (const [name, content] of Object.entries(agentFiles)) {
+    writeFileSync(join(home, ".gsd", "agent", name), JSON.stringify(content));
+  }
 
+  let results: ProviderCheckResult[] = [];
   withEnv({
-    HOME: tmpHome,
+    HOME: home,
+    GSD_HOME: join(home, ".gsd"),
     ANTHROPIC_API_KEY: undefined,
     ANTHROPIC_OAUTH_TOKEN: undefined,
     ANTHROPIC_VERTEX_PROJECT_ID: "vertex-project",
-  }, () => {
-    withCwd(repo, () => {
-      const results = runProviderChecks();
-      const vertex = results.find(r => r.name === "anthropic-vertex");
-      const anthropic = results.find(r => r.name === "anthropic");
-      assert.ok(vertex, "anthropic-vertex result should exist");
-      assert.equal(vertex!.status, "ok", "should accept ANTHROPIC_VERTEX_PROJECT_ID as configured");
-      assert.ok(!anthropic || !anthropic.required, "plain anthropic should not be required for anthropic-vertex config");
-    });
-  });
+  }, () => withCwd(repo, () => { results = runProviderChecks(); }));
+  return results;
+}
 
-  rmSync(repo, { recursive: true, force: true });
-  rmSync(tmpHome, { recursive: true, force: true });
+test("runProviderChecks reports anthropic-vertex as a provider without models, also with a stored sign-in", (t) => {
+  const signIn = { "auth.json": { "anthropic-vertex": { type: "api_key", key: PRESENT_TEST_VALUE } } };
+  for (const models of [
+    ["  execution: anthropic-vertex/claude-sonnet-4-6"],
+    ["  execution:", "    model: claude-sonnet-4-6", "    provider: anthropic-vertex"],
+  ]) {
+    const results = checkVertexProject(t, models, signIn);
+    const vertex = results.find(r => r.name === "anthropic-vertex");
+    assert.equal(vertex?.status, "error");
+    assert.match(vertex!.message, /Anthropic Vertex\) has no models in this version/);
+    assert.equal(vertex!.detail, undefined, "no advice to set a Vertex variable");
+    assert.ok(!results.some(r => r.name === "anthropic"), "plain anthropic is not required");
+    assert.match(summariseProviderIssues(results) ?? "", /Anthropic Vertex has no models/);
+  }
 });
 
-test("runProviderChecks uses object provider field for anthropic-vertex models", () => {
-  const tmpHome = realpathSync(mkdtempSync(join(tmpdir(), "gsd-providers-vertex-provider-home-")));
-  const repo = realpathSync(mkdtempSync(join(tmpdir(), "gsd-providers-vertex-provider-repo-")));
-  mkdirSync(join(repo, ".gsd"), { recursive: true });
-  writeFileSync(
-    join(repo, ".gsd", "PREFERENCES.md"),
-    [
-      "---",
-      "models:",
-      "  execution:",
-      "    model: claude-sonnet-4-6",
-      "    provider: anthropic-vertex",
-      "---",
-      "",
-    ].join("\n"),
-  );
-
-  withEnv({
-    HOME: tmpHome,
-    ANTHROPIC_API_KEY: undefined,
-    ANTHROPIC_OAUTH_TOKEN: undefined,
-    ANTHROPIC_VERTEX_PROJECT_ID: undefined,
-  }, () => {
-    withCwd(repo, () => {
-      const results = runProviderChecks();
-      const vertex = results.find(r => r.name === "anthropic-vertex");
-      assert.ok(vertex, "anthropic-vertex result should exist");
-      assert.equal(vertex!.status, "error", "missing vertex config should be reported against anthropic-vertex");
-      assert.ok(vertex!.detail?.includes("ANTHROPIC_VERTEX_PROJECT_ID"), "should point to vertex setup");
-    });
+test("runProviderChecks accepts anthropic-vertex when models.json defines it as a proxy", (t) => {
+  const results = checkVertexProject(t, ["  execution: anthropic-vertex/claude-sonnet-4-6"], {
+    "models.json": { providers: { "anthropic-vertex": { apiKey: PRESENT_TEST_VALUE } } },
   });
-
-  rmSync(repo, { recursive: true, force: true });
-  rmSync(tmpHome, { recursive: true, force: true });
+  assert.equal(results.find(r => r.name === "anthropic-vertex")?.status, "ok");
 });
 
 // ─── Cross-provider routing: Codex & Gemini CLI (#2922) ────────────────────

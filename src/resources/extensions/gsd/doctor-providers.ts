@@ -20,6 +20,7 @@ import { getEnvApiKey } from "@gsd/pi-ai";
 import { isCursorAgentReady, settleCursorAgentReadiness } from "../cursor-cli/readiness.js";
 import { loadEffectiveGSDPreferences } from "./preferences.js";
 import { getAuthPath, PROVIDER_REGISTRY, supportsBrowserOAuth, type ProviderCategory } from "./key-manager.js";
+import { ANTHROPIC_VERTEX_ID, ANTHROPIC_VERTEX_NOTICE } from "./setup-catalog.js";
 
 // ── Types ──────────────────────────────────────────────────────────────────────
 
@@ -79,7 +80,6 @@ function modelToProviderId(model: string): string | null {
     const prefix = rawPrefix.toLowerCase();
     // Map known prefixes to registry IDs
     const prefixMap: Record<string, string> = {
-      "anthropic-vertex": "anthropic-vertex",
       openrouter: "openrouter",
       groq: "groq",
       mistral: "mistral",
@@ -318,10 +318,6 @@ async function loadModelsJsonApiKeyCache(): Promise<Set<string>> {
 function resolveKeyFromAuthOrEnv(providerId: string): KeyLookup | null {
   const info = PROVIDER_REGISTRY.find(p => p.id === providerId);
 
-  if (providerId === "anthropic-vertex" && process.env.ANTHROPIC_VERTEX_PROJECT_ID) {
-    return { found: true, source: "env", backedOff: false };
-  }
-
   // Check auth.json
   const authPath = getAuthPath();
   if (existsSync(authPath)) {
@@ -433,10 +429,20 @@ function checkLlmProviders(): ProviderCheckResult[] {
       });
       continue;
     }
+    // A stored sign-in does not help here. Only the user's own models.json entry can give it models.
+    if (providerId === ANTHROPIC_VERTEX_ID && !hasModelsJsonApiKey(providerId)) {
+      results.push({
+        name: providerId,
+        label: "Anthropic Vertex",
+        category: "llm",
+        status: "error",
+        message: ANTHROPIC_VERTEX_NOTICE,
+        required: true,
+      });
+      continue;
+    }
     const info = PROVIDER_REGISTRY.find(p => p.id === providerId);
-    const label = providerId === "anthropic-vertex"
-      ? "Anthropic Vertex"
-      : info?.label ?? providerId;
+    const label = info?.label ?? providerId;
     const lookup = resolveKey(providerId);
 
     if (!lookup.found) {
@@ -457,18 +463,14 @@ function checkLlmProviders(): ProviderCheckResult[] {
         continue;
       }
 
-      const envVar = providerId === "anthropic-vertex"
-        ? "ANTHROPIC_VERTEX_PROJECT_ID"
-        : info?.envVar ?? `${providerId.toUpperCase()}_API_KEY`;
+      const envVar = info?.envVar ?? `${providerId.toUpperCase()}_API_KEY`;
       results.push({
         name: providerId,
         label,
         category: "llm",
         status: "error",
         message: `${label} — not configured`,
-        detail: providerId === "anthropic-vertex"
-          ? "Set ANTHROPIC_VERTEX_PROJECT_ID and authenticate with Google ADC"
-          : info && supportsBrowserOAuth(info)
+        detail: info && supportsBrowserOAuth(info)
           ? `Run /gsd keys to authenticate`
           : `Set ${envVar} or run /gsd keys`,
         required: true,
@@ -680,7 +682,9 @@ export function summariseProviderIssues(results: ProviderCheckResult[]): string 
   if (errors.length === 0 && warnings.length === 0) return null;
 
   const parts: string[] = [];
-  if (errors.length > 0) parts.push(`✗ ${errors[0].label} key missing`);
+  if (errors.length > 0) {
+    parts.push(`✗ ${errors[0].label} ${errors[0].name === ANTHROPIC_VERTEX_ID ? "has no models" : "key missing"}`);
+  }
   if (warnings.length > 0 && errors.length === 0) parts.push(`⚠ ${warnings[0].label} backed off`);
   if (errors.length + warnings.length > 1) parts.push(`(+${errors.length + warnings.length - 1} more)`);
 

@@ -693,8 +693,9 @@ configureHttpDispatcher(settingsManager.getHttpIdleTimeoutMs())
 markStartup('configureHttpDispatcher')
 
 // Run onboarding wizard on first launch (no LLM provider configured)
-if (!isPrintMode && shouldRunOnboarding(authStorage, settingsManager.getDefaultProvider())) {
-  await runOnboarding(authStorage, { runtime: modelRegistry.getModelRuntime() })
+const defaultProvider = settingsManager.getDefaultProvider()
+if (!isPrintMode && shouldRunOnboarding(authStorage, defaultProvider, modelRegistry.getModelRuntime())) {
+  await runOnboarding(authStorage, { runtime: modelRegistry.getModelRuntime(), defaultProvider })
 
   // Clean up stdin state left by @clack/prompts.
   // readline.emitKeypressEvents() adds a permanent data listener and

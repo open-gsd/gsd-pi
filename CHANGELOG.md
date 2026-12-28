@@ -8,6 +8,9 @@ This changelog starts from the `open-gsd/gsd-pi` ownership baseline. Earlier pro
 
 ## [Unreleased]
 
+### Fixed
+- **setup**: stop offering Claude through Google Cloud (Anthropic Vertex), which has had no models since 1.24.0; a stored sign-in is kept but no longer counts as a working setup
+
 ## [1.24.0] - 2026-12-28
 
 ### Breaking Changes

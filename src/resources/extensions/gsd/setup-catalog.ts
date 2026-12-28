@@ -99,6 +99,11 @@ export function getRemoteProviders(): ProviderInfo[] {
   return PROVIDER_REGISTRY.filter(p => p.category === "remote")
 }
 
+/** Claude through Google Cloud. It has no built-in models, so a sign-in for it is not a working setup. */
+export const ANTHROPIC_VERTEX_ID = "anthropic-vertex"
+export const ANTHROPIC_VERTEX_NOTICE =
+  "Claude through Google Cloud (Anthropic Vertex) has no models in this version: choose another provider, or add a proxy to models.json."
+
 /** Provider IDs that count as "the user has an LLM configured" for shouldRunOnboarding. */
 export function getLlmProviderIds(): string[] {
   return Array.from(new Set([...getLlmProviders().map(p => p.id), "claude-code"]))

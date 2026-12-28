@@ -15,7 +15,6 @@
   - [Mistral](#mistral)
   - [GitHub Copilot](#github-copilot)
   - [Amazon Bedrock](#amazon-bedrock)
-  - [Vertex AI 上的 Anthropic](#anthropic-on-vertex-ai)
   - [Azure OpenAI](#azure-openai)
 - [本地 Providers](#local-providers)
   - [Ollama](#ollama)
@@ -147,6 +146,8 @@ MCP server 会暴露 GSD 的完整 workflow 工具面：milestone planning、tas
 ```bash
 /gsd mcp status
 ```
+
+GSD 没有内置 Google Cloud（Vertex AI）上的 Claude models；如需使用，请运行一个代理，并将其添加为[自定义 provider](./custom-models.md)。
 
 <a id="openai"></a>
 
@@ -310,21 +311,6 @@ export AWS_BEARER_TOKEN_BEDROCK="..."
 ECS task roles 和 IRSA（Kubernetes）也会被自动检测。
 
 如果模型只列在推理配置文件（inference profile）下，请设置 `AWS_REGION`（未设置时使用 `AWS_DEFAULT_REGION`）。对于不带区域前缀的模型 ID，GSD 优先选择匹配的区域配置。在支持的商业区域中，若没有匹配项，GSD 可能改用全球配置，请求可能在其他区域处理。GovCloud 不会这样回退。如果要指定配置或 GSD 无法选择，请用 `/model` 明确选择列表中的配置。
-
-<a id="anthropic-on-vertex-ai"></a>
-
-### Vertex AI 上的 Anthropic
-
-使用 Google Cloud Application Default Credentials：
-
-```bash
-gcloud auth application-default login
-export ANTHROPIC_VERTEX_PROJECT_ID="my-project-id"
-```
-
-或者设置 `GOOGLE_CLOUD_PROJECT`，并确保 ADC 凭据存在于 `~/.config/gcloud/application_default_credentials.json`。
-
-支持的 Claude-on-Vertex models 会内置注册，并在 Vertex auth 配置完成后自动出现。除非你要覆盖 metadata 或通过代理路由，否则不需要添加 `models.json`。
 
 <a id="azure-openai"></a>
 
