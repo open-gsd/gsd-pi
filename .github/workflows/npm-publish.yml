@@ -342,7 +342,9 @@ jobs:
 
   prod-release-plan:
     name: Plan Production Release
-    if: ${{ !cancelled() && !failure() && github.event.inputs.channel == 'latest' }}
+    if: >-
+      ${{ !cancelled() && !failure() && github.event.inputs.channel == 'latest' &&
+      needs.prerelease-verify.result == 'success' }}
     needs: prerelease-verify
     runs-on: ubuntu-latest
     outputs:
@@ -383,19 +385,21 @@ jobs:
 
   prod-native-build:
     name: Build native ${{ matrix.platform }}
-    if: ${{ !cancelled() && !failure() && github.event.inputs.channel == 'latest' }}
+    if: >-
+      ${{ !cancelled() && !failure() && github.event.inputs.channel == 'latest' &&
+      needs.prod-release-plan.result == 'success' }}
     needs: prod-release-plan
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: macos-14
+          - os: macos-15
             target: aarch64-apple-darwin
             platform: darwin-arm64
-          - os: macos-14
+          - os: macos-15
             target: x86_64-apple-darwin
             platform: darwin-x64
-          - os: ubuntu-latest
+          - os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
             platform: linux-x64-gnu
           - os: blacksmith-4vcpu-ubuntu-2404-arm
@@ -422,7 +426,7 @@ jobs:
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
         with:
-          shared-key: native-${{ matrix.platform }}
+          shared-key: native-${{ matrix.platform }}-${{ matrix.os }}
           workspaces: |
             native -> target
 
@@ -435,6 +439,7 @@ jobs:
       - name: Build native addon
         working-directory: native/crates/engine
         env:
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
           # CARGO_ENCODED_RUSTFLAGS overrides target-specific rustflags in
           # .cargo/config.toml, which sets -C target-cpu=native for dev builds.
           # CI must produce portable binaries.
@@ -466,14 +471,42 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  prod-native-check:
+    name: Check native files
+    if: >-
+      ${{ !cancelled() && !failure() && github.event.inputs.channel == 'latest' &&
+      needs.prod-native-build.result == 'success' }}
+    needs: prod-native-build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: native-*
+          path: artifacts
+          merge-multiple: false
+      - name: Require every native file
+        run: |
+          for platform in darwin-arm64 darwin-x64 linux-x64-gnu linux-arm64-gnu win32-x64-msvc; do
+            file="artifacts/native-${platform}/gsd_engine.node"
+            if [[ ! -f "$file" || ! -s "$file" ]]; then
+              echo "::error::Missing or empty native file for ${platform}"
+              exit 1
+            fi
+          done
+
   prod-release:
     name: Production Release
-    if: ${{ !cancelled() && !failure() && github.event.inputs.channel == 'latest' }}
+    if: >-
+      ${{ !cancelled() && !failure() && github.event.inputs.channel == 'latest' &&
+      needs.prod-release-plan.result == 'success' &&
+      needs.prod-native-check.result == 'success' }}
     needs:
       - prod-release-plan
-      - prod-native-build
+      - prod-native-check
     # npm trusted publishing + provenance require GitHub-hosted runners (not Blacksmith).
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     environment: prod
     steps:
       - uses: actions/checkout@v7

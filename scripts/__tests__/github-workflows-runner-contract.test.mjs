@@ -10,8 +10,8 @@ import YAML from "yaml";
 const WORKFLOW_DIR = ".github/workflows";
 const APPROVED_RUNNERS = new Set([
   "ubuntu-latest",
+  "ubuntu-24.04",
   "windows-latest",
-  "macos-14",
   "macos-15",
   "blacksmith-4vcpu-ubuntu-2404",
   "blacksmith-4vcpu-ubuntu-2404-arm",
@@ -46,6 +46,14 @@ test("active workflows use approved runners", () => {
     const jobs = workflow.document.jobs ?? {};
     for (const [jobName, job] of Object.entries(jobs)) {
       const runner = job["runs-on"];
+      if (runner === "${{ matrix.os }}") {
+        for (const { os, target } of job.strategy.matrix.include) {
+          assert.ok(
+            APPROVED_RUNNERS.has(os),
+            `${workflow.path} job ${jobName} target ${target} uses unapproved runner ${os}`,
+          );
+        }
+      }
       if (!runner || String(runner).includes("${{")) continue;
 
       assert.ok(
@@ -143,3 +151,20 @@ test("native Linux ARM64 build matrix uses a Rust target triple", () => {
   assert.equal(linuxArm64.target, "aarch64-unknown-linux-gnu");
   assert.equal(linuxArm64.os, "blacksmith-4vcpu-ubuntu-2404-arm");
 });
+
+for (const [file, job] of [["build-native", "build"], ["npm-publish", "prod-native-build"]]) {
+  test(file + " separates the native cache by platform and runner image", () => {
+    const workflow = YAML.parse(readFileSync(join(WORKFLOW_DIR, file + ".yml"), "utf8"));
+    const cache = workflow.jobs[job].steps.find((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
+    assert.equal(cache.with["shared-key"], "native-${{ matrix.platform }}-${{ matrix.os }}");
+  });
+
+  test(file + " keeps Linux x64 and macOS build targets stable", () => {
+    const workflow = YAML.parse(readFileSync(join(WORKFLOW_DIR, file + ".yml"), "utf8"));
+    const build = workflow.jobs[job];
+    const linux = build.strategy.matrix.include.find((entry) => entry.platform === "linux-x64-gnu");
+    assert.equal(linux.os, "ubuntu-24.04");
+    const step = build.steps.find((entry) => entry.name === "Build native addon");
+    assert.equal(step.env.MACOSX_DEPLOYMENT_TARGET, "11.0");
+  });
+}
