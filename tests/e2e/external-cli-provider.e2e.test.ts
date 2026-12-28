@@ -73,7 +73,7 @@ Verification:
 			assert.equal(lastAssistantText(events), answer);
 		}
 		// New decisions are written to memories (ADR-013).
-		db = new DatabaseSync(join(project.dir, ".gsd", "gsd.db"), { readOnly: true });
+		db = new DatabaseSync(join(project.dir, ".gsd", "gsd.db"), { readOnly: true, timeout: 5_000 });
 		assert.equal(scalar(db, `
 			SELECT count(*) AS value FROM memories
 			WHERE json_extract(structured_fields, '$.sourceDecisionId') IS NOT NULL

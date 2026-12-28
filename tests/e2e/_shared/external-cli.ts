@@ -213,6 +213,7 @@ export async function externalCli(t: TestContext) {
 		const blocked = join(home, "blocked");
 		const violations = existsSync(blocked) ? readFileSync(blocked, "utf8") : "";
 		await removeFixture(t, fixture);
+		try { if (existsSync(home)) writeFileSync(stop, ""); } catch {}
 		assert.equal(violations, "");
 	});
 
