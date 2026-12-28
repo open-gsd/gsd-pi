@@ -15,6 +15,8 @@
  * not the selected tag, --dest clones that tag into a temporary directory.
  * It never writes packages/pi-*.
  *
+ * The destination must be new or empty. Staging refuses links in Pi's packages.
+ *
  * With a --ref other than the pin, both Pi versions get our import form first.
  * Overlay files that Pi changed are then joined three ways, and everything that
  * needs a person is listed. The command returns 1 if any list is not empty.
@@ -24,28 +26,34 @@
 const { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } = require('fs')
 const { execFileSync, spawnSync } = require('child_process')
 const { tmpdir } = require('os')
-const { isAbsolute, join, posix, relative, resolve, sep } = require('path')
+const { join, posix, relative, sep } = require('path')
 const { captureGsdFields, mergeUpstreamPackage, assertCacheAtRef } = require('./vendor-pi.cjs')
 const { loadOverlayFiles } = require('./check-pi-overlay-snapshot.cjs')
 const { normalize } = require('./normalize-pi-imports.cjs')
+const { assertNoLinks, outsideRepo } = require('./pi-paths.cjs')
 
 const ROOT = join(__dirname, '..')
 
 function parseArgs(argv) {
   const opts = { dryRun: false, dest: null, ref: null }
   for (let i = 0; i < argv.length; i++) {
-    if (argv[i] === '--dry-run') opts.dryRun = true
-    else if (argv[i] === '--dest' && argv[i + 1]) opts.dest = argv[++i]
-    else if (argv[i] === '--ref' && argv[i + 1]) opts.ref = argv[++i]
+    const arg = argv[i]
+    if (arg === '--dry-run') opts.dryRun = true
+    else if (arg === '--dest' || arg === '--ref') {
+      const value = argv[++i]
+      if (!value || value.startsWith('--')) throw new Error(`${arg} needs a value`)
+      opts[arg.slice(2)] = value
+    } else throw new Error(`Unknown option ${arg}. Use --dry-run, --dest <path> and --ref <tag>`)
   }
+  if (opts.ref && !/^v\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(opts.ref)) throw new Error('--ref must be a Pi version tag, for example v1.2.3')
   return opts
 }
 
-function isOutsideRepo(dest) {
-  if (!isAbsolute(dest)) return false
-  const resolved = resolve(dest)
-  const rel = relative(ROOT, resolved)
-  return rel.startsWith('..') || isAbsolute(rel)
+// Returns the real path of a new or empty folder outside the repository.
+function checkDestination(dest) {
+  const real = outsideRepo(ROOT, dest)
+  if (existsSync(real) && readdirSync(real).length) throw new Error('--dest must be new or empty')
+  return real
 }
 
 function walkFiles(dir, fn) {
@@ -261,27 +269,24 @@ function main() {
     return
   }
 
-  if (!isOutsideRepo(opts.dest)) {
-    process.stderr.write('--dest must be an absolute path outside the repo\n')
-    process.exit(1)
-  }
-
+  const destRoot = checkDestination(opts.dest)
   const owned = []
   try {
-    syncAll(opts, config, files, ref, owned)
+    syncAll(destRoot, config, files, ref, owned)
   } finally {
     for (const dir of owned) rmSync(dir, { recursive: true, force: true })
   }
 }
 
-function syncAll(opts, config, files, ref, owned) {
+function syncAll(destRoot, config, files, ref, owned) {
   const upstreamRoot = selectUpstreamRoot(ref, config.repository, undefined, owned)
   const pinned = ref === config.pinnedRef ? null : selectUpstreamRoot(config.pinnedRef, config.repository, null, owned)
   const commit = assertCacheAtRef(pinned || upstreamRoot, config.pinnedRef)
   if (commit !== config.pinnedCommit) {
     throw new Error(`${config.pinnedRef} resolves to ${commit} and does not match pinned commit ${config.pinnedCommit}`)
   }
-  const destRoot = resolve(opts.dest)
+  // Before the first write: staging must not read, copy or change anything through a link.
+  for (const root of [upstreamRoot, pinned].filter(Boolean)) assertNoLinks(root, Object.keys(config.packageMap))
   const overlayRoot = join(ROOT, config.overlayDir || 'scripts/pi-overlay')
   const review = { conflicts: [], joined: [], hostFiles: [], newImports: [] }
   let pinnedStage = null
@@ -354,11 +359,17 @@ function reportReview(review, pinnedRef, ref) {
 module.exports = {
   syncDestination,
   upstreamChanged,
-  isOutsideRepo,
   parseArgs,
   selectUpstreamRoot,
   applyPostVendorDeletes,
   applySeamImportRewrites,
 }
 
-if (require.main === module) main()
+if (require.main === module) {
+  try {
+    main()
+  } catch (error) {
+    process.stderr.write(`${error.message}\n`)
+    process.exitCode = 1
+  }
+}

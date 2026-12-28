@@ -12,6 +12,15 @@ const repo = join(import.meta.dirname, '..', '..')
 const { pinnedRef } = require('../pi-upstream.json')
 const pkgPath = join(repo, 'packages/pi-coding-agent/package.json')
 
+function copyScripts(fixture) {
+  mkdirSync(join(fixture, 'scripts'), { recursive: true })
+  for (const file of ['sync-pi-engine.cjs', 'vendor-pi.cjs', 'normalize-pi-imports.cjs', 'check-pi-overlay-snapshot.cjs', 'pi-paths.cjs', 'pi-seam.json']) {
+    copyFileSync(join(repo, 'scripts', file), join(fixture, 'scripts', file))
+  }
+  // The scripts use the repository's TypeScript.
+  symlinkSync(join(repo, 'node_modules'), join(fixture, 'node_modules'), 'junction')
+}
+
 function runCli(args) {
   return spawnSync(process.execPath, ['scripts/sync-pi-engine.cjs', ...args], {
     cwd: repo,
@@ -119,10 +128,7 @@ test('an external dest uses the override checkout and does not touch the repo ma
     git(['tag', pinnedRef])
     // Exercise the CLI against the fixture's own pin, leaving the real manifest intact.
     const fixture = join(upstream, 'fixture')
-    mkdirSync(join(fixture, 'scripts'), { recursive: true })
-    for (const file of ['sync-pi-engine.cjs', 'vendor-pi.cjs', 'normalize-pi-imports.cjs', 'check-pi-overlay-snapshot.cjs', 'pi-seam.json']) {
-      copyFileSync(join(repo, 'scripts', file), join(fixture, 'scripts', file))
-    }
+    copyScripts(fixture)
     for (const dir of ['packages', 'scripts/pi-overlay']) {
       symlinkSync(join(repo, dir), join(fixture, dir), 'junction')
     }
@@ -289,11 +295,8 @@ function cloneFixture(t, repository, tag) {
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const fixture = join(root, 'fixture')
   const temp = join(root, 'tmp')
-  mkdirSync(join(fixture, 'scripts'), { recursive: true })
-  mkdirSync(temp)
-  for (const file of ['sync-pi-engine.cjs', 'vendor-pi.cjs', 'normalize-pi-imports.cjs', 'check-pi-overlay-snapshot.cjs', 'pi-seam.json']) {
-    copyFileSync(join(repo, 'scripts', file), join(fixture, 'scripts', file))
-  }
+    mkdirSync(temp)
+  copyScripts(fixture)
   for (const dir of ['packages', 'scripts/pi-overlay']) {
     symlinkSync(join(repo, dir), join(fixture, dir), 'junction')
   }
@@ -363,7 +366,7 @@ test('staging sends imports of deleted files to the host and keeps the files tha
 })
 
 // Stage a small coding agent release and return the listed paths per heading.
-function stageRelease(t, { pinned, candidate, overlay }) {
+function stageRelease(t, { pinned, candidate, overlay = {}, link, args = ['--ref', 'v2.0.0'], prepare = () => {} }) {
   const root = mkdtempSync(join(tmpdir(), 'pi-release-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const repository = join(root, 'pi')
@@ -374,14 +377,15 @@ function stageRelease(t, { pinned, candidate, overlay }) {
   for (const [tag, files] of [['v1.0.0', pinned], ['v2.0.0', candidate]]) {
     rmSync(join(repository, 'packages'), { recursive: true, force: true })
     writeTree(join(repository, 'packages/coding-agent'), { 'package.json': '{}\n', ...files })
+    if (link && tag === 'v2.0.0') {
+      mkdirSync(join(repository, 'packages/coding-agent', link.path, '..'), { recursive: true })
+      symlinkSync(link.target, join(repository, 'packages/coding-agent', link.path))
+    }
     git('add', '-A')
-    git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.org', 'commit', '-qm', tag)
+    git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.org', 'commit', '--allow-empty', '-qm', tag)
     git('tag', tag)
   }
-  mkdirSync(join(fixture, 'scripts'), { recursive: true })
-  for (const file of ['sync-pi-engine.cjs', 'vendor-pi.cjs', 'normalize-pi-imports.cjs', 'check-pi-overlay-snapshot.cjs', 'pi-seam.json']) {
-    copyFileSync(join(repo, 'scripts', file), join(fixture, 'scripts', file))
-  }
+  copyScripts(fixture)
   const pkg = 'packages/pi-coding-agent'
   writeTree(join(fixture, pkg), overlay)
   writeTree(join(fixture, 'scripts/pi-overlay', pkg), overlay)
@@ -390,8 +394,8 @@ function stageRelease(t, { pinned, candidate, overlay }) {
     packageMap: { 'packages/coding-agent': pkg },
     patchAllowlist: Object.keys(overlay).map((file) => `${pkg}/${file}`),
   }))
-  const dest = join(root, 'dest')
-  const result = spawnSync(process.execPath, ['scripts/sync-pi-engine.cjs', '--dest', dest, '--ref', 'v2.0.0'], {
+  const dest = prepare({ root, fixture }) || join(root, 'dest')
+  const result = spawnSync(process.execPath, ['scripts/sync-pi-engine.cjs', '--dest', dest, ...args], {
     cwd: fixture, encoding: 'utf8', env: { ...process.env, GSD_PI_UPSTREAM_ROOT: '' },
   })
   const list = (heading) => {
@@ -400,7 +404,7 @@ function stageRelease(t, { pinned, candidate, overlay }) {
     if (start === -1) return []
     return lines.slice(start + 1, lines.indexOf('', start)).map((line) => line.trim())
   }
-  return { result, list, read: (file) => readFileSync(join(dest, pkg, file), 'utf8') }
+  return { result, list, dest, fixture, read: (file) => readFileSync(join(dest, pkg, file), 'utf8') }
 }
 
 test('staging joins overlay files after the import rewrite and lists only real conflicts', (t) => {
@@ -482,3 +486,61 @@ test('staging lists changed files that GSD deletes, and new imports of them', (t
     'packages/pi-coding-agent/src/core/lazy.ts -> ../modes/new.js',
   ])
 })
+
+for (const path of ['src/core/linked.ts', 'src/core/folder', 'docs/bad\u202e\nname.md']) {
+  test(`staging refuses the link ${JSON.stringify(path)} before it writes`, { skip: process.platform === 'win32' }, (t) => {
+    const outside = mkdtempSync(join(tmpdir(), 'pi-link-target-'))
+    t.after(() => rmSync(outside, { recursive: true, force: true }))
+    writeFileSync(join(outside, 'keep.ts'), 'import { a } from "./a.ts"\n')
+    const { result, dest } = stageRelease(t, {
+      pinned: {}, candidate: {}, link: { path, target: path.endsWith('folder') ? outside : join(outside, 'keep.ts') },
+    })
+    assert.equal(result.status, 1)
+    assert.match(result.stderr, /this is a link or a device: "packages\/coding-agent\/[\x20-\x7e]+"\n$/)
+    assert.equal(existsSync(dest), false)
+    // allow-source-grep: the test wrote this file, and staging must not change it
+    assert.equal(readFileSync(join(outside, 'keep.ts'), 'utf8'), 'import { a } from "./a.ts"\n')
+  })
+}
+
+for (const [name, prepare] of [
+  ['a folder in the repository whose name starts with two dots', ({ fixture }) => join(fixture, '..child')],
+  ['a link into the repository', ({ root, fixture }) => {
+    mkdirSync(join(fixture, 'inside'))
+    symlinkSync(join(fixture, 'inside'), join(root, 'link'), 'junction')
+    return join(root, 'link')
+  }],
+  ['a new folder below a link into the repository', ({ root, fixture }) => {
+    symlinkSync(fixture, join(root, 'link'), 'junction')
+    return join(root, 'link', 'new')
+  }],
+]) {
+  test(`staging refuses ${name}`, (t) => {
+    const { result, dest } = stageRelease(t, { pinned: {}, candidate: {}, prepare })
+    assert.equal(result.status, 1)
+    assert.match(result.stderr, /outside the repo/)
+    assert.equal(existsSync(join(dest, 'packages/pi-coding-agent')), false)
+  })
+}
+
+test('staging refuses a folder that is not empty and keeps its files', (t) => {
+  const { result, read } = stageRelease(t, {
+    pinned: {}, candidate: {},
+    prepare: ({ root }) => {
+      writeTree(join(root, 'used'), { 'packages/pi-coding-agent/keep': 'mine\n' })
+      return join(root, 'used')
+    },
+  })
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /must be new or empty/)
+  assert.equal(read('keep'), 'mine\n')
+})
+
+for (const args of [['--ref'], ['--ref', ''], ['--ref=v2.0.0'], ['--ref', '--dry-run'], ['--ref', 'main'], ['--ref', 'v2.0'], ['--reff', 'v2.0.0']]) {
+  test(`staging refuses the options ${JSON.stringify(args)}`, (t) => {
+    const { result, dest } = stageRelease(t, { pinned: {}, candidate: {}, args })
+    assert.equal(result.status, 1)
+    assert.match(result.stderr, /^(--ref|Unknown option) [^\n]*\n$/)
+    assert.equal(existsSync(dest), false)
+  })
+}

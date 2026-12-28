@@ -15,7 +15,7 @@ const packages = Object.values(config.packageMap)
 try {
   execFileSync(process.execPath, [join(root, 'scripts/sync-pi-engine.cjs'), '--dest', stage], { stdio: 'inherit' })
   mkdirSync(join(work, 'scripts'), { recursive: true })
-  for (const script of ['install-pi-engine-from-dest.cjs', 'apply-gsd-pi-package-json.cjs', 'normalize-pi-imports.cjs']) {
+  for (const script of ['install-pi-engine-from-dest.cjs', 'apply-gsd-pi-package-json.cjs', 'pi-paths.cjs']) {
     copyFileSync(join(root, 'scripts', script), join(work, 'scripts', script))
   }
   for (const pkg of packages) {
