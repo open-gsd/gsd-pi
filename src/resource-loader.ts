@@ -1037,7 +1037,7 @@ export async function buildResourceLoader(
   const child = process.env.GSD_SUBAGENT_CHILD === '1'
   const additionalExtensionPaths = (options.additionalExtensionPaths ?? []).filter(path => !child || !isBundled(path))
 
-  return new DefaultResourceLoader({
+  const loader = new DefaultResourceLoader({
     agentDir,
     cwd,
     settingsManager,
@@ -1059,10 +1059,12 @@ export async function buildResourceLoader(
         }
       }
 
-      // The first copy wins. Keep project files ahead of other user files in the agent folder.
+      // The first copy wins. Keep project files after all files of the user.
       const automatic = paths.filter(path => !cliPaths.includes(path))
       const bundled = automatic.filter(isBundled)
-      const mergedPaths = new Set([...explicit, ...installed, ...bundled, ...automatic])
+      const metadata = loader.getPathMetadata()
+      const user = automatic.filter(path => metadata.get(path)?.scope !== 'project')
+      const mergedPaths = new Set([...explicit, ...installed, ...bundled, ...user, ...automatic])
       const registry = loadRegistry(join(installedDir, 'registry.json'))
       const overrides = settingsManager.getGlobalSettings().extensions ?? []
 
@@ -1087,4 +1089,5 @@ export async function buildResourceLoader(
       }
     },
   } as ConstructorParameters<typeof DefaultResourceLoader>[0])
+  return loader
 }

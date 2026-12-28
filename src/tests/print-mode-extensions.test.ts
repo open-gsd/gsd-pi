@@ -18,7 +18,8 @@ for (const [mode, args] of [
   test(mode + ' loads the enabled installed extensions', t => {
     const home = realpathSync(mkdtempSync(join(tmpdir(), 'gsd-print-extensions-')))
     t.after(() => rmSync(home, { recursive: true, force: true }))
-    const cwd = join(home, 'project')
+    const root = join(home, 'project')
+    const cwd = join(root, 'subfolder')
     const gsd = join(home, '.gsd')
     const agent = join(gsd, 'agent')
     const installed = join(gsd, 'extensions')
@@ -45,22 +46,40 @@ for (const [mode, args] of [
 
     extension(agent, 'shared', 'bundled')
     const pair = ['one.js', 'two.js']
-    extension(gsd, 'shared', 'installed', pair)
+    const shared = extension(gsd, 'shared', 'installed', pair)
     const project = join(cwd, '.gsd')
-    extension(project, 'gsd')
-    extension(project, 'subagent')
     const localContext = extension(gsd, 'context7', 'installed-context7')
     const bundledContext = join(agent, 'extensions', 'context7')
     const noManifest = extension(gsd, 'no-manifest')
     rmSync(join(noManifest, 'extension-manifest.json'))
-    extension(project, 'project-local', 'project-local', pair)
-    extension(agent, 'project-local', 'agent-copy', pair)
+    const agentCopy = extension(agent, 'project-local', 'agent-copy', pair)
+    const userPath = extension(cwd, 'user-path')
+    const userPackage = extension(home, 'user-package', 'user-package', pair)
     extension(gsd, 'dev', 'installed-copy', pair)
     extension(agent, 'dev', 'other-copy')
     const dev = extension(home, 'dev', 'dev', pair)
     extension(gsd, 'folder', 'folder-copy')
     const folder = extension(home, 'folder')
     const manual = extension(home, 'disabled', 'manual')
+    // Each user source competes with both project sources. The project settings
+    // point outside cwd and the user settings point inside it.
+    const collisions = [
+      ['dev', dev], // explicit
+      ['shared', shared], // installed
+      ['gsd', join(agent, 'extensions', 'gsd')], // bundled
+      ['subagent', join(agent, 'extensions', 'subagent')],
+      ['project-local', agentCopy], // agent folder
+      ['user-path', userPath], // user settings path
+      ['user-package', userPackage], // user settings package
+    ].map(([id, selected]) => {
+      const local = extension(project, id, id, pair)
+      const configured = extension(root, id, 'configured-' + id)
+      return { id, selected, local, configured }
+    })
+    writeFileSync(join(project, 'settings.json'), JSON.stringify({
+      extensions: collisions.map(({ configured }) => join(configured, 'index.js')),
+    }))
+
     const userSkill = join(agent, 'skills', 'user-example')
     mkdirSync(userSkill, { recursive: true })
     writeFileSync(join(userSkill, 'SKILL.md'), '---\nname: user-example\ndescription: User example\n---\nBody')
@@ -72,7 +91,11 @@ for (const [mode, args] of [
     extension(gsd, 'project-disabled')
     writeFileSync(join(cwd, 'prompt.txt'), 'Child instructions')
     writeFileSync(join(agent, 'settings.json'), JSON.stringify({
-      extensions: ['!../extensions/excl*/**', '+../extensions/excluded-but-included/index.js', '-../extensions/exact/index.js'],
+      packages: [userPackage],
+      extensions: [
+        join(userPath, 'index.js'),
+        '!../extensions/excl*/**', '+../extensions/excluded-but-included/index.js', '-../extensions/exact/index.js',
+      ],
     }))
     writeFileSync(join(installed, 'registry.json'), JSON.stringify({
       version: 1,
@@ -88,7 +111,7 @@ for (const [mode, args] of [
     const paths = [join(dev, 'one.js'), join(dev, 'two.js'), folder, join(manual, 'index.js')]
     const expected = [
       'dev/one.js', 'dev/two.js', 'excluded-but-included', 'folder', 'installed/one.js', 'installed/two.js',
-      'manual', 'project-local/one.js', 'project-local/two.js',
+      'manual', 'agent-copy/one.js', 'agent-copy/two.js', 'user-path', 'user-package/one.js', 'user-package/two.js',
     ]
     const useBundle = mode === 'explicit bundled file'
     if (useBundle) paths.push(join(bundledContext, 'index.js'))
@@ -99,7 +122,13 @@ for (const [mode, args] of [
       const skipped = warnings.split('\n').filter(line => line.includes('Skipping duplicate extension'))
       const [omitted, selected] = useBundle ? [localContext, bundledContext] : [bundledContext, localContext]
       assert.equal(skipped.filter(line => line.includes(`'context7' at ${omitted}. Using ${selected}.`)).length, 1, warnings)
-      for (const copy of ['agent-copy', 'bundled', 'installed-copy', 'other-copy', 'folder-copy']) {
+      for (const { id, selected, local, configured } of collisions) {
+        for (const dir of [local, configured]) {
+          const message = `'${id}' at ${dir}. Using ${selected}.`
+          assert.equal(skipped.filter(line => line.includes(message)).length, 1, warnings)
+        }
+      }
+      for (const copy of ['bundled', 'installed-copy', 'other-copy', 'folder-copy']) {
         assert.equal(skipped.filter(line => line.includes(copy)).length, 1, warnings)
       }
     }
