@@ -427,8 +427,13 @@ function decodeApps(value: unknown): SelectedApp[] {
 	const result = parseMcpEnvelope(value);
 	if (result.isError || !result.structured || !Array.isArray(result.structured.apps) || result.structured.apps.length > 1_000) throw new Error("list_apps result schema mismatch");
 	const apps: SelectedApp[] = [];
+	const seenPids = new Set<number>();
 	for (const item of result.structured.apps) {
-		if (isRecord(item) && typeof item.pid === "number" && Number.isInteger(item.pid) && item.pid > 0 && item.running === true && safeText(item.name, 128) && safeText(item.bundle_id, 256)) apps.push({ pid: item.pid, name: item.name, bundleId: item.bundle_id });
+		if (isRecord(item) && typeof item.pid === "number" && Number.isInteger(item.pid) && item.pid > 0 && item.running === true && safeText(item.name, 128) && safeText(item.bundle_id, 256)) {
+			if (seenPids.has(item.pid)) throw new Error("list_apps result contains duplicate application identity");
+			seenPids.add(item.pid);
+			apps.push({ pid: item.pid, name: item.name, bundleId: item.bundle_id });
+		}
 	}
 	return apps.slice(0, 100);
 }
@@ -441,9 +446,15 @@ function decodeWindowsForPid(pid: number): (value: unknown) => Array<{ windowId:
 	return (value) => {
 		const result = parseMcpEnvelope(value);
 		if (result.isError || !result.structured || !Array.isArray(result.structured.windows) || result.structured.windows.length > 1_000) throw new Error("list_windows result schema mismatch");
-		return result.structured.windows.filter((item): item is JsonRecord =>
+		const windows = result.structured.windows.filter((item): item is JsonRecord =>
 			isRecord(item) && item.pid === pid && item.is_on_screen === true && typeof item.window_id === "number" && Number.isInteger(item.window_id) && item.window_id > 0 && safeText(item.app_name, 128) && (item.title === null || item.title === undefined || safeText(item.title, 256)),
-		).slice(0, 50).map((item) => ({ windowId: item.window_id as number, appName: item.app_name as string, title: typeof item.title === "string" ? item.title : item.app_name as string }));
+		).map((item) => ({ windowId: item.window_id as number, appName: item.app_name as string, title: typeof item.title === "string" ? item.title : item.app_name as string }));
+		const seenWindowIds = new Set<number>();
+		for (const window of windows) {
+			if (seenWindowIds.has(window.windowId)) throw new Error("list_windows result contains duplicate window identity");
+			seenWindowIds.add(window.windowId);
+		}
+		return windows.slice(0, 50);
 	};
 }
 
