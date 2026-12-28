@@ -190,10 +190,10 @@ Overlay inventory for Pi v1.10.0. The v1.6.1 labels identify the migration that 
 | `packages/pi-coding-agent/src/core/model-runtime.ts` | keep-overlay | Register only providers available to GSD | no |
 | `packages/pi-coding-agent/src/core/models-json-writer.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
 | `packages/pi-coding-agent/src/core/package-commands.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
-| `packages/pi-coding-agent/src/core/package-manager.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
+| `packages/pi-coding-agent/src/core/package-manager.ts` | keep-overlay | Check package refs before Git installs and updates. | no |
 | `packages/pi-coding-agent/src/core/provider-display-names.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
 | `packages/pi-coding-agent/src/core/provider-readiness.ts` | keep-overlay | GSD external-CLI settleReadiness / isReady policy | no |
-| `packages/pi-coding-agent/src/core/resolve-config-value.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
+| `packages/pi-coding-agent/src/core/resolve-config-value.ts` | keep-overlay | Use the documented list for single-line command values. Pi tests using echo, sh -c and pipes stay unchanged. | no |
 | `packages/pi-coding-agent/src/core/resource-loader.ts` | keep-overlay | Restore extensionPathsTransform for installed extensions | no |
 | `packages/pi-coding-agent/src/core/session-manager.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
 | `packages/pi-coding-agent/src/core/settings-diagnostics.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |

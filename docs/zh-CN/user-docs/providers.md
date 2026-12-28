@@ -201,7 +201,7 @@ export OPENROUTER_API_KEY="sk-or-..."
   "providers": {
     "openrouter": {
       "baseUrl": "https://openrouter.ai/api/v1",
-      "apiKey": "OPENROUTER_API_KEY",
+      "apiKey": "$OPENROUTER_API_KEY",
       "api": "openai-completions",
       "models": [
         {
@@ -219,7 +219,7 @@ export OPENROUTER_API_KEY="sk-or-..."
 }
 ```
 
-注意：这里的 `apiKey` 字段写的是**环境变量名**，不是字面 key。GSD 会自动解析它。你也可以改用字面值或 shell 命令（见 [值解析](./custom-models.md#value-resolution)）。
+在 `apiKey` 字段中填写 `$OPENROUTER_API_KEY`，GSD 会读取环境变量 `OPENROUTER_API_KEY` 的值。你也可以改用字面值或 shell 命令（见 [值解析](./custom-models.md#value-resolution)）。
 
 **可选：路由到指定上游 provider**
 
@@ -499,7 +499,7 @@ gsd config
   "providers": {
     "my-provider": {
       "baseUrl": "https://my-endpoint.example.com/v1",
-      "apiKey": "MY_PROVIDER_API_KEY",
+      "apiKey": "$MY_PROVIDER_API_KEY",
       "api": "openai-completions",
       "models": [
         {
@@ -524,7 +524,7 @@ gsd config
   "providers": {
     "litellm-proxy": {
       "baseUrl": "https://litellm.example.com/v1",
-      "apiKey": "MY_API_KEY",
+      "apiKey": "$MY_API_KEY",
       "api": "openai-completions",
       "headers": {
         "x-custom-header": "value"

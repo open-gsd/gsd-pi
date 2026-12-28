@@ -23,7 +23,7 @@ pi.setThinkingLevel("high");  // Clamped to model capabilities
 ```typescript
 pi.registerProvider("my-proxy", {
   baseUrl: "https://proxy.example.com",
-  apiKey: "PROXY_API_KEY",  // Env var name or literal
+  apiKey: "$PROXY_API_KEY",  // Environment variable reference or literal key
   api: "anthropic-messages",  // or "openai-completions", "openai-responses"
   headers: { "X-Custom": "value" },  // Optional custom headers
   authHeader: true,  // Auto-add Authorization: Bearer header

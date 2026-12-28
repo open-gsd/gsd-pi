@@ -68,6 +68,12 @@ const GIT_PROMPT_FAILURE =
 const GIT_CREDENTIALS_HINT =
 	"git cannot ask for a password or passphrase while pi runs. Set up a git credential helper or an ssh agent, or install the package once from the shell with `pi install <source>`.";
 
+function assertSafeGitRef({ ref, host, path }: GitSource): void {
+	if (ref === undefined) return;
+	if (ref.startsWith("-")) throw new Error(`Unsafe git ref: ${ref} (${host}/${path})`);
+	if (!/^[A-Za-z0-9._/@+-]+$/.test(ref)) throw new Error(`Invalid git ref: ${ref} (${host}/${path})`);
+}
+
 /** Make git and ssh fail instead of prompting on the terminal, which a captured command cannot answer. */
 function getNonInteractiveGitEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 	return {
@@ -2109,6 +2115,7 @@ export class DefaultPackageManager implements PackageManager {
 	}
 
 	private async installGit(source: GitSource, scope: SourceScope): Promise<void> {
+		assertSafeGitRef(source);
 		const targetDir = this.getGitInstallPath(source, scope);
 		if (existsSync(targetDir)) {
 			if (source.ref) {
@@ -2143,6 +2150,7 @@ export class DefaultPackageManager implements PackageManager {
 	}
 
 	private async updateGit(source: GitSource, scope: SourceScope): Promise<void> {
+		assertSafeGitRef(source);
 		const targetDir = this.getGitInstallPath(source, scope);
 		if (!existsSync(targetDir)) {
 			await this.installGit(source, scope);
