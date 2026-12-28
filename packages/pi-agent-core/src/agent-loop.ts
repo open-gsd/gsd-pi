@@ -11,6 +11,7 @@ import {
 	getToolStateChanges,
 	mergeClientIdentity,
 	normalizeContext,
+	normalizeToolResultContent,
 	PI_ATTRIBUTION,
 	type SystemMessage,
 	type ToolResultMessage,
@@ -283,9 +284,8 @@ async function runLoop(
 			const toolResults: ToolResultMessage[] = [];
 			hasMoreToolCalls = false;
 			if (toolCalls.length > 0) {
-				// A "length" stop means the output was cut off by the token limit, so
-				// every tool call in the message may carry truncated arguments. Fail
-				// them all instead of executing potentially borked calls.
+				// At the output limit, keep completed results but never execute
+				// calls with potentially truncated arguments.
 				const executedToolBatch =
 					message.stopReason === "length"
 						? await failToolCallsFromTruncatedMessage(toolCalls, emit)
@@ -542,17 +542,18 @@ async function streamAssistantResponse(
 }
 
 /**
- * Fail all tool calls from an assistant message that was truncated by the
+ * Fail unfinished tool calls from an assistant message that was truncated by the
  * output token limit. Streamed tool-call arguments are finalized with a
  * best-effort JSON salvage parser, so a truncated message can yield tool calls
  * whose arguments parse and validate but are silently incomplete. None of them
- * are safe to execute; report each as an error so the model can re-issue them.
+ * are safe to execute. Keep results for calls the provider already completed.
  */
 async function failToolCallsFromTruncatedMessage(
 	toolCalls: AgentToolCall[],
 	emit: AgentEventSink,
 ): Promise<ExecutedToolCallBatch> {
 	const messages: ToolResultMessage[] = [];
+	const finalizedCalls: FinalizedToolCallOutcome[] = [];
 	for (const toolCall of toolCalls) {
 		await emit({
 			type: "tool_execution_start",
@@ -560,19 +561,21 @@ async function failToolCallsFromTruncatedMessage(
 			toolName: toolCall.name,
 			args: toolCall.arguments,
 		});
+		const external = externalToolOutcome(toolCall);
 		const finalized: FinalizedToolCallOutcome = {
 			toolCall,
-			result: createErrorToolResult(
+			result: external?.result ?? createErrorToolResult(
 				`Tool call "${toolCall.name}" was not executed: the response hit the output token limit, so its arguments may be truncated. Re-issue the tool call with complete arguments.`,
 			),
-			isError: true,
+			isError: external?.isError ?? true,
 		};
+		finalizedCalls.push(finalized);
 		await emitToolExecutionEnd(finalized, emit);
 		const toolResultMessage = createToolResultMessage(finalized);
 		await emitToolResultMessage(toolResultMessage, emit);
 		messages.push(toolResultMessage);
 	}
-	return { messages, terminate: false };
+	return { messages, terminate: shouldTerminateToolBatch(finalizedCalls) };
 }
 
 /**
@@ -768,6 +771,22 @@ function prepareToolCallArguments(tool: AgentTool<any>, toolCall: AgentToolCall)
 	};
 }
 
+// The provider already ran this tool. Keep its result even if the turn was interrupted.
+function externalToolOutcome(toolCall: AgentToolCall): ImmediateToolCallOutcome | undefined {
+	const external = toolCall.externalResult;
+	if (!external) return undefined;
+	return {
+		kind: "immediate",
+		result: {
+			content: normalizeToolResultContent(external.content),
+			details: external.details ?? {},
+			// The same assistant message already contains the response after the tool (#654).
+			terminate: true,
+		},
+		isError: external.isError ?? false,
+	};
+}
+
 async function prepareToolCall(
 	currentContext: AgentContext,
 	assistantMessage: AssistantMessage,
@@ -776,6 +795,9 @@ async function prepareToolCall(
 	signal: AbortSignal | undefined,
 	tools: readonly AgentTool<any>[] = currentContext.tools ?? [],
 ): Promise<PreparedToolCall | ImmediateToolCallOutcome> {
+	const external = externalToolOutcome(toolCall);
+	if (external) return external;
+
 	// Once aborted, skip preparation and the hooks; callers still record this result, so no call
 	// is left without one (#9986).
 	if (signal?.aborted) {
@@ -871,8 +893,8 @@ export interface RunToolCallOptions extends ToolCallHooks {
  * apply to those calls too.
  *
  * Never rejects for tool failures: an aborted `signal`, unknown tools, validation errors, blocked
- * calls, and thrown errors come back as `isError: true`. An aborted `signal` is checked first,
- * before the hooks run.
+ * calls, and thrown errors come back as `isError: true`. Completed external calls return their
+ * recorded result. For local calls, an aborted `signal` is checked before the hooks run.
  */
 export async function runToolCall(toolCall: AgentToolCall, options: RunToolCallOptions): Promise<AgentToolCallOutcome> {
 	const { assistantMessage, context, signal } = options;
