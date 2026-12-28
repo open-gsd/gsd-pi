@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import {
+import fs, {
   existsSync,
   lstatSync,
   mkdtempSync,
@@ -15,6 +15,7 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -30,6 +31,7 @@ import {
   previewUnboundProjectionEvidenceResolution,
   resolveUnboundProjectionEvidence,
   retainManagedProjectionMutation,
+  scanProjectionJournalWedges,
   _setManagedProjectionWriteFaultForTest,
 } from "../managed-projection-history.ts";
 import { invalidateAllCaches } from "../cache.ts";
@@ -571,7 +573,7 @@ test("doctor reports a wedged projection journal entry with targeted repair (R00
   // the rerun — no archive/delete-leftovers steps (they reported "ok" while
   // the entry file ended up empty and the old text survived only in a hidden
   // .replaced file; closing the holder and rerunning was enough).
-  assert.match(issue.message, /close any program holding the journal file/);
+  assert.match(issue.message, /close any program that has notes\/result\.md open \(all GSD sessions included\)/);
   assert.match(issue.message, /rerun \/gsd doctor/);
   assert.ok(!issue.message.includes("archive"), "the repair text never tells the user to archive the entry");
   assert.ok(!issue.message.includes("remnant"), "the repair text never tells the user to remove remnants");
@@ -605,6 +607,29 @@ test("doctor stays silent on healthy projection journal entries (R004)", async (
     [],
     "a settled entry and an in-flight exchange are not wedges",
   );
+});
+
+test("the journal scan skips an entry removed between listing and reading", (t) => {
+  const dir = createGitProject();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const journalDir = join(dir, ".gsd", "migration", "projection-mutations");
+  mkdirSync(journalDir, { recursive: true });
+  const entry = join(fs.realpathSync.native(journalDir), "00000000-0000-0000-0000-000000000001.json");
+  writeFileSync(entry, "{}");
+
+  const read = fs.readFileSync;
+  const intercepted = t.mock.method(fs, "readFileSync", (...args: Parameters<typeof read>) => {
+    if (args[0] === entry) rmSync(entry);
+    return read(...args);
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    intercepted.mock.restore();
+    syncBuiltinESMExports();
+  });
+
+  assert.deepEqual(scanProjectionJournalWedges(dir), { wedges: [], malformed: [] });
+  assert.equal(existsSync(entry), false);
 });
 
 test("doctor warns on a malformed journal entry without crashing the scan (R004)", async (t) => {

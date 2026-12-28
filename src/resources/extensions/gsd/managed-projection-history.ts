@@ -662,7 +662,8 @@ export function scanProjectionJournalWedges(basePath: string): ProjectionJournal
     let parsed: unknown;
     try {
       parsed = JSON.parse(readFileSync(entryPath, "utf8"));
-    } catch {
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
       malformed.push({ journalName: name, reason: "entry is not readable JSON" });
       continue;
     }

@@ -281,7 +281,7 @@ export async function checkRuntimeHealth(
         // rerunning /gsd doctor was enough.
         const wedgeRepair = rescueReason !== null
           ? `This project is also blocked by a layout migration (${rescueReason}): the journal entries are part of the unfinished move. Run /gsd doctor rescue first — it moves migration/projection-mutations under .gsd/quarantine/ without executing or deleting it — then rerun /gsd doctor. Do not archive entries manually while the rescue is pending.`
-          : `Repair: close any program holding the journal file (all GSD sessions included), then rerun /gsd doctor.`;
+          : `Repair: close any program that has ${wedge.logicalPath} open (all GSD sessions included), then rerun /gsd doctor.`;
         issues.push({
           severity: "error",
           code: "projection_journal_wedge",
