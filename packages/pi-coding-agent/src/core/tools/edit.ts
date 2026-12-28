@@ -95,12 +95,31 @@ export interface EditToolOptions {
 	operations?: EditOperations;
 }
 
+// The text must not contain another parameter tag: then it is not clear where it ends.
+const LEAKED_OLD_TEXT =
+	/^\s*<parameter\s+name="old(?:Text|_text)">((?:(?!<\/?parameter\b)[\s\S])*)(?:<\/parameter>\s*)?$/i;
+
+/** GSD: some models name the list `oldEntries` or `edit`, or send a raw `<parameter name="oldText">` tag for it. */
+function repairEditNames(input: Record<string, unknown>): Record<string, unknown> {
+	const names = ["edits", "oldEntries", "edit"].filter((name) => input[name] !== undefined);
+	const leakedText = (name: string) => LEAKED_OLD_TEXT.exec(typeof input[name] === "string" ? input[name] : "")?.[1];
+	const list = names.find((name) => leakedText(name) === undefined);
+	if (list) {
+		const { [list]: edits, ...rest } = input;
+		return list === "edits" ? input : { ...rest, edits };
+	}
+	// Use the text of a tag only when the call names no other text to replace.
+	if (names.length !== 1 || (input.oldText ?? input.old_string ?? input.oldString) != null) return input;
+	const { [names[0]]: _tag, ...rest } = input;
+	return { ...rest, oldText: leakedText(names[0]) };
+}
+
 function prepareEditArguments(input: unknown): EditToolInput {
 	if (!input || typeof input !== "object") {
 		return input as EditToolInput;
 	}
 
-	const args = input as Record<string, unknown>;
+	const args = repairEditNames(input as Record<string, unknown>);
 
 	// Some models (Opus 4.6, GLM-5.1) send edits as a JSON string instead of an array.
 	// Others send a single edit object instead of a one-element edits array.

@@ -1,3 +1,4 @@
+import { namesProvider, otherRoutesHint, sameProvider } from "@gsd/agent-core/named-provider.js";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@gsd/pi-coding-agent";
 import type { Model } from "@gsd/pi-ai";
 import type { GSDState } from "../../types.js";
@@ -6,6 +7,7 @@ import { createRequire } from "node:module";
 import { computeProgressScore, formatProgressLine } from "../../progress-score.js";
 import { isRepositoryDirty } from "../../git-service.js";
 import { loadEffectiveGSDPreferences, getGlobalGSDPreferencesPath, getProjectGSDPreferencesPath } from "../../preferences.js";
+import { isCustomProvider } from "../../preferences-models.js";
 import { createRepositoryRegistryFromPreferences } from "../../repository-registry.js";
 import { ensurePreferencesFile, handlePrefs, handlePrefsMode, handlePrefsWizard, handleLanguage } from "../../commands-prefs-wizard.js";
 import { runEnvironmentChecks } from "../../doctor-environment.js";
@@ -482,9 +484,16 @@ async function resolveRequestedModel(
       || `${model.provider}/${model.id}`.toLowerCase().includes(lowerQuery),
   );
 
-  if (partialMatches.length === 1) return partialMatches[0];
+  if (partialMatches.length === 1) {
+    const slash = query.indexOf("/");
+    if (slash < 0) return partialMatches[0];
+    const prefix = query.slice(0, slash);
+    if (sameProvider(prefix, partialMatches[0].provider)
+      || (!namesProvider(prefix, models) && !isCustomProvider(prefix))) return partialMatches[0];
+  }
   if (partialMatches.length === 0 || !ctx.hasUI) return undefined;
-  return selectModelByProvider(`Multiple models match "${query}"`, partialMatches, ctx, ctx.model);
+  const title = partialMatches.length === 1 ? `Other provider for "${query}"` : `Multiple models match "${query}"`;
+  return selectModelByProvider(title, partialMatches, ctx, ctx.model);
 }
 
 async function handleModel(
@@ -519,7 +528,7 @@ async function handleModel(
   }
 
   if (!targetModel) {
-    ctx.ui.notify(`Model "${trimmed}" not found. Use /gsd model with an exact provider/model or a unique model ID.`, "warning");
+    ctx.ui.notify(`Model "${trimmed}" not found. Use /gsd model with an exact provider/model or a unique model ID.${otherRoutesHint(trimmed, availableModels)}`, "warning");
     return;
   }
 

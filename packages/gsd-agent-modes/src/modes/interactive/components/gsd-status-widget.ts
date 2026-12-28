@@ -58,6 +58,15 @@ function gsdAutoBadge(isStreaming: boolean): string {
 	return badge("● GSD AUTO", "accent");
 }
 
+/** A blocking error must be identifiable even with terminal colors removed. */
+function blockedStatus(state: GsdStatusWidgetState): string | undefined {
+	return state.lastError ? theme.fg("error", theme.bold("blocked")) : undefined;
+}
+
+function toolStatus(count: number): string {
+	return theme.fg(count > 0 ? "toolRunning" : "toolMuted", count > 0 ? `${count} running` : "idle");
+}
+
 /** Compact tier initials for constrained widths (#2395): light/standard/heavy → L/S/H. */
 const COMPACT_TIER_INITIALS: Record<NonNullable<GsdProgressState["dynamicRoutingTier"]>, string> = {
 	light: "L",
@@ -142,7 +151,8 @@ function renderProgressDrivenStrip(state: GsdStatusWidgetState, width: number): 
 	const phase = progress.phase || state.gsdPhase || "Ready";
 	const modeTag =
 		progress.modeTag === "NEXT" ? theme.fg("success", progress.modeTag) : undefined;
-	const prefix = [gsdAutoBadge(!!state.isStreaming), modeTag].filter(Boolean).join(" ");
+	// Put the blocker before optional progress context so narrow terminals retain the status.
+	const prefix = [blockedStatus(state), gsdAutoBadge(!!state.isStreaming), modeTag].filter(Boolean).join(" ");
 	// Account for a space on either side of the title. Short phases need no extra reservation.
 	const available = width - visibleWidth(prefix) - 2;
 	const phaseWidth = visibleWidth(phase);
@@ -167,7 +177,7 @@ function renderProgressDrivenStrip(state: GsdStatusWidgetState, width: number): 
 	if (!isSmall) {
 		lines.push(
 			progress.healthSummary
-				? padLine(theme.fg("dim", truncateToWidth(progress.healthSummary, width, "…")), width)
+				? padLine(theme.fg("muted", truncateToWidth(progress.healthSummary, width, "…")), width)
 				: padLine("", width),
 		);
 	}
@@ -176,7 +186,7 @@ function renderProgressDrivenStrip(state: GsdStatusWidgetState, width: number): 
 		const toolCount = state.activeToolCount ?? 0;
 		const workflowSegments = [
 			theme.fg("dim", "tools ") +
-				theme.fg(toolCount > 0 ? "toolRunning" : "text", toolCount > 0 ? `${toolCount} running` : "idle"),
+				toolStatus(toolCount),
 			theme.fg("dim", "path ") + theme.fg("text", truncateToWidth(progress.path ?? basename(state.cwd), width - 20, "…")),
 			theme.fg("dim", "ctrl+shift+d collapse"),
 		];
@@ -203,15 +213,14 @@ export class GsdStatusWidget implements Component {
 
 		const expanded = state.manuallyExpanded ?? false;
 		const phase = state.gsdPhase ?? (state.lastError ? "Recovery" : "Ready");
-		const tools =
-			(state.activeToolCount ?? 0) > 0 ? `${state.activeToolCount} running` : "idle";
-		const blockedTag = state.lastError ? theme.fg("error", "blocked") : undefined;
+		const tools = toolStatus(state.activeToolCount ?? 0);
+		const blockedTag = blockedStatus(state);
 
 		if (!expanded) {
 			const phaseText = theme.fg("text", truncateToWidth(phase, Math.max(12, width - 28), "…"));
-			const toolsText = theme.fg("dim", tools);
+			const toolsText = tools;
 			const line = layoutMinimalFooter(
-				[gsdAutoBadge(!!state.isStreaming), phaseText, blockedTag, toolsText].filter(
+				[blockedTag, gsdAutoBadge(!!state.isStreaming), phaseText, toolsText].filter(
 					(segment): segment is string => !!segment,
 				),
 				width,
@@ -220,21 +229,18 @@ export class GsdStatusWidget implements Component {
 		}
 
 		const headLeft = `${gsdAutoBadge(!!state.isStreaming)} ${theme.fg("accent", truncateToWidth(phase, Math.max(12, width - 20), "…"))}`;
-		const headRight = state.lastError
-			? theme.fg("warning", "blocked")
-			: theme.fg("dim", tools);
+		const headRight = blockedTag ?? tools;
 
-		const toolCount = state.activeToolCount ?? 0;
 		const progressSegments = [
-			theme.fg("accent", toolCount > 0 ? `${toolCount} running` : "idle"),
+			tools,
 			blockedTag ?? theme.fg("dim", "path ") + theme.fg("text", basename(state.cwd)),
 			theme.fg("dim", "ctrl+shift+d collapse"),
 		];
 		const progressLine = layoutMinimalFooter(progressSegments, width);
 
 		const hint = state.lastError
-			? theme.fg("dim", "see error above · retry when ready")
-			: theme.fg("dim", "watch live output below");
+			? theme.fg("text", "see error above · retry when ready")
+			: theme.fg("muted", "watch live output below");
 
 		return [
 			padLine(alignRight(headLeft, headRight, width), width),

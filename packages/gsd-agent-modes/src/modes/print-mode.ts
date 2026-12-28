@@ -69,7 +69,8 @@ export async function runPrintMode(session: AgentSession, options: PrintModeOpti
 		// In text mode, output final response
 		if (mode === "text") {
 			const state = session.state;
-			const lastMessage = state.messages[state.messages.length - 1];
+			// Tool results can follow the answer when the provider ran the tools itself.
+			const lastMessage = state.messages.findLast((message) => message.role !== "toolResult");
 
 			if (lastMessage?.role === "assistant") {
 				const assistantMsg = lastMessage as AssistantMessage;
@@ -78,7 +79,11 @@ export async function runPrintMode(session: AgentSession, options: PrintModeOpti
 				if (assistantMsg.stopReason === "error" || assistantMsg.stopReason === "aborted") {
 					console.error(assistantMsg.errorMessage || `Request ${assistantMsg.stopReason}`);
 					exitCode = 1;
-				} else {
+				} else if (
+					assistantMsg === state.messages.at(-1) ||
+					// Text before a local tool call is progress, not the answer.
+					assistantMsg.content.every((content) => content.type !== "toolCall" || content.externalResult)
+				) {
 					// Output text content
 					for (const content of assistantMsg.content) {
 						if (content.type === "text") {
