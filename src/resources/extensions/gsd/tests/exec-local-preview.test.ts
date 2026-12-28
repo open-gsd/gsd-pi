@@ -153,3 +153,33 @@ test("open inline preview closes immediately on lifecycle reset, eviction and ex
   assert.equal(await view,true);
   assert.equal(closed,3);
 });
+
+test('receiver independently bounds UTF-8 at complete characters, including surrogate pairs', async () => {
+  const { beginLocalExecPreview, resetLocalExecPreviews, showLocalExecPreview } = await import('../exec-local-preview.ts');
+  const cap=64*1024;
+  const cwd='/owned-preview-utf8';
+  let body: string | undefined;
+  let hint: string | undefined;
+  const ctx={cwd,isLocalInteractiveDesktop:true,hasUI:true,sessionManager:{getSessionId:()=> 'owner-a'},ui:{custom:async(factory:any)=>{
+    const component=factory({requestRender(){}},{},{},()=>{});
+    const rows=component.render(cap+8);
+    hint=rows[1]; body=rows[2];
+    component.handleInput('q');
+  }}} as any;
+  resetLocalExecPreviews(ctx);
+  for(const [prefix,symbol] of [[cap-1,'€'],[cap-1,'é'],[cap-1,'🧪'],[cap-3,'🧪']] as const){
+    const id=randomUUID();
+    const grant=beginLocalExecPreview(ctx,cwd)!;
+    const fitting='b'.repeat(cap-Buffer.byteLength(symbol))+symbol;
+    grant.capture({id,stdout:{text:'a'.repeat(prefix)+symbol,truncated:false},stderr:{text:fitting,truncated:false}});
+    grant.commit({id,operation:'gsd_exec'});
+    assert.equal(await showLocalExecPreview(ctx,cwd,id,'stdout'),true);
+    assert.equal(Buffer.byteLength(body!),prefix);
+    assert.ok(body==='a'.repeat(prefix),'receiver must keep only complete code points');
+    assert.match(hint!,/truncated/);
+    assert.equal(await showLocalExecPreview(ctx,cwd,id,'stderr'),true);
+    assert.equal(Buffer.byteLength(body!),cap);
+    assert.ok(body===fitting,'receiver must preserve complete fitting code points');
+    assert.doesNotMatch(hint!,/truncated/);
+  }
+});

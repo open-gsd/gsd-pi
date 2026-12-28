@@ -28,6 +28,7 @@ import { join, resolve } from "node:path";
 import { getShellConfig, killProcessTree, SHELL_COMMAND_ENV_VAR, SIGKILL_GRACE_MS, HARD_DEADLINE_MS } from "@gsd/pi-coding-agent";
 import { DEFAULT_COMMAND_TIMEOUT_MS } from "./constants.js";
 import { redactSecrets } from "./redact-secrets.js";
+import { boundExecPreview } from "./exec-preview-bytes.js";
 
 /**
  * Exact program/argv/environment a run should use instead of the shell plus
@@ -60,10 +61,6 @@ export interface ExecLocalCapturedOutput {
   id: string;
   stdout: { text: string; truncated: boolean };
   stderr: { text: string; truncated: boolean };
-}
-const LOCAL_PREVIEW_CAP_BYTES = 64 * 1024;
-function localPreview(buffer: Buffer, truncated: boolean) {
-  return { text: buffer.subarray(0, LOCAL_PREVIEW_CAP_BYTES).toString("utf8"), truncated: truncated || buffer.length > LOCAL_PREVIEW_CAP_BYTES };
 }
 
 export interface ExecSandboxOptions {
@@ -645,7 +642,7 @@ export function runExecSandbox(
       // reread a stored/derived pathname to create this preview.
       if (!fileStdio && !result.run_not_recorded && !result.force_resolved && opts.onLocalPreview) {
         try {
-          opts.onLocalPreview({ id, stdout: localPreview(stdoutBuf, stdoutTruncatedFinal), stderr: localPreview(stderrBuf, stderrTruncatedFinal) });
+          opts.onLocalPreview({ id, stdout: boundExecPreview(stdoutBuf, stdoutTruncatedFinal), stderr: boundExecPreview(stderrBuf, stderrTruncatedFinal) });
         } catch { /* optional UI capture never changes the run outcome */ }
       }
       resolveP(result);

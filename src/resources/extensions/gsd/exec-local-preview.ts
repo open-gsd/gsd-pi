@@ -4,6 +4,7 @@ import type { ExtensionContext, ExtensionCommandContext } from "@gsd/pi-coding-a
 import { matchesKey, truncateToWidth, wrapTextWithAnsi } from "@gsd/pi-tui";
 import { resolve } from "node:path";
 import type { ExecLocalCapturedOutput } from "./exec-sandbox.js";
+import { boundExecPreview } from "./exec-preview-bytes.js";
 import { sanitizeExecDisplayText } from "./tools/exec-tool-renderer.js";
 
 type OwnerCtx = Pick<ExtensionContext, "isLocalInteractiveDesktop" | "hasUI" | "sessionManager" | "cwd" | "ui">;
@@ -49,11 +50,7 @@ export function beginLocalExecPreview(ctx: OwnerCtx, cwd: string) {
       // A single trusted capture per invocation. Reapply the size bound at the
       // receiving boundary and copy scalars so there is no mutable issuer alias.
       if (captured) return;
-      const bounded = (stream: ExecLocalCapturedOutput[Stream]) => {
-        const max = 64 * 1024;
-        const bytes = Buffer.from(stream.text.slice(0, max), "utf8");
-        return { text: bytes.subarray(0, max).toString("utf8"), truncated: stream.truncated || stream.text.length > max || bytes.length > max };
-      };
+      const bounded = (stream: ExecLocalCapturedOutput[Stream]) => boundExecPreview(stream.text, stream.truncated);
       captured = { id: value.id, stdout: bounded(value.stdout), stderr: bounded(value.stderr) };
     },
     commit(details: Record<string, unknown> | undefined) {
