@@ -18,6 +18,7 @@ import { deriveState } from "./state.js";
 import { logWarning, logError } from "./workflow-logger.js";
 import { loadFile, parseSummary } from "./files.js";
 import { loadActiveOverrides, resolveAllOverrides } from "./overrides.js";
+import { prependProjectRules } from "./auto-prompts.js";
 import { loadPrompt } from "./prompt-loader.js";
 import { isAwaitingUserInput } from "./consent-question.js";
 import {
@@ -1987,7 +1988,7 @@ export async function postUnitPreVerification(pctx: PostUnitContext, opts?: PreV
                 kind: "quick-task",
                 unitType: "quick-task",
                 unitId: `${s.currentMilestoneId}/${qt.id}`,
-                prompt: buildQuickTaskPrompt(qt),
+                prompt: buildQuickTaskPrompt(qt, s.basePath),
                 captureId: qt.id,
               },
               s.currentUnit,
@@ -3223,11 +3224,11 @@ export async function postUnitPostVerification(pctx: PostUnitContext): Promise<"
               `- **${c.id}**: "${c.text}" (captured: ${c.timestamp})`
             ).join("\n");
 
-            const prompt = loadPrompt("triage-captures", {
+            const prompt = prependProjectRules("triage-captures", s.basePath, loadPrompt("triage-captures", {
               pendingCaptures: capturesList,
               currentPlan: currentPlan || "(no active slice plan)",
               roadmapContext: roadmapContext || "(no active roadmap)",
-            });
+            }));
 
             if (s.currentUnit) {
               await closeoutUnit(ctx, s.basePath, s.currentUnit.type, s.currentUnit.id, s.currentUnit.startedAt);

@@ -34,10 +34,13 @@ import {
   KNOWLEDGE_DEFAULT_INTRO,
   KNOWLEDGE_SECTIONS,
   KNOWLEDGE_TABLE_BY_CATEGORY,
+  cleanKnowledgeText,
   knowledgeMdPath,
   knowledgeMemoryCells,
+  normalizeLineEnds,
   parseKnowledgeRows,
   readKnowledgeMd,
+  sectionHeadings,
   type KnowledgeTable,
 } from "./knowledge-parser.js";
 
@@ -138,15 +141,17 @@ interface FileProse {
  */
 function fileProse(existing: string): FileProse {
   const lines = existing.split("\n");
-  const firstHeading = lines.findIndex((l) => l.trim().startsWith("## "));
+  const headings = sectionHeadings(lines);
+  const firstHeading = [...headings][0] ?? -1;
   const intro = lines.slice(0, firstHeading === -1 ? lines.length : firstHeading).join("\n").trim();
   const notes: Record<KnowledgeTable, string[]> = { rules: [], patterns: [], lessons: [] };
   const otherSections: string[][] = [];
   let section: (typeof KNOWLEDGE_SECTIONS)[number] | undefined;
   let other: string[] | undefined;
-  for (const line of firstHeading === -1 ? [] : lines.slice(firstHeading)) {
+  for (const [index, line] of lines.entries()) {
+    if (firstHeading === -1 || index < firstHeading) continue;
     const trimmed = line.trim();
-    if (trimmed.startsWith("## ")) {
+    if (headings.has(index)) {
       section = KNOWLEDGE_SECTIONS.find((s) => s.heading === trimmed);
       other = section ? undefined : [line];
       if (other) otherSections.push(other);
@@ -188,7 +193,8 @@ function knowledgeRows(existing: string): Record<KnowledgeTable, RenderRow[]> {
   return rows;
 }
 
-function buildKnowledgeMarkdown(existing: string): { content: string; empty: boolean } {
+function buildKnowledgeMarkdown(fileText: string): { content: string; empty: boolean } {
+  const existing = normalizeLineEnds(fileText);
   const rows = knowledgeRows(existing);
   const { intro, notes, otherSections } = fileProse(existing);
   const sections = KNOWLEDGE_SECTIONS.map(({ table }) => {
@@ -239,7 +245,7 @@ export function readLocalKnowledgeIndex(basePath: string): { contents: Array<{ c
  */
 export function readKnowledgeMarkdown(basePath: string): string {
   const { content, empty } = buildKnowledgeMarkdown(readKnowledgeMd(basePath));
-  return empty ? "" : content;
+  return empty ? "" : cleanKnowledgeText(content);
 }
 
 /**

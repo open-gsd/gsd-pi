@@ -151,7 +151,7 @@ test("quick-task prompt carries capture identity and completion instruction", ()
     timestamp: new Date().toISOString(),
     status: "resolved",
     classification: "quick-task",
-  });
+  }, "/tmp/project");
 
   assert.match(prompt, /CAP-quick/);
   assert.match(prompt, /Fix the CLI typo/);

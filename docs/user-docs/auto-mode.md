@@ -284,7 +284,11 @@ No manual intervention needed for transient errors — the session pauses briefl
 
 GSD maintains durable project memory in the `memories` table and projects selected knowledge back into `.gsd/KNOWLEDGE.md` for review. Rules, Patterns and Lessons are memories rows written by `/gsd knowledge` or `capture_thought`; `KNOWLEDGE.md` is rendered from the database after each capture and on rebuild.
 
-At the start of each unit, GSD injects the project Rules, read from the database and not from the file; Patterns and Lessons reach the agent through the memory block. When the database is not available, the prompt shows a `Project Knowledge unavailable` block and GSD logs a warning; the file is not a fallback. Global `~/.gsd/agent/KNOWLEDGE.md` remains user-maintained and is injected unchanged.
+Each built-in auto-mode unit gets the project Rules in its prompt, read from the database and not from the file. A coordinator that only starts subagents, such as parallel slice research, does not get them; its subagents do. The block holds at most 12,000 characters. When not all Rules fit, the newest ones stay, each one whole, and a notice names the ids that are missing. Set `PI_GSD_KNOWLEDGE_MAX_CHARS` to change the limit: 1,000 or more, or `0` for no limit.
+
+Patterns and Lessons are not in every unit prompt. `execute-task` gets up to 3,000 characters of them. The research, planning, completion, validation and roadmap units get them when a word of the milestone or slice title matches. In an interactive session they reach the agent through the memory block.
+
+When the database is not available, the prompt shows a `Project Knowledge unavailable` block and GSD logs a warning; the file is not a fallback. Global `~/.gsd/agent/KNOWLEDGE.md` remains user-maintained. Interactive sessions and subagents get it together with the project Rules, under the same limit; auto-mode units do not get it.
 
 ### Context Pressure Monitor
 

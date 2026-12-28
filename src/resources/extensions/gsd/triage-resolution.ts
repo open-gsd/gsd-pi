@@ -13,6 +13,7 @@
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { atomicWriteSync } from "./atomic-write.js";
 import { join } from "node:path";
+import { prependProjectRules } from "./auto-prompts.js";
 import { executeDomainOperation } from "./db/domain-operation.js";
 import { readDomainOperationFence } from "./db/writers/lifecycle-commands.js";
 import { getSlice, setSliceReplanTriggeredAt } from "./gsd-db.js";
@@ -290,10 +291,10 @@ export function loadReplanCaptures(basePath: string): CaptureEntry[] {
 }
 
 /**
- * Build a quick-task execution prompt from a capture.
+ * Build a quick-task execution prompt from a capture, with the project rules.
  */
-export function buildQuickTaskPrompt(capture: CaptureEntry): string {
-  return [
+export function buildQuickTaskPrompt(capture: CaptureEntry, basePath: string): string {
+  return prependProjectRules("quick-task", basePath, [
     `You are executing a quick one-off task captured during a GSD auto-mode session.`,
     ``,
     `## Quick Task`,
@@ -315,7 +316,7 @@ export function buildQuickTaskPrompt(capture: CaptureEntry): string {
     `   what you changed, or why no change was needed. The quick task is recorded as`,
     `   executed only by this call.`,
     `7. When done, say: "Quick task complete."`,
-  ].join("\n");
+  ].join("\n"));
 }
 
 // ─── Post-Triage Resolution Executor ─────────────────────────────────────────

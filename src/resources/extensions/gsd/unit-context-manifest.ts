@@ -566,7 +566,7 @@ export const UNIT_MANIFESTS: Record<UnitType, UnitContextManifest> = {
   },
   "replan-task": {
     skills: { mode: "none" },
-    knowledge: "none",
+    knowledge: "scoped",
     memory: "none",
     codebaseMap: false,
     preferences: "none",

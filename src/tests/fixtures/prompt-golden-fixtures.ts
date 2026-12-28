@@ -31,7 +31,11 @@ export const promptGoldenUnits = [
     // `gsd_exec` call, never chained or piped) folded into the existing
     // `gsd_exec` bullet. Measured 8673 chars in CI-style rendering;
     // 151 / 0.6 = 251 keeps the headroom unchanged.
-    phase2StartChars: 14530,
+    // Re-baseline (14530 -> 14757): this prompt now gets the project rules at
+    // the minimal level too, so this DB-less fixture has the same "Project
+    // Knowledge unavailable" block as plan-slice (136 chars with separator).
+    // 136 / 0.6 = 227 keeps the headroom unchanged.
+    phase2StartChars: 14757,
     requiredMarkers: [
       "UNIT: Execute Task T01",
       "Inlined Task Plan",

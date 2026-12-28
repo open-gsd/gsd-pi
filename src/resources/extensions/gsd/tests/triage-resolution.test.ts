@@ -255,7 +255,7 @@ test("resolution: buildQuickTaskPrompt includes capture text and ID", () => {
     timestamp: "2026-03-15T20:00:00Z",
     status: "resolved",
     classification: "quick-task",
-  });
+  }, "/tmp/project");
 
   assert.ok(prompt.includes("CAP-abc123"), "should include capture ID");
   assert.ok(prompt.includes("add retry logic to OAuth"), "should include capture text");

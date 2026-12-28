@@ -15,6 +15,7 @@ import { loadActiveOverrides } from "./overrides.js";
 import type { Override } from "./files.js";
 import { extractVerdict } from "./verdict-parser.js";
 import { readKnowledgeMarkdown } from "./knowledge-projection.js";
+import { closeCodeFences, extractIntroAndRules, fitRules, hasKnowledgeText, knowledgeCharLimit } from "./knowledge-parser.js";
 import { loadPrompt, inlineTemplate } from "./prompt-loader.js";
 import {
   resolveMilestoneFile, resolveSliceFile, resolveSlicePath,
@@ -562,12 +563,46 @@ function renderContextModeBlockForPrompt(
   return `${contextMode}\n\n## Context Snapshot\nSource: \`.gsd/last-snapshot.md\`\n\n${snapshot.trimEnd()}`;
 }
 
+/**
+ * The project rules for one unit prompt: whole rows, newest first when they do
+ * not all fit. It is added after `capPreamble`, so the preamble cap cannot drop
+ * a rule and the rules do not push out other context. A nested prompt gets no
+ * block: the parent model would have to write the rules out for each subagent,
+ * and a subagent has them in its own system prompt. `block` is the prompt text
+ * that follows: a database that cannot be read is reported once, not twice.
+ * `knowledge` is what the builder has already read for the same prompt.
+ */
+function projectRulesBlock(
+  unitType: string,
+  base: string,
+  renderMode: ContextModeRenderMode,
+  block: string,
+  knowledge?: PromptKnowledge,
+): string {
+  if (renderMode === "nested" || resolveManifest(unitType)?.knowledge === "none") return "";
+  const { rules, unavailable } = knowledge ?? readKnowledgeForPrompt(base);
+  if (unavailable) return block.includes(unavailable) ? "" : unavailable;
+  if (!hasKnowledgeText(rules)) return "";
+  const head = `### Project Rules\nSource: \`${relGsdRootFile("KNOWLEDGE")}\`\n\n`;
+  const limit = knowledgeCharLimit();
+  const { text, total, omitted } = fitRules(rules.trim(), limit === null ? null : limit - head.length);
+  debugLog("prompt-rules", { unitType, total, omitted, chars: head.length + text.length });
+  return `${head}${text}`;
+}
+
+/** The project rules in front of a step prompt that does not use `prependContextModeToBlock`. */
+export function prependProjectRules(unitType: string, base: string, prompt: string): string {
+  const rules = projectRulesBlock(unitType, base, "standalone", prompt);
+  return rules ? `${rules}\n\n${prompt}` : prompt;
+}
+
 function prependContextModeToBlock(
   unitType: string,
   base: string,
   block: string,
   renderMode: ContextModeRenderMode = "standalone",
   sessionProvider?: string,
+  knowledge?: PromptKnowledge,
 ): string {
   const toolSurface = composeToolSurfaceInstructions(unitType, {
     renderMode,
@@ -575,7 +610,8 @@ function prependContextModeToBlock(
     sessionProvider,
   });
   const contextMode = renderContextModeBlockForPrompt(unitType, base, renderMode);
-  const guidance = [toolSurface, contextMode].filter(Boolean).join("\n\n");
+  const rules = projectRulesBlock(unitType, base, renderMode, block, knowledge);
+  const guidance = [toolSurface, contextMode, rules].filter(Boolean).join("\n\n");
   if (!guidance) return block;
   if (!block.trim()) return guidance;
   return `${guidance}\n\n${block}`;
@@ -1472,18 +1508,32 @@ function extractKeywords(title: string): string[] {
     .filter(w => w.length > 0 && !STOPWORDS.has(w));
 }
 
+interface PromptKnowledge {
+  rules: string;
+  content: string;
+  unavailable: string | null;
+}
+
 /**
  * Project knowledge for prompt inlines, read from the database
- * (readKnowledgeMarkdown), never from the file on disk. `content` is "" when
- * there is no knowledge; `unavailable` is the explicit block to inline when
- * the DB is unavailable.
+ * (readKnowledgeMarkdown), never from the file on disk. `rules` is the intro
+ * and the Rules section, which `projectRulesBlock` sends; `content` is all the
+ * rest, so no other inline repeats the rules. Both are "" when there is no
+ * knowledge; `unavailable` is the explicit block to inline when the DB cannot
+ * be read. A builder reads it once and passes it on.
  */
-async function readKnowledgeForPrompt(base: string): Promise<{ content: string; unavailable: string | null }> {
-  const { isDbAvailable } = await import("./gsd-db.js");
-  if (!isDbAvailable()) {
-    return { content: "", unavailable: dbReadUnavailableBlock("Project Knowledge", "workflow DB is unavailable") };
+function readKnowledgeForPrompt(base: string): PromptKnowledge {
+  const unavailable = (reason: string) =>
+    ({ rules: "", content: "", unavailable: dbReadUnavailableBlock("Project Knowledge", reason) });
+  if (!isDbAvailable()) return unavailable("workflow DB is unavailable");
+  try {
+    const knowledge = readKnowledgeMarkdown(base);
+    const rules = extractIntroAndRules(knowledge).trimEnd();
+    return { rules, content: knowledge.slice(rules.length).trim(), unavailable: null };
+  } catch (err) {
+    logWarning("prompt", `project knowledge read failed: ${err instanceof Error ? err.message : String(err)}`);
+    return unavailable(dbReadErrorMessage(err));
   }
-  return { content: readKnowledgeMarkdown(base), unavailable: null };
 }
 
 /**
@@ -1495,8 +1545,9 @@ async function readKnowledgeForPrompt(base: string): Promise<{ content: string; 
 export async function inlineKnowledgeScoped(
   base: string,
   keywords: string[],
+  knowledge?: PromptKnowledge,
 ): Promise<string | null> {
-  const { content, unavailable } = await readKnowledgeForPrompt(base);
+  const { content, unavailable } = knowledge ?? readKnowledgeForPrompt(base);
   if (unavailable) return unavailable;
   if (!content) return null;
 
@@ -1507,7 +1558,7 @@ export async function inlineKnowledgeScoped(
   // Return null if no sections matched (empty string from queryKnowledge)
   if (!scoped) return null;
 
-  return `### Project Knowledge (scoped)\nSource: \`${relGsdRootFile("KNOWLEDGE")}\`\n\n${scoped.trim()}`;
+  return `### Project Knowledge (scoped)\nSource: \`${relGsdRootFile("KNOWLEDGE")}\`\n\n${closeCodeFences(scoped.trim())}`;
 }
 
 /**
@@ -1524,7 +1575,7 @@ export async function inlineKnowledgeScoped(
 export async function inlineKnowledgeBudgeted(
   base: string,
   keywords: string[],
-  options?: { maxChars?: number },
+  options?: { maxChars?: number; knowledge?: PromptKnowledge },
 ): Promise<string | null> {
   const DEFAULT_MAX_CHARS = 12_000;
   const HARD_MAX_CHARS = 100_000;
@@ -1533,7 +1584,7 @@ export async function inlineKnowledgeBudgeted(
     ? Math.max(0, Math.min(Math.floor(raw), HARD_MAX_CHARS))
     : DEFAULT_MAX_CHARS;
 
-  const { content, unavailable } = await readKnowledgeForPrompt(base);
+  const { content, unavailable } = options?.knowledge ?? readKnowledgeForPrompt(base);
   if (unavailable) return unavailable;
   if (!content) return null;
 
@@ -1542,10 +1593,12 @@ export async function inlineKnowledgeBudgeted(
   if (!scoped) return null;
 
   const trimmed = scoped.trim();
+  // Cut at the last line end inside the budget, not in a line, and close a code fence that is cut.
+  const kept = trimmed.slice(0, Math.max(0, trimmed.lastIndexOf("\n", maxChars)));
   const truncated =
     trimmed.length > maxChars
-      ? `${trimmed.slice(0, maxChars)}\n\n[...truncated ${trimmed.length - maxChars} chars; rerun with narrower scope if needed]`
-      : trimmed;
+      ? `${closeCodeFences(kept)}\n\n[...truncated ${trimmed.length - kept.length} chars; rerun with narrower scope if needed]`
+      : closeCodeFences(trimmed);
 
   return `### Project Knowledge (scoped)\nSource: \`${relGsdRootFile("KNOWLEDGE")}\`\n\n${truncated}`;
 }
@@ -1865,7 +1918,7 @@ export async function buildDiscussMilestonePrompt(
       commitInstruction: "Do not commit planning artifacts — .gsd/ is managed externally.",
       multiMilestoneCommitInstruction: "Do not commit planning artifacts — .gsd/ is managed externally.",
     });
-    return prependLanguageDirectiveForBase(base, prompt);
+    return prependLanguageDirectiveForBase(base, prependProjectRules("discuss-milestone", base, prompt));
   }
 
   const rawInlinedContext = await buildDiscussMilestoneInlinedContext(mid, base);
@@ -2076,7 +2129,8 @@ export async function buildResearchMilestonePrompt(mid: string, midTitle: string
   // Knowledge block stays outside the composer — budgeted, scoped via
   // keyword extraction (#4719). Inserted before the template so research
   // instructions remain the final contract in the preloaded block.
-  const knowledgeInlineRM = await inlineKnowledgeBudgeted(base, extractKeywords(midTitle));
+  const knowledgeRM = readKnowledgeForPrompt(base);
+  const knowledgeInlineRM = await inlineKnowledgeBudgeted(base, extractKeywords(midTitle), { knowledge: knowledgeRM });
   const parts: string[] = [];
   if (composed.prepend) parts.push(composed.prepend);
 
@@ -2151,6 +2205,9 @@ export async function buildResearchMilestonePrompt(mid: string, midTitle: string
     "research-milestone",
     base,
     cappedInlinedContext,
+    undefined,
+    undefined,
+    knowledgeRM,
   );
   emitPromptContextTelemetry("research-milestone", contextTelemetry, inlinedContext);
 
@@ -2309,7 +2366,8 @@ export async function buildPlanMilestonePrompt(
     trackPromptContext(contextTelemetry, "project-queue", "skipped", null, "missing");
   }
   // Scoped + budgeted — see issue #4719
-  const knowledgeInlinePM = await inlineKnowledgeBudgeted(projectBase, extractKeywords(midTitle));
+  const knowledgePM = readKnowledgeForPrompt(projectBase);
+  const knowledgeInlinePM = await inlineKnowledgeBudgeted(projectBase, extractKeywords(midTitle), { knowledge: knowledgePM });
   if (knowledgeInlinePM) {
     pushTracked("knowledge", knowledgeInlinePM);
   } else {
@@ -2346,6 +2404,9 @@ export async function buildPlanMilestonePrompt(
     "plan-milestone",
     projectBase,
     cappedInlinedContext,
+    undefined,
+    undefined,
+    knowledgePM,
   );
   emitPromptContextTelemetry("plan-milestone", contextTelemetry, inlinedContext);
 
@@ -2447,7 +2508,8 @@ export async function buildResearchSlicePrompt(
 
   // Use scoped knowledge based on slice title keywords
   const keywords = extractKeywords(sTitle);
-  const knowledgeInlineRS = await inlineKnowledgeScoped(base, keywords);
+  const knowledgeRS = readKnowledgeForPrompt(base);
+  const knowledgeInlineRS = await inlineKnowledgeScoped(base, keywords, knowledgeRS);
   if (knowledgeInlineRS) {
     inlined.push(knowledgeInlineRS);
     trackPromptContext(contextTelemetry, "knowledge", "inline", knowledgeInlineRS);
@@ -2494,6 +2556,7 @@ export async function buildResearchSlicePrompt(
     cappedInlinedContext,
     options?.contextModeRenderMode,
     options?.sessionProvider,
+    knowledgeRS,
   );
   emitPromptContextTelemetry("research-slice", contextTelemetry, inlinedContext);
 
@@ -2627,7 +2690,8 @@ async function renderSlicePrompt(options: {
     trackPromptContext(contextTelemetry, "requirements", "skipped", null, "minimal inline level");
   }
 
-  const knowledgeInline = await inlineKnowledgeScoped(base, extractKeywords(sTitle));
+  const knowledge = readKnowledgeForPrompt(base);
+  const knowledgeInline = await inlineKnowledgeScoped(base, extractKeywords(sTitle), knowledge);
   if (knowledgeInline) {
     inlined.push(knowledgeInline);
     trackPromptContext(contextTelemetry, "knowledge", "inline", knowledgeInline);
@@ -2683,6 +2747,8 @@ async function renderSlicePrompt(options: {
     base,
     cappedInlinedContext,
     options.contextModeRenderMode,
+    undefined,
+    knowledge,
   );
   emitPromptContextTelemetry(promptTemplate, contextTelemetry, inlinedContext);
   const executorContextConstraints = formatExecutorConstraints(sessionContextWindow, modelRegistry, sessionProvider);
@@ -2887,7 +2953,7 @@ export async function buildTaskRecoveryReplanPrompt(
   const taskPlanRelPath = taskPlan.relPath;
   const taskPlanInline = taskPlan.content?.trim()
     || "_(current Task plan projection is missing; rebuild it from durable planning state and recovery evidence)_";
-  return loadPrompt("replan-task", {
+  return prependContextModeToBlock("replan-task", base, loadPrompt("replan-task", {
     workingDirectory: base,
     milestoneId: mid,
     sliceId: sid,
@@ -2897,7 +2963,7 @@ export async function buildTaskRecoveryReplanPrompt(
     taskPlanPath: taskPlanRelPath,
     taskPlanInline,
     recoveryContext: renderTaskRecoveryDispatchContext(recovery),
-  });
+  }));
 }
 
 export async function buildExecuteTaskPrompt(
@@ -2956,16 +3022,12 @@ export async function buildExecuteTaskPrompt(
     : priorSummaries;
   const carryForwardSection = await buildCarryForwardSection(effectivePriorSummaries);
 
-  // Inline project knowledge from the database if any (smart-chunked for relevance)
-  const knowledgeET = await readKnowledgeForPrompt(base);
-  const knowledgeContent = knowledgeET.unavailable ?? (knowledgeET.content
-    ? inlineContentSmart(
-        knowledgeET.content,
-        relGsdRootFile("KNOWLEDGE"),
-        "Project Knowledge",
-        `${tTitle} ${sTitle}`,  // use task + slice title as relevance query
-      )
-    : null);
+  // Patterns and Lessons from the database, at most 3,000 characters. The rules
+  // come from projectRulesBlock, which also reports a database that cannot be read.
+  const knowledgeET = readKnowledgeForPrompt(base);
+  const knowledgeContent = hasKnowledgeText(knowledgeET.content)
+    ? `### Project Knowledge\nSource: \`${relGsdRootFile("KNOWLEDGE")}\`\n\n${fitRules(knowledgeET.content, 3000).text}`
+    : null;
 
   // Knowledge graph: tight subgraph for this task (graceful — skipped if no graph.json)
   const graphBlockET = await inlineGraphSubgraph(base, `${tid} ${tTitle}`, { budget: 2000 });
@@ -3100,7 +3162,14 @@ export async function buildExecuteTaskPrompt(
     getGatesForTurn("execute-task"),
     { pending: new Set(etPending.map((g) => g.gate_id)), allowOmit: true },
   );
-  phaseAnchorSection = prependContextModeToBlock("execute-task", base, phaseAnchorSection, opts.contextModeRenderMode);
+  phaseAnchorSection = prependContextModeToBlock(
+    "execute-task",
+    base,
+    phaseAnchorSection,
+    opts.contextModeRenderMode,
+    undefined,
+    knowledgeET,
+  );
   trackPromptContext(contextTelemetry, "context-mode", phaseAnchorSection ? "inline" : "skipped", phaseAnchorSection, phaseAnchorSection ? undefined : "disabled or empty");
   trackPromptContext(contextTelemetry, "overrides", overridesSection ? "inline" : "skipped", overridesSection, overridesSection ? undefined : "none active");
   trackPromptContext(contextTelemetry, "gates", gatesToClose ? "inline" : "skipped", gatesToClose, gatesToClose ? undefined : "none pending");
@@ -3262,9 +3331,11 @@ export async function buildCompleteSlicePrompt(
   // Knowledge splices in between requirements and prior-task-summaries
   // so overall order matches pre-migration: roadmap → slice-context →
   // slice-plan → requirements → KNOWLEDGE → task summaries → templates.
+  const knowledgeCS = readKnowledgeForPrompt(base);
   const knowledgeInlineCS = await inlineKnowledgeBudgeted(
     base,
     [...extractKeywords(midTitle), ...extractKeywords(sTitle)],
+    { knowledge: knowledgeCS },
   );
   if (knowledgeInlineCS) {
     trackPromptContext(contextTelemetry, "knowledge", "inline", knowledgeInlineCS);
@@ -3325,6 +3396,9 @@ export async function buildCompleteSlicePrompt(
     "complete-slice",
     base,
     cappedInlinedContext,
+    undefined,
+    undefined,
+    knowledgeCS,
   );
   emitPromptContextTelemetry("complete-slice", contextTelemetry, inlinedContext);
   const roadmapRel = relMilestoneFile(base, mid, "ROADMAP");
@@ -3473,7 +3547,8 @@ export async function buildCompleteMilestonePrompt(
     trackPromptContext(contextTelemetry, "project", "on-demand", projectOnDemand);
   }
   // Scoped + budgeted — see issue #4719
-  const knowledgeInlineCM = await inlineKnowledgeBudgeted(base, extractKeywords(midTitle));
+  const knowledgeCM = readKnowledgeForPrompt(base);
+  const knowledgeInlineCM = await inlineKnowledgeBudgeted(base, extractKeywords(midTitle), { knowledge: knowledgeCM });
   if (knowledgeInlineCM) {
     inlined.push(knowledgeInlineCM);
     trackPromptContext(contextTelemetry, "knowledge", "inline", knowledgeInlineCM);
@@ -3510,6 +3585,9 @@ export async function buildCompleteMilestonePrompt(
     "complete-milestone",
     base,
     cappedInlinedContext,
+    undefined,
+    undefined,
+    knowledgeCM,
   );
   emitPromptContextTelemetry("complete-milestone", contextTelemetry, inlinedContext);
 
@@ -3753,7 +3831,8 @@ export async function buildValidateMilestonePrompt(
     trackPromptContext(contextTelemetry, "project", "on-demand", projectOnDemand);
   }
   // Scoped + budgeted — see issue #4719
-  const knowledgeInline = await inlineKnowledgeBudgeted(base, extractKeywords(midTitle));
+  const knowledge = readKnowledgeForPrompt(base);
+  const knowledgeInline = await inlineKnowledgeBudgeted(base, extractKeywords(midTitle), { knowledge });
   if (knowledgeInline) {
     inlined.push(knowledgeInline);
     trackPromptContext(contextTelemetry, "knowledge", "inline", knowledgeInline);
@@ -3787,6 +3866,9 @@ export async function buildValidateMilestonePrompt(
     "validate-milestone",
     base,
     cappedInlinedContext,
+    undefined,
+    undefined,
+    knowledge,
   );
   emitPromptContextTelemetry("validate-milestone", contextTelemetry, inlinedContext);
 
@@ -4093,7 +4175,8 @@ export async function buildReassessRoadmapPrompt(
   trackPromptContext(contextTelemetry, "project,requirements,decisions", "on-demand", onDemandDocs);
   // Knowledge block stays outside the composer — budgeted, scoped via
   // keyword extraction (#4719). Future phase folds it in.
-  const knowledgeInlineRA = await inlineKnowledgeBudgeted(base, extractKeywords(midTitle));
+  const knowledgeRA = readKnowledgeForPrompt(base);
+  const knowledgeInlineRA = await inlineKnowledgeBudgeted(base, extractKeywords(midTitle), { knowledge: knowledgeRA });
   if (knowledgeInlineRA) {
     parts.push(knowledgeInlineRA);
     trackPromptContext(contextTelemetry, "knowledge", "inline", knowledgeInlineRA);
@@ -4114,6 +4197,9 @@ export async function buildReassessRoadmapPrompt(
     "reassess-roadmap",
     base,
     cappedInlinedContext,
+    undefined,
+    undefined,
+    knowledgeRA,
   );
   emitPromptContextTelemetry("reassess-roadmap", contextTelemetry, inlinedContext);
 
