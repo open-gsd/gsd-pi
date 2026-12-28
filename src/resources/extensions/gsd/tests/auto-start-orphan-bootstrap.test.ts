@@ -633,7 +633,10 @@ test("bootstrap blocks active stranded recovery when another open milestone also
   }
 });
 
-test("parallel worker recovers its locked stranded milestone despite stranded siblings", async () => {
+test("parallel worker recovers its locked stranded milestone and warns about a missing worker model", async (t) => {
+  const env = process.env;
+  t.after(() => { process.env = env; });
+  process.env = { ...env, GSD_WORKER_MODEL: "openai/x" };
   const base = makeRepoWithMultipleStrandedMilestones();
   const previousCwd = process.cwd();
   const previousLock = process.env.GSD_MILESTONE_LOCK;
@@ -646,11 +649,14 @@ test("parallel worker recovers its locked stranded milestone despite stranded si
     process.env.GSD_PARALLEL_WORKER = "1";
     process.env.GSD_MILESTONE_LOCK = "M002";
 
+    const ctx = makeCtx(notifications) as any;
+    ctx.modelRegistry.getAvailable = () => [ctx.model, { provider: "openrouter", id: "openai/x" }];
     const ready = await bootstrapAutoSession(
       s,
-      makeCtx(notifications) as any,
+      ctx,
       {
         getThinkingLevel: () => "medium",
+        setModel: async () => assert.fail("unexpected worker route"),
         getActiveTools: () => [],
         events: { emit: () => {} },
       } as any,
@@ -707,6 +713,7 @@ test("parallel worker recovers its locked stranded milestone despite stranded si
 
     const messages = notifications.map((entry) => entry.message).join("\n");
     assert.equal(ready, true);
+    assert.match(messages, /Worker model.*openai\/x.*openrouter\/openai\/x/);
     assert.deepEqual(adoptCalls, [{ milestoneId: "M002", mode: "branch" }]);
     assert.equal(s.currentMilestoneId, "M002");
     assert.match(messages, /Resuming saved milestone work for M002/);

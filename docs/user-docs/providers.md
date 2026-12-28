@@ -219,6 +219,8 @@ Or run `gsd config`, choose "Paste an API key", then "OpenRouter".
 
 Inside a GSD session, type `/model` and select an OpenRouter model. Models are prefixed with `openrouter/` (e.g., `openrouter/anthropic/claude-sonnet-4`).
 
+If you saved a name that starts with a known provider and want to keep using OpenRouter, add `openrouter/`. For example, change `openai/x` to `openrouter/openai/x`. For other gateways, add the gateway’s own prefix.
+
 **Optional — Add custom OpenRouter models via `models.json`:**
 
 If you want models not in the built-in list, add them to `~/.gsd/agent/models.json`:

@@ -6,7 +6,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RpcClient } from "@gsd/agent-modes/modes/rpc/rpc-client.js";
@@ -117,4 +117,34 @@ test("--model waits for delayed provider registration before lookup and dispatch
 	const options = parseHeadlessArgs(["node", "gsd", "headless", "status", "--model", "ollama/local", "--timeout", "5000"]);
 	await assert.rejects(runHeadless(options), { message: "exit 0" });
 	assert.deepEqual(calls, ["registered", "lookup", "ollama/local", "prompt"]);
+});
+
+test("headless rejects a gateway match for an unavailable custom provider before dispatch", async (t) => {
+	const project = mkdtempSync(join(tmpdir(), "headless-model-"));
+	const env = process.env;
+	t.after(() => {
+		process.env = env;
+		rmSync(project, { recursive: true, force: true });
+	});
+	process.env = { ...env, GSD_HOME: project };
+	mkdirSync(join(project, ".gsd"));
+	mkdirSync(join(project, "agent"));
+	writeFileSync(join(project, "agent", "models.json"), JSON.stringify({ providers: { qwen: {} } }));
+	t.mock.method(process, "cwd", () => project);
+	t.mock.method(process, "exit", (code: number) => { throw new Error(`exit ${code}`); });
+	let error = "";
+	t.mock.method(process.stderr, "write", (text: string) => { error += text; return true; });
+
+	const rpc = RpcClient.prototype;
+	t.mock.method(rpc, "start", async () => {});
+	t.mock.method(rpc, "stop", async () => {});
+	t.mock.method(rpc, "init", async function (this: RpcClient) {
+		setImmediate(() => this["handleLine"](JSON.stringify({ type: "extensions_ready" })));
+	});
+	t.mock.method(rpc, "getAvailableModels", async () => [{ provider: "openrouter", id: "qwen/x" }]);
+	const set = t.mock.method(rpc, "setModel", async () => assert.fail("unexpected route"));
+	const options = parseHeadlessArgs(["node", "gsd", "headless", "status", "--model", "qwen/x", "--timeout", "5000"]);
+	await assert.rejects(runHeadless(options), { message: "exit 1" });
+	assert.equal(set.mock.callCount(), 0);
+	assert.match(error, /Model not found: qwen\/x.*openrouter\/qwen\/x/);
 });

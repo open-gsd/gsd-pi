@@ -115,6 +115,15 @@ function resolveWinningPhase(
   return undefined;
 }
 
+export function toPersistedModelId(provider: string, modelId: string): string {
+  if (!provider.trim()) return modelId;
+  const normalizedProvider = provider.trim();
+  const normalizedModelId = modelId.trim();
+  return normalizedModelId.toLowerCase().startsWith(`${normalizedProvider.toLowerCase()}/`)
+    ? normalizedModelId
+    : `${normalizedProvider}/${normalizedModelId}`;
+}
+
 /**
  * Normalize a single model field into a {@link ResolvedModelConfig}.
  *
@@ -134,11 +143,7 @@ export function normalizeModelFieldConfig(
     return field.trim() ? { primary: field, fallbacks: [] } : undefined;
   }
   if (!field.model) return undefined;
-  // When provider is explicitly set, prepend it to the model ID so the
-  // resolution code in auto.ts can do an explicit provider match.
-  const primary = field.provider && !field.model.includes("/")
-    ? `${field.provider}/${field.model}`
-    : field.model;
+  const primary = field.provider ? toPersistedModelId(field.provider, field.model) : field.model;
   // Carry the per-field `thinking` sub-field through so the dispatch site can
   // prefer it over the session/floor level, mirroring phase-inline thinking
   // (#1269). `undefined` is preserved as absent so behavior is unchanged.
@@ -370,7 +375,8 @@ export function resolveDefaultSessionModel(
  * bootstrap stays non-fatal.
  */
 export function isCustomProvider(provider: string | undefined, registry?: ProviderModelRegistry): boolean {
-  if (!provider) return false;
+  const normalizedProvider = provider?.trim().toLowerCase();
+  if (!normalizedProvider) return false;
   const candidates = [
     join(gsdHome(), "agent", "models.json"),
     join(homedir(), ".pi", "agent", "models.json"),
@@ -380,7 +386,7 @@ export function isCustomProvider(provider: string | undefined, registry?: Provid
     try {
       const raw = readFileSync(path, "utf-8");
       const parsed = JSON.parse(raw) as { providers?: Record<string, unknown> };
-      if (parsed?.providers && Object.prototype.hasOwnProperty.call(parsed.providers, provider)) {
+      if (parsed?.providers && Object.keys(parsed.providers).some(name => name.toLowerCase() === normalizedProvider)) {
         return true;
       }
     } catch {
@@ -388,8 +394,6 @@ export function isCustomProvider(provider: string | undefined, registry?: Provid
     }
   }
   try {
-    const normalizedProvider = provider.trim().toLowerCase();
-    if (!normalizedProvider) return false;
     if (BUILTIN_EXTENSION_PROVIDERS.has(normalizedProvider)) return false;
     const builtInProviders = new Set(getProviders().map((p) => p.toLowerCase()));
     if (builtInProviders.has(normalizedProvider)) return false;

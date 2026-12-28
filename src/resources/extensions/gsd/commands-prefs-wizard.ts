@@ -21,6 +21,7 @@ import {
   resolveAllSkillReferences,
   clearGSDPreferencesCache,
 } from "./preferences.js";
+import { toPersistedModelId } from "./preferences-models.js";
 import { GSD_MODEL_PHASE_KEYS } from "./preferences-types.js";
 import { defaultRoutingConfig } from "./model-router.js";
 import {
@@ -636,20 +637,12 @@ export function formatConfiguredModel(config: unknown): string {
   if (!config || typeof config !== "object") return "(invalid)";
   const maybeConfig = config as { model?: unknown; provider?: unknown };
   if (typeof maybeConfig.model !== "string" || maybeConfig.model.trim() === "") return "(invalid)";
-  if (typeof maybeConfig.provider === "string" && maybeConfig.provider && !maybeConfig.model.includes("/")) {
-    return `${maybeConfig.provider}/${maybeConfig.model}`;
-  }
-  return maybeConfig.model;
+  return typeof maybeConfig.provider === "string"
+    ? toPersistedModelId(maybeConfig.provider, maybeConfig.model)
+    : maybeConfig.model;
 }
 
-export function toPersistedModelId(provider: string, modelId: string): string {
-  if (!provider.trim()) return modelId;
-  const normalizedProvider = provider.trim();
-  const normalizedModelId = modelId.trim();
-  return normalizedModelId.startsWith(`${normalizedProvider}/`)
-    ? normalizedModelId
-    : `${normalizedProvider}/${normalizedModelId}`;
-}
+export { toPersistedModelId };
 
 /**
  * Write a new model ID for a phase while preserving any `thinking` sub-field

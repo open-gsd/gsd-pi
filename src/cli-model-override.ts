@@ -1,12 +1,21 @@
 import type { ModelRegistry as ModelRegistryInstance } from '@gsd/pi-coding-agent'
+import { namesProvider, otherRoutesHint, sameProvider } from '@gsd/agent-core/named-provider.js'
 import { bedrockProfile } from '@gsd/agent-core/bedrock-profile.js'
 
-export function findModelOverride<T extends { provider: string; id: string }>(available: T[], modelFlag: string): T | undefined {
-  const exact = available.find((m) => m.id === modelFlag) ||
-    available.find((m) => `${m.provider}/${m.id}` === modelFlag)
-  if (exact) return exact
+export function findModelOverride<T extends { provider: string; id: string }>(
+  available: T[],
+  modelFlag: string,
+  isCustomProvider?: (provider: string) => boolean,
+): T | undefined {
   const slash = modelFlag.indexOf('/')
-  return bedrockProfile(slash < 0 ? undefined : modelFlag.slice(0, slash), modelFlag.slice(slash + 1), available)?.model
+  const provider = slash < 0 ? undefined : modelFlag.slice(0, slash).toLowerCase()
+  const id = modelFlag.slice(slash + 1)
+  if (provider && (namesProvider(provider, available) || isCustomProvider?.(provider))) {
+    const models = available.filter(m => sameProvider(m.provider, provider))
+    return models.find(m => m.id === id) ?? models.find(m => m.id === modelFlag)
+      ?? bedrockProfile(provider, id, models)?.model
+  }
+  return available.find(m => m.id === modelFlag) ?? bedrockProfile(provider, id, available)?.model
 }
 
 /**
@@ -23,10 +32,11 @@ export function applyModelOverride(
   modelFlag: string | undefined,
 ): void {
   if (!modelFlag) return
-  const match = findModelOverride(modelRegistry.getAvailable(), modelFlag)
+  const available = modelRegistry.getAvailable()
+  const match = findModelOverride(available, modelFlag, provider => modelRegistry.getProvider(provider) != null)
   if (match) {
     void session.setModel(match, { persist: false })
   } else {
-    process.stderr.write(`[gsd] Warning: Model "${modelFlag}" not found. Using configured default.\n`)
+    process.stderr.write(`[gsd] Warning: Model "${modelFlag}" not found. Using configured default.${otherRoutesHint(modelFlag, available)}\n`)
   }
 }

@@ -11,6 +11,7 @@
  * remains in auto.ts — this module handles only the fresh-start path.
  */
 
+import { otherRoutesHint } from "@gsd/agent-core/named-provider.js";
 import type {
   ExtensionAPI,
   ExtensionCommandContext,
@@ -1780,6 +1781,11 @@ export async function bootstrapAutoSession(
           s.autoModeStartModel = { provider: overrideModel.provider, id: overrideModel.id };
           ctx.ui.notify(`Worker model override: ${overrideModel.provider}/${overrideModel.id}`, "info");
         }
+      } else {
+        ctx.ui.notify(
+          `Worker model "${workerModelOverride}" not found. Using the session model.${otherRoutesHint(workerModelOverride, availableModels)}`,
+          "warning",
+        );
       }
     }
 
