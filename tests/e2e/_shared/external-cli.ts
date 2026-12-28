@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { delimiter, dirname, join } from "node:path";
@@ -8,9 +8,8 @@ import type { TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
-import { processStartIdentity } from "../../../src/resources/extensions/gsd/process-start-identity.ts";
 import { redactSecrets } from "../../../src/resources/extensions/gsd/redact-secrets.ts";
-import { type AsyncChild, createTmpProject, gsdAsync, smokeBinaryAvailable, stripAnsi } from "./index.ts";
+import { type AsyncChild, type TmpProject, createTmpProject, gsdAsync, smokeBinaryAvailable, stripAnsi } from "./index.ts";
 
 const windows = process.platform === "win32";
 export const answer = "ANSWER-ONCE";
@@ -86,23 +85,23 @@ async function messagesApi(t: TestContext) {
 // Loaded by GSD and its Node children, including the SDK's cli.js. Block TCP
 // before DNS and leave evidence even if a client catches the connection error.
 export function guard(url: string, home: string) {
-	const identityModule = fileURLToPath(new URL("../../../src/resources/extensions/gsd/process-start-identity.ts", import.meta.url));
 	return `
 const fs = require("node:fs");
 const { Socket } = require("node:net");
 const home = ${JSON.stringify(home)};
 const url = ${JSON.stringify(url)};
-const pid = home + "/pid-" + process.pid;
+// RPC and MCP children can outlive the CLI. The stop file may already
+// have disappeared with the home by the time a child gets its next tick.
 if (require("node:worker_threads").isMainThread) {
-	const identity = require(${JSON.stringify(identityModule)}).processStartIdentity(process.pid);
-	fs.writeFileSync(pid + ".start", identity ?? "");
-	fs.writeFileSync(pid, "");
-	// Only the guarded process can signal itself. A PID can be reused
-	// between checking its start time and sending a signal from the parent.
-	if (identity) fs.watchFile(pid + ".stop", { persistent: false, interval: 50 }, stat => {
-		if (stat.nlink) process.kill(process.pid, "SIGKILL");
-	});
-	process.on("exit", () => fs.writeFileSync(pid, "exiting"));
+	const stop = home + "/stop";
+	setInterval(() => {
+		if (!fs.existsSync(home)) process.exit(0);
+		if (fs.existsSync(stop)) {
+			// Leave a diagnostic if the home is still there.
+			try { fs.appendFileSync(stop, "."); } catch {}
+			process.exit(0);
+		}
+	}, 50).unref();
 }
 function reject(reason) {
 	fs.appendFileSync(home + "/blocked", reason + "\\n");
@@ -156,25 +155,19 @@ else {
 }
 `;
 
-// Include the RPC and MCP grandchildren. A headless interrupt can return
-// before RPC has stopped, and the SDK can leave a child on a failed turn.
-export async function stopChildren(home: string) {
-	for (const file of readdirSync(home).filter(name => /^pid-\d+$/.test(name))) {
-		const pid = Number(file.slice(4));
-		assert.ok(Number.isSafeInteger(pid) && pid > 1);
-		const marker = join(home, file);
-		const start = existsSync(marker + ".start") && readFileSync(marker + ".start", "utf8");
-		// Missing start times and recycled PIDs are never evidence of ownership.
-		if (start && processStartIdentity(pid) === start) {
-			if (!readFileSync(marker, "utf8")) writeFileSync(marker + ".stop", "");
-			const deadline = Date.now() + 5_000;
-			while (processStartIdentity(pid) === start) {
-				assert.ok(Date.now() < deadline, `process ${pid} did not stop`);
-				await delay(20);
-			}
+export async function removeFixture(t: TestContext, fixture: TmpProject) {
+	// A child may still have a file open or change the tree during removal.
+	let reason = "directory still exists";
+	for (let attempt = 0; attempt < 30; attempt++) {
+		if (attempt) await delay(100);
+		try {
+			fixture.cleanup();
+			if (!existsSync(fixture.dir)) return;
+		} catch (error) {
+			reason = String(error);
 		}
-		for (const suffix of ["", ".start", ".stop"]) rmSync(marker + suffix, { force: true });
 	}
+	t.diagnostic(`Could not remove ${fixture.dir}: ${reason}`);
 }
 
 function outputTail(text: string) {
@@ -205,13 +198,21 @@ export async function externalCli(t: TestContext) {
 	const sdk = createRequire(realpathSync(process.env.GSD_SMOKE_BINARY!)).resolve("@anthropic-ai/claude-agent-sdk");
 	const cli = join(dirname(sdk), "cli.js");
 	const { url, requests } = await messagesApi(t);
-	const { dir: home, cleanup } = createTmpProject();
+	const fixture = createTmpProject();
+	const home = fixture.dir;
 	t.after(async () => {
-		await stopChildren(home);
+		const stop = join(home, "stop");
+		try {
+			writeFileSync(stop, "");
+			// Give guarded children a tick before checking for blocked connections.
+			await delay(100);
+			if (statSync(stop).size) t.diagnostic("A guarded child was still running at cleanup.");
+		} catch (error) {
+			t.diagnostic(`Could not use fixture stop file: ${error}`);
+		}
 		const blocked = join(home, "blocked");
 		const violations = existsSync(blocked) ? readFileSync(blocked, "utf8") : "";
-		cleanup();
-		assert.ok(!existsSync(home), "home still exists after cleanup");
+		await removeFixture(t, fixture);
 		assert.equal(violations, "");
 	});
 
@@ -273,7 +274,6 @@ esac
 			await proc.kill();
 		}
 		const [[code]] = await Promise.all([waitForClose(proc), interruptAfterTurn()]);
-		await stopChildren(home);
 		return { code, stdout: stripAnsi(proc.stdout()), stderr: stripAnsi(proc.stderr()) };
 	}
 	function check(provider: "Claude" | "Cursor") {

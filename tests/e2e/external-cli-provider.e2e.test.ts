@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { answer, externalCli } from "./_shared/external-cli.ts";
+import { answer, externalCli, removeFixture } from "./_shared/external-cli.ts";
 import {
 	commitProjectFiles, lastAssistantText, parseJsonEvents, scalar, toolNames, WorkflowOutcomeProbe,
 } from "./_shared/index.ts";
@@ -19,7 +19,7 @@ for (const mode of ["text", "json", "auto"]) {
 		let db: DatabaseSync | undefined;
 		t.after(() => {
 			db?.close();
-			project.cleanup();
+			return removeFixture(t, project);
 		});
 		const auto = mode === "auto";
 		if (auto) {
@@ -84,7 +84,7 @@ Verification:
 // These synthetic flat tool lines are not a full recording from a real Cursor run.
 if (linux) test("Cursor Agent text consumes an already completed Bash call once", async t => {
 	const { project, run, check } = await externalCli(t);
-	t.after(project.cleanup);
+	t.after(() => removeFixture(t, project));
 	const result = await run(["--model", "cursor-agent/composer-2.5", "-p", prompt]);
 	check("Cursor");
 	assert.equal(result.code, 0, result.stderr.slice(-800));
