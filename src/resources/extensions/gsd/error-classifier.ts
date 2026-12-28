@@ -253,9 +253,13 @@ const AUTH_REJECTION_RE =
 const TOKEN_REJECTION_RE =
   /\btoken (?:has |is |was )?(?:expired|invalid|revoked)\b|\b(?:expired|invalid|revoked) (?:(?:auth(?:entication)?|access|oauth|refresh) )?token\b/i;
 
+// ModelRegistry.getApiKeyAndHeaders hides the underlying OAuth error. Match its entire message.
+export function signInRenewalMessage(provider: string): string {
+  return `Sign-in for ${provider} could not be renewed. Run /login.`;
+}
+
 export function isAuthRejection(errorMsg: string, classification = classifyError(errorMsg), provider?: string): boolean {
-  // ModelRegistry.getApiKeyAndHeaders hides the underlying OAuth error. Match its entire message.
-  const failedRenewal = !!provider && errorMsg === `Sign-in for ${provider} could not be renewed. Run /login.`;
+  const failedRenewal = !!provider && errorMsg === signInRenewalMessage(provider);
   return (classification.kind === "permanent" || classification.kind === "unknown")
     && !isTerminalToolSurfaceError(errorMsg)
     && !/\b403\b|forbidden|billing|quota|suspended|deactivated|disabled|credit|payment/i.test(errorMsg)

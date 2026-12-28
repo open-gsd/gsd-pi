@@ -297,23 +297,27 @@ const expired = "Your authentication token has expired. Please try refreshing it
 const primary = "openai-codex/gpt-6.2-sol";
 const alternative = "openai/gpt-6.1-sol";
 
+async function failedRegistryRenewal(t: TestContext, respond = async () => new Response("invalid_grant", { status: 400 })) {
+  const storage = AuthStorage.inMemory({
+    [codex.provider]: [
+      { type: "api_key", key: ["unused", "key"].join("-") },
+      { type: "oauth", access: ["old", "access"].join("-"), refresh: ["old", "refresh"].join("-"), expires: 0 },
+    ],
+  });
+  const refresh = t.mock.method(globalThis, "fetch", respond);
+  const registry = await ModelRegistry.inMemory(storage);
+  const current = registry.getAll().find(m => m.provider === codex.provider);
+  assert.ok(current);
+  const auth = await registry.getApiKeyAndHeaders(current);
+  assert.equal(refresh.mock.callCount(), 1);
+  assert.equal(auth.ok, false, "a saved key must not replace the failed sign-in");
+  return { auth, current };
+}
+
 for (const type of ["hook/review", "execute-task"]) {
   for (const hasAlternative of [false, true]) {
     test(`3229: ${type} handles a failed registry renewal ${hasAlternative ? "with" : "without"} a listed alternative`, async (t) => {
-      const storage = AuthStorage.inMemory({
-        [codex.provider]: [
-          { type: "api_key", key: ["unused", "key"].join("-") },
-          { type: "oauth", access: ["old", "access"].join("-"), refresh: ["old", "refresh"].join("-"), expires: 0 },
-        ],
-      });
-      const refresh = t.mock.method(globalThis, "fetch", async () => new Response("invalid_grant", { status: 400 }));
-      const registry = await ModelRegistry.inMemory(storage);
-      const current = registry.getAll().find(m => m.provider === codex.provider);
-      assert.ok(current);
-      const auth = await registry.getApiKeyAndHeaders(current);
-      assert.equal(refresh.mock.callCount(), 1);
-      assert.equal(auth.ok, false, "a saved key must not replace the failed sign-in");
-
+      const { auth, current } = await failedRegistryRenewal(t);
       const route = `${current.provider}/${current.id}`;
       const prefs = type === "execute-task" ? execChain : chain;
       const config = hasAlternative ? prefs(route, alternative)
@@ -331,6 +335,51 @@ for (const type of ["hook/review", "execute-task"]) {
     });
   }
 }
+
+for (const reason of ["service unavailable", "offline"]) {
+  test(`3229: the switch notice reports a failed renewal when ${reason}`, async (t) => {
+    const { auth } = await failedRegistryRenewal(t, async () => {
+      if (reason === "offline") throw new TypeError("fetch failed");
+      return new Response(null, { status: 503 });
+    });
+    const h = harness(t, chain(primary, alternative), [codex, listed, start]);
+    await h.fail(auth.error);
+    assert.deepEqual(h.set, [alternative]);
+    assert.equal(h.turns(), 1);
+    assert.ok(h.notes.some(note => note.includes("openai-codex could not renew the sign-in")));
+    assert.ok(h.notes.every(note => !note.includes("refused the sign-in")));
+  });
+}
+
+test("3229: a renewal pause displays a short, clean provider name and keeps the login advice", async (t) => {
+  const { auth } = await failedRegistryRenewal(t);
+  const provider = "ab\u202ecd\u001b\n" + "x".repeat(74) + "🐋tail";
+  const error = auth.error.replace(codex.provider, provider);
+  const h = harness(t, [], [codex, listed, start], "execute-task");
+  await h.fail(error, {
+    messages: [{ role: "assistant", stopReason: "error", provider, errorMessage: error }],
+  });
+  assert.equal(autoSession.paused, true);
+  assert.deepEqual(h.set, []);
+  const name = "abcd " + "x".repeat(74);
+  assert.ok(h.notes.includes(`Auto-mode paused due to provider error: Sign-in for ${name} could not be renewed. Run /login.`));
+  assert.doesNotMatch(h.notes.join(""), /[\p{Bidi_Control}\p{Cs}\u001b]/u);
+});
+
+test("3229: the switch notice drops direction controls and keeps emoji pairs intact in both labels", async (t) => {
+  const provider = "a".repeat(79) + "🐋tail";
+  const route = "openai/\u2066" + "b".repeat(152) + "🐋tail";
+  const h = harness(t, chain(primary, route), [codex, model(route), start]);
+  await h.fail(expired, {
+    messages: [{ role: "assistant", stopReason: "error", provider, errorMessage: expired }],
+  });
+  assert.deepEqual(h.set, [route]);
+  const notice = h.notes.find(note => note.includes("refused the sign-in"));
+  assert.ok(notice);
+  assert.doesNotMatch(notice, /[\p{Bidi_Control}\p{Cs}]/u);
+  assert.ok(notice.includes("a".repeat(79)) && notice.includes("openai/" + "b".repeat(152)));
+  assert.ok(!notice.includes("tail"));
+});
 
 test("3229: the switch notice removes controls and limits the displayed provider name", async (t) => {
   const h = harness(t, chain(primary, alternative), [codex, listed, start]);

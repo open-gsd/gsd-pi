@@ -46,6 +46,7 @@ import { resumeAutoAfterProviderDelay } from "./provider-error-resume.js";
 import {
   classifyError,
   isAuthRejection,
+  signInRenewalMessage,
   createRetryState,
   resetRetryState,
   isTransient,
@@ -133,6 +134,12 @@ export function shouldDeferTransientErrorToCoreRetry(
   // retry rather than silently deferring to a core that has already exited.
   if (!rawErrorMsg) return false;
   return !/retry failed after \d+ attempts:/i.test(deferCheckMsg);
+}
+
+function displayProviderLabel(value: string, limit = 80): string {
+  const plain = replaceControlCharacters(value).replace(/\p{Bidi_Control}/gu, "");
+  // In Unicode mode only unpaired surrogates match, including one left by the length limit.
+  return plain.slice(0, limit).replace(/\p{Cs}/gu, "");
 }
 
 type ProviderModelFallbackParams = {
@@ -1023,6 +1030,7 @@ export async function handleAgentEnd(
     const messageProvider = typeof lastMsg.provider === "string" ? lastMsg.provider.trim() : "";
     const currentProvider = ctx.model?.provider?.trim();
     const provider = messageProvider || currentProvider;
+    const renewal = provider && signInError === signInRenewalMessage(provider);
     if (event.willRetry !== true && isAuthRejection(signInError, cls, provider)) {
       // Ignore late copies after a switch, but handle a new refusal if the user switched back.
       const providerKey = provider?.toLowerCase();
@@ -1039,10 +1047,11 @@ export async function handleAgentEnd(
         unitType: currentUnit?.type,
         refusedProvider: provider,
         switchedNotify: (label) => {
-          const name = replaceControlCharacters(provider).slice(0, 80);
-          const target = replaceControlCharacters(label).slice(0, 160);
+          const name = displayProviderLabel(provider);
+          const target = displayProviderLabel(label, 160);
+          const reason = renewal ? "could not renew the sign-in" : "refused the sign-in";
           ctx.ui.notify(
-            `${name} refused the sign-in. Switched to your listed fallback ${target}. Run /login to repair ${name}.`,
+            `${name} ${reason}. Switched to your listed fallback ${target}. Run /login to repair ${name}.`,
             "warning",
           );
         },
@@ -1056,8 +1065,9 @@ export async function handleAgentEnd(
     // failed request would otherwise keep executing against torn-down attempt
     // state (split-brain, #1973). The transient branch above deliberately does
     // NOT abort — it auto-resumes the same unit in the same session.
-    await pauseAutoForProviderError(ctx.ui, errorDetail, () => pauseAuto(ctx, pi, cls.kind === "permanent" ? "missing_access" : "machine_fixable", {
-      message: `Provider error${errorDetail}`,
+    const pauseDetail = renewal ? `: ${signInRenewalMessage(displayProviderLabel(provider))}` : errorDetail;
+    await pauseAutoForProviderError(ctx.ui, pauseDetail, () => pauseAuto(ctx, pi, cls.kind === "permanent" ? "missing_access" : "machine_fixable", {
+      message: `Provider error${pauseDetail}`,
       category: "provider",
       isTransient: false,
     }, { abortActiveTurn: true }), {
