@@ -120,7 +120,7 @@ test('an external dest uses the override checkout and does not touch the repo ma
     // Exercise the CLI against the fixture's own pin, leaving the real manifest intact.
     const fixture = join(upstream, 'fixture')
     mkdirSync(join(fixture, 'scripts'), { recursive: true })
-    for (const file of ['sync-pi-engine.cjs', 'vendor-pi.cjs', 'check-pi-overlay-snapshot.cjs', 'pi-seam.json']) {
+    for (const file of ['sync-pi-engine.cjs', 'vendor-pi.cjs', 'normalize-pi-imports.cjs', 'check-pi-overlay-snapshot.cjs', 'pi-seam.json']) {
       copyFileSync(join(repo, 'scripts', file), join(fixture, 'scripts', file))
     }
     for (const dir of ['packages', 'scripts/pi-overlay']) {
@@ -248,14 +248,14 @@ test('savedPackage supplies .gsd when the destination has no manifest', () => {
   }
 })
 
-test('new upstream releases flag changes to overlaid files, including relocated themes', (t) => {
+test('new upstream releases flag changes to overlaid files', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'pi-review-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const pinned = join(root, 'pinned')
   const next = join(root, 'next')
-  const theme = 'src/modes/interactive/theme/theme.ts'
+  const theme = 'src/theme/theme.ts'
   for (const dir of [pinned, next]) {
-    mkdirSync(join(dir, 'src/modes/interactive/theme'), { recursive: true })
+    mkdirSync(join(dir, 'src/theme'), { recursive: true })
     writeFileSync(join(dir, theme), 'same')
   }
   assert.equal(upstreamChanged(pinned, next, 'src/theme/theme.ts'), false)
@@ -290,7 +290,7 @@ function cloneFixture(t, repository, tag) {
   const temp = join(root, 'tmp')
   mkdirSync(join(fixture, 'scripts'), { recursive: true })
   mkdirSync(temp)
-  for (const file of ['sync-pi-engine.cjs', 'vendor-pi.cjs', 'check-pi-overlay-snapshot.cjs', 'pi-seam.json']) {
+  for (const file of ['sync-pi-engine.cjs', 'vendor-pi.cjs', 'normalize-pi-imports.cjs', 'check-pi-overlay-snapshot.cjs', 'pi-seam.json']) {
     copyFileSync(join(repo, 'scripts', file), join(fixture, 'scripts', file))
   }
   for (const dir of ['packages', 'scripts/pi-overlay']) {
@@ -332,4 +332,113 @@ test('sync removes its temporary checkout when the clone fails', (t) => {
   const { result, leftovers } = cloneFixture(t, join(tmpdir(), 'pi-clone-missing-source'), 'v9.9.9')
   assert.notEqual(result.status, 0)
   assert.deepEqual(leftovers, [])
+})
+
+function writeTree(root, files) {
+  for (const [file, content] of Object.entries(files)) {
+    mkdirSync(join(root, file, '..'), { recursive: true })
+    writeFileSync(join(root, file), content)
+  }
+}
+
+test('staging sends imports of deleted files to the host and keeps the files that Pi still owns', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'pi-seam-ts-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  writeTree(join(root, 'upstream'), {
+    'src/core/example.ts': 'import { Session } from "./agent-session.ts"\nimport { KEYS } from "./keybindings.ts"\n',
+    'src/core/agent-session.ts': 'export class Session {}\n',
+    'src/core/keybindings.ts': 'export const KEYS = {}\n',
+  })
+  syncDestination({
+    upstreamRoot: join(root, 'upstream'), destRoot: join(root, 'dest'), overlayRoot: root, files: [],
+    seam: require('../pi-seam.json'),
+  })
+  assert.equal(
+    // allow-source-grep: the staging step under test generated this file
+    readFileSync(join(root, 'dest/src/core/example.ts'), 'utf8'),
+    'import { Session } from "@gsd/agent-core"\nimport { KEYS } from "./keybindings.js"\n',
+  )
+})
+
+// Stage a small coding agent release and return the listed paths per heading.
+function stageRelease(t, { pinned, candidate, overlay }) {
+  const root = mkdtempSync(join(tmpdir(), 'pi-release-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const repository = join(root, 'pi')
+  const fixture = join(root, 'fixture')
+  const git = (...args) => execFileSync('git', args, { cwd: repository, encoding: 'utf8' }).trim()
+  mkdirSync(repository)
+  git('init', '-q')
+  for (const [tag, files] of [['v1.0.0', pinned], ['v2.0.0', candidate]]) {
+    rmSync(join(repository, 'packages'), { recursive: true, force: true })
+    writeTree(join(repository, 'packages/coding-agent'), { 'package.json': '{}\n', ...files })
+    git('add', '-A')
+    git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.org', 'commit', '-qm', tag)
+    git('tag', tag)
+  }
+  mkdirSync(join(fixture, 'scripts'), { recursive: true })
+  for (const file of ['sync-pi-engine.cjs', 'vendor-pi.cjs', 'normalize-pi-imports.cjs', 'check-pi-overlay-snapshot.cjs', 'pi-seam.json']) {
+    copyFileSync(join(repo, 'scripts', file), join(fixture, 'scripts', file))
+  }
+  const pkg = 'packages/pi-coding-agent'
+  writeTree(join(fixture, pkg), overlay)
+  writeTree(join(fixture, 'scripts/pi-overlay', pkg), overlay)
+  writeFileSync(join(fixture, 'scripts/pi-upstream.json'), JSON.stringify({
+    repository, pinnedRef: 'v1.0.0', pinnedCommit: git('rev-parse', 'v1.0.0'),
+    packageMap: { 'packages/coding-agent': pkg },
+    patchAllowlist: Object.keys(overlay).map((file) => `${pkg}/${file}`),
+  }))
+  const dest = join(root, 'dest')
+  const result = spawnSync(process.execPath, ['scripts/sync-pi-engine.cjs', '--dest', dest, '--ref', 'v2.0.0'], {
+    cwd: fixture, encoding: 'utf8', env: { ...process.env, GSD_PI_UPSTREAM_ROOT: '' },
+  })
+  const list = (heading) => {
+    const lines = result.stderr.split('\n')
+    const start = lines.findIndex((line) => line.startsWith(heading))
+    if (start === -1) return []
+    return lines.slice(start + 1, lines.indexOf('', start)).map((line) => line.trim())
+  }
+  return { result, list, read: (file) => readFileSync(join(dest, pkg, file), 'utf8') }
+}
+
+test('staging joins overlay files after the import rewrite and lists only real conflicts', (t) => {
+  const { result, list, read } = stageRelease(t, {
+    pinned: {
+      'src/core/imports.ts': 'import { a } from "./a.ts"\nconst one = 1\n\n\n\nconst last = 1\n',
+      'src/core/form-only.ts': 'import { a } from "./a.js"\n',
+      'src/core/conflict.ts': 'const value = 1\n',
+      'src/core/removed.ts': 'const value = 1\n',
+      'src/core/unchanged.ts': 'const value = 1\n',
+      'src/modes/interactive/theme/theme.ts': 'const first = 1\n\n\n\nconst last = 1\n',
+    },
+    candidate: {
+      'src/core/imports.ts': 'import { a } from "./a.ts"\nconst one = 2\n\n\n\nconst last = 1\n',
+      'src/core/form-only.ts': 'import { a } from "./a.ts"\n',
+      'src/core/conflict.ts': 'const value = 2\n',
+      'src/core/unchanged.ts': 'const value = 1\n',
+      'src/modes/interactive/theme/theme.ts': 'const first = 2\n\n\n\nconst last = 1\n',
+    },
+    overlay: {
+      'src/core/imports.ts': 'import { a } from "./a.js"\nconst one = 1\n\n\n\nconst last = "gsd"\n',
+      'src/core/form-only.ts': 'import { a } from "./a.js"\nconst gsd = 1\n',
+      'src/core/conflict.ts': 'const value = "gsd"\n',
+      'src/core/removed.ts': 'const value = "gsd"\n',
+      'src/core/unchanged.ts': 'const value = "gsd"\n',
+      'src/theme/theme.ts': 'const first = 1\n\n\n\nconst last = "gsd"\n',
+    },
+  })
+  assert.equal(result.status, 1, result.stderr)
+  assert.deepEqual(list('Conflicts with GSD files'), [
+    'packages/pi-coding-agent/src/core/conflict.ts',
+    'packages/pi-coding-agent/src/core/removed.ts',
+  ])
+  assert.deepEqual(list('Joined with GSD files'), [
+    'packages/pi-coding-agent/src/core/imports.ts',
+    'packages/pi-coding-agent/src/theme/theme.ts',
+  ])
+  assert.equal(read('src/core/imports.ts'), 'import { a } from "./a.js"\nconst one = 2\n\n\n\nconst last = "gsd"\n')
+  assert.equal(read('src/theme/theme.ts'), 'const first = 2\n\n\n\nconst last = "gsd"\n')
+  assert.match(read('src/core/conflict.ts'), /^<<<<<<< GSD\nconst value = "gsd"\n\|{7} Pi v1\.0\.0\nconst value = 1\n={7}\nconst value = 2\n>{7} Pi v2\.0\.0\n$/)
+  assert.equal(read('src/core/unchanged.ts'), 'const value = "gsd"\n')
+  assert.equal(read('src/core/form-only.ts'), 'import { a } from "./a.js"\nconst gsd = 1\n')
 })

@@ -14,15 +14,20 @@
  * Omit --ref and the command stays on pinnedRef. When .cache/pi-upstream is
  * not the selected tag, --dest clones that tag into a temporary directory.
  * It never writes packages/pi-*.
+ *
+ * With a --ref other than the pin, both Pi versions get our import form first.
+ * Overlay files that Pi changed are then joined three ways, and everything that
+ * needs a person is listed. The command returns 1 if any list is not empty.
  */
 'use strict'
 
 const { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } = require('fs')
-const { execFileSync } = require('child_process')
+const { execFileSync, spawnSync } = require('child_process')
 const { tmpdir } = require('os')
-const { isAbsolute, join, relative, resolve } = require('path')
+const { isAbsolute, join, posix, relative, resolve, sep } = require('path')
 const { captureGsdFields, mergeUpstreamPackage, assertCacheAtRef } = require('./vendor-pi.cjs')
 const { loadOverlayFiles } = require('./check-pi-overlay-snapshot.cjs')
+const { normalize } = require('./normalize-pi-imports.cjs')
 
 const ROOT = join(__dirname, '..')
 
@@ -53,6 +58,28 @@ function walkTs(dir, fn) {
   }
 }
 
+// Path relative to the coding agent's src/. The interactive theme moves to src/theme instead.
+function isDeletedBySeam(rel, seam) {
+  if (rel.startsWith('modes/interactive/theme/')) return false
+  return (seam.postVendorDeletes || []).some((path) => rel === path || rel.startsWith(`${path}/`))
+}
+
+function toPosix(path) {
+  return path.split(sep).join('/')
+}
+
+// Pi writes `.ts` in relative imports and our packages need `.js`.
+function normalizeImports(root) {
+  for (const dir of ['src', 'test']) {
+    walkTs(join(root, dir), (file) => {
+      const content = readFileSync(file, 'utf8')
+      const next = normalize(content)
+      if (next !== content) writeFileSync(file, next)
+    })
+  }
+}
+
+// Expects imports in our form. Run normalizeImports first.
 function applySeamImportRewrites(srcRoot, seam) {
   const replacements = [
     ...Object.entries(seam.importRewrites?.agentCore || {}),
@@ -62,7 +89,10 @@ function applySeamImportRewrites(srcRoot, seam) {
   walkTs(srcRoot, (file) => {
     let content = readFileSync(file, 'utf8')
     const original = content
+    const dir = toPosix(relative(srcRoot, join(file, '..')))
     for (const [from, to] of replacements) {
+      // Pi still owns some mapped names, such as core/keybindings.ts. Leave those imports alone.
+      if (from.startsWith('.') && !isDeletedBySeam(posix.join(dir, from).replace(/\.js$/, '.ts'), seam)) continue
       content = content.replaceAll(`from "${from}"`, `from "${to}"`)
     }
     for (const fix of seam.piInternalPathFixes || []) {
@@ -92,13 +122,24 @@ function applySeamImportRewrites(srcRoot, seam) {
   })
 }
 
-// Keep changed upstream files visible for review instead of hiding them under an older overlay.
+// Both trees must be staged the same way, so that import forms and moved themes are no difference.
 function upstreamChanged(pinned, candidate, file) {
-  const source = file.replace(/^src\/theme\//, 'src/modes/interactive/theme/')
-  const before = join(pinned, source)
-  const after = join(candidate, source)
+  const before = join(pinned, file)
+  const after = join(candidate, file)
   if (!existsSync(before) || !existsSync(after)) return existsSync(before) !== existsSync(after)
   return !readFileSync(before).equals(readFileSync(after))
+}
+
+// Join GSD's overlay file into the staged candidate. Returns false if a person must resolve it.
+function joinOverlay({ overlay, pinned, candidate, labels }) {
+  // Pi added or removed the file. There is no common version to join from.
+  if (!existsSync(pinned) || !existsSync(candidate)) return false
+  const result = spawnSync('git', ['merge-file', '-p', '--diff3', ...labels.flatMap((label) => ['-L', label]), overlay, pinned, candidate], { maxBuffer: 64 * 1024 * 1024 })
+  if (result.error) throw result.error
+  // The status is the number of conflicts, at most 127. Above that, Git could not join the file.
+  if (result.status > 127) return false
+  writeFileSync(candidate, result.stdout)
+  return result.status === 0
 }
 
 function applyPostVendorDeletes(srcRoot, rels) {
@@ -140,6 +181,7 @@ function syncDestination({ upstreamRoot, destRoot, overlayRoot, files, gsdName, 
     const merged = mergeUpstreamPackage(upstreamPkg, captureGsdFields(saved), gsdName || saved?.name)
     writeFileSync(join(destRoot, 'package.json'), `${JSON.stringify(merged, null, 2)}\n`)
   }
+  normalizeImports(destRoot)
   if (seam) {
     const srcRoot = join(destRoot, 'src')
     const themeUpstream = join(srcRoot, 'modes/interactive/theme')
@@ -153,6 +195,10 @@ function syncDestination({ upstreamRoot, destRoot, overlayRoot, files, gsdName, 
     applyPostVendorDeletes(srcRoot, seam.postVendorDeletes || [])
     applySeamImportRewrites(srcRoot, seam)
   }
+  applyOverlay(overlayRoot, destRoot, files)
+}
+
+function applyOverlay(overlayRoot, destRoot, files) {
   for (const file of files) {
     const from = join(overlayRoot, file)
     const to = join(destRoot, file)
@@ -199,39 +245,66 @@ function syncAll(opts, config, files, ref, owned) {
   if (commit !== config.pinnedCommit) {
     throw new Error(`${config.pinnedRef} resolves to ${commit} and does not match pinned commit ${config.pinnedCommit}`)
   }
-  const conflicts = []
   const destRoot = resolve(opts.dest)
   const overlayRoot = join(ROOT, config.overlayDir || 'scripts/pi-overlay')
+  const review = { conflicts: [], joined: [] }
+  let pinnedStage = null
+  if (pinned) {
+    pinnedStage = mkdtempSync(join(tmpdir(), 'pi-pinned-'))
+    owned.push(pinnedStage)
+  }
   for (const [upstreamPath, targetPath] of Object.entries(config.packageMap)) {
     const pkgFiles = files
-      .filter((file) => file === targetPath || file.startsWith(`${targetPath}/`))
-      .map((file) => (file === targetPath ? '' : file.slice(targetPath.length + 1)))
-      .filter(Boolean)
-      .filter((file) => {
-        if (!pinned || !upstreamChanged(join(pinned, upstreamPath), join(upstreamRoot, upstreamPath), file)) return true
-        conflicts.push(join(targetPath, file))
-        return false
-      })
+      .filter((file) => file.startsWith(`${targetPath}/`))
+      .map((file) => file.slice(targetPath.length + 1))
     const repoPkgPath = join(ROOT, targetPath, 'package.json')
     const savedPackage = existsSync(repoPkgPath)
       ? JSON.parse(readFileSync(repoPkgPath, 'utf8'))
       : null
-    syncDestination({
-      upstreamRoot: join(upstreamRoot, upstreamPath),
-      destRoot: join(destRoot, targetPath),
+    const seam = targetPath === 'packages/pi-coding-agent' ? require('./pi-seam.json') : undefined
+    const stage = (from, to, overlayFiles) => syncDestination({
+      upstreamRoot: join(from, upstreamPath),
+      destRoot: join(to, targetPath),
       overlayRoot: join(overlayRoot, targetPath),
-      files: pkgFiles,
+      files: overlayFiles,
       gsdName: config.gsdPackageNames?.[upstreamPath],
       savedPackage,
-      seam: targetPath === 'packages/pi-coding-agent' ? require('./pi-seam.json') : undefined,
+      seam,
     })
+    if (!pinned) {
+      stage(upstreamRoot, destRoot, pkgFiles)
+      continue
+    }
+    stage(pinned, pinnedStage, [])
+    stage(upstreamRoot, destRoot, [])
+    const before = join(pinnedStage, targetPath)
+    const after = join(destRoot, targetPath)
+    const changed = pkgFiles.filter((file) => upstreamChanged(before, after, file))
+    applyOverlay(join(overlayRoot, targetPath), after, pkgFiles.filter((file) => !changed.includes(file)))
+    for (const file of changed) {
+      const clean = joinOverlay({
+        overlay: join(overlayRoot, targetPath, file),
+        pinned: join(before, file),
+        candidate: join(after, file),
+        labels: ['GSD', `Pi ${config.pinnedRef}`, `Pi ${ref}`],
+      })
+      review[clean ? 'joined' : 'conflicts'].push(`${targetPath}/${file}`)
+    }
   }
-  if (conflicts.length) {
-    process.stderr.write(`Upstream changed these overlay paths. Review the staged versions before updating the pin:\n${conflicts.join('\n')}\n`)
+  if (pinned) reportReview(review)
+  process.stderr.write(`Staged ${ref} in ${destRoot}. Repo packages were not modified.\n`)
+}
+
+function reportReview(review) {
+  for (const [title, entries] of [
+    ['Conflicts with GSD files. Resolve the marked lines, or decide about the file that Pi added or removed', review.conflicts],
+    ['Joined with GSD files without a conflict. Read them before use', review.joined],
+  ]) {
+    if (!entries.length) continue
+    process.stderr.write(`\n${title} (${entries.length}):\n${entries.map((entry) => `  ${entry}\n`).join('')}`)
     process.exitCode = 1
-    return
   }
-  process.stderr.write(`Synced ${ref} into ${destRoot}. Repo packages were not modified.\n`)
+  process.stderr.write('\n')
 }
 
 module.exports = {

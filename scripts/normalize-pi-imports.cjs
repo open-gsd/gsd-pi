@@ -48,20 +48,26 @@ function normalize(content) {
   return c
 }
 
-let changed = 0
-for (const pkg of PACKAGES) {
-  for (const sub of ['src', 'test']) {
-    const src = join(ROOT, 'packages', pkg, sub)
-    if (!existsSync(src)) continue
-    walk(src, (file) => {
-      const orig = readFileSync(file, 'utf8')
-      const next = normalize(orig)
-      if (next !== orig) {
-        writeFileSync(file, next)
-        changed++
-      }
-    })
+function main() {
+  let changed = 0
+  for (const pkg of PACKAGES) {
+    for (const sub of ['src', 'test']) {
+      const src = join(ROOT, 'packages', pkg, sub)
+      if (!existsSync(src)) continue
+      walk(src, (file) => {
+        const orig = readFileSync(file, 'utf8')
+        const next = normalize(orig)
+        if (next !== orig) {
+          writeFileSync(file, next)
+          changed++
+        }
+      })
+    }
   }
+
+  process.stderr.write(`normalize-pi-imports: updated ${changed} files\n`)
 }
 
-process.stderr.write(`normalize-pi-imports: updated ${changed} files\n`)
+module.exports = { normalize }
+
+if (require.main === module) main()
