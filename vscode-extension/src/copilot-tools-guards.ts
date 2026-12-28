@@ -129,6 +129,20 @@ export function assertCanonicalProjectProgress(value: unknown): asserts value is
 const lifecycleVersion: typeof LIFECYCLE_STATUS_VERSION = 1;
 const lifecycleStatuses = ["pending", "ready", "in_progress", "paused", "completed", "cancelled", "blocker-accepted"] satisfies readonly LifecycleStatus[];
 
+// Match the existing canonical snapshot producer's MAX_SNAPSHOT_MILESTONES
+// and MAX_SNAPSHOT_OPEN_ITEMS (50), also enforced by mcp-host-smoke. This is
+// the bounded snapshot read contract, not a cap on progress totals or rows.
+const maxSnapshotItems = 50;
+
+function boundedSnapshotList(value: unknown, validate: (item: unknown) => boolean): boolean {
+	return Array.isArray(value) && value.length <= maxSnapshotItems && value.every(validate);
+}
+
+function canonicalCaptureTimestamp(value: unknown): boolean {
+	return typeof value === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value)
+		&& Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value;
+}
+
 function snapshotMilestone(value: unknown): boolean {
 	return statusItem(value) && record(value) && counter(value.sequence)
 		&& (value.lifecycleStatus === undefined || value.lifecycleStatus === null
@@ -141,13 +155,13 @@ export function assertCanonicalProjectSnapshot(value: unknown): asserts value is
 		|| (value.authority.schemaVersion !== null && !counter(value.authority.schemaVersion))
 		|| !counter(value.authority.revision) || !counter(value.authority.authorityEpoch)
 		|| !current(value.current) || !progressCounters(value.progress)
-		|| !list(value.blockers, blocker) || !optionalBoolean(value, "blockersTruncated")
-		|| !list(value.openQuestions, item => strings(item, ["questionId", "questionText", "createdAt"]))
+		|| !boundedSnapshotList(value.blockers, blocker) || !optionalBoolean(value, "blockersTruncated")
+		|| !boundedSnapshotList(value.openQuestions, item => strings(item, ["questionId", "questionText", "createdAt"]))
 		|| !optionalBoolean(value, "openQuestionsTruncated")
 		|| !record(value.verification) || !counters(value.verification.assessments, ["total", "pass", "fail"])
 		|| !counters(value.verification.evidence, ["total", "passed", "failed"])
-		|| !record(value.milestones) || !list(value.milestones.items, snapshotMilestone) || typeof value.milestones.truncated !== "boolean"
-		|| typeof value.capturedAt !== "string"
+		|| !record(value.milestones) || !boundedSnapshotList(value.milestones.items, snapshotMilestone) || typeof value.milestones.truncated !== "boolean"
+		|| !canonicalCaptureTimestamp(value.capturedAt)
 		|| (value.lifecycleStatusVersion !== undefined && value.lifecycleStatusVersion !== lifecycleVersion)) {
 		throw new Error(PAYLOAD_ERROR);
 	}
