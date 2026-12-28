@@ -11,7 +11,7 @@ import { Type } from "typebox";
 import { isAuthRejection } from "../error-classifier.ts";
 import { autoSession } from "../auto-runtime-state.ts";
 import { _resetPendingResolve, _setCurrentResolve } from "../auto/resolve.ts";
-import { clearTemporaryModelBlocksForTest, isModelBlocked } from "../blocked-models.ts";
+import { blockModelUntil, clearTemporaryModelBlocksForTest, isModelBlocked, isModelTemporarilyUnavailable } from "../blocked-models.ts";
 import { handleAgentEnd, resetTransientRetryState } from "../bootstrap/agent-end-recovery.ts";
 import { dispatchHookUnit } from "../auto.ts";
 import { closeDatabase, openDatabase } from "../gsd-db.ts";
@@ -242,7 +242,6 @@ test("3230 dispatch: a blocked start model is not replaced by any paid model", a
     "hook/review",
     start,
   );
-  const { blockModelUntil } = await import("../blocked-models.ts");
   openDatabase(join(h.base, ".gsd", "gsd.db"));
   blockModelUntil(h.base, start.provider, start.id, Date.now() + 60_000, "429");
   await assert.rejects(h.select(), { name: "ModelPolicyDispatchBlockedError" });
@@ -507,7 +506,7 @@ test("3229: a refused sign-in skips an entry that throws while switching", async
   assert.deepEqual(h.set, ["google/gem"]);
 });
 
-test("3229: only a sign-in refusal can switch a permanent or unknown error to a listed model", async (t) => {
+test("3229: generic account errors and unknown errors do not trigger sign-in recovery", async (t) => {
   for (const message of [
     "billing error: account suspended",
     "quota exceeded",
@@ -833,5 +832,100 @@ test("3471: rejection is specific to both the provider and model id", async (t) 
   const h = harness(t, execChain(primary, sameId, alternative), [codex, model(sameId), listed, start], "execute-task");
   for (let i = 0; i < 4; i++) await h.fail(rejected);
   assert.deepEqual(h.set, [sameId, alternative, session]);
+  assert.equal(autoSession.paused, true);
+});
+
+const quota = 'OpenAI API error (429): {"code":"insufficient_quota"}';
+const sibling = "openai/other";
+
+test("billing prefers another listed provider and announces the selected model", async t => {
+  const h = harness(t, execChain(alternative, sibling, primary), [listed, model(sibling), codex, start], "execute-task", listed);
+  await h.fail(quota, { willRetry: true });
+  assert.equal(isModelTemporarilyUnavailable(h.base, listed.provider, listed.id), false);
+  assert.deepEqual(h.set, [primary]);
+  assert.equal(h.turns(), 1);
+  assert.equal(autoSession.paused, false);
+  assert.ok(h.notes.some(note => note.includes(primary) && !note.includes("/login")));
+});
+
+test("billing can switch to another listed model at the same provider for a hook", async t => {
+  const h = harness(t, chain(alternative, sibling), [listed, model(sibling), start], "hook/review", listed);
+  await h.fail("Error Code api_key_spend_limit_exceeded: Rate limit exceeded");
+  assert.deepEqual(h.set, [sibling]);
+  assert.equal(h.turns(), 1);
+  assert.equal(autoSession.paused, false);
+});
+
+test("billing tries each route once across two empty accounts and a repeated list", async t => {
+  const h = harness(t, execChain(primary, alternative, primary, listed.id, "third/last"),
+    [codex, listed, model("third/last"), start], "execute-task");
+  await h.fail(quota);
+  await h.fail('429: {"type":"credit_balance_exhausted"}');
+  assert.deepEqual(h.set, [alternative, "third/last"]);
+  assert.equal(h.turns(), 2);
+  assert.equal(autoSession.paused, false);
+  await h.fail('429: {"code":"project_spend_limit_exceeded"}');
+  assert.deepEqual(h.set, [alternative, "third/last"]);
+  assert.equal(autoSession.paused, true);
+  assert.ok(h.notes.some(note => note.includes("project_spend_limit_exceeded")));
+});
+
+test("billing keeps a deferred same-provider fallback available after another provider fails", async t => {
+  const h = harness(t, execChain(alternative, sibling, primary), [listed, model(sibling), codex, start], "execute-task", listed);
+  await h.fail(quota);
+  await h.fail("organization_spend_limit_exceeded");
+  assert.deepEqual(h.set, [primary, sibling]);
+  await h.fail(quota);
+  assert.equal(h.turns(), 2);
+  assert.equal(autoSession.paused, true);
+});
+
+test("billing without an eligible fallback pauses with the provider error and never uses the session model", async t => {
+  for (const prefs of [["models:", "  execution: " + primary], execChain(primary, primary, codex.id)]) {
+    const h = harness(t, prefs, [codex, start], "execute-task");
+    await h.fail(quota);
+    assert.deepEqual(h.set, []);
+    assert.equal(h.turns(), 0);
+    assert.equal(autoSession.paused, true);
+    assert.ok(h.notes.some(note => note.includes("insufficient_quota")));
+  }
+});
+
+test("billing cannot substitute a different route or use an ambiguous bare id", async t => {
+  const h = harness(t, chain(primary, alternative, "shared", "blocked", "last"), [
+    codex, model("openrouter/" + alternative), model("a/shared"), model("b/shared"), model("third/blocked"),
+    model("third/last"), start,
+  ]);
+  blockModelUntil(h.base, "third", "blocked", Date.now() + 60_000, "429");
+  await h.fail(quota);
+  assert.deepEqual(h.set, ["third/last"]);
+});
+
+test("a normal 429 keeps the configured order and cooldown", async t => {
+  const h = harness(t, execChain(alternative, sibling, primary), [listed, model(sibling), codex, start], "execute-task", listed);
+  await h.fail('429: {"code":"rate_limit_exceeded"}', { willRetry: true });
+  assert.equal(isModelTemporarilyUnavailable(h.base, listed.provider, listed.id), true);
+  assert.deepEqual(h.set, [sibling]);
+  assert.equal(h.turns(), 1);
+  assert.equal(autoSession.paused, false);
+});
+
+test("tool progress and a different error cannot reopen an empty account or add the session model", async t => {
+  const h = harness(t, execChain(primary, alternative, primary), [codex, listed, start], "execute-task");
+  await h.fail(quota);
+  await h.fail(rejected, { messages: [
+    { role: "toolResult", isError: false },
+    { role: "assistant", stopReason: "error", errorMessage: rejected },
+  ] });
+  assert.deepEqual(h.set, [alternative]);
+  assert.equal(autoSession.paused, true);
+});
+
+test("assistant text quoting a billing code cannot authorize a paid fallback", async t => {
+  const h = taskFallback(t);
+  await h.fail("", { messages: [
+    { role: "assistant", stopReason: "error", content: [{ type: "text", text: quota }] },
+  ] });
+  assert.deepEqual(h.set, []);
   assert.equal(autoSession.paused, true);
 });

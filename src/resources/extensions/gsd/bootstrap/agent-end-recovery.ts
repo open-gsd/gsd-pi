@@ -1,6 +1,7 @@
 // gsd-pi + src/resources/extensions/gsd/bootstrap/agent-end-recovery.ts - Handles provider and agent-end recovery for GSD auto-mode.
 
 import type { ExtensionAPI, ExtensionContext } from "@gsd/pi-coding-agent";
+import { isHardBillingError } from "@gsd/agent-core/provider-billing.js";
 import { replaceControlCharacters } from "@gsd/pi-tui";
 import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -152,6 +153,7 @@ type ProviderModelFallbackParams = {
   unitType?: string;
   switchedNotify: (label: string) => void;
   refusedProvider?: string;
+  billingRejected?: boolean;
   requestRejected?: boolean;
 };
 
@@ -159,6 +161,7 @@ type ProviderModelFallbackParams = {
 type UnitRun = NonNullable<typeof autoSession.currentUnit>;
 const refusedProviders = new WeakMap<UnitRun, Set<string>>();
 const requestRejections = new WeakMap<UnitRun, { models: Set<string>; reopened: boolean }>();
+const billingAttempts = new WeakMap<UnitRun, { models: Set<string>; providers: Set<string> }>();
 const nextRepeatedEntry = new WeakMap<UnitRun, number>();
 
 /** Try configured fallbacks, then the start model unless the hook has its own list. Returns true if switched. */
@@ -184,7 +187,8 @@ async function tryProviderModelFallback(params: ProviderModelFallbackParams): Pr
   }
 
   // Keep the same restrictions if a later turn fails for a different reason.
-  const strict = Boolean(refused);
+  let billing = unit && billingAttempts.get(unit);
+  const strict = Boolean(refused || billing || params.billingRejected);
   const modelConfig = resolveModelWithFallbacksForUnit(unitType, basePath, undefined, undefined, strict);
   const availableModels = ctx.modelRegistry.getAvailable();
 
@@ -198,10 +202,30 @@ async function tryProviderModelFallback(params: ProviderModelFallbackParams): Pr
     const failed = params.refusedProvider ? -1 : entries.findIndex(({ id, model }) => model
       ? model.provider === rejectedProvider && model.id === rejectedId
       : id === rejectedId || id === `${rejectedProvider}/${rejectedId}`);
-    for (let index = resumeAt ?? failed + 1; index < entries.length; index++) {
+    const start = resumeAt ?? failed + 1;
+    if (params.billingRejected) {
+      if (!unit || !rejectedProvider || !rejectedId) return false;
+      // Keep the untried part of the list. Tool progress cannot refill an account.
+      billing ??= { models: new Set(routes.slice(0, start)), providers: new Set<string>() };
+      billing.models.add(`${rejectedProvider}/${rejectedId}`);
+      billing.providers.add(rejectedProvider);
+      billingAttempts.set(unit, billing);
+    }
+
+    // A different provider may have a separate budget. Keep list order within
+    // each group and leave same-provider alternatives available on later turns.
+    const order = entries.map((_, i) => i).slice(billing ? 1 : start);
+    if (billing) {
+      const { providers } = billing;
+      const priority = (i: number) => Number(providers.has(entries[i]!.model?.provider ?? ""));
+      order.sort((a, b) => priority(a) - priority(b));
+    }
+    for (const index of order) {
       const next = entries[index]!;
-      if (repeated && unit) nextRepeatedEntry.set(unit, index + 1);
-      if (!repeated && rejected?.models.has(routes[index]!)) continue;
+      if (repeated && unit && !billing) nextRepeatedEntry.set(unit, index + 1);
+      const route = routes[index]!;
+      if (billing?.models.has(route)) continue;
+      if ((!repeated || billing) && rejected?.models.has(route)) continue;
       const candidate = next.model;
       if (!candidate || refused?.has(candidate.provider.toLowerCase())) continue;
       if (strict) {
@@ -219,6 +243,7 @@ async function tryProviderModelFallback(params: ProviderModelFallbackParams): Pr
         !(candidate.provider === rejectedProvider && candidate.id === rejectedId) &&
         !isModelUnavailable(basePath, candidate.provider, candidate.id)
       ) {
+        billing?.models.add(route);
         let ok: boolean;
         try {
           ok = await pi.setModel(candidate, { persist: false });
@@ -1052,11 +1077,25 @@ export async function handleAgentEnd(
     }
 
     // Assistant prose alone must never authorize a paid fallback.
-    const signInError = rawErrorMsg || (/^\s*provider error\b/i.test(displayMsg) ? displayMsg : "");
+    const providerError = rawErrorMsg || (/^\s*provider error\b/i.test(displayMsg) ? displayMsg : "");
+    if (cls.kind === "permanent" && isHardBillingError(providerError)) {
+      const switched = await tryProviderModelFallback({
+        ctx, pi, onFallback, rejectedProvider, rejectedId,
+        basePath: autoSession.basePath,
+        unitType: currentUnit?.type,
+        billingRejected: true,
+        switchedNotify: label => ctx.ui.notify(
+          `Billing limit reached. Switched to your listed fallback ${displayProviderLabel(label, 160)}.`,
+          "warning",
+        ),
+      });
+      if (switched) return;
+    }
+
     const currentProvider = ctx.model?.provider?.trim();
     const provider = messageProvider || currentProvider;
-    const renewal = provider && signInError === signInRenewalMessage(provider);
-    if (event.willRetry !== true && isAuthRejection(signInError, cls, provider)) {
+    const renewal = provider && providerError === signInRenewalMessage(provider);
+    if (event.willRetry !== true && isAuthRejection(providerError, cls, provider)) {
       // Ignore late copies after a switch, but handle a new refusal if the user switched back.
       const providerKey = provider?.toLowerCase();
       const unit = autoSession.currentUnit;

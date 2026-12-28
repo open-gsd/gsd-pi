@@ -626,6 +626,18 @@ describe("AgentSessionPromptModule", () => {
     assert.deepEqual(order, ["repair"]);
   });
 
+  test("session retries throttling but never repeats a hard billing rejection", () => {
+    const mod = new AgentSessionPromptModule({
+      _retryAttempt: 0,
+      settingsManager: { getRetrySettings: () => ({ enabled: true, maxRetries: 3 }) },
+    } as any);
+    const retries = (text: string) => mod.canPrepareRetry(makeAssistantError(text) as any);
+    assert.equal(retries('429: {"code":"rate_limit_exceeded","message":"See insufficient_quota"}'), true);
+    assert.equal(retries('OpenAI API error (429): {"code":"insufficient_quota"}'), false);
+    assert.equal(retries('429: {"type":"credit_balance_exhausted"}'), false);
+    assert.equal(retries("Error Code project_spend_limit_exceeded: Rate limit exceeded"), false);
+  });
+
   test("keeps no-progress terminal fingerprint across other retryable errors", async () => {
     const userMessage = {
       role: "user",

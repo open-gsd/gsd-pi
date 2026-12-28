@@ -473,7 +473,9 @@ models:
     provider: bedrock    # optional: target a specific provider
 ```
 
-When a model fails to switch (provider unavailable, rate limited, credits exhausted), GSD automatically tries the next model in the `fallbacks` list.
+When a provider is unavailable or rate limited, GSD automatically tries the next model in the `fallbacks` list.
+
+When a provider returns a billing code for an exhausted quota, credit balance, or spending limit, auto mode tries listed fallbacks at other providers first. It can then try another listed model at the same provider. GSD announces each switch, tries each provider and model pair at most once for that step, and pauses with the billing error when the list runs out.
 
 A post-unit hook with its own model tries that model and its listed fallbacks. If none resolves to an available model, the hook pauses before sending its prompt. GSD does not add the session model to the hook’s list. In an automatic run, a model pinned with `/gsd model` takes precedence over the hook’s list.
 
