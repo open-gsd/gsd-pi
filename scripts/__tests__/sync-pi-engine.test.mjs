@@ -134,6 +134,7 @@ test('an external dest uses the override checkout and does not touch the repo ma
       env: { ...process.env, GSD_PI_UPSTREAM_ROOT: upstream },
     })
     assert.equal(result.status, 0, result.stderr)
+    assert.doesNotMatch(result.stderr, /Model data/)
     const aiPath = join(dest, 'packages', 'pi-ai', 'package.json')
     const codingPath = join(dest, 'packages', 'pi-coding-agent', 'package.json')
     for (const file of [
@@ -324,6 +325,7 @@ test('sync removes both temporary clones after a successful run and keeps the so
   t.after(() => rmSync(repository, { recursive: true, force: true }))
   const { result, leftovers } = cloneFixture(t, repository, 'v9.9.9')
   assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stderr, /Model data: .* still from v[\d.]+\. Generate it again after you install v9\.9\.9\./)
   assert.deepEqual(leftovers, [])
   assert.equal(existsSync(join(repository, '.git')), true)
 })
@@ -441,4 +443,42 @@ test('staging joins overlay files after the import rewrite and lists only real c
   assert.match(read('src/core/conflict.ts'), /^<<<<<<< GSD\nconst value = "gsd"\n\|{7} Pi v1\.0\.0\nconst value = 1\n={7}\nconst value = 2\n>{7} Pi v2\.0\.0\n$/)
   assert.equal(read('src/core/unchanged.ts'), 'const value = "gsd"\n')
   assert.equal(read('src/core/form-only.ts'), 'import { a } from "./a.js"\nconst gsd = 1\n')
+})
+
+test('staging lists changed files that GSD deletes, and new imports of them', (t) => {
+  const { result, list } = stageRelease(t, {
+    pinned: {
+      'src/core/sdk.ts': 'export const sdk = 1\n',
+      'src/core/agent-session.ts': 'import { a } from "./a.js"\n',
+      'src/core/export-html/template.css': 'a {}\n',
+      'src/modes/old.ts': 'x\n',
+      'src/modes/interactive/theme/theme.ts': 'const first = 1\n',
+      'src/core/known.ts': 'import { sdk } from "./sdk.ts"\n',
+      'src/core/kept.ts': 'export const kept = 1\n',
+    },
+    candidate: {
+      'src/core/sdk.ts': 'export const sdk = 2\n',
+      'src/core/agent-session.ts': 'import { a } from "./a.ts"\n',
+      'src/core/export-html/template.css': 'b {}\n',
+      'src/modes/new.ts': 'x\n',
+      'src/modes/interactive/theme/theme.ts': 'const first = 2\n',
+      'src/core/known.ts': 'import { sdk } from "./sdk.ts"\nexport const more = 1\n',
+      'src/core/kept.ts': 'export const kept = 2\n',
+      'src/core/billing.ts': 'import type {\n\tAgentSession,\n} from "./agent-session.ts"\nimport { kept } from "./kept.ts"\n',
+      'src/core/lazy.ts': 'export const load = () => import("../modes/new.ts")\n',
+    },
+    overlay: {},
+  })
+  assert.equal(result.status, 1, result.stderr)
+  assert.deepEqual(list('Conflicts with GSD files'), [])
+  assert.deepEqual(list('Pi changed these files'), [
+    'packages/coding-agent/src/core/export-html/template.css',
+    'packages/coding-agent/src/core/sdk.ts',
+    'packages/coding-agent/src/modes/new.ts (new)',
+    'packages/coding-agent/src/modes/old.ts (removed)',
+  ])
+  assert.deepEqual(list('New imports of files that GSD deletes'), [
+    'packages/pi-coding-agent/src/core/billing.ts -> ./agent-session.js',
+    'packages/pi-coding-agent/src/core/lazy.ts -> ../modes/new.js',
+  ])
 })

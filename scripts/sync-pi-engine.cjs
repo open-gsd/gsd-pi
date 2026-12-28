@@ -48,14 +48,20 @@ function isOutsideRepo(dest) {
   return rel.startsWith('..') || isAbsolute(rel)
 }
 
-function walkTs(dir, fn) {
+function walkFiles(dir, fn) {
   if (!existsSync(dir)) return
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     if (entry.name === 'node_modules' || entry.name === 'dist') continue
     const full = join(dir, entry.name)
-    if (entry.isDirectory()) walkTs(full, fn)
-    else if (entry.name.endsWith('.ts')) fn(full)
+    if (entry.isDirectory()) walkFiles(full, fn)
+    else fn(full)
   }
+}
+
+function walkTs(dir, fn) {
+  walkFiles(dir, (file) => {
+    if (file.endsWith('.ts')) fn(file)
+  })
 }
 
 // Path relative to the coding agent's src/. The interactive theme moves to src/theme instead.
@@ -140,6 +146,36 @@ function joinOverlay({ overlay, pinned, candidate, labels }) {
   if (result.status > 127) return false
   writeFileSync(candidate, result.stdout)
   return result.status === 0
+}
+
+// Files that the seam deletes and that Pi changed, added or removed. Import form does not count.
+function changedHostFiles(pinnedSrc, candidateSrc, seam) {
+  const read = (root) => {
+    const files = new Map()
+    walkFiles(root, (file) => {
+      const rel = toPosix(relative(root, file))
+      if (isDeletedBySeam(rel, seam)) files.set(rel, normalize(readFileSync(file, 'utf8')))
+    })
+    return files
+  }
+  const before = read(pinnedSrc)
+  const after = read(candidateSrc)
+  return [...new Set([...before.keys(), ...after.keys()])].sort()
+    .filter((rel) => before.get(rel) !== after.get(rel))
+    .map((rel) => (before.has(rel) ? (after.has(rel) ? rel : `${rel} (removed)`) : `${rel} (new)`))
+}
+
+// Imports of deleted files, in the files that the seam keeps.
+function importsOfDeletedFiles(srcRoot, seam) {
+  const found = new Set()
+  walkTs(srcRoot, (file) => {
+    const rel = toPosix(relative(srcRoot, file))
+    if (isDeletedBySeam(rel, seam)) return
+    for (const [, path] of normalize(readFileSync(file, 'utf8')).matchAll(/\b(?:from|import)\s*\(?\s*["'](\.{1,2}\/[^"']+)["']/g)) {
+      if (isDeletedBySeam(posix.join(posix.dirname(rel), path).replace(/\.js$/, '.ts'), seam)) found.add(`${rel} -> ${path}`)
+    }
+  })
+  return found
 }
 
 function applyPostVendorDeletes(srcRoot, rels) {
@@ -247,7 +283,7 @@ function syncAll(opts, config, files, ref, owned) {
   }
   const destRoot = resolve(opts.dest)
   const overlayRoot = join(ROOT, config.overlayDir || 'scripts/pi-overlay')
-  const review = { conflicts: [], joined: [] }
+  const review = { conflicts: [], joined: [], hostFiles: [], newImports: [] }
   let pinnedStage = null
   if (pinned) {
     pinnedStage = mkdtempSync(join(tmpdir(), 'pi-pinned-'))
@@ -290,21 +326,29 @@ function syncAll(opts, config, files, ref, owned) {
       })
       review[clean ? 'joined' : 'conflicts'].push(`${targetPath}/${file}`)
     }
+    if (seam) {
+      const [oldSrc, newSrc] = [pinned, upstreamRoot].map((root) => join(root, upstreamPath, 'src'))
+      const known = importsOfDeletedFiles(oldSrc, seam)
+      review.hostFiles.push(...changedHostFiles(oldSrc, newSrc, seam).map((file) => `${upstreamPath}/src/${file}`))
+      review.newImports.push(...[...importsOfDeletedFiles(newSrc, seam)].filter((entry) => !known.has(entry)).map((entry) => `${targetPath}/src/${entry}`))
+    }
   }
-  if (pinned) reportReview(review)
+  if (pinned) reportReview(review, config.pinnedRef, ref)
   process.stderr.write(`Staged ${ref} in ${destRoot}. Repo packages were not modified.\n`)
 }
 
-function reportReview(review) {
+function reportReview(review, pinnedRef, ref) {
   for (const [title, entries] of [
     ['Conflicts with GSD files. Resolve the marked lines, or decide about the file that Pi added or removed', review.conflicts],
     ['Joined with GSD files without a conflict. Read them before use', review.joined],
+    ['Pi changed these files, but GSD deletes them and has its own code or none. Decide what to carry over', review.hostFiles],
+    ['New imports of files that GSD deletes. The build or verify:pi-boundary fails until an overlay file replaces them', review.newImports],
   ]) {
     if (!entries.length) continue
     process.stderr.write(`\n${title} (${entries.length}):\n${entries.map((entry) => `  ${entry}\n`).join('')}`)
     process.exitCode = 1
   }
-  process.stderr.write('\n')
+  process.stderr.write(`\nModel data: Pi's Git leaves it out, so the staged data is still from ${pinnedRef}. Generate it again after you install ${ref}. See docs/dev/pi-upstream.md.\n\n`)
 }
 
 module.exports = {
