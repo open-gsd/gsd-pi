@@ -35,6 +35,11 @@ export const runCmuxVaultCommand: CmuxVaultTransport = (args) => new Promise((re
   })
 })
 
+/** Exact GSD resume argv; callers must use the recorded cwd and never interpolate into a shell. */
+export function buildCmuxVaultLaunchArguments(home: string, launcher: readonly string[], path: string, id: string): string[] {
+  return ['env', `GSD_HOME=${home}`, ...launcher, '--resume-exact', path, id]
+}
+
 export interface CmuxVaultClearRequest {
   workspace_id: string
   surface_id: string
@@ -497,10 +502,7 @@ export class CmuxVaultBridge {
   }
 
   private launchArguments(identity: VaultIdentity): string[] {
-    return [
-      'env', `GSD_HOME=${this.options.home}`, ...this.options.launcher,
-      '--resume-exact', identity.path, identity.id,
-    ]
+    return buildCmuxVaultLaunchArguments(this.options.home, this.options.launcher, identity.path, identity.id)
   }
 
   private commandKey(binding: Record<string, unknown>): string {

@@ -2115,6 +2115,19 @@ export class SessionManager {
 		return new SessionManager(cwd, sessionDir, resolvedPath, true, undefined, preloadedFileEntries);
 	}
 
+	/** Read and validate an exact session snapshot without repairing or migrating its source file. */
+	static readExistingSnapshot(
+		path: string,
+		options: { expectedSessionId: string; expectedCwd: string },
+	): FileEntry[] {
+		if (!options.expectedSessionId.trim()) throw exactSessionError("expected session identity is required");
+		const { entries } = readExactSessionEntries(resolvePath(path));
+		const header = entries[0] as SessionHeader;
+		if (header.id !== options.expectedSessionId) throw exactSessionError("session identity did not match");
+		if (!pathsEqual(header.cwd, resolvePath(options.expectedCwd))) throw exactSessionError("working directory did not match");
+		return entries;
+	}
+
 	/** Open the selected native session, never substituting a new or different identity. */
 	static openExisting(
 		path: string,
