@@ -6,6 +6,7 @@ import { gsdHome } from "./gsd-home.js";
 /** A custom provider owns its name even when it has no available models. */
 export function isConfiguredProvider(provider: string): boolean {
   const normalizedProvider = provider.trim().toLowerCase();
+  if (!normalizedProvider) return false;
   const candidates = [
     join(gsdHome(), "agent", "models.json"),
     join(homedir(), ".pi", "agent", "models.json"),

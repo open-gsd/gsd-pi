@@ -15,7 +15,7 @@ import { resolveModelWithFallbacksForUnit, resolveThinkingLevelForUnit, resolveD
 import { fallbackCandidate, fallbackEntryThinking, fallbackModelId, type GSDModelFallback } from "./preferences-types.js";
 import type { ComplexityTier } from "./complexity-classifier.js";
 import { classifyUnitComplexity, extractTaskMetadata, tierLabel } from "./complexity-classifier.js";
-import { resolveModelForComplexity, escalateTier, getEligibleModels, loadCapabilityOverrides, adjustToolSet, filterToolsForProvider } from "./model-router.js";
+import { resolveModelForComplexity, resolveNamedModel, escalateTier, getEligibleModels, loadCapabilityOverrides, adjustToolSet, filterToolsForProvider } from "./model-router.js";
 import { readUnitSpend } from "./db/unit-metrics.js";
 import { unitPhaseLabel } from "./auto-dashboard.js";
 import { getSessionModelOverride } from "./session-model-override.js";
@@ -737,6 +737,13 @@ export async function selectAndApplyModel(
       }
     }
 
+    // A heavy tier pin is also the fallback ceiling when no downgrade occurs.
+    const availableModelIds = routingEligibleModels.map(m => `${m.provider}/${m.id}`);
+    if (modelConfig.source === "synthesized" && modelConfig.primary === routingConfig.tier_models?.heavy) {
+      const ceiling = resolveNamedModel(modelConfig.primary, availableModelIds);
+      if (ceiling?.match) modelConfig.primary = ceiling.match;
+    }
+
     // Disable routing for flat-rate providers only when the user explicitly
     // opts out with dynamic_routing.allow_flat_rate_providers: false.
     // Fail-closed: if primary model can't be resolved, fall back to
@@ -781,7 +788,6 @@ export async function selectAndApplyModel(
           budgetPct,
           taskMetadataForPolicy,
         );
-        const availableModelIds = routingEligibleModels.map(m => `${m.provider}/${m.id}`);
 
         // Escalate tier on retry when escalate_on_failure is enabled (default: true).
         // #4973: Deterministic policy errors are short-circuited at the postUnit

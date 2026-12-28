@@ -653,13 +653,16 @@ export function scoreEligibleModels(
   return scored;
 }
 
-/** Keep the requested name for dispatch even when the registry has no match. */
-function namedTierPin(
-  tier: ComplexityTier,
-  routingConfig: DynamicRoutingConfig,
+/** Canonicalize the model spelling without dropping a gateway's organization. */
+function canonicalRouteId(id: string): string {
+  return id.slice(0, id.lastIndexOf("/") + 1).toLowerCase() + canonicalizeModelId(id);
+}
+
+/** Distinguish an unavailable named route from a bare or unregistered name. */
+export function resolveNamedModel(
+  name: string | undefined,
   availableModelIds: string[],
 ): { name: string; match?: string } | undefined {
-  const name = routingConfig.tier_models?.[tier];
   if (!name) return undefined;
   const provider = modelProvider(name);
   if (!provider) return undefined;
@@ -667,11 +670,18 @@ function namedTierPin(
   const candidates = availableModelIds.filter(id => sameProvider(modelProvider(id) ?? "", provider));
   if (!candidates.length && !namesProvider(provider) && !isConfiguredProvider(provider)) return undefined;
 
-  // Some gateway IDs include their own provider, e.g. openrouter/auto.
-  const find = (id: string) => candidates.find(candidate =>
-    candidate.slice(candidate.indexOf("/") + 1).toLowerCase() === id.toLowerCase()
-  );
-  return { name, match: find(name.slice(name.indexOf("/") + 1)) ?? find(name) };
+  // Prefer exact IDs, including IDs that repeat their own provider.
+  const modelId = (route: string) => route.slice(route.indexOf("/") + 1).toLowerCase();
+  const id = modelId(name);
+  const findVariant = (requested: string) => {
+    const key = canonicalRouteId(requested);
+    return candidates.find(candidate => canonicalRouteId(modelId(candidate)) === key);
+  };
+  const match = candidates.find(candidate => modelId(candidate) === id)
+    ?? candidates.find(candidate => modelId(candidate) === name.toLowerCase())
+    ?? findVariant(id)
+    ?? findVariant(name);
+  return { name, match };
 }
 
 /**
@@ -693,7 +703,7 @@ export function getEligibleModels(
   if (explicitModel) {
     // Exact match
     if (availableModelIds.includes(explicitModel)) return [explicitModel];
-    const pin = namedTierPin(tier, routingConfig, availableModelIds);
+    const pin = resolveNamedModel(explicitModel, availableModelIds);
     if (pin) return pin.match ? [pin.match] : [];
     // Bare names and unregistered organization prefixes keep canonical matching.
     const canonicalExplicitModelId = canonicalizeModelId(explicitModel);
@@ -859,11 +869,12 @@ export function resolveModelForComplexity(
 
   // Keep a named route intact for dispatch. If it is unavailable, the usual
   // resolver warns with the gateway route and tries the configured fallbacks.
-  const pin = namedTierPin(requestedTier, routingConfig, availableModelIds);
+  const pin = resolveNamedModel(routingConfig.tier_models?.[requestedTier], availableModelIds);
   if (pin) {
+    const modelId = pin.match ?? pin.name;
     return {
-      modelId: pin.name,
-      fallbacks: buildFallbackChain(pin.name, phaseConfig),
+      modelId,
+      fallbacks: buildFallbackChain(modelId, phaseConfig),
       tier: requestedTier,
       wasDowngraded: true,
       reason: classification.reason,
@@ -1180,8 +1191,8 @@ export function resolveModelForTier(
     ? routingConfigOrCrossProvider
     : crossProvider ?? routingConfig.cross_provider !== false;
 
-  const pin = namedTierPin(tier, routingConfig, availableModelIds);
-  if (pin) return pin.name;
+  const pin = resolveNamedModel(routingConfig.tier_models?.[tier], availableModelIds);
+  if (pin) return pin.match ?? pin.name;
 
   // No available models known — prefer the session model when provided, else canonical
   if (availableModelIds.length === 0) {
@@ -1219,16 +1230,11 @@ function findAvailableModelId(
   if (!preferredModelId) return undefined;
   if (availableModelIds.includes(preferredModelId)) return preferredModelId;
 
+  const route = resolveNamedModel(preferredModelId, availableModelIds);
+  if (route) return route.match;
+
   const preferredBare = canonicalizeModelId(preferredModelId);
   if (!preferredBare) return undefined;
-  const preferredProvider = modelProvider(preferredModelId)?.toLowerCase();
-  if (preferredProvider) {
-    const providerMatch = availableModelIds.find(id =>
-      modelProvider(id)?.toLowerCase() === preferredProvider && canonicalizeModelId(id) === preferredBare
-    );
-    if (providerMatch) return providerMatch;
-  }
-
   return availableModelIds.find(id => canonicalizeModelId(id) === preferredBare);
 }
 

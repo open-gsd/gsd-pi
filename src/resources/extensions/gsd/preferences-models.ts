@@ -317,7 +317,9 @@ export function isCustomProvider(provider: string | undefined, registry?: Provid
   const normalizedProvider = provider?.trim().toLowerCase();
   if (!normalizedProvider) return false;
   if (isConfiguredProvider(normalizedProvider)) return true;
-  if (namesProvider(normalizedProvider)) return false;
+  // Ollama owns its prefix even when signed out, but a registered local
+  // Ollama session still takes precedence over preferences (#4122).
+  if (normalizedProvider !== "ollama" && namesProvider(normalizedProvider)) return false;
   try {
     const registryModels =
       registry?.getAllWithDiscovered?.()

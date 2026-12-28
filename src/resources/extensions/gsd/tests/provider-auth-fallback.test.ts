@@ -671,3 +671,18 @@ test("an unavailable tier pin warns about the gateway and falls back to the conf
   assert.equal(result.appliedModel?.provider, "anthropic");
   assert.match(h.notes.join("\n"), /openrouter\/openai\/gpt-4o-mini/);
 });
+
+test("a named heavy tier ceiling uses the registry spelling on its own provider", async (t) => {
+  const ceiling = model("anthropic/claude-opus-4-6");
+  const h = harness(t, [
+    "token_profile: burn-max",
+    "dynamic_routing:",
+    "  enabled: true",
+    "  tier_models:",
+    "    heavy: anthropic/claude-opus-4.6",
+  ], [model("openrouter/anthropic/claude-opus-4.6"), ceiling, start], "plan-milestone", start, start);
+  openDatabase(join(h.base, ".gsd", "gsd.db"));
+  const result = await h.select();
+  assert.equal(result.appliedModel?.provider, "anthropic");
+  assert.equal(result.appliedModel?.id, ceiling.id);
+});

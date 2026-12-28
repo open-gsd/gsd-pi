@@ -223,6 +223,42 @@ test("routing registries store canonical keys only", () => {
 
 // ─── Explicit tier_models ────────────────────────────────────────────────────
 
+test("named tier pins accept separator variants only on the named provider", () => {
+  const primary = "anthropic/claude-opus-4-6";
+  const dotted = "anthropic/claude-haiku-4.5";
+  const dashed = "anthropic/claude-haiku-4-5";
+  for (const [name, match] of [[dotted, dashed], [dashed, dotted]]) {
+    const config = { enabled: true, tier_models: { light: name } };
+    const gateway = "openrouter/" + name;
+    const available = [gateway, match, primary];
+    assert.deepEqual(getEligibleModels("light", [gateway, primary], config), []);
+    assert.deepEqual(getEligibleModels("light", available, config), [match]);
+    assert.equal(resolveModelForTier("light", available, config), match);
+    const result = resolveModelForComplexity(makeClassification("light"), { primary, fallbacks: [] }, config, available);
+    assert.equal(result.modelId, match);
+    assert.equal(resolveModelForTier("light", [...available, name], config), name);
+  }
+});
+
+test("an unavailable preferred provider cannot promote a gateway to preferred session model", () => {
+  const light = "anthropic/claude-haiku-4-5";
+  const primary = "anthropic/claude-opus-4-6";
+  const available = [light, "openrouter/openai/gpt-5.4", primary];
+  const result = resolveModelForComplexity(
+    makeClassification("light"), { primary, fallbacks: [] }, { enabled: true },
+    available, "execute-task", undefined, undefined, "openai/gpt-5.4",
+  );
+  assert.equal(result.modelId, light);
+  assert.deepEqual(getEligibleModels("light", available, {}, "openai/gpt-5.4"), [light]);
+  assert.deepEqual(getEligibleModels("light", available, {}, "unregistered/gpt-5.4"), [available[1], light]);
+});
+
+test("a preferred model preserves its gateway namespace and provider alias", () => {
+  const available = ["other/gpt-5.4", "openrouter/other/gpt-5.4", "github-copilot/gpt-5-4"];
+  assert.deepEqual(getEligibleModels("light", available, {}, "openrouter/openai/gpt-5.4"), []);
+  assert.deepEqual(getEligibleModels("light", available, {}, "copilot/gpt-5.4"), [available[2]]);
+});
+
 test("a named tier pin cannot match a gateway by its last segment", () => {
   const pin = "openai/gpt-4o-mini";
   const config = { ...defaultRoutingConfig(), enabled: true, tier_models: { light: pin } };
