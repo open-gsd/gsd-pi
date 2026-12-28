@@ -58,14 +58,52 @@ test("prerelease publish gates through the effective prerelease GitHub Environme
   assert.equal(workflow.jobs["prerelease-publish"].environment, prereleaseChannel);
 });
 
+test("production checks every native artifact before approval", (t) => {
+  const check = workflow.jobs["prod-native-check"];
+  assert.ok(check);
+  assert.equal(check.needs, "prod-native-build");
+  assert.equal(check.if, latestCondition("prod-native-build"));
+  assert.deepEqual(check.permissions, { contents: "read" });
+  assert.equal(check.environment, undefined);
+  const [download, verify] = check.steps;
+  assert.match(download.uses, /^actions\/download-artifact@/);
+  assert.deepEqual(download.with, { pattern: "native-*", path: "artifacts", "merge-multiple": false });
+
+  const platforms = workflow.jobs["prod-native-build"].strategy.matrix.include.map((entry) => entry.platform);
+  const copy = workflow.jobs["prod-release"].steps.find((step) => step.name === "Copy native binaries to platform packages");
+  for (const step of [verify, copy]) {
+    const list = step.run.match(/for platform in ([^;]+); do/)[1].split(" ");
+    assert.deepEqual(list.toSorted(), platforms.toSorted());
+  }
+
+  const dir = mkdtempSync(join(tmpdir(), "native-check-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const run = () => {
+    const result = spawnSync("bash", ["-e", "-c", verify.run], { cwd: dir, encoding: "utf8" });
+    assert.ifError(result.error);
+    return result.status;
+  };
+  const files = platforms.map((platform) => {
+    const folder = join(dir, "artifacts", "native-" + platform);
+    mkdirSync(folder, { recursive: true });
+    return join(folder, "gsd_engine.node");
+  });
+  for (const file of files.slice(2)) writeFileSync(file, "binary");
+  assert.equal(run(), 1, "three files cannot pass");
+  for (const file of files.slice(0, 2)) writeFileSync(file, "binary");
+  assert.equal(run(), 0, "all five files pass");
+  writeFileSync(files.at(-1), "");
+  assert.equal(run(), 1, "an empty file cannot pass");
+});
+
 test("production publish keeps the prod approval gate", () => {
   assert.equal(
     workflow.jobs["prod-release"].if,
-    latestCondition("prod-release-plan", "prod-native-build"),
+    latestCondition("prod-release-plan", "prod-native-check"),
   );
   assert.deepEqual(workflow.jobs["prod-release"].needs, [
     "prod-release-plan",
-    "prod-native-build",
+    "prod-native-check",
   ]);
   assert.equal(workflow.jobs["prod-release"].environment, "prod");
 });
@@ -101,7 +139,7 @@ test("npm publish supports token auth fallback for prerelease", () => {
 
 test("publish jobs use GitHub-hosted runners for npm provenance", () => {
   assert.equal(workflow.jobs["prerelease-publish"]["runs-on"], "ubuntu-latest");
-  assert.equal(workflow.jobs["prod-release"]["runs-on"], "ubuntu-latest");
+  assert.equal(workflow.jobs["prod-release"]["runs-on"], "ubuntu-24.04");
 });
 
 test("production publish plans the release and builds native artifacts in the same workflow", () => {
