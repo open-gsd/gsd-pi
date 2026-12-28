@@ -15,6 +15,7 @@ import { randomUUID } from "crypto";
 import {
 	appendFileSync,
 	closeSync,
+	constants,
 	createReadStream,
 	existsSync,
 	mkdirSync,
@@ -679,11 +680,11 @@ function parseSessionEntryLine(line: string): FileEntry | null {
 	}
 }
 
-/** Exported for testing */
-export function loadEntriesFromFile(filePath: string): FileEntry[] {
-	const resolvedFilePath = normalizePath(filePath);
-	if (!existsSync(resolvedFilePath)) return [];
-
+/** Read JSONL without modifying the source. Callers choose tolerant or exact parsing. */
+function readSessionEntries(
+	resolvedFilePath: string,
+	parseLine: (line: string) => FileEntry | null,
+): { entries: FileEntry[]; needsNewline: boolean } {
 	const entries: FileEntry[] = [];
 	let pending = "";
 	const fd = openSync(resolvedFilePath, "r");
@@ -700,7 +701,7 @@ export function loadEntriesFromFile(filePath: string): FileEntry[] {
 			let lineStart = 0;
 			let newlineIndex = text.indexOf("\n", lineStart);
 			while (newlineIndex !== -1) {
-				const entry = parseSessionEntryLine(pending + text.slice(lineStart, newlineIndex));
+				const entry = parseLine(pending + text.slice(lineStart, newlineIndex));
 				if (entry) entries.push(entry);
 				pending = "";
 				lineStart = newlineIndex + 1;
@@ -710,11 +711,20 @@ export function loadEntriesFromFile(filePath: string): FileEntry[] {
 		}
 
 		pending += decoder.end();
-		const finalEntry = parseSessionEntryLine(pending);
+		const finalEntry = parseLine(pending);
 		if (finalEntry) entries.push(finalEntry);
 	} finally {
 		closeSync(fd);
 	}
+
+	return { entries, needsNewline: pending.length > 0 };
+}
+
+/** Exported for testing */
+export function loadEntriesFromFile(filePath: string): FileEntry[] {
+	const resolvedFilePath = normalizePath(filePath);
+	if (!existsSync(resolvedFilePath)) return [];
+	const { entries, needsNewline } = readSessionEntries(resolvedFilePath, parseSessionEntryLine);
 
 	// Validate session header before repairing the file.
 	if (entries.length === 0) return entries;
@@ -723,8 +733,142 @@ export function loadEntriesFromFile(filePath: string): FileEntry[] {
 		return [];
 	}
 
-	if (pending) appendFileSync(resolvedFilePath, "\n");
+	if (needsNewline) appendFileSync(resolvedFilePath, "\n");
 	return entries;
+}
+
+const EXACT_SESSION_ERROR = "Cannot resume exact GSD session: ";
+
+function exactSessionError(reason: string): Error {
+	return new Error(EXACT_SESSION_ERROR + reason);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isSessionContent(value: unknown): boolean {
+	return typeof value === "string" || Array.isArray(value);
+}
+
+/** Keep this validator aligned with the supported native session entry union. */
+function isValidExactSessionEntry(value: Record<string, unknown>, version: number): boolean {
+	if (typeof value.timestamp !== "string" || !value.timestamp.trim()) return false;
+	if (version >= 2 && (typeof value.id !== "string" || !value.id.trim()
+		|| (value.parentId !== null && typeof value.parentId !== "string"))) return false;
+	switch (value.type) {
+		case "message": {
+			const message = value.message;
+			if (!isRecord(message)) return false;
+			if (message.role === "bashExecution") {
+				return typeof message.command === "string" && typeof message.output === "string"
+					&& (message.exitCode === undefined || typeof message.exitCode === "number")
+					&& typeof message.cancelled === "boolean" && typeof message.truncated === "boolean"
+					&& typeof message.timestamp === "number";
+			}
+			if (message.role === "branchSummary") {
+				return typeof message.summary === "string" && (message.fromId === null || typeof message.fromId === "string");
+			}
+			if (message.role === "compactionSummary") {
+				return typeof message.summary === "string" && typeof message.tokensBefore === "number";
+			}
+			return typeof message.role === "string" && isSessionContent(message.content);
+		}
+		case "thinking_level_change":
+			return typeof value.thinkingLevel === "string";
+		case "model_change":
+			return typeof value.provider === "string" && typeof value.modelId === "string";
+		case "usage":
+			return typeof value.kind === "string" && typeof value.provider === "string"
+				&& typeof value.model === "string" && isRecord(value.usage);
+		case "compaction":
+			return typeof value.summary === "string" && typeof value.tokensBefore === "number"
+				&& (typeof value.firstKeptEntryId === "string"
+					|| (version < 2 && typeof value.firstKeptEntryIndex === "number"));
+		case "branch_summary":
+			return typeof value.fromId === "string" && typeof value.summary === "string";
+		case "custom":
+			return typeof value.customType === "string";
+		case "custom_message":
+			return typeof value.customType === "string" && isSessionContent(value.content);
+		case "context_edit":
+			return typeof value.targetId === "string" && (value.replacement === null
+				|| (isRecord(value.replacement) && isSessionContent(value.replacement.content)));
+		case "label":
+			return typeof value.targetId === "string" && (value.label === undefined || typeof value.label === "string");
+		case "session_info":
+			return value.name === undefined || typeof value.name === "string";
+		default:
+			return false;
+	}
+}
+
+/** Exact resume must not skip corrupt data, repair files, or create replacement identities. */
+function readExactSessionEntries(filePath: string): { entries: FileEntry[]; needsNewline: boolean } {
+	let info: Stats;
+	try {
+		info = statSync(filePath);
+	} catch (error) {
+		throw exactSessionError((error as NodeJS.ErrnoException).code === "ENOENT"
+			? "session file was not found" : "session file could not be read");
+	}
+	if (!info.isFile()) throw exactSessionError("path is not a regular file");
+
+	let lineNumber = 0;
+	const result = readSessionEntries(filePath, (line) => {
+		lineNumber++;
+		if (!line.trim()) return null;
+		let value: unknown;
+		try {
+			value = JSON.parse(line);
+		} catch {
+			throw exactSessionError(`malformed entry at line ${lineNumber}`);
+		}
+		if (!isRecord(value) || typeof value.type !== "string") {
+			throw exactSessionError(`invalid entry at line ${lineNumber}`);
+		}
+		return value as unknown as FileEntry;
+	});
+	const { entries } = result;
+	if (!entries.length) throw exactSessionError("session file is empty");
+	const header = entries[0] as SessionHeader;
+	if (header.type !== "session" || typeof header.id !== "string" || !header.id.trim()
+		|| typeof header.cwd !== "string" || !header.cwd.trim()
+		|| typeof header.timestamp !== "string" || !header.timestamp.trim()
+		|| (header.version !== undefined && (!Number.isInteger(header.version) || header.version < 1))) {
+		throw exactSessionError("session header is invalid");
+	}
+	const version = header.version ?? 1;
+	if (version > CURRENT_SESSION_VERSION) throw exactSessionError("session version is newer than this GSD runtime");
+	const parentsById = new Map<string, string | null>();
+	for (const entry of entries.slice(1)) {
+		if (!isValidExactSessionEntry(entry as unknown as Record<string, unknown>, version)) {
+			throw exactSessionError("malformed or unsupported session entry");
+		}
+		if (version >= 2) {
+			const { id, parentId } = entry as SessionEntryBase;
+			if (parentsById.has(id)) throw exactSessionError("duplicate entry ID");
+			parentsById.set(id, parentId);
+		}
+	}
+	// Visit all branches, including forward references; avoid recursion on long histories.
+	const states = new Map<string, "visiting" | "visited">();
+	for (const id of parentsById.keys()) {
+		const path: string[] = [];
+		let currentId: string | null = id;
+		while (currentId !== null) {
+			const state = states.get(currentId);
+			if (state === "visiting") throw exactSessionError("parent cycle detected");
+			if (state === "visited") break;
+			const parentId = parentsById.get(currentId);
+			if (parentId === undefined) break;
+			states.set(currentId, "visiting");
+			path.push(currentId);
+			currentId = parentId;
+		}
+		for (const visitedId of path) states.set(visitedId, "visited");
+	}
+	return result;
 }
 
 /**
@@ -1100,6 +1244,7 @@ export class SessionManager {
 		persist: boolean,
 		newSessionOptions?: NewSessionOptions,
 		preloadedFileEntries?: FileEntry[],
+		requireExisting = false,
 	) {
 		this.cwd = resolvePath(cwd);
 		const defaultSessionDir = getDefaultSessionDirPath(this.cwd);
@@ -1112,7 +1257,7 @@ export class SessionManager {
 		this.persist = persist;
 
 		if (sessionFile) {
-			this._setSessionFile(sessionFile, preloadedFileEntries);
+			this._setSessionFile(sessionFile, preloadedFileEntries, requireExisting);
 		} else if (preloadedFileEntries?.length) {
 			this._loadEntries(preloadedFileEntries, newSessionOptions);
 		} else {
@@ -1125,7 +1270,8 @@ export class SessionManager {
 		this._setSessionFile(sessionFile);
 	}
 
-	private _setSessionFile(sessionFile: string, preloadedFileEntries?: FileEntry[]): void {
+	private _setSessionFile(sessionFile: string, preloadedFileEntries?: FileEntry[], requireExisting = false): void {
+		if (requireExisting && !existsSync(resolvePath(sessionFile))) throw exactSessionError("session file was not found");
 		this._resetExternalUsage();
 		this.sessionFile = resolvePath(sessionFile);
 		if (existsSync(this.sessionFile)) {
@@ -1148,6 +1294,7 @@ export class SessionManager {
 			this._loadEntries(entries);
 			this.flushed = true;
 		} else {
+			if (requireExisting) throw exactSessionError("session file was not found");
 			const explicitPath = this.sessionFile;
 			this.newSession();
 			this.sessionFile = explicitPath; // preserve explicit path from --session flag
@@ -1913,6 +2060,27 @@ export class SessionManager {
 		}
 		const cwd = cwdOverride ?? (header ? getSessionHeaderCwd(header) : undefined) ?? process.cwd();
 		return new SessionManager(cwd, sessionDir, resolvedPath, true, undefined, preloadedFileEntries);
+	}
+
+	/** Open the selected native session, never substituting a new or different identity. */
+	static openExisting(
+		path: string,
+		options: { expectedSessionId: string; expectedCwd?: string; sessionDir?: string },
+	): SessionManager {
+		if (!options.expectedSessionId.trim()) throw exactSessionError("expected session identity is required");
+		const resolvedPath = resolvePath(path);
+		const cwd = resolvePath(options.expectedCwd ?? process.cwd());
+		const { entries, needsNewline } = readExactSessionEntries(resolvedPath);
+		const header = entries[0] as SessionHeader;
+		if (header.id !== options.expectedSessionId) throw exactSessionError("session identity did not match");
+		if (!pathsEqual(header.cwd, cwd)) throw exactSessionError("working directory did not match");
+		// Repair a valid unterminated final JSONL line only after all exact checks pass.
+		// A failed exact resume leaves both files and destination directories untouched.
+		if (needsNewline) {
+			const fd = openSync(resolvedPath, constants.O_WRONLY | constants.O_APPEND);
+			try { appendFileSync(fd, "\n"); } finally { closeSync(fd); }
+		}
+		return new SessionManager(cwd, options.sessionDir ?? dirname(resolvedPath), resolvedPath, true, undefined, entries, true);
 	}
 
 	/**
