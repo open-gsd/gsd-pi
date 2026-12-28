@@ -34,13 +34,13 @@ import {
   KNOWLEDGE_DEFAULT_INTRO,
   KNOWLEDGE_SECTIONS,
   KNOWLEDGE_TABLE_BY_CATEGORY,
+  TABLE_HEAD_LINE,
   cleanKnowledgeText,
   knowledgeMdPath,
   knowledgeMemoryCells,
-  normalizeLineEnds,
   parseKnowledgeRows,
+  readKnowledgeLines,
   readKnowledgeMd,
-  sectionHeadings,
   type KnowledgeTable,
 } from "./knowledge-parser.js";
 
@@ -140,38 +140,30 @@ interface FileProse {
  * them verbatim and never drops them.
  */
 function fileProse(existing: string): FileProse {
-  const lines = existing.split("\n");
-  const headings = sectionHeadings(lines);
-  const firstHeading = [...headings][0] ?? -1;
-  const intro = lines.slice(0, firstHeading === -1 ? lines.length : firstHeading).join("\n").trim();
+  const intro: string[] = [];
   const notes: Record<KnowledgeTable, string[]> = { rules: [], patterns: [], lessons: [] };
   const otherSections: string[][] = [];
   let section: (typeof KNOWLEDGE_SECTIONS)[number] | undefined;
-  let other: string[] | undefined;
-  for (const [index, line] of lines.entries()) {
-    if (firstHeading === -1 || index < firstHeading) continue;
-    const trimmed = line.trim();
-    if (headings.has(index)) {
+  let other = intro;
+  for (const { text, heading, open } of readKnowledgeLines(existing)) {
+    const trimmed = text.trim();
+    if (heading) {
       section = KNOWLEDGE_SECTIONS.find((s) => s.heading === trimmed);
-      other = section ? undefined : [line];
-      if (other) otherSections.push(other);
-      continue;
+      if (!section) otherSections.push(other = [text]);
+    } else if (!section) {
+      other.push(text);
+    } else {
+      // Rows, and table heads outside a code fence, are rendered from the database.
+      const isRow = trimmed.startsWith("|") && new RegExp(`^\\|\\s*(${section.idPrefix}|MEM)\\d+\\s*\\|`).test(trimmed);
+      if (!isRow && (open || !TABLE_HEAD_LINE.test(trimmed))) notes[section.table].push(text);
     }
-    if (other) {
-      other.push(line);
-      continue;
-    }
-    if (!section) continue;
-    // Table lines (header, separator, K/P/L### and memory-id rows) are rendered from rows.
-    if (new RegExp(`^\\|\\s*(#|-+|${section.idPrefix}\\d+|MEM\\d+)\\s*\\|`).test(trimmed)) continue;
-    notes[section.table].push(line);
   }
   // Blank lines inside a note block are kept; the ones around it are layout.
   for (const table of Object.keys(notes) as KnowledgeTable[]) {
     const text = notes[table].join("\n").replace(/^\s*\n/, "").trimEnd();
     notes[table] = text.trim() ? text.split("\n") : [];
   }
-  return { intro, notes, otherSections: otherSections.map((s) => s.join("\n").trim()) };
+  return { intro: intro.join("\n").trim(), notes, otherSections: otherSections.map((s) => s.join("\n").trim()) };
 }
 
 /**
@@ -194,7 +186,8 @@ function knowledgeRows(existing: string): Record<KnowledgeTable, RenderRow[]> {
 }
 
 function buildKnowledgeMarkdown(fileText: string): { content: string; empty: boolean } {
-  const existing = normalizeLineEnds(fileText);
+  // An open code fence is closed, so it cannot hide the text that the render puts after it.
+  const existing = cleanKnowledgeText(fileText);
   const rows = knowledgeRows(existing);
   const { intro, notes, otherSections } = fileProse(existing);
   const sections = KNOWLEDGE_SECTIONS.map(({ table }) => {
@@ -245,7 +238,7 @@ export function readLocalKnowledgeIndex(basePath: string): { contents: Array<{ c
  */
 export function readKnowledgeMarkdown(basePath: string): string {
   const { content, empty } = buildKnowledgeMarkdown(readKnowledgeMd(basePath));
-  return empty ? "" : cleanKnowledgeText(content);
+  return empty ? "" : content;
 }
 
 /**

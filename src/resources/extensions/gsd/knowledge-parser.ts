@@ -115,94 +115,70 @@ export function knowledgeMdPath(basePath: string): string {
   return resolveGsdRootFile(basePath, "KNOWLEDGE");
 }
 
-interface CodeFence {
-  /** Index of the opening line. */
-  start: number;
-  /** Index of the last line that belongs to the fence. */
-  end: number;
-  closed: boolean;
-  /** The line that closes it. */
-  closer: string;
+export interface KnowledgeLine {
+  text: string;
+  /** True for a `## ` line that starts a section. */
+  heading: boolean;
+  /** The line that closes the code fence that is open after this line. */
+  open?: string;
 }
 
 const FENCE_LINE = /^(\s*(?:(?:[-*+]|\d+[.)])\s+)*)(`{3,}|~{3,})(.*)$/;
 
 /**
- * Find the code fences of a Markdown text. When all fences are closed, a
- * `## ` line inside one is text, not a heading. When one is not closed, a
- * `## ` line ends every open fence, so it cannot hide the sections after it.
- * An opening line with a language ends an open fence of the same kind too.
+ * Split knowledge text into lines and find its headings and code fences. A
+ * known heading at the start of a line ends every code fence, so a fence
+ * cannot hide a section. Any other `## ` line in a fence is plain text.
  */
-function findCodeFences(lines: string[]): CodeFence[] {
-  const scan = (headingEndsFence: boolean): CodeFence[] => {
-    const fences: CodeFence[] = [];
-    let open: { start: number; marker: string; closer: string } | undefined;
-    const finish = (last: number, closed: boolean): void => {
-      if (!open) return;
-      let end = last;
-      while (end > open.start && lines[end]!.trim() === "") end--;
-      fences.push({ start: open.start, end, closed, closer: open.closer });
+export function readKnowledgeLines(content: string): KnowledgeLine[] {
+  let open: string | undefined;
+  return content.split(/\r\n?|\n/).map((text) => {
+    if (text.startsWith("## ") && KNOWLEDGE_SECTIONS.some((s) => s.heading === text.trimEnd())) open = undefined;
+    const heading = open === undefined && text.trim().startsWith("## ");
+    const [, prefix = "", marker = "", info = ""] = FENCE_LINE.exec(text) ?? [];
+    if (open === undefined) {
+      if (marker && !(marker.startsWith("`") && info.includes("`"))) open = prefix.replace(/\S/g, " ") + marker;
+    } else if (marker.startsWith(open.trim()) && !prefix.trim() && !info.trim()) {
       open = undefined;
-    };
-    lines.forEach((line, index) => {
-      if (headingEndsFence && line.trim().startsWith("## ")) return finish(index - 1, false);
-      const [, prefix = "", marker = "", info = ""] = FENCE_LINE.exec(line) ?? [];
-      if (!marker || (marker.startsWith("`") && info.includes("`"))) return;
-      if (open) {
-        if (marker[0] !== open.marker[0] || marker.length < open.marker.length) return;
-        if (!info.trim()) return prefix.trim() ? undefined : finish(index, true);
-        finish(index - 1, false);
-      }
-      open = { start: index, marker, closer: prefix.replace(/\S/g, " ") + marker };
-    });
-    finish(lines.length - 1, false);
-    return fences;
+    }
+    return { text, heading, open };
+  });
+}
+
+/** Knowledge text as a prompt may show it: LF line ends, and every code fence is closed. */
+export function cleanKnowledgeText(content: string): string {
+  const lines: string[] = [];
+  let open: string | undefined;
+  const closeFence = () => {
+    if (open === undefined) return;
+    let end = lines.length;
+    while (lines[end - 1]!.trim() === "") end--;
+    lines.splice(end, 0, open);
   };
-  const fences = scan(false);
-  return fences.every((fence) => fence.closed) ? fences : scan(true);
-}
-
-/** Close every code fence that a text leaves open, so it cannot swallow what comes after it. */
-export function closeCodeFences(text: string): string {
-  const lines = text.split("\n");
-  const open = findCodeFences(lines).filter((fence) => !fence.closed);
-  if (open.length === 0) return text;
-  for (const fence of open.reverse()) lines.splice(fence.end + 1, 0, fence.closer);
+  for (const line of readKnowledgeLines(content)) {
+    if (line.heading) closeFence();
+    lines.push(line.text);
+    open = line.open;
+  }
+  closeFence();
   return lines.join("\n");
-}
-
-/** Knowledge text as a prompt may show it: LF line ends and no open code fence. */
-export function cleanKnowledgeText(text: string): string {
-  return closeCodeFences(normalizeLineEnds(text));
-}
-
-export function normalizeLineEnds(text: string): string {
-  return text.replace(/\r\n?/g, "\n");
-}
-
-/** The indexes of the `## ` headings: lines inside a code fence do not count. */
-export function sectionHeadings(lines: string[]): Set<number> {
-  const fences = findCodeFences(lines);
-  return new Set(lines.flatMap((line, index) =>
-    line.trim().startsWith("## ") && !fences.some((fence) => index > fence.start && index <= fence.end) ? [index] : []));
 }
 
 /**
  * Parse KNOWLEDGE.md into row records. Skips intro prose, table headers,
  * separator lines, and rows from unrecognized sections. Each row's first
- * cell must match the section's expected prefix (K/P/L + digits).
+ * cell must match the section's expected prefix (K/P/L + digits). A row in a
+ * code fence is a row too.
  */
 export function parseKnowledgeRows(content: string): KnowledgeRow[] {
   const rows: KnowledgeRow[] = [];
   if (!content.trim()) return rows;
 
-  const lines = normalizeLineEnds(content).split("\n");
-  const headings = sectionHeadings(lines);
   let activeSection: (typeof KNOWLEDGE_SECTIONS)[number] | undefined;
 
-  for (const [index, line] of lines.entries()) {
-    const trimmed = line.trim();
-    if (headings.has(index)) {
+  for (const { text, heading } of readKnowledgeLines(content)) {
+    const trimmed = text.trim();
+    if (heading) {
       activeSection = KNOWLEDGE_SECTIONS.find((s) => s.heading === trimmed);
       continue;
     }
@@ -237,16 +213,15 @@ export function parseKnowledgeRows(content: string): KnowledgeRow[] {
  */
 export function extractIntroAndRules(content: string): string {
   if (!content.trim()) return "";
-  const lines = content.split("\n");
-  const headings = [...sectionHeadings(lines)];
-  const rulesIdx = headings.find((index) => lines[index]!.trim() === "## Rules") ?? -1;
+  const lines = readKnowledgeLines(content);
+  const rulesIdx = lines.findIndex((line) => line.heading && line.text.trim() === "## Rules");
   if (rulesIdx === -1) return content;
 
   // End of the Rules section is the next `## ` heading (Patterns or
   // Lessons Learned) or end-of-file. Drop trailing blank lines so the
   // caller can join the slice without producing a triple newline.
-  const endIdx = headings.find((index) => index > rulesIdx) ?? lines.length;
-  const slice = lines.slice(0, endIdx);
+  const endIdx = lines.findIndex((line, index) => index > rulesIdx && line.heading);
+  const slice = lines.slice(0, endIdx === -1 ? lines.length : endIdx).map((line) => line.text);
   while (slice.length > 0 && slice[slice.length - 1]!.trim() === "") {
     slice.pop();
   }
@@ -268,12 +243,12 @@ export function knowledgeCharLimit(): number | null {
   return Math.floor(parsed);
 }
 
-const TABLE_HEAD_LINE = /^\|\s*(#|-+)\s*\|/;
+export const TABLE_HEAD_LINE = /^\|\s*(#|-+)\s*\|/;
 const RULE_LINE = /^\|\s*(K\d+|MEM\d+)\s*\|/;
 
 /** True when the content holds more than the default intro, headings and empty tables. */
 export function hasKnowledgeText(content: string): boolean {
-  return content.replace(KNOWLEDGE_DEFAULT_INTRO, "").split("\n").some((line) => {
+  return content.replace(/\r\n?/g, "\n").replace(KNOWLEDGE_DEFAULT_INTRO, "").split("\n").some((line) => {
     const trimmed = line.trim();
     return trimmed !== "" && !trimmed.startsWith("#") && !TABLE_HEAD_LINE.test(trimmed);
   });
@@ -307,39 +282,27 @@ function truncationNotice(total: number, omitted: string[], limit: number): stri
 }
 
 /**
- * Fit knowledge into `limit` characters without cutting a line or a code
- * fence. Content that fits is returned unchanged. Otherwise the head of the
- * Rules table is kept first, then rules from the newest id to the oldest, then
- * other text from the top. Kept parts stay in their original order, and a
- * notice names the rules that are left out, newest first. `omitted` holds all
- * of their ids. `content` must have no open code fence (`cleanKnowledgeText`).
+ * Fit knowledge into `limit` characters without cutting a line. Content that
+ * fits is returned unchanged. Otherwise the head of the Rules table is kept
+ * first, then rules from the newest id to the oldest, then other text from the
+ * top. Kept lines stay in their original order, a code fence that is cut is
+ * closed, and a notice names the rules that are left out, newest first.
+ * `omitted` holds all of their ids. A row in a code fence is a rule too.
  */
 export function fitRules(content: string, limit: number | null): { text: string; total: number; omitted: string[] } {
-  const lines = content.split("\n");
-  const fences = new Map(findCodeFences(lines).map((fence) => [fence.start, fence.end]));
-  // A part is one line, or one whole code fence.
-  const parts: string[] = [];
+  const lines = readKnowledgeLines(content);
   const head: number[] = [];
-  const rules: Array<{ id: string; part: number }> = [];
+  const rules: Array<{ id: string; index: number }> = [];
   const other: number[] = [];
   let inRules = false;
-  for (let index = 0; index < lines.length; index++) {
-    const part = parts.length;
-    const fenceEnd = fences.get(index);
-    if (fenceEnd !== undefined) {
-      parts.push(lines.slice(index, fenceEnd + 1).join("\n"));
-      other.push(part);
-      index = fenceEnd;
-      continue;
-    }
-    parts.push(lines[index]!);
-    const trimmed = lines[index]!.trim();
-    if (trimmed.startsWith("## ")) inRules = trimmed === "## Rules";
+  lines.forEach(({ text, heading, open }, index) => {
+    const trimmed = text.trim();
+    if (heading) inRules = trimmed === "## Rules";
     const id = inRules ? RULE_LINE.exec(trimmed)?.[1] : undefined;
-    if (id) rules.push({ id, part });
-    else if (inRules && (trimmed === "## Rules" || TABLE_HEAD_LINE.test(trimmed))) head.push(part);
-    else other.push(part);
-  }
+    if (id) rules.push({ id, index });
+    else if (inRules && (heading || (!open && TABLE_HEAD_LINE.test(trimmed)))) head.push(index);
+    else other.push(index);
+  });
   if (limit === null || content.length <= Math.max(0, limit)) return { text: content, total: rules.length, omitted: [] };
 
   const newest = [...rules].sort(byNewestId);
@@ -347,17 +310,17 @@ export function fitRules(content: string, limit: number | null): { text: string;
   for (let room = limit; ;) {
     const kept = new Set<number>();
     let used = 0;
-    const keep = (part: number): boolean => {
-      const size = parts[part]!.length + 1;
+    const keep = (index: number): boolean => {
+      const size = lines[index]!.text.length + 1;
       if (used + size > room) return false;
       used += size;
-      kept.add(part);
+      kept.add(index);
       return true;
     };
     head.forEach(keep);
-    const omitted = newest.filter((rule) => !keep(rule.part)).map((rule) => rule.id);
+    const omitted = newest.filter((rule) => !keep(rule.index)).map((rule) => rule.id);
     other.every(keep);
-    const body = parts.filter((_, part) => kept.has(part)).join("\n").trim();
+    const body = cleanKnowledgeText(lines.filter((_, index) => kept.has(index)).map((line) => line.text).join("\n").trim());
     const notice = truncationNotice(rules.length, omitted, limit);
     const text = body ? `${body}\n\n${notice}` : notice;
     if (text.length <= limit) return { text, total: rules.length, omitted };

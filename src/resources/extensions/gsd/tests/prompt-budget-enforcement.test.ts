@@ -1173,6 +1173,37 @@ describe("prompt-budget: project rules (#3300)", () => {
     assert.deepEqual(shownRuleRows(prompt), ruleRows(3));
   });
 
+  for (const [name, file] of Object.entries({
+    "an open fence in the intro and a bare fence line in a later section":
+      `Our notes\n\n\`\`\`\nmake test\n\n## Rules\n\n${ruleRows(60).join("\n")}\n\n## Patterns\n\nSee:\n\n\`\`\`\ncode\n`,
+    "an open fence above the rows of the Rules section":
+      `Our notes\n\n## Rules\n\n\`\`\`\n${ruleRows(60).join("\n")}\n`,
+  })) {
+    it(`60 rules that are only in the file are shown or named: ${name}`, async (t) => {
+      const base = setupRulesFixture(0);
+      t.after(() => cleanup(base));
+      writeFileSync(join(base, ".gsd", "KNOWLEDGE.md"), file);
+      const prompt = await RULE_PROMPTS["replan-slice"]!(base, "Billing export");
+      const shown = shownRuleRows(prompt);
+      assert.ok(shown.length > 40 && shown.length < 60, `${shown.length} rules are shown`);
+      assert.deepEqual(shown, ruleRows(60).slice(-shown.length));
+      const missing = Array.from({ length: 60 - shown.length }, (_, i) => `K${String(60 - shown.length - i).padStart(3, "0")}`);
+      assert.ok(prompt.includes(`${missing.length} of 60 rules are not shown: ${missing.join(", ")}.`));
+      const block = prompt.slice(prompt.indexOf("### Project Rules"), prompt.indexOf("Read the source path above"));
+      assert.equal((block.match(/^```/gm) ?? []).length % 2, 0, "a fence is open");
+    });
+  }
+
+  it("the Patterns and Lessons of execute-task hold at most 3,000 characters with their header", async (t) => {
+    const base = setupRulesFixture(0);
+    t.after(() => cleanup(base));
+    writeFileSync(join(base, ".gsd", "KNOWLEDGE.md"), `## Patterns\n\n${"A line of notes\n".repeat(400)}`);
+    const prompt = await RULE_PROMPTS["execute-task"]!(base, "Billing export");
+    const last = "Read the source path above if you need the rest.";
+    const block = prompt.slice(prompt.indexOf("### Project Knowledge"), prompt.indexOf(last) + last.length);
+    assert.ok(block.length > 2_900 && block.length <= 3_000, `the block has ${block.length} characters`);
+  });
+
   it("the knowledge is read once per prompt", async (t) => {
     const base = setupRulesFixture(3);
     t.after(() => cleanup(base));

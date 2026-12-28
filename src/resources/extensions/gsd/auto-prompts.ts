@@ -15,7 +15,7 @@ import { loadActiveOverrides } from "./overrides.js";
 import type { Override } from "./files.js";
 import { extractVerdict } from "./verdict-parser.js";
 import { readKnowledgeMarkdown } from "./knowledge-projection.js";
-import { closeCodeFences, extractIntroAndRules, fitRules, hasKnowledgeText, knowledgeCharLimit } from "./knowledge-parser.js";
+import { cleanKnowledgeText, extractIntroAndRules, fitRules, hasKnowledgeText, knowledgeCharLimit } from "./knowledge-parser.js";
 import { loadPrompt, inlineTemplate } from "./prompt-loader.js";
 import {
   resolveMilestoneFile, resolveSliceFile, resolveSlicePath,
@@ -1558,7 +1558,7 @@ export async function inlineKnowledgeScoped(
   // Return null if no sections matched (empty string from queryKnowledge)
   if (!scoped) return null;
 
-  return `### Project Knowledge (scoped)\nSource: \`${relGsdRootFile("KNOWLEDGE")}\`\n\n${closeCodeFences(scoped.trim())}`;
+  return `### Project Knowledge (scoped)\nSource: \`${relGsdRootFile("KNOWLEDGE")}\`\n\n${cleanKnowledgeText(scoped.trim())}`;
 }
 
 /**
@@ -1597,8 +1597,8 @@ export async function inlineKnowledgeBudgeted(
   const kept = trimmed.slice(0, Math.max(0, trimmed.lastIndexOf("\n", maxChars)));
   const truncated =
     trimmed.length > maxChars
-      ? `${closeCodeFences(kept)}\n\n[...truncated ${trimmed.length - kept.length} chars; rerun with narrower scope if needed]`
-      : closeCodeFences(trimmed);
+      ? `${cleanKnowledgeText(kept)}\n\n[...truncated ${trimmed.length - kept.length} chars; rerun with narrower scope if needed]`
+      : cleanKnowledgeText(trimmed);
 
   return `### Project Knowledge (scoped)\nSource: \`${relGsdRootFile("KNOWLEDGE")}\`\n\n${truncated}`;
 }
@@ -3022,11 +3022,12 @@ export async function buildExecuteTaskPrompt(
     : priorSummaries;
   const carryForwardSection = await buildCarryForwardSection(effectivePriorSummaries);
 
-  // Patterns and Lessons from the database, at most 3,000 characters. The rules
+  // Patterns and Lessons from the database, at most 3,000 characters with the header. The rules
   // come from projectRulesBlock, which also reports a database that cannot be read.
   const knowledgeET = readKnowledgeForPrompt(base);
+  const knowledgeHead = `### Project Knowledge\nSource: \`${relGsdRootFile("KNOWLEDGE")}\`\n\n`;
   const knowledgeContent = hasKnowledgeText(knowledgeET.content)
-    ? `### Project Knowledge\nSource: \`${relGsdRootFile("KNOWLEDGE")}\`\n\n${fitRules(knowledgeET.content, 3000).text}`
+    ? `${knowledgeHead}${fitRules(knowledgeET.content, 3000 - knowledgeHead.length).text}`
     : null;
 
   // Knowledge graph: tight subgraph for this task (graceful — skipped if no graph.json)
