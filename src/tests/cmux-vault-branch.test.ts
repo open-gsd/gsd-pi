@@ -181,3 +181,46 @@ test('read-only storage fails closed without a branch receipt', { skip: process.
   assert.equal(readFileSync(f.sessionFile, 'utf8'), f.original)
   assert.equal(readdirSync(f.sessionDir).length, 1)
 })
+
+test('native first-message re-edit creates multiple roots and either exact checkpoint can branch independently', t => {
+  const f = fixture(t)
+  const session = SessionManager.create(f.cwd, f.sessionDir)
+  const first = session.appendMessage({ role: 'user', content: 'original first message', timestamp: 0 })
+  session.resetLeaf()
+  const edited = session.appendMessage({ role: 'user', content: 'edited first message', timestamp: 1 })
+  assert.equal(session.getEntry(first)?.parentId, null)
+  assert.equal(session.getEntry(edited)?.parentId, null)
+  const source = session.getSessionFile()!
+  const original = readFileSync(source, 'utf8')
+  for (const [entryId, text] of [[first, 'original first message'], [edited, 'edited first message']]) {
+    const checkpoint = identifyGsdVaultCheckpoint({ sessionFile: source, sessionId: session.getSessionId(), cwd: f.cwd, entryId })
+    const branch = createGsdVaultBranch(checkpoint, `independent-root-${entryId}`, f.launch)
+    const result = SessionManager.openExisting(branch.sessionFile, { expectedSessionId: branch.sessionId, expectedCwd: f.cwd })
+    assert.deepEqual(result.getEntries().map(e => e.id), [entryId])
+    const selected = result.getEntries()[0]
+    assert.equal(selected.type, 'message')
+    assert.ok(selected.type === 'message' && selected.message.role === 'user')
+    assert.equal(selected.message.content, text)
+  }
+  assert.equal(readFileSync(source, 'utf8'), original)
+})
+
+for (const damage of ['header-only', 'truncated-prefix', 'tampered-prefix'] as const) {
+  test(`retry refuses valid-JSONL branch damage: ${damage}`, t => {
+    const f = fixture(t)
+    const checkpoint = identifyGsdVaultCheckpoint(f.anchor)
+    const result = createGsdVaultBranch(checkpoint, `damage-${damage}`, f.launch)
+    const original = readFileSync(result.sessionFile, 'utf8')
+    const lines = original.trimEnd().split('\n')
+    let broken: string
+    if (damage === 'header-only') broken = lines[0] + '\n'
+    else if (damage === 'truncated-prefix') broken = lines.slice(0, -1).join('\n') + '\n'
+    else broken = original.replace('selected checkpoint', 'tampered checkpoint')
+    assert.notEqual(broken, original)
+    writeFileSync(result.sessionFile, broken)
+    assert.throws(() => createGsdVaultBranch(checkpoint, `damage-${damage}`, f.launch), /committed ancestry/)
+    assert.equal(readFileSync(result.sessionFile, 'utf8'), broken)
+    assert.equal(readFileSync(f.sessionFile, 'utf8'), f.original)
+    assert.equal(readdirSync(f.sessionDir).length, 2)
+  })
+}

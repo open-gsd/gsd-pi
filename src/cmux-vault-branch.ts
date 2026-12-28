@@ -29,7 +29,10 @@ export interface GsdVaultBranch {
 }
 
 type BranchHeader = SessionHeader & {
-  gsdCheckpointBranch?: { requestDigest: string; sourceSessionId: string; entryId: string; sourceRevision: string }
+  gsdCheckpointBranch?: {
+    requestDigest: string; sourceSessionId: string; entryId: string; sourceRevision: string
+    initialEntryCount: number; initialEntriesDigest: string
+  }
 }
 
 function digest(value: unknown): string {
@@ -53,14 +56,13 @@ function snapshot(anchor: NativeAnchor): FileEntry[] {
   // legacy checkpoint formats or silently accept a detached/missing parent.
   if ((entries[0] as SessionHeader).version !== 3) throw new Error('Unsupported Vault checkpoint session version')
   const ids = new Set(entries.slice(1).map(entry => entry.id))
-  let roots = 0
   for (const entry of entries.slice(1)) {
     if (entry.type === 'session' || (entry.parentId !== null && !ids.has(entry.parentId))) {
       throw new Error('Vault checkpoint session has a missing parent')
     }
-    if (entry.parentId === null) roots++
   }
-  if (roots !== 1) throw new Error('Vault checkpoint session does not have one root')
+  // Native first-message edits reset the leaf, retaining old roots in the file.
+  // The explicitly selected entry determines its own unambiguous ancestry.
   if (!ids.has(anchor.entryId)) throw new Error('Vault checkpoint native entry was not found')
   return entries
 }
@@ -109,6 +111,14 @@ export function createGsdVaultBranch(
     if (header.parentSession !== anchor.sessionFile || !header.gsdCheckpointBranch || Object.entries(provenance).some(([key, value]) => header.gsdCheckpointBranch?.[key as keyof typeof provenance] !== value)) {
       throw new Error('Vault branch request conflicts with an existing result')
     }
+    const receipt = header.gsdCheckpointBranch
+    const count = receipt.initialEntryCount
+    // A valid header is not evidence that the branch still contains its
+    // committed ancestry. Check the original prefix, not later continuation.
+    if (!Number.isSafeInteger(count) || count <= 0 || count > entries.length - 1
+      || digest(entries.slice(1, count + 1)) !== receipt.initialEntriesDigest) {
+      throw new Error('Vault branch result has missing or changed committed ancestry')
+    }
     return result()
   }
   // Recover a committed result even if the source subsequently advanced. A
@@ -125,13 +135,14 @@ export function createGsdVaultBranch(
   // Use native tree branching, including label re-chaining and child usage
   // exclusion. Its in-memory mode cannot write the source or a new file.
   detached.createBranchedSession(anchor.entryId)
+  const initialEntries = detached.getEntries()
   const header: BranchHeader = {
     ...detached.getHeader()!,
     id: sessionId,
     parentSession: anchor.sessionFile,
-    gsdCheckpointBranch: provenance,
+    gsdCheckpointBranch: { ...provenance, initialEntryCount: initialEntries.length, initialEntriesDigest: digest(initialEntries) },
   }
-  const bytes = [header, ...detached.getEntries()].map(entry => JSON.stringify(entry) + '\n').join('')
+  const bytes = [header, ...initialEntries].map(entry => JSON.stringify(entry) + '\n').join('')
   // The temporary file lives on the same filesystem; link is an atomic
   // create-if-absent, unlike a replacing rename. No partial result is exposed.
   const staging = mkdtempSync(join(sessionDir, '.vault-branch-'))

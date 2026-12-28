@@ -12,8 +12,9 @@ session file, session ID, cwd and selected entry ID. The GSD-side
 `identifyGsdVaultCheckpoint` operation validates these values and returns a
 revision digest of the parsed session entries. It neither repairs the source
 nor infers a checkpoint from text, timestamp or turn number. Current-format
-(version 3) persisted sessions with a complete parent tree are supported;
-legacy, missing and malformed inputs fail explicitly.
+(version 3) persisted sessions with complete parent ancestry are supported,
+including multiple native roots created by first-message edits. Legacy,
+missing and malformed inputs fail explicitly.
 
 `createGsdVaultBranch` validates the revision immediately before branching and
 uses the existing native in-memory session-tree operation. It retains native
@@ -31,10 +32,11 @@ filesystem does not support this operation, creation fails rather than falling
 back to replacing an existing path. This is process-retry reconciliation,
 not a promise of persistence across filesystem or power failure.
 
-A retry of a committed request validates the existing result and returns the
+A retry of a committed request validates the existing result, including the
+initial-entry count and digest of the committed ancestry prefix, and returns the
 same new identity, even after the source or branch has advanced. Conflicting
-requests, unreadable or damaged results and unwritable storage fail without
-overwriting the source or result. A distinct request ID represents distinct
+requests, truncated or changed initial ancestry, unreadable results and
+unwritable storage fail without overwriting the source or result. A distinct request ID represents distinct
 user intent. A crash before publication may leave an uncommitted private
 staging directory; it is not a session or successful result.
 
