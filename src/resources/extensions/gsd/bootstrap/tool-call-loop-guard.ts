@@ -6,7 +6,7 @@
  * native engine's `tool_call` event, which fires before execution and can
  * block the call.
  *
- * The guard has two independent checks: a sliding window for identical
+ * Before execution the guard runs two checks: a sliding window for identical
  * tool signatures, and a per-tool-name cap for repeated calls with varied
  * arguments. State resets at Agent Turn boundaries (session_start,
  * agent_end) and the identical-signature streak also resets when a
@@ -27,7 +27,8 @@
  * mutation (edit/write), durable workflow mutation, or shell/exec call
  * (bg_shell, gsd_uat_exec, …) — so legitimate persistence and iterative
  * debugging loops are not blocked as false loops (#1206, #1985). Whichever
- * guard trips first blocks.
+ * guard trips first blocks. A third check in auto mode counts refusals
+ * of the same forbidden or missing workflow tool since the last progress.
  *
  * Thresholds, exempt tools, and enable flags are user-tunable (#1198) via the
  * `tool_call_loop_guard` key in `.gsd/PREFERENCES.md` and `GSD_TOOL_LOOP_*`
@@ -331,15 +332,15 @@ function noteGuardBlock(toolName: string): boolean {
 }
 
 const FORBIDDEN_TOOL_RESPONSE_LIMIT = 3;
-const forbiddenToolBlocks = new Map<string, { count: number; responseSeq: number }>();
+const forbiddenToolBlocks = new Map<string, { count: number; responseSeq: number; mutationEpoch: number }>();
 
-/** Count once per assistant response. Success with another tool cannot change the contract. */
+/** Count at most once per assistant response since the last successful state change. */
 export function noteForbiddenToolBlock(toolName: string): boolean {
   if (!enabled || !config.guardEnabled) return false;
   const previous = forbiddenToolBlocks.get(toolName);
   if (previous?.responseSeq === modelResponseSeq) return false;
-  const count = (previous?.count ?? 0) + 1;
-  forbiddenToolBlocks.set(toolName, { count, responseSeq: modelResponseSeq });
+  const count = previous?.mutationEpoch === mutationEpoch ? previous.count + 1 : 1;
+  forbiddenToolBlocks.set(toolName, { count, responseSeq: modelResponseSeq, mutationEpoch });
   return count >= FORBIDDEN_TOOL_RESPONSE_LIMIT;
 }
 

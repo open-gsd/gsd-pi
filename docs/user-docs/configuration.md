@@ -675,14 +675,15 @@ Default: `0` (disabled)
 
 ### `tool_call_loop_guard`
 
-Tunes the tool-call loop guard, which stops a model from repeating tool calls within a single turn. The two guards are configured independently:
+Tunes the tool-call loop guard, which stops a model from repeating tool calls within a single turn. The guard runs three checks. You can tune the first two independently.
 
 - **Identical-args guard** — blocks a streak of calls to the same tool with identical arguments. Catches real infinite loops; usually keep enabled.
 - **Repeated-tool-name cap** — caps repeated calls to a tool name regardless of arguments. Successful file mutations, shell calls, and `gsd_requirement_save` calls count as progress and decay the per-tool count; failed calls do not. Catches improvisation loops while allowing productive automation, and is tunable or disableable on its own.
+- **Repeated refusals** — in auto mode, GSD pauses when three responses request the same forbidden tool or missing workflow tool without progress. Multiple requests in one response count once. Successful edits and shell commands reset the count, even if the command only reads files. A `read` call does not. Run `/gsd auto` to try again, or `/gsd next` in step mode. If it happens again, report it. The threshold is fixed and only the master switch disables this check.
 
 ```yaml
 tool_call_loop_guard:
-  enabled: true                    # master switch for both guards (default: true)
+  enabled: true                    # master switch for all three checks (default: true)
   identical_args:
     enabled: true                  # default: true
     max_consecutive_calls: 4       # default: 4
@@ -696,7 +697,7 @@ tool_call_loop_guard:
       - ctx_search
 ```
 
-Omitted fields fall back to built-in defaults, so existing installs keep their current behavior. `exempt_tools` is merged with the built-in exempt set (the read-only navigation tools `find`, `glob`, `grep`, `ls`, `read`, `search_and_read` and the read-only workflow query tools `gsd_decision_get`, `gsd_decision_list`, `gsd_requirement_get`, `gsd_requirement_list`, `gsd_project_snapshot`, `gsd_milestone_status`, `gsd_journal_query`, `gsd_exec_search`, `gsd_resume`, `memory_query`/`gsd_memory_query`, `gsd_graph`/`gsd_memory_graph`) rather than replacing it. Every field can also be overridden with `GSD_TOOL_LOOP_*` environment variables (see [Environment Variables](#environment-variables)), which win over the preferences file. When a call is blocked, the message names the active cap and the relevant config key. Applies to both interactive sessions and `/gsd auto`.
+Omitted fields fall back to built-in defaults, so existing installs keep their current behavior. `exempt_tools` is merged with the built-in exempt set (the read-only navigation tools `find`, `glob`, `grep`, `ls`, `read`, `search_and_read` and the read-only workflow query tools `gsd_decision_get`, `gsd_decision_list`, `gsd_requirement_get`, `gsd_requirement_list`, `gsd_project_snapshot`, `gsd_milestone_status`, `gsd_journal_query`, `gsd_exec_search`, `gsd_resume`, `memory_query`/`gsd_memory_query`, `gsd_graph`/`gsd_memory_graph`) rather than replacing it. Every field can also be overridden with `GSD_TOOL_LOOP_*` environment variables (see [Environment Variables](#environment-variables)), which win over the preferences file. The first two checks apply to interactive sessions and `/gsd auto`. Their block messages name the active cap and the relevant config key.
 
 ### `uat_dispatch`
 

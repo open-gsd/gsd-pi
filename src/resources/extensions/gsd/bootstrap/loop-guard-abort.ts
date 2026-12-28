@@ -47,19 +47,16 @@ export async function maybeAbortAutoUnitForLoopGuard(
   abortInFlight = true;
 
   const reason = kind === "missing"
-    ? `${blockReason}. This step repeatedly requested an unavailable tool.`
-    : `Tool loop guard escalation: "${toolName}" was refused again after an explicit refusal. ${blockReason}`;
-  const remediation = kind === "missing"
-    ? "Check the tool registration or reconnect the workflow server."
+    ? `${blockReason}. Check the tool registration or reconnect the workflow server.`
     : kind === "forbidden"
-      ? "Change the step instructions to use an allowed tool."
-      : "Check the repeated call and change the step instructions or the loop limit.";
+      ? `This step kept asking for "${toolName}", which it may not use.`
+      : `Tool loop guard escalation: "${toolName}" was refused again after an explicit refusal. ${blockReason}`;
 
   try {
     const { pauseAuto } = await import("../auto.js");
     await pauseAuto(ctx, pi, "machine_fixable", undefined, {
       abortActiveTurn: true,
-      loopGuard: { reason, remediation },
+      loopGuard: { reason, failureKind: kind === "missing" ? "tool-unavailable" : "deterministic-policy" },
     });
   } catch (err) {
     abortInFlight = false;

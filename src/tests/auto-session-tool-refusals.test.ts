@@ -136,7 +136,8 @@ for (const [unit, name, step] of [
       const reason = await run([batch, ["read"], [name], ["read"], [name]]);
       assert.ok(reason?.includes(name));
       assert.match(reason ?? "", /recovery:deterministic-policy\/stop/);
-      assert.match(reason ?? "", /change .*instructions/i);
+      assert.match(reason ?? "", /to try again\. If it happens again, report it\./);
+      assert.doesNotMatch(reason ?? "", /change .*instructions/i);
       assert.doesNotMatch(reason ?? "", /registration/i);
       assert.deepEqual(reason?.match(/\/gsd (auto|next)/g), [step ? "/gsd next" : "/gsd auto"]);
     }
@@ -159,6 +160,7 @@ test("an unregistered workflow name gets registration advice", async t => {
     [name], ["read"], [name], ["read"], [name],
   ]);
   assert.ok(reason?.includes(name));
+  assert.match(reason ?? "", /recovery:tool-unavailable\/retry/);
   assert.match(reason ?? "", /check .*registration/i);
   assert.doesNotMatch(reason ?? "", /change .*instructions/i);
 });

@@ -1407,7 +1407,7 @@ function resolvePauseLifecyclePresentation(errorContext?: ErrorContext, loopGuar
     return {
       ...defaultPresentation,
       detail: loopGuard.reason,
-      nextAction: `${loopGuard.remediation} Then run ${resumeCmd} to resume.`,
+      nextAction: `Run ${resumeCmd} to try again. If it happens again, report it.`,
       notifyLevel: "warning",
     };
   }
@@ -2613,7 +2613,7 @@ export async function pauseAuto(
   let automaticRecoveryClassification: RecoveryClassification | null = null;
   if (blockerKind === "machine_fixable") {
     const classification = classifyFailure({
-      failureKind: options.loopGuard ? "deterministic-policy" : undefined,
+      failureKind: options.loopGuard?.failureKind,
       error: options.loopGuard?.reason ?? options.pauseReason ?? _errorContext?.message ?? "machine-fixable failure",
       unitType: s.currentUnit?.type,
       unitId: s.currentUnit?.id,

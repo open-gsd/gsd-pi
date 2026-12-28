@@ -988,15 +988,49 @@ function refusalHarness(t: test.TestContext) {
   return { ...hooks, base, notices, start, refusal, aborts: () => aborts };
 }
 
-test("a forbidden tool pauses on response three despite successful edits, and starts fresh after resume", async (t) => {
+test("57 successful edits keep auto running across three refusals in 60 responses", async (t) => {
+  const h = refusalHarness(t);
+  for (let response = 1; response <= 60; response++) {
+    if (response % 20 === 0) {
+      await h.refusal("gsd_milestone_status");
+    } else {
+      await h.emitMessageStart();
+      const input = { path: join(h.base, `file-${response}.ts`) };
+      assert.ok(!(await h.emitToolCall("edit", input))?.block);
+      await h.emitToolResult({ toolName: "edit", input, isError: false });
+    }
+  }
+  assert.equal(h.aborts(), 0);
+  assert.equal(isAutoActive(), true);
+  assert.equal(readOpenAutoPause(), null);
+});
+
+for (const toolName of ["edit", "bash"]) {
+  test(`a successful ${toolName} starts the refusal count again`, async (t) => {
+    const h = refusalHarness(t);
+    await h.refusal();
+    await h.refusal();
+    await h.emitMessageStart();
+    await h.emitToolResult({ toolName, isError: false });
+    await h.refusal();
+    await h.refusal();
+    assert.equal(h.aborts(), 0);
+    await h.refusal();
+    assert.equal(h.aborts(), 1);
+  });
+}
+
+test("reads between refusals still pause on the third refusal and resume starts fresh", async (t) => {
   const h = refusalHarness(t);
   for (let turn = 1; turn <= 2; turn++) {
     for (let count = 1; count <= 3; count++) {
       assert.match(await h.refusal(), /Tool Contract/);
       if (count < 3) {
         assert.equal(isAutoActive(), true);
-        assert.ok(!(await h.emitToolCall("edit", { path: join(h.base, "file.ts") }))?.block);
-        await h.emitToolResult({ toolName: "edit", isError: false });
+        await h.emitMessageStart();
+        const input = { path: join(h.base, "file.ts") };
+        assert.ok(!(await h.emitToolCall("read", input))?.block);
+        await h.emitToolResult({ toolName: "read", input, isError: false });
       }
     }
     assert.equal(h.aborts(), turn);
@@ -1004,10 +1038,12 @@ test("a forbidden tool pauses on response three despite successful edits, and st
     const pause = readOpenAutoPause();
     assert.equal(pause?.blockerKind, "machine_fixable");
     assert.match(pause?.pauseReason ?? "", /recovery:deterministic-policy\/stop/);
-    assert.match(pause?.pauseReason ?? "", /gsd_capture_resolve.*was refused again after an explicit refusal/);
-    assert.match(pause?.pauseReason ?? "", /change .*instructions.*allowed tool/i);
+    assert.match(pause?.pauseReason ?? "", /kept asking for "gsd_capture_resolve".*may not use/);
+    for (const text of [pause?.pauseReason ?? "", h.notices.join(" ")]) {
+      assert.match(text, /Run \/gsd auto to try again\. If it happens again, report it\./);
+      assert.doesNotMatch(text, /change .*instructions/i);
+    }
     assert.doesNotMatch(pause?.pauseReason ?? "", /retrying the same Unit|\/gsd next/);
-    assert.match(h.notices.join(" "), /\/gsd auto/);
     if (turn === 1) {
       await h.emitAgentEnd({ messages: [] });
       closeAutoPause();
@@ -1231,7 +1267,7 @@ test("a batch of policy refusals counts once and correctable agent names never c
 });
 
 for (const [step, name] of [[false, "mcp__schema__gsd_capture_thought"], [true, "mcp__enum__gsd_capture_thought"]] as const) {
-  test(`missing ${name} stores a policy stop and gives one way to resume`, async (t) => {
+  test(`missing ${name} keeps its retry classification and gives one way to resume`, async (t) => {
     const h = refusalHarness(t);
     autoSession.stepMode = step;
     for (let i = 0; i < 3; i++) {
@@ -1240,7 +1276,7 @@ for (const [step, name] of [[false, "mcp__schema__gsd_capture_thought"], [true, 
     }
     assert.equal(h.aborts(), 1);
     const row = readOpenAutoPause()?.pauseReason ?? "";
-    assert.match(row, /recovery:deterministic-policy\/stop/);
+    assert.match(row, /recovery:tool-unavailable\/retry/);
     for (const text of [row, h.notices.join(" ")]) {
       assert.ok(text.includes(`Tool ${name} not found`));
       assert.match(text, /check .*registration/i);
