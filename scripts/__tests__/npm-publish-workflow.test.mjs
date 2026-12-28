@@ -14,7 +14,10 @@ const workflow = YAML.parse(
 );
 const packageJson = JSON.parse(readFileSync("package.json", "utf8"));
 
-const latestCondition = "${{ !cancelled() && !failure() && github.event.inputs.channel == 'latest' }}";
+function latestCondition(...dependencies) {
+  const checks = dependencies.map((job) => `needs.${job}.result == 'success'`);
+  return "${{ !cancelled() && !failure() && github.event.inputs.channel == 'latest' && " + checks.join(" && ") + " }}";
+}
 const prereleaseChannel =
   "${{ github.event.inputs.channel == 'latest' && 'dev' || github.event.inputs.channel }}";
 const prereleaseRef =
@@ -56,7 +59,10 @@ test("prerelease publish gates through the effective prerelease GitHub Environme
 });
 
 test("production publish keeps the prod approval gate", () => {
-  assert.equal(workflow.jobs["prod-release"].if, latestCondition);
+  assert.equal(
+    workflow.jobs["prod-release"].if,
+    latestCondition("prod-release-plan", "prod-native-build"),
+  );
   assert.deepEqual(workflow.jobs["prod-release"].needs, [
     "prod-release-plan",
     "prod-native-build",
@@ -103,7 +109,7 @@ test("production publish plans the release and builds native artifacts in the sa
   const nativeBuild = workflow.jobs["prod-native-build"];
 
   assert.ok(plan, "production publish must plan the release version");
-  assert.equal(plan.if, latestCondition);
+  assert.equal(plan.if, latestCondition("prerelease-verify"));
   assert.equal(plan.needs, "prerelease-verify");
   assert.equal(plan.outputs.version, "${{ steps.release.outputs.version }}");
   assert.equal(plan.outputs.source_sha, "${{ steps.release.outputs.source_sha }}");
@@ -113,6 +119,7 @@ test("production publish plans the release and builds native artifacts in the sa
   );
 
   assert.ok(nativeBuild, "production publish must build native binaries");
+  assert.equal(nativeBuild.if, latestCondition("prod-release-plan"));
   assert.equal(nativeBuild.needs, "prod-release-plan");
   assert.deepEqual(
     nativeBuild.strategy.matrix.include.map((entry) => entry.platform).sort(),

@@ -342,7 +342,9 @@ jobs:
 
   prod-release-plan:
     name: Plan Production Release
-    if: ${{ !cancelled() && !failure() && github.event.inputs.channel == 'latest' }}
+    if: >-
+      ${{ !cancelled() && !failure() && github.event.inputs.channel == 'latest' &&
+      needs.prerelease-verify.result == 'success' }}
     needs: prerelease-verify
     runs-on: ubuntu-latest
     outputs:
@@ -383,16 +385,18 @@ jobs:
 
   prod-native-build:
     name: Build native ${{ matrix.platform }}
-    if: ${{ !cancelled() && !failure() && github.event.inputs.channel == 'latest' }}
+    if: >-
+      ${{ !cancelled() && !failure() && github.event.inputs.channel == 'latest' &&
+      needs.prod-release-plan.result == 'success' }}
     needs: prod-release-plan
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: macos-14
+          - os: macos-15
             target: aarch64-apple-darwin
             platform: darwin-arm64
-          - os: macos-14
+          - os: macos-15
             target: x86_64-apple-darwin
             platform: darwin-x64
           - os: ubuntu-latest
@@ -468,7 +472,10 @@ jobs:
 
   prod-release:
     name: Production Release
-    if: ${{ !cancelled() && !failure() && github.event.inputs.channel == 'latest' }}
+    if: >-
+      ${{ !cancelled() && !failure() && github.event.inputs.channel == 'latest' &&
+      needs.prod-release-plan.result == 'success' &&
+      needs.prod-native-build.result == 'success' }}
     needs:
       - prod-release-plan
       - prod-native-build

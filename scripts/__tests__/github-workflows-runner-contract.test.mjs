@@ -11,7 +11,6 @@ const WORKFLOW_DIR = ".github/workflows";
 const APPROVED_RUNNERS = new Set([
   "ubuntu-latest",
   "windows-latest",
-  "macos-14",
   "macos-15",
   "blacksmith-4vcpu-ubuntu-2404",
   "blacksmith-4vcpu-ubuntu-2404-arm",
@@ -46,6 +45,14 @@ test("active workflows use approved runners", () => {
     const jobs = workflow.document.jobs ?? {};
     for (const [jobName, job] of Object.entries(jobs)) {
       const runner = job["runs-on"];
+      if (runner === "${{ matrix.os }}") {
+        for (const { os, target } of job.strategy.matrix.include) {
+          assert.ok(
+            APPROVED_RUNNERS.has(os),
+            `${workflow.path} job ${jobName} target ${target} uses unapproved runner ${os}`,
+          );
+        }
+      }
       if (!runner || String(runner).includes("${{")) continue;
 
       assert.ok(
