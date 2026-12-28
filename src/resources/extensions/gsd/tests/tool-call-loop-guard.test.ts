@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import {
   checkToolCallLoop,
   configureToolCallLoopGuard,
+  DEFAULT_PER_TOOL_CAP_EXEMPT_TOOLS,
   noteLoopGuardModelResponse,
   recordToolCallLoopMutation,
   resetToolCallLoopGuard,
@@ -1034,6 +1035,17 @@ test('exempt query tools never produce escalation flags (#2877, #2753)', () => {
 // Reset restores default guard state after configuration tests
 // ═══════════════════════════════════════════════════════════════════════════
 resetToolCallLoopGuard();
+
+test('only a blocked session refresh suggests retrying a stale save', (t) => {
+  resetToolCallLoopGuard();
+  t.after(resetToolCallLoopGuard);
+  for (const tool of DEFAULT_PER_TOOL_CAP_EXEMPT_TOOLS) {
+    for (let i = 0; i < 4; i++) checkToolCallLoop(tool, {});
+    const { reason } = checkToolCallLoop(tool, {});
+    assert.match(reason ?? '', /Other tools stay open/, tool);
+    assert.equal(reason?.includes('stale view'), tool === 'gsd_project_snapshot' || tool === 'gsd_milestone_status', tool);
+  }
+});
 
 test('a blocked fifth snapshot permits a save through the tool hook', async (t) => {
   const { agentLoop } = await import('@gsd/pi-agent-core');

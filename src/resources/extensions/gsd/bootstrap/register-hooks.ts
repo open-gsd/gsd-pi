@@ -51,6 +51,7 @@ import { checkToolCallLoop, configureToolCallLoopGuard, noteLoopGuardModelRespon
 import { MINIMAL_AUTO_BASE_TOOL_NAMES } from "./core-session-tools.js";
 import { maybePauseAutoForApprovalGate, resetPendingGatePauseGuard } from "./pending-gate-pause.js";
 import { maybeAbortAutoUnitForLoopGuard, resetLoopGuardAbortGuard } from "./loop-guard-abort.js";
+import { INTERACTIVE_LOOP_GUIDANCE } from "./loop-guard-guidance.js";
 import { saveActivityLog } from "../activity-log.js";
 import { recordToolCall as safetyRecordToolCall, recordToolResult as safetyRecordToolResult, saveEvidenceToDisk } from "../safety/evidence-collector.js";
 import { parseUnitId } from "../unit-id.js";
@@ -838,19 +839,14 @@ function extractTurnStatusUi(ctx: unknown): TurnStatusUi | null {
   return ui as TurnStatusUi;
 }
 
-const LOOP_GUARD_INTERACTIVE_INSTRUCTIONS = [
-  "Do not retry this tool or call other tools this turn — stop and respond to the user in text.",
-  "Do not retry this tool or pivot to other tools this turn — stop and respond to the user in text.",
-];
+const LOOP_GUARD_INTERACTIVE_INSTRUCTIONS = Object.values(INTERACTIVE_LOOP_GUIDANCE);
 const LOOP_GUARD_AUTO_INSTRUCTION =
   "Do not re-issue this blocked tool. In /gsd auto, stop tool calls for this turn and return control to the auto-mode recovery/replan path.";
 
 function formatLoopGuardBlockReason(reason: string | undefined): string | undefined {
   if (!reason || !getAutoRuntimeSnapshot().active) return reason;
-  return LOOP_GUARD_INTERACTIVE_INSTRUCTIONS.reduce(
-    (formatted, instruction) => formatted.replace(instruction, LOOP_GUARD_AUTO_INSTRUCTION),
-    reason,
-  );
+  const guidance = LOOP_GUARD_INTERACTIVE_INSTRUCTIONS.find((text) => reason.endsWith(text));
+  return guidance ? reason.slice(0, -guidance.length) + LOOP_GUARD_AUTO_INSTRUCTION : reason;
 }
 
 function isGateResultPersistenceTool(toolName: string): boolean {
