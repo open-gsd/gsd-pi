@@ -1,7 +1,8 @@
 import type { DefaultResourceLoader as DefaultResourceLoaderType } from '@gsd/pi-coding-agent'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
+import type { DatabaseSync } from 'node:sqlite'
 import { homedir } from 'node:os'
-import { chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, readdirSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { basename, dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -40,6 +41,7 @@ let afterResourceSyncForTests: (() => void) | undefined
 interface ManagedResourceManifest {
   gsdVersion: string
   packageName?: string
+  incomplete?: boolean
   syncedAt?: number
   /** Content fingerprint of bundled resources — detects same-version content changes. */
   contentHash?: string
@@ -95,7 +97,7 @@ function getBundledPackageName(): string {
   }
 }
 
-function writeManagedResourceManifest(agentDir: string, contentHash: string): void {
+function buildManagedResourceManifest(contentHash: string): ManagedResourceManifest {
   // Record root-level files and subdirectory extension names currently in the
   // bundled extensions source so that future upgrades can detect and prune any
   // that get removed or moved.
@@ -122,7 +124,7 @@ function writeManagedResourceManifest(agentDir: string, contentHash: string): vo
     }
   } catch { /* non-fatal */ }
 
-  const manifest: ManagedResourceManifest = {
+  return {
     gsdVersion: getBundledGsdVersion(),
     packageName: getBundledPackageName(),
     syncedAt: Date.now(),
@@ -130,7 +132,32 @@ function writeManagedResourceManifest(agentDir: string, contentHash: string): vo
     installedExtensionRootFiles,
     installedExtensionDirs,
   }
-  writeFileSync(getManagedResourceManifestPath(agentDir), JSON.stringify(manifest))
+}
+
+// Prefer atomic replacement so readers always see a complete version. Windows
+// readers can prevent replacement while still allowing an in-place write.
+function writeManagedResourceManifest(agentDir: string, manifest: ManagedResourceManifest): void {
+  const path = getManagedResourceManifestPath(agentDir)
+  const pending = `${path}.${randomUUID()}.tmp`
+  const content = JSON.stringify(manifest)
+  try {
+    writeFileSync(pending, content)
+    for (let attempt = 1; ; attempt++) {
+      try {
+        renameSync(pending, path)
+        return
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code
+        if (attempt >= 5 || (code !== 'EPERM' && code !== 'EACCES' && code !== 'EBUSY')) break
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10 * attempt)
+      }
+    }
+  } catch { /* The directory may also prevent creating a temporary file. */ }
+
+  try {
+    writeFileSync(path, content)
+  } catch { /* An unavailable version file must not prevent startup. */ }
+  try { rmSync(pending, { force: true }) } catch { /* best effort */ }
 }
 
 export function readManagedResourceVersion(agentDir: string): string | null {
@@ -340,7 +367,10 @@ function collectFileEntries(dir: string, root: string, out: string[]): void {
 
 
 export function getNewerManagedResourceVersion(agentDir: string, currentVersion: string): string | null {
-  const manifest = readManagedResourceManifest(agentDir)
+  return newerManagedResourceVersion(readManagedResourceManifest(agentDir), currentVersion)
+}
+
+function newerManagedResourceVersion(manifest: ManagedResourceManifest | null, currentVersion: string): string | null {
   if (!isCurrentPackageManifest(manifest)) {
     return null
   }
@@ -668,38 +698,30 @@ function pruneRemovedBundledExtensions(
     }
   } catch { /* non-fatal */ }
 
-  const removeFileIfStale = (fileName: string) => {
-    if (currentSourceFiles.has(fileName)) return  // still in bundle, not stale
-    const stale = join(extensionsDir, fileName)
-    try { if (existsSync(stale)) rmSync(stale, { force: true }) } catch { /* non-fatal */ }
+  const root = resolve(extensionsDir)
+  const removeIfStale = (name: string, directory: boolean) => {
+    if ((directory ? currentSourceDirs : currentSourceFiles).has(name)) return
+    // Manifests can move between platforms. Accept only one plain child name.
+    if (typeof name !== 'string' || !name || name === '.' || name === '..' || /[\\/:]/.test(name)) return
+    const stale = resolve(root, name)
+    if (dirname(stale) !== root) return
+    try { if (existsSync(stale)) rmSync(stale, { recursive: directory, force: true }) } catch { /* non-fatal */ }
   }
 
-  const removeDirIfStale = (dirName: string) => {
-    if (currentSourceDirs.has(dirName)) return  // still in bundle, not stale
-    const stale = join(extensionsDir, dirName)
-    try { if (existsSync(stale)) rmSync(stale, { recursive: true, force: true }) } catch { /* non-fatal */ }
+  if (Array.isArray(manifest?.installedExtensionRootFiles)) {
+    for (const file of manifest.installedExtensionRootFiles) removeIfStale(file, false)
   }
 
-  if (manifest?.installedExtensionRootFiles) {
-    // Manifest-based: remove previously-installed root files that are no longer bundled
-    for (const prevFile of manifest.installedExtensionRootFiles) {
-      removeFileIfStale(prevFile)
-    }
-  }
-
-  if (manifest?.installedExtensionDirs) {
-    // Manifest-based: remove previously-installed subdirectory extensions that are no longer bundled.
-    // Do not sweep unknown directories — those are user-created (#1853).
-    for (const prevDir of manifest.installedExtensionDirs) {
-      removeDirIfStale(prevDir)
-    }
+  // Only remove previously installed directories. Unknown directories belong to users (#1853).
+  if (Array.isArray(manifest?.installedExtensionDirs)) {
+    for (const dir of manifest.installedExtensionDirs) removeIfStale(dir, true)
   }
 
   // Always remove known stale files regardless of manifest state.
   // These were installed by pre-manifest versions so they may not appear in
   // installedExtensionRootFiles even when a manifest exists.
   // env-utils.js was moved from extensions/ root → gsd/ in v2.39.x (#1634)
-  removeFileIfStale('env-utils.js')
+  removeIfStale('env-utils.js', false)
 }
 
 /**
@@ -721,49 +743,88 @@ function pruneRemovedBundledExtensions(
  * Inspectable: `ls ~/.gsd/agent/extensions/`
  */
 export function initResources(agentDir: string, skillsDir: string = join(agentDir, 'skills')): void {
-  mkdirSync(agentDir, { recursive: true })
-
   const currentVersion = getBundledGsdVersion()
-  const manifest = readManagedResourceManifest(agentDir)
-  const extensionsDir = join(agentDir, 'extensions')
-  const usingManagedSkillsDir = resolve(skillsDir) === resolve(join(agentDir, 'skills'))
-
-  // Always prune root-level extension files that were removed from the bundle.
-  // This is cheap (a few existence checks + at most one rmSync) and must run
-  // unconditionally so that stale files left by a previous version are cleaned
-  // up even when the version/hash match causes the full sync to be skipped.
-  pruneRemovedBundledExtensions(manifest, agentDir)
-  pruneStaleSiblingFiles(bundledExtensionsDir, extensionsDir)
-
-  // Ensure ~/.gsd/agent/node_modules symlinks to GSD's node_modules on EVERY
-  // launch, not just during resource syncs. A stale/broken symlink makes ALL
-  // extensions fail to resolve @gsd/* packages, rendering GSD non-functional.
-  ensureNodeModulesSymlink(agentDir)
-
-  // Reclaim exact bundled skill copies from ~/.agents/skills/ on every launch
-  // so existing installs are cleaned up even when the managed-resource manifest
-  // is current. Ambiguous/user-modified copies are left untouched.
-  if (usingManagedSkillsDir) {
-    cleanupBundledSkillsFromEcosystemDir()
-  }
-
-  // Skip the full copy when both version AND content fingerprint match.
-  // Version-only checks miss same-version content changes (npm link dev workflow,
-  // hotfixes within a release). The hash must be computed LIVE against the
-  // bundled tree (#2106): the shipped precomputed file is immutable after
-  // install, so comparing against it can never detect same-version edits.
   const currentHash = computeResourceFingerprint()
-  if (manifest && isCurrentPackageManifest(manifest) && manifest.gsdVersion === currentVersion) {
-    // Version matches — check content fingerprint for same-version staleness.
-    if (manifest.contentHash && manifest.contentHash === currentHash
-      && !hasMissingBundledResourceFiles(extensionsDir, bundledExtensionsDir)) {
-      return
+  const initial = readManagedResourceManifest(agentDir)
+  function needsRefresh(manifest: ManagedResourceManifest | null): boolean {
+    if (!manifest || !isCurrentPackageManifest(manifest)) return true
+    if (manifest.gsdVersion !== currentVersion) {
+      // A completed stamp already present on entry can be stale. Preserve a
+      // newer install only while it is being copied or if a peer just published it.
+      const changed = manifest.gsdVersion !== initial?.gsdVersion || manifest.syncedAt !== initial?.syncedAt
+      if ((manifest.incomplete || changed) && newerManagedResourceVersion(manifest, currentVersion)) return false
+      return true
+    }
+    if (manifest.incomplete || manifest.contentHash !== currentHash) return true
+    try {
+      const extensionsDir = join(agentDir, 'extensions')
+      pruneStaleSiblingFiles(bundledExtensionsDir, extensionsDir)
+      maintainResourceDirectories(agentDir, skillsDir, manifest)
+      return hasMissingBundledResourceFiles(extensionsDir, bundledExtensionsDir)
+    } catch (error) {
+      // A peer may have started replacing directories during the unlocked walk.
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return true
+      throw error
     }
   }
 
-  // Sync bundled resources — overwrite so updates land on next launch.
+  if (!needsRefresh(initial)) return
+  mkdirSync(agentDir, { recursive: true })
+  const lock = tryResourceLock(agentDir)
+  try {
+    // A peer may have finished an upgrade while we waited, even on timeout.
+    const manifest = readManagedResourceManifest(agentDir)
+    if (needsRefresh(manifest)) refreshResources(agentDir, skillsDir, currentHash, manifest)
+  } finally {
+    try { lock?.close() } catch { /* A lock failure must not prevent startup. */ }
+  }
+}
 
-  syncResourceDir(bundledExtensionsDir, join(agentDir, 'extensions'))
+// The OS releases the SQLite lock on process death. Keep the empty file in
+// place so waiters always lock the same file. Load SQLite only on refresh.
+function tryResourceLock(agentDir: string): DatabaseSync | undefined {
+  let lock: DatabaseSync | undefined
+  try {
+    const { DatabaseSync } = requireFromResourceLoader('node:sqlite') as typeof import('node:sqlite')
+    lock = new DatabaseSync(join(agentDir, '.managed-resources.lock'))
+    try {
+      lock.exec('PRAGMA busy_timeout = 2000; BEGIN IMMEDIATE')
+    } catch (error) {
+      if ((error as { errcode?: number }).errcode !== 5) throw error // SQLITE_BUSY
+      console.error('[gsd] Waiting for another session to finish updating resources.')
+      lock.exec('PRAGMA busy_timeout = 58000; BEGIN IMMEDIATE')
+    }
+    return lock
+  } catch {
+    try { lock?.close() } catch { /* best effort */ }
+    console.error('[gsd] Continuing without the resource lock.')
+    return undefined
+  }
+}
+
+function maintainResourceDirectories(
+  agentDir: string, skillsDir: string, manifest: ManagedResourceManifest | null,
+): void {
+  pruneRemovedBundledExtensions(manifest, agentDir)
+  ensureNodeModulesSymlink(agentDir)
+  if (resolve(skillsDir) === resolve(join(agentDir, 'skills'))) cleanupBundledSkillsFromEcosystemDir()
+}
+
+function refreshResources(
+  agentDir: string, skillsDir: string, currentHash: string, manifest: ManagedResourceManifest | null,
+): void {
+  const extensionsDir = join(agentDir, 'extensions')
+
+  // Preserve the version gate while making interrupted same-version repairs
+  // retryable, even once all extension names have reappeared.
+  const next = buildManagedResourceManifest(currentHash)
+  writeManagedResourceManifest(agentDir, {
+    ...manifest, gsdVersion: next.gsdVersion, packageName: next.packageName,
+    contentHash: undefined, incomplete: true,
+  })
+  maintainResourceDirectories(agentDir, skillsDir, manifest)
+
+  syncResourceDir(bundledExtensionsDir, extensionsDir)
   syncResourceDir(join(resourcesDir, 'shared'), join(agentDir, 'shared'))
   syncResourceDir(join(resourcesDir, 'agents'), join(agentDir, 'agents'))
   syncResourceDir(join(resourcesDir, 'skills'), skillsDir)
@@ -782,8 +843,8 @@ export function initResources(agentDir: string, skillsDir: string = join(agentDi
 
   afterResourceSyncForTests?.()
   // ABA note: a concurrent mutation of the bundled tree during the copy window that reverts before the next launch can leave one stale installed file undetected; snapshot-copy semantics are out of scope for this convenience sync.
-  writeManagedResourceManifest(agentDir, currentHash)
-  ensureRegistryEntries(join(agentDir, 'extensions'))
+  writeManagedResourceManifest(agentDir, next)
+  ensureRegistryEntries(extensionsDir)
 }
 
 // ─── Bundled Skill Ecosystem Cleanup ─────────────────────────────────────────────
