@@ -28,20 +28,73 @@ export async function sendRemoteNotification(title: string, message: string): Pr
   if (!config) return;
 
   try {
-    switch (config.channel) {
-      case "slack":
-        await sendSlackNotification(config, title, message);
-        break;
-      case "discord":
-        await sendDiscordNotification(config, title, message);
-        break;
-      case "telegram":
-        await sendTelegramNotification(config, title, message);
-        break;
-    }
+    await sendConfiguredNotification(config, title, message);
   } catch {
     // Non-fatal — remote notifications are best-effort
   }
+}
+
+/**
+ * Transport-only seam for testing provider acknowledgement. Callers must use
+ * sendRemoteNotification for the existing best-effort, non-fatal contract.
+ * @internal
+ */
+export async function sendConfiguredNotification(config: ResolvedConfig, title: string, message: string): Promise<void> {
+  switch (config.channel) {
+    case "slack":
+      await sendSlackNotification(config, title, message);
+      break;
+    case "discord":
+      await sendDiscordNotification(config, title, message);
+      break;
+    case "telegram":
+      await sendTelegramNotification(config, title, message);
+      break;
+  }
+}
+
+const MAX_ACK_BYTES = 64 * 1024;
+
+/** Slack and Telegram signal provider refusals independently of HTTP status. */
+async function requireProviderAcknowledgement(response: Response, provider: "Slack" | "Telegram"): Promise<void> {
+  if (!response.ok) throw new Error(`${provider} HTTP ${response.status}`);
+  const reader = response.body?.getReader();
+  if (!reader) throw new Error(`${provider} invalid acknowledgement`);
+
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let bytes = 0;
+  let json = "";
+  let ended = false;
+  try {
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) {
+          ended = true;
+          break;
+        }
+        bytes += value.byteLength;
+        if (bytes > MAX_ACK_BYTES) throw new Error("oversized acknowledgement");
+        json += decoder.decode(value, { stream: true });
+      }
+      json += decoder.decode();
+    } finally {
+      // Cancel an unread body without waiting for disposal to settle.
+      if (!ended) void reader.cancel().catch(() => undefined);
+      reader.releaseLock();
+    }
+
+    const acknowledgement: unknown = JSON.parse(json);
+    if (!acknowledgement || typeof acknowledgement !== "object" || !("ok" in acknowledgement) ||
+        typeof acknowledgement.ok !== "boolean") {
+      throw new Error("invalid acknowledgement");
+    }
+    if (acknowledgement.ok) return;
+  } catch {
+    // Never expose provider response text, token, or echoed user message.
+    throw new Error(`${provider} invalid acknowledgement`);
+  }
+  throw new Error(`${provider} refused notification`);
 }
 
 async function sendSlackNotification(config: ResolvedConfig, title: string, message: string): Promise<void> {
@@ -57,7 +110,7 @@ async function sendSlackNotification(config: ResolvedConfig, title: string, mess
     }),
     signal: AbortSignal.timeout(PER_REQUEST_TIMEOUT_MS),
   });
-  if (!response.ok) throw new Error(`Slack HTTP ${response.status}`);
+  await requireProviderAcknowledgement(response, "Slack");
 }
 
 async function sendDiscordNotification(config: ResolvedConfig, title: string, message: string): Promise<void> {
@@ -86,5 +139,5 @@ async function sendTelegramNotification(config: ResolvedConfig, title: string, m
     }),
     signal: AbortSignal.timeout(PER_REQUEST_TIMEOUT_MS),
   });
-  if (!response.ok) throw new Error(`Telegram HTTP ${response.status}`);
+  await requireProviderAcknowledgement(response, "Telegram");
 }
