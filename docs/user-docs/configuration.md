@@ -695,6 +695,8 @@ Tunes the tool-call loop guard, which stops a model from repeating tool calls wi
 - **Repeated-tool-name cap** — caps repeated calls to a tool name regardless of arguments. Successful file mutations, shell calls, and `gsd_requirement_save` calls count as progress and decay the per-tool count; failed calls do not. Catches improvisation loops while allowing productive automation, and is tunable or disableable on its own.
 - **Repeated refusals** — in auto mode, GSD pauses when three responses request the same forbidden tool or missing workflow tool without progress. Multiple requests in one response count once. Successful edits and shell commands reset the count, even if the command only reads files. A `read` call does not. Run `/gsd auto` to try again, or `/gsd next` in step mode. If it happens again, report it. The threshold is fixed and only the master switch disables this check.
 
+Outside auto mode, GSD counts each tool call once per response, and only if it refuses every call in that response. The turn ends at a fixed limit of three refusals of the same tool and arguments, or four if a message is queued at the third refusal. A new user message or any result other than a GSD refusal resets the counts.
+
 ```yaml
 tool_call_loop_guard:
   enabled: true                    # master switch for all three checks (default: true)

@@ -345,6 +345,43 @@ export function noteForbiddenToolBlock(toolName: string): boolean {
   return count >= FORBIDDEN_TOOL_RESPONSE_LIMIT;
 }
 
+/** One tracker per session. Only explicit GSD blocks qualify. A missing
+ * tool_result could also mean invalid arguments or a provider-run tool. */
+export class RefusedCallGuard {
+  stopSignal?: AbortSignal;
+  private readonly batch: { id: string; signature: string }[] = [];
+  private readonly counts = new Map<string, number>();
+
+  reset(): void {
+    this.stopSignal = undefined;
+    this.batch.length = 0;
+    this.counts.clear();
+  }
+
+  record(id: string, name: string, input: Record<string, unknown>): void {
+    this.batch.push({ id, signature: hashToolCall(canonicalToolName(name), input) });
+  }
+
+  finish(results: readonly { toolCallId: string }[]): number {
+    // Both parallel and sequential batches return results in call order.
+    // Any other result, even a failed execution, breaks the sequence.
+    if (!enabled || !config.guardEnabled || !this.batch.length || this.batch.length !== results.length
+      || this.batch.some((call, i) => call.id !== results[i].toolCallId)) {
+      this.reset();
+      return 0;
+    }
+
+    let highest = 0;
+    for (const signature of new Set(this.batch.map(call => call.signature))) {
+      const count = (this.counts.get(signature) ?? 0) + 1;
+      this.counts.set(signature, count);
+      highest = Math.max(highest, count);
+    }
+    this.batch.length = 0;
+    return highest;
+  }
+}
+
 function noteGuardAllowed(): void {
   blockedStreakToolName = "";
   blockedStreakCount = 0;

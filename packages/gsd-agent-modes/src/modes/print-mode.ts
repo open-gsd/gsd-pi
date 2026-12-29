@@ -6,6 +6,7 @@
  * - `pi --mode json "prompt"` - JSON event stream
  */
 
+import { REFUSED_CALL_STOP } from "@opengsd/contracts";
 import type { AssistantMessage, ImageContent } from "@gsd/pi-ai";
 import type { AgentSession } from "@gsd/agent-core";
 import { createDefaultCommandContextActions } from "./shared/command-context-actions.js";
@@ -45,15 +46,17 @@ export async function runPrintMode(session: AgentSession, options: PrintModeOpti
 		},
 	});
 
+	let exitCode = 0;
 	// Always subscribe to enable session persistence via _handleAgentEvent
 	const unsubscribe = session.subscribe((event) => {
+		if (event.type === "message_end" && REFUSED_CALL_STOP in event.message) {
+			exitCode = 1;
+		}
 		// In JSON mode, output all events
 		if (mode === "json") {
 			console.log(JSON.stringify(event));
 		}
 	});
-
-	let exitCode = 0;
 
 	try {
 		// Send initial message with attachments
