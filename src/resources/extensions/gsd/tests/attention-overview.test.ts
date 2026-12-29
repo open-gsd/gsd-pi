@@ -115,6 +115,36 @@ for (const unavailable of ["database", "owner-context", "database-replaced"] as 
 	} finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+for (const changed of ["owner-context", "database-replaced"] as const) test(`mounted Inspect rechecks ${changed} after asynchronous overlay closure`, async (t) => {
+	const { root, db } = buildProjectWithOpenBlocker();
+	t.after(() => rmSync(root, { recursive: true, force: true }));
+	const before = sha(db);
+	const notifications: Array<{ message: string; level: string }> = [];
+	let closed = false;
+	const ctx = { cwd: root, ui: {
+		notify: (message: string, level: string) => notifications.push({ message, level }),
+		custom: async (factory: Function) => {
+			const v = factory({}, {}, { matches: (data: string, action: string) => data === "\r" && action === "tui.select.confirm" }, () => { closed = true; });
+			v.handleInput("\r");
+			v.handleInput("i");
+			assert.equal(closed, true, "the owner was valid at the explicit Inspect key");
+			assert.deepEqual(notifications, [], "the inspect dispatch is deferred until the overlay closes");
+			await Promise.resolve(); // permit an owner transition during the close handoff
+			if (changed === "database-replaced") {
+				renameSync(db, db + ".original");
+				copyFileSync(db + ".original", db);
+			} else ctx.cwd = tmpdir();
+			return true;
+		},
+	} };
+	await showAttentionOverlay(ctx as never, root);
+	assert.equal(notifications.length, 1);
+	assert.equal(notifications[0]!.level, "warning");
+	assert.match(notifications[0]!.message, /Inspect navigation is unavailable/);
+	assert.ok(!notifications[0]!.message.includes('"projectId"'), "no other-owner inspection is dispatched after close");
+	assert.equal(sha(db), before, "the database remains unchanged");
+});
+
 test("routing: /gsd attention is metadata-only and never a blocker navigator", () => {
 	assert.equal(isAttentionCommand("attention"), true);
 	assert.equal(isAttentionCommand("attentions"), false);
