@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -21,7 +22,7 @@ function usage(message: AssistantMessage, input: number, output = 0) {
 	return { ...message, usage: { ...message.usage, input, output, totalTokens: input + output } };
 }
 
-async function scripted(t: TestContext, answers: AssistantMessage[]) {
+async function scripted(t: TestContext, answers: AssistantMessage[], persist = false) {
 	const dir = mkdtempSync(join(tmpdir(), "output-limit-"));
 	t.after(() => rmSync(dir, { recursive: true, force: true }));
 	const authStorage = AuthStorage.inMemory();
@@ -59,7 +60,7 @@ async function scripted(t: TestContext, answers: AssistantMessage[]) {
 		}],
 	});
 	await resourceLoader.reload();
-	const sessionManager = SessionManager.inMemory(dir);
+	const sessionManager = persist ? SessionManager.create(dir, dir) : SessionManager.inMemory(dir);
 	const { session } = await createAgentSession({
 		cwd: dir, agentDir: dir, authStorage, modelRegistry, sessionManager, settingsManager, resourceLoader,
 	});
@@ -113,6 +114,7 @@ for (const [name, steps] of [
 }
 
 const toolCut = answer([fauxText("progress"), local], { stopReason: "length" });
+const progress = answer([fauxText("progress"), fauxToolCall("read", {})], { stopReason: "toolUse" });
 const thinkingCut = answer(fauxThinking("reasoning"), { stopReason: "length" });
 for (const [name, steps] of [
 	["a cut local call", [toolCut, answer(local, { stopReason: "toolUse" }), answer("done")]],
@@ -134,6 +136,7 @@ for (const [name, steps] of [
 }
 
 for (const [name, steps, method] of [
+	["a text cut", [cut()], "steer"],
 	["a thinking cut", [thinkingCut], "steer"],
 	["a tool cut", [toolCut], "steer"],
 	["the fourth cut", [cut(), cut(), cut(), cut()], "followUp"],
@@ -149,6 +152,7 @@ for (const [name, steps, method] of [
 		assert.deepEqual(errors, []);
 		assert.equal(requests.at(-1), "user");
 		assert.match(JSON.stringify(session.state.messages.at(-1)), /NEW reply/);
+		assert.equal(session.getLastAssistantText(), "NEW reply");
 	});
 }
 
@@ -251,6 +255,7 @@ test("output limit lets a queued prompt replace the partial answer", async t => 
 	await runPrintMode(session, { mode: "text", initialMessage: "go" });
 	assert.equal(requests.length, 3);
 	assert.deepEqual(log.mock.calls.map(c => c.arguments), [["new text"]]);
+	assert.equal(session.getLastAssistantText(), "new text");
 });
 
 test("output limit print reports cancellation instead of the previous overload", async t => {
@@ -279,6 +284,59 @@ function captureRpcOutput(t: TestContext) {
 	output.setEncoding("utf8").on("data", chunk => { data += chunk; });
 	t.mock.getter(process, "stdout", () => output as unknown as typeof process.stdout);
 	return () => data.trim().split("\n").map(line => JSON.parse(line));
+}
+
+for (const [steps, expected] of [
+	[[cut(), answer("B")], "AB"],
+	[[cut(), cut("B"), cut("C"), answer("D")], "ABCD"],
+] as const) {
+	for (const reopen of [false, true]) {
+		for (const command of ["/copy", "get_last_assistant_text"]) {
+			test(`${command} returns all ${steps.length} parts ${reopen ? "after reopening" : "live"}`, async t => {
+				const { session } = await scripted(t, [...steps], reopen);
+				await session.prompt("go");
+				if (reopen) {
+					assert.ok(session.sessionFile);
+					assert.ok(await session.switchSession(session.sessionFile));
+				}
+
+				if (command === "/copy") {
+					assert.equal(session.getLastAssistantText(), expected);
+					return;
+				}
+
+				const input = new PassThrough();
+				t.mock.getter(process, "stdin", () => input as unknown as typeof process.stdin);
+				const readEvents = captureRpcOutput(t);
+				void runRpcMode(session);
+				const response = once(process.stdout, "data");
+				input.end(JSON.stringify({ type: command }) + "\n");
+				await response;
+				assert.deepEqual(readEvents(), [{ type: "response", command, success: true, data: { text: expected } }]);
+			});
+		}
+	}
+}
+
+for (const [name, steps, expected] of [
+	["uncut text blocks", [answer([fauxText("A"), fauxText("B")])], "AB"],
+	["a cut after a tool call", [progress, cut(), answer("B")], "AB"],
+	["a tool call after a cut", [cut(), invalid(), answer("done")], "done"],
+	["thinking only", [thinkingCut], undefined],
+	["thinking after a cut", [cut(), thinkingCut], "A"],
+	["a silent stop after a cut", [cut(), answer(fauxThinking("done"))], "A"],
+	["a retry", [cut(), failure("overloaded_error"), answer("B")], "AB"],
+	["compaction", [cut(), usage(answer("B"), 7300)], "AB"],
+	["the fourth cut", [cut(), cut(), cut(), cut()], undefined],
+	["a declined continuation", [cut(), failure("declined")], undefined],
+	["a partial error", [cut(), answer("B", { stopReason: "error", errorMessage: "declined" })], "B"],
+	["a partial abort", [cut(), answer("B", { stopReason: "aborted" })], "B"],
+] as const) {
+	test(`last assistant text handles ${name}`, async t => {
+		const { session } = await scripted(t, [...steps]);
+		await session.prompt("go");
+		assert.equal(session.getLastAssistantText(), expected);
+	});
 }
 
 for (const [name, steps, recovery] of [

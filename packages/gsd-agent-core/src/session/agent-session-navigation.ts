@@ -11,7 +11,14 @@ import type {
 	SessionBeforeTreeResult,
 	TreePreparation,
 } from "@gsd/pi-coding-agent/core/extensions/index.js";
-import { type BranchSummaryEntry, SessionManager, CURRENT_SESSION_VERSION, getLatestCompactionEntry, type SessionHeader } from "@gsd/pi-coding-agent";
+import {
+	type BranchSummaryEntry,
+	SessionManager,
+	CURRENT_SESSION_VERSION,
+	getLatestCompactionEntry,
+	sessionEntryToContextMessages,
+	type SessionHeader,
+} from "@gsd/pi-coding-agent";
 import { theme } from "@gsd/pi-coding-agent/theme/theme.js";
 import {
 	calculateContextTokens,
@@ -23,6 +30,7 @@ import { exportSessionToHtml, type ToolHtmlRenderer } from "../export-html/index
 import { createToolHtmlRenderer } from "../export-html/tool-renderer.js";
 import type { SessionStats } from "./agent-session-types.js";
 import type { AgentSessionHost } from "./agent-session-host.js";
+import { FinalAnswer } from "./length-continuation.js";
 
 export class AgentSessionNavigationModule {
 	constructor(readonly host: AgentSessionHost) {}
@@ -623,6 +631,18 @@ export class AgentSessionNavigationModule {
 
 		if (!lastAssistant) return undefined;
 
+		// The branch retains earlier parts of a continued answer even after compaction.
+		const branch = this.host.sessionManager.getBranch();
+		const end = branch.findLastIndex((entry) => entry.type === "message" && entry.message === lastAssistant);
+		const answer = new FinalAnswer();
+		for (let i = 0; i <= end; i++) {
+			const entry = branch[i];
+			if (entry.type !== "message" && entry.type !== "custom_message") continue;
+			for (const message of sessionEntryToContextMessages(entry)) answer.add(message);
+		}
+		if (answer.parts.length) return answer.parts.join("").trim() || undefined;
+
+		// Preserve partial text on errors, aborts, local tool calls and unsaved messages.
 		let text = "";
 		for (const content of (lastAssistant as AssistantMessage).content) {
 			if (content.type === "text") {
