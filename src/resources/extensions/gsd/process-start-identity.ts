@@ -10,7 +10,8 @@
 // binding is implemented here.
 
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readFileSync, readlinkSync } from "node:fs";
+import { hostname } from "node:os";
 import { createRequire } from "node:module";
 
 interface DarwinProcessInfo {
@@ -101,18 +102,34 @@ function loadWindowsProcessStartTime(): (pid: number) => bigint | null {
   return windowsProcessStartTime;
 }
 
+type ProcessStart = { identity: string; startedAt?: number };
+
 export function processStartIdentity(pid: number): string | null {
+  return readProcessStart(pid)?.identity ?? null;
+}
+
+/** Read both values from the same process sample. Only pre-identity locks need wall time. */
+export function readProcessStart(pid: number, includeTime = false): ProcessStart | null {
   if (!Number.isSafeInteger(pid) || pid <= 0) return null;
   try {
     let raw: string;
+    let startedAt: number | undefined;
     if (process.platform === "linux") {
       const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
       const fields = stat.slice(stat.lastIndexOf(")") + 2).trim().split(/\s+/);
       const bootId = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
       raw = bootId.length > 0 && fields[19] ? `${bootId}:${fields[19]}` : "";
+      if (includeTime && raw) {
+        const uptime = Number(readFileSync("/proc/uptime", "utf8").split(" ")[0]);
+        if (!(uptime > 0)) return null;
+        // Linux reports 100 user ticks per second. Use the end of the tick so uncertainty
+        // cannot make a process started after the lock appear older.
+        startedAt = Date.now() - uptime * 1000 + (Number(fields[19]) + 1) * 10;
+      }
     } else if (process.platform === "darwin") {
       const info = loadDarwinProcessInfo()(pid);
       raw = info ? `${info.pbi_start_tvsec}:${info.pbi_start_tvusec}` : "";
+      if (includeTime && info) startedAt = Number(info.pbi_start_tvsec) * 1000 + Number(info.pbi_start_tvusec) / 1000;
     } else if (process.platform === "freebsd") {
       // KNOWN LIMITATION, fail-closed by design: no FreeBSD identity source
       // is wired up (a kinfo_proc/KERN_PROC_PID ki_start binding is the
@@ -128,12 +145,44 @@ export function processStartIdentity(pid: number): string | null {
     } else if (process.platform === "win32") {
       const startTime = loadWindowsProcessStartTime()(pid);
       raw = startTime === null ? "" : String(startTime);
+      // FILETIME counts 100 ns intervals since 1601.
+      if (includeTime && startTime) startedAt = Number(startTime - 116444736000000000n) / 10000;
     } else {
       return null;
     }
     if (raw.length === 0) return null;
-    return `sha256:${createHash("sha256").update(`${process.platform}:${raw}`).digest("hex")}`;
+    return { identity: `sha256:${createHash("sha256").update(`${process.platform}:${raw}`).digest("hex")}`, startedAt };
   } catch {
     return null;
   }
+}
+
+/** A PID has meaning only on its host and, on Linux, in its PID namespace. */
+export function processScope(): string | null {
+  try {
+    const host = hostname();
+    if (!host) return null;
+    return process.platform === "linux" ? `${host}:${readlinkSync("/proc/self/ns/pid")}` : host;
+  } catch {
+    return null;
+  }
+}
+
+export function checkStoredProcess(
+  expected: string | null | undefined, current: ProcessStart | null,
+  scope: string | null | undefined, legacyLockTime?: string,
+): "same" | "another" | "unknown" {
+  if (!current) return "unknown";
+  if (expected === undefined && scope === undefined && typeof legacyLockTime === "string") {
+    const time = Date.parse(legacyLockTime);
+    if (current.startedAt == null || !(current.startedAt > 0 && current.startedAt < time)) return "unknown";
+    return new Date(time).toISOString() === legacyLockTime ? "same" : "unknown";
+  }
+  if (typeof expected !== "string" || !/^sha256:[a-f0-9]{64}$/.test(expected)) return "unknown";
+  // Linux containers share the boot ID and can start equal PIDs in the same tick.
+  const here = processScope();
+  const namespace = typeof scope === "string" && scope.match(/:pid:\[\d+\]$/)?.[0];
+  if (namespace && !here?.endsWith(namespace)) return "unknown";
+  if (current.identity === expected) return "same";
+  return scope && scope === here ? "another" : "unknown";
 }

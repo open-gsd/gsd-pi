@@ -43,6 +43,7 @@ import {
   analyzeParallelEligibility,
   type ParallelCandidates,
 } from "./parallel-eligibility.js";
+import { checkStoredProcess, processScope, processStartIdentity, readProcessStart } from "./process-start-identity.js";
 import { terminateProcessTree } from "@gsd/pi-coding-agent";
 import { getErrorMessage } from "./error-utils.js";
 import { logWarning } from "./workflow-logger.js";
@@ -55,6 +56,8 @@ export interface WorkerInfo {
   milestoneId: string;
   title: string;
   pid: number;
+  processStartIdentity?: string | null;
+  processScope?: string | null;
   process: ChildProcess | null; // null after process exits
   worktreePath: string;
   startedAt: number;
@@ -65,6 +68,7 @@ export interface WorkerInfo {
 }
 
 export interface OrchestratorState {
+  preserveSnapshot?: boolean;
   active: boolean;
   workers: Map<string, WorkerInfo>;
   config: ParallelConfig;
@@ -87,15 +91,7 @@ const TMP_SUFFIX = ".tmp";
 
 export interface PersistedState {
   active: boolean;
-  workers: Array<{
-    milestoneId: string;
-    title: string;
-    pid: number;
-    worktreePath: string;
-    startedAt: number;
-    state: "running" | "paused" | "stopped" | "error";
-    cost: number;
-  }>;
+  workers: Omit<WorkerInfo, "process" | "cleanup" | "stopRequested">[];
   totalCost: number;
   startedAt: number;
   configSnapshot: { max_workers: number; budget_ceiling?: number };
@@ -121,6 +117,8 @@ export function persistState(basePath: string): void {
         milestoneId: w.milestoneId,
         title: w.title,
         pid: w.pid,
+        processStartIdentity: w.processStartIdentity,
+        processScope: w.processScope,
         worktreePath: w.worktreePath,
         startedAt: w.startedAt,
         state: w.state,
@@ -135,6 +133,13 @@ export function persistState(basePath: string): void {
     };
 
     const dest = stateFilePath(basePath);
+    // A refused named stop leaves that worker on disk. Keep saving its peers.
+    if (state.preserveSnapshot && existsSync(dest)) {
+      const saved: PersistedState = JSON.parse(readFileSync(dest, "utf8"));
+      for (const worker of saved.workers) {
+        if (!state.workers.has(worker.milestoneId)) persisted.workers.push(worker);
+      }
+    }
     const tmp = dest + TMP_SUFFIX;
     writeFileSync(tmp, JSON.stringify(persisted, null, 2), "utf-8");
     renameSync(tmp, dest);
@@ -145,6 +150,7 @@ export function persistState(basePath: string): void {
  * Remove the persisted state file.
  */
 function removeStateFile(basePath: string): void {
+  if (state?.preserveSnapshot) return;
   try {
     const p = stateFilePath(basePath);
     if (existsSync(p)) unlinkSync(p);
@@ -154,12 +160,11 @@ function removeStateFile(basePath: string): void {
 function currentSessionStatuses(basePath: string): SessionStatus[] { return readAllSessionStatuses(basePath).filter((status) => !isSessionStale(status) || !readSessionStatus(basePath, status.milestoneId)); }
 
 function isPidAlive(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
   try {
     process.kill(pid, 0);
     return true;
-  } catch (e) {
-    logWarning("parallel", `pid alive check failed for pid ${pid}: ${(e as Error).message}`);
+  } catch {
     return false;
   }
 }
@@ -245,6 +250,8 @@ function restoreRuntimeState(basePath: string): boolean {
         milestoneId: w.milestoneId,
         title: w.title,
         pid: diskStatus?.pid ?? w.pid,
+        processStartIdentity: diskStatus && diskStatus.pid !== w.pid ? null : w.processStartIdentity,
+        processScope: w.processScope,
         process: null,
         worktreePath: diskStatus?.worktreePath ?? w.worktreePath,
         startedAt: w.startedAt,
@@ -407,6 +414,8 @@ export async function startParallel(
         milestoneId: w.milestoneId,
         title: w.title,
         pid: w.pid,
+        processStartIdentity: w.processStartIdentity,
+        processScope: w.processScope,
         process: null, // no handle for adopted workers
         worktreePath: w.worktreePath,
         startedAt: w.startedAt,
@@ -656,6 +665,8 @@ export function spawnWorker(
 
   worker.process = child;
   worker.pid = child.pid ?? 0;
+  worker.processStartIdentity = processStartIdentity(worker.pid);
+  worker.processScope = processScope();
 
   if (!child.pid) {
     // Spawn returned but no PID — process failed to start
@@ -870,6 +881,7 @@ function processWorkerLine(basePath: string, milestoneId: string, line: string):
 export async function stopParallel(
   basePath: string,
   milestoneId?: string,
+  readStart = readProcessStart,
 ): Promise<void> {
   if (!state) return;
 
@@ -877,44 +889,33 @@ export async function stopParallel(
     ? [milestoneId]
     : [...state.workers.keys()];
 
-  for (const mid of targets) {
+  let refused = false;
+  workers: for (const mid of targets) {
     const worker = state.workers.get(mid);
     if (!worker) continue;
 
-    // Queue the stop command (the worker reads it at its next unit boundary).
-    // SIGTERM below stops the worker now, so a closed database does not block the stop.
-    try {
-      sendSignal(mid, "stop");
-    } catch (e) { logWarning("parallel", `stop command for ${mid} was not queued: ${(e as Error).message}`); }
-
-    // Send SIGTERM to the process for immediate response.
-    // Use process handle when available, fall back to PID-based kill
-    // (handles are null after coordinator restart / deserialization).
-    if (worker.pid > 0) {
-      try {
-        if (worker.process) {
-          terminateProcessTree(worker.process, "SIGTERM");
-        } else if (worker.pid !== process.pid) {
-          terminateProcessTree(worker.pid, "SIGTERM");
+    // Keep the original handle or identity across the wait, even if status refreshes.
+    const { pid, process: child, processStartIdentity: identity, processScope: scope } = worker;
+    for (const signal of ["SIGTERM", "SIGKILL"] as const) {
+      if (!child) {
+        if (pid === process.pid || !isPidAlive(pid)) break;
+        const match = checkStoredProcess(identity, readStart(pid), scope);
+        if (match === "another") break;
+        if (match === "unknown") {
+          refused = true;
+          state.preserveSnapshot = true;
+          state.workers.delete(mid);
+          continue workers;
         }
-      } catch (e) { logWarning("parallel", `process.kill SIGTERM failed for pid ${worker.pid}: ${(e as Error).message}`); }
-    }
-
-    // Wait for the headless process to cascade SIGTERM to its RPC child.
-    // The headless signal handler calls client.stop() which sends SIGTERM
-    // to the RPC child and waits up to 1000ms. The previous 750ms window
-    // was insufficient — the parent got SIGKILL before the child died,
-    // leaving orphaned RPC processes holding auto.lock. See #2798.
-    const exitedAfterTerm = await waitForWorkerExit(worker, 3000);
-    if (!exitedAfterTerm && worker.pid > 0) {
+      }
       try {
-        if (worker.process) {
-          terminateProcessTree(worker.process, "SIGKILL");
-        } else if (worker.pid !== process.pid) {
-          terminateProcessTree(worker.pid, "SIGKILL");
-        }
-      } catch (e) { logWarning("parallel", `process.kill SIGKILL failed for pid ${worker.pid}: ${(e as Error).message}`); }
-      await waitForWorkerExit(worker, 250);
+        terminateProcessTree(child ?? pid, signal);
+      } catch { logWarning("parallel", `Worker did not accept ${signal}.`); }
+      if (signal === "SIGTERM") {
+        try { sendSignal(mid, "stop"); } catch { logWarning("parallel", "Worker stop command was not queued."); }
+      }
+      // Allow the headless handler to stop its RPC child before escalation (#2798).
+      if (await waitForWorkerExit(worker, signal === "SIGTERM" ? 3000 : 250)) break;
     }
 
     // Remove stream listeners before releasing the process handle
@@ -934,7 +935,11 @@ export async function stopParallel(
     state.active = false;
   }
 
-  // Persist final state and clean up state file
+  if (refused) {
+    if (!milestoneId || !state.workers.size) state = null;
+    throw new Error("GSD could not verify a worker process. Close the other GSD sessions. " +
+      "If none is running in this project, delete .gsd/orchestrator.json and the .status.json files in .gsd/parallel and try again.");
+  }
   removeStateFile(basePath);
 }
 
@@ -1039,6 +1044,7 @@ export function refreshWorkerStatuses(
 
     worker.state = diskStatus.state;
     worker.cost = diskStatus.cost;
+    if (worker.pid !== diskStatus.pid) worker.processStartIdentity = null;
     worker.pid = diskStatus.pid;
   }
 

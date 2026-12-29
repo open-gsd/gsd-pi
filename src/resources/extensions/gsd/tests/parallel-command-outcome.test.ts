@@ -177,3 +177,21 @@ for (const command of ["status", "stop", "pause", "resume"]) {
     assert.deepEqual(signals, ["test:complete"]);
   });
 }
+
+test("parallel stop reports a fixed error for an unverified worker", async (t) => {
+  const base = makeProject(t, true);
+  const pid = 2147483646;
+  t.mock.method(process, "kill", () => true);
+  writeFileSync(join(base, ".gsd", "orchestrator.json"), JSON.stringify({
+    active: true, configSnapshot: { max_workers: 1 },
+    workers: [{ milestoneId: "untrusted", state: "running", pid, cost: 0 }],
+  }));
+  await run(base, "parallel status");
+  process.env.GSD_HEADLESS_COMMAND = "test";
+  const { messages, notices, signals } = await run(base, "parallel stop");
+  assert.deepEqual(messages, []);
+  assert.equal(notices[0]?.type, "error");
+  assert.match(notices[0].message, /orchestrator\.json.*\.gsd\/parallel/);
+  assert.doesNotMatch(notices[0].message, /2147483646|untrusted/);
+  assert.deepEqual(signals, ["test:error"]);
+});
