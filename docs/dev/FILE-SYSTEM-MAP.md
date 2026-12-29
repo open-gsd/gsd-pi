@@ -168,7 +168,6 @@
 | providers/register-builtins.ts | AI Providers | Registration of built-in provider implementations |
 | providers/anthropic.ts | AI Providers | Anthropic API provider |
 | providers/anthropic-shared.ts | AI Providers | Shared utilities for Anthropic provider variants |
-| providers/anthropic-vertex.ts | AI Providers | Google Vertex AI Anthropic models |
 | providers/amazon-bedrock.ts | AI Providers | AWS Bedrock LLM provider |
 | providers/bedrock-provider.ts | AI Providers | Bedrock-specific streaming logic |
 | providers/google.ts | AI Providers | Google Generative AI provider |

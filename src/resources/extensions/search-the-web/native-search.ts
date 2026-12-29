@@ -33,7 +33,6 @@ const THINKING_TYPES = new Set(["thinking", "redacted_thinking"]);
 const NATIVE_WEB_SEARCH_PROVIDERS = new Set([
   "anthropic",
   "claude-code",
-  "anthropic-vertex",
   "vercel-ai-gateway",
 ]);
 
@@ -125,8 +124,8 @@ export function registerNativeSearchHooks(pi: NativeSearchPI): { getIsAnthropic:
   pi.on("model_select", async (event: any, ctx: any) => {
     modelSelectFired = true;
     const wasAnthropic = isAnthropicProvider;
-    // Gate on api shape AND provider allowlist: direct Anthropic, claude-code
-    // OAuth, and anthropic-vertex accept `web_search_20250305`; copilot /
+    // Gate on api shape AND provider allowlist: direct Anthropic and
+    // claude-code OAuth accept `web_search_20250305`; copilot /
     // minimax / kimi / opencode route Claude-compat models through the same
     // wire protocol but reject the server-side tool (#4492 regression).
     isAnthropicProvider = supportsNativeWebSearch(event.model);

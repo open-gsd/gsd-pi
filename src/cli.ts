@@ -455,10 +455,10 @@ if (packageCommandNames.has(cliFlags.messages[0] as PackageCommand)) {
 
 // `gsd config` — replay the setup wizard and exit
 if (cliFlags.messages[0] === 'config') {
-  const { AuthStorage } = await loadPiCodingAgentModule()
+  const { AuthStorage, SettingsManager } = await loadPiCodingAgentModule()
   const authStorage = AuthStorage.create(authFilePath)
   loadStoredEnvKeys(authStorage)
-  await runOnboarding(authStorage)
+  await runOnboarding(authStorage, { defaultProvider: SettingsManager.create(process.cwd(), agentDir).getDefaultProvider() })
   process.exit(0)
 }
 
@@ -692,8 +692,9 @@ configureHttpDispatcher(settingsManager.getHttpIdleTimeoutMs())
 markStartup('configureHttpDispatcher')
 
 // Run onboarding wizard on first launch (no LLM provider configured)
-if (!isPrintMode && shouldRunOnboarding(authStorage, settingsManager.getDefaultProvider())) {
-  await runOnboarding(authStorage, { runtime: modelRegistry.getModelRuntime() })
+const defaultProvider = settingsManager.getDefaultProvider()
+if (!isPrintMode && shouldRunOnboarding(authStorage, defaultProvider, modelRegistry.getModelRuntime())) {
+  await runOnboarding(authStorage, { runtime: modelRegistry.getModelRuntime(), defaultProvider })
 
   // Clean up stdin state left by @clack/prompts.
   // readline.emitKeypressEvents() adds a permanent data listener and
