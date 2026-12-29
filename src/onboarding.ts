@@ -919,7 +919,7 @@ export async function runWebSearchStep(
   if (choice === 'keep') return existingSearch
 
   if (choice === 'anthropic-native') {
-    if (preference) authStorage.set('search_provider', { type: 'api_key', key: 'auto' })
+    if (selectedSpecStream) authStorage.set('search_provider', { type: 'api_key', key: 'auto' })
     p.log.success(`Web search: ${pc.green('Anthropic built-in')} — works out of the box`)
     return 'Anthropic built-in'
   }

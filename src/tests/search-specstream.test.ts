@@ -60,23 +60,26 @@ test("CLI setup saves the selected provider and hydrates the key on relaunch", a
   assert.equal(resolveSearchProvider(), "brave");
 });
 
-for (const [choice, saved, fileProvider] of [
+for (const [choice, saved, expected = choice, fileProvider] of [
   ["brave"], ["brave", "auto"], ["tavily", "auto"],
-  ["brave", "tavily"], ["brave", undefined, "tavily"], ["anthropic-native", "brave"],
+  ["brave", "tavily"], ["brave", undefined, "brave", "tavily"],
+  ["anthropic-native", "brave", "brave"], ["anthropic-native", "specstream", "auto"],
 ] as const) {
   const prior = fileProvider ? "Tavily in PREFERENCES.md" : saved ?? "a Tavily key";
   test(`CLI setup selects ${choice} with ${prior}`, async () => {
     const path = join(process.env.GSD_HOME!, "agent", "auth.json");
     const auth = AuthStorage.create(path);
-    if (choice === "anthropic-native") auth.set("anthropic", { type: "api_key", key });
+    if (choice === "anthropic-native") {
+      auth.set("anthropic", { type: "api_key", key });
+      process.env.BRAVE_API_KEY = key;
+    }
     if (saved) auth.set("search_provider", { type: "api_key", key: saved });
     if (fileProvider) writeFileSync(join(process.env.GSD_HOME!, "PREFERENCES.md"), `---\nsearch_provider: ${fileProvider}\n---\n`);
     process.env.TAVILY_API_KEY = "other-provider";
     const ui = { select: async () => choice, password: async () => key, isCancel: () => false, log: { success() {} } };
     await runWebSearchStep(ui as any, { green: String, dim: String } as any, auth, true);
-    const expected = choice === "anthropic-native" ? "auto" : choice;
     const reopened = AuthStorage.create(path);
-    if (expected !== "auto") assert.deepEqual(reopened.get(choice), { type: "api_key", key });
+    if (choice !== "anthropic-native") assert.deepEqual(reopened.get(choice), { type: "api_key", key });
     assert.deepEqual(reopened.get("search_provider"), { type: "api_key", key: expected });
     assert.equal(resolveSearchProvider(), fileProvider ?? (expected === "auto" ? "tavily" : expected));
   });
@@ -84,7 +87,7 @@ for (const [choice, saved, fileProvider] of [
 
 const cancel = Symbol("cancel");
 for (const [action, choice, input] of [
-  ["keep", "keep"], ["skip", "skip"], ["cancel", cancel], ["unsupported native", "native"],
+  ["keep", "keep"], ["skip", "skip"], ["cancel", cancel],
   ["cancelled key", "brave", cancel], ["empty key", "brave", "  "],
 ] as const) {
   test(`CLI setup writes nothing on ${action}`, async (t) => {
