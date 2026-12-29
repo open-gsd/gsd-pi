@@ -197,20 +197,20 @@ importers:
         specifier: 0.3.6
         version: 0.3.6
       '@opengsd/engine-darwin-arm64':
-        specifier: 1.24.1
-        version: 1.24.1
+        specifier: 1.24.2
+        version: 1.24.2
       '@opengsd/engine-darwin-x64':
-        specifier: 1.24.1
-        version: 1.24.1
+        specifier: 1.24.2
+        version: 1.24.2
       '@opengsd/engine-linux-arm64-gnu':
-        specifier: 1.24.1
-        version: 1.24.1
+        specifier: 1.24.2
+        version: 1.24.2
       '@opengsd/engine-linux-x64-gnu':
-        specifier: 1.24.1
-        version: 1.24.1
+        specifier: 1.24.2
+        version: 1.24.2
       '@opengsd/engine-win32-x64-msvc':
-        specifier: 1.24.1
-        version: 1.24.1
+        specifier: 1.24.2
+        version: 1.24.2
       fsevents:
         specifier: ~2.3.3
         version: 2.3.3
@@ -2159,28 +2159,28 @@ packages:
     resolution: {integrity: sha512-ZLi+kb3ff554n2ndH4iEviVRWHI1t78LZu7qf/NSXkYf4STcl6vEnJ5A2FBhfUaTLVk/HRs09LzyFnySOkwpvQ==}
     engines: {bun: '>=1.4.4', node: '>=20'}
 
-  '@opengsd/engine-darwin-arm64@1.24.1':
-    resolution: {integrity: sha512-/9cWOKDfF0QaKW+mGvM10qYOvUkozZIxsp0aTCIG4/jA0uSL4+2/ozM1rKkbdHvVhF0bj7pRtbJ38cuE2vWpHA==}
+  '@opengsd/engine-darwin-arm64@1.24.2':
+    resolution: {integrity: sha512-Rt4HiGC2y4vN0Q+nCztljZqmVGSeQjxk04iebXUYsLz1kmHifj1v7l0g7gGJQgQK3h9BRJJiIAxgCQ5iNnZeYQ==}
     cpu: [arm64]
     os: [darwin]
 
-  '@opengsd/engine-darwin-x64@1.24.1':
-    resolution: {integrity: sha512-tLKBGvnRiM/7JwWePwFkiD3eljSuJiPzUb7Coz4UzlwjM/3IXwWywLn69doRa8ZNjaYhKlWRWviNHMuXiI5QQA==}
+  '@opengsd/engine-darwin-x64@1.24.2':
+    resolution: {integrity: sha512-n1CTyOfOU26GkihwAASlYsQutfrwne0ITC9qPslbsxPpxd2QFxu/H1IPVTQrNUfwkZZ1aMzjeUjxb8U89Tp+Og==}
     cpu: [x64]
     os: [darwin]
 
-  '@opengsd/engine-linux-arm64-gnu@1.24.1':
-    resolution: {integrity: sha512-jASVY6TlxsbDBJ7mw+LSxBxpD+mpw0iDBVTBeSQS+aph6joUYq0RoIHpPe13VfWt033hVSRU1X9gmcTekZqMEA==}
+  '@opengsd/engine-linux-arm64-gnu@1.24.2':
+    resolution: {integrity: sha512-4n63XgAHrjG/Lfe0L9TAN9LMw1MjP3B7lOdAwzJgtxYn05DOXjuJ+hOdoawOu0HZyzNRoThWY47bkBATYvqmIw==}
     cpu: [arm64]
     os: [linux]
 
-  '@opengsd/engine-linux-x64-gnu@1.24.1':
-    resolution: {integrity: sha512-1uC0gkzrz33P9QPbJ8E8o0CCjDaZ0xEaV59U6dCkKzOUgUK8HxntO9AB3jk9MRKHWht7jWMUTm9jNCQ0O4xKYw==}
+  '@opengsd/engine-linux-x64-gnu@1.24.2':
+    resolution: {integrity: sha512-Tbz8fX6vtu7cRUF3Vi6/0lD9pcVc21p1L/JHxB7Q21p5FSdok0Jyb4QJHlPk9QkVpgW0Wd3Vbl5N35EGQ+kzKA==}
     cpu: [x64]
     os: [linux]
 
-  '@opengsd/engine-win32-x64-msvc@1.24.1':
-    resolution: {integrity: sha512-/t7lIetaqngbP1kcRZzczW/cvGDC6LePzNIGjbrpS9fK1aI7mFzYPsCDU8dERHxVRpG4aMPUDbFndxInlXa1Ug==}
+  '@opengsd/engine-win32-x64-msvc@1.24.2':
+    resolution: {integrity: sha512-sohojzQbOgbJdhd5Z7/5FHy+wOrp5UO/iqThf40A047Fbnr2xXtZ/oFahl5Oc2hzUecAmEv38s8UPllOds4EwQ==}
     cpu: [x64]
     os: [win32]
 
@@ -7795,19 +7795,19 @@ snapshots:
 
   '@oh-my-pi/omptype@18.13.3': {}
 
-  '@opengsd/engine-darwin-arm64@1.24.1':
+  '@opengsd/engine-darwin-arm64@1.24.2':
     optional: true
 
-  '@opengsd/engine-darwin-x64@1.24.1':
+  '@opengsd/engine-darwin-x64@1.24.2':
     optional: true
 
-  '@opengsd/engine-linux-arm64-gnu@1.24.1':
+  '@opengsd/engine-linux-arm64-gnu@1.24.2':
     optional: true
 
-  '@opengsd/engine-linux-x64-gnu@1.24.1':
+  '@opengsd/engine-linux-x64-gnu@1.24.2':
     optional: true
 
-  '@opengsd/engine-win32-x64-msvc@1.24.1':
+  '@opengsd/engine-win32-x64-msvc@1.24.2':
     optional: true
 
   '@opengsd/gsd-browser@0.2.4': {}

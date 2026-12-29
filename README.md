@@ -28,16 +28,16 @@ See [CHANGELOG.md](./CHANGELOG.md) for release-by-release fixes and [Legacy Rele
 ## Latest Release Highlights
 
 <!-- release-highlights:start -->
-Latest release: **v1.24.1**
+Latest release: **v1.24.2**
 
-- **pi:** Use listed commands for config values and check package refs (#3514).
-- **gsd:** Try listed fallbacks when a provider runs out of credit (#3513).
-- **agent-modes:** Print the answer when tool results follow it (#3511).
-- **pi-ai:** Keep Anthropic web search results and restore the session limit (#3507).
-- **gsd:** Finish an open plan change before comparing files (#3502).
-- **pi-agent-core:** Prevent schema overload after three turns of failing commands (#3494).
-- **agent:** Prevent repeated tool runs and false context retries (#3488).
-- **gsd:** Stop cycling through models after request rejections (#3481).
+- **gsd:** Report projection journal wedges in doctor + addon identity log (report-only split of #3283) (#3427).
+- **gsd:** Stop a command tree on Windows only while its shell runs (#3539).
+- **native:** List child processes by start time on Windows (#3535).
+- **gsd:** Keep tool limits in print children and closed auto units (#3533).
+- **setup:** Stop offering Claude through Google Cloud without models (#3529).
+- **gsd:** End the turn after three refusals of the same tool call (#3525).
+- **loader:** Restore installed extensions and Claude skills across session modes (#3523).
+- **session:** Preserve compaction boundary when branching omits usage (#3509).
 
 <!-- release-highlights:end -->
 

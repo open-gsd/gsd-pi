@@ -1,6 +1,6 @@
 {
   "name": "@gsd/pi-telemetry",
-  "version": "1.24.1",
+  "version": "1.24.2",
   "description": "Telemetry helpers (vendored from earendil-works/pi)",
   "type": "module",
   "gsd": {

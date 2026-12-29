@@ -8,6 +8,34 @@ This changelog starts from the `open-gsd/gsd-pi` ownership baseline. Earlier pro
 
 ## [Unreleased]
 
+## [1.24.2] - 2026-12-29
+
+### Added
+- **gsd**: report projection journal wedges in doctor + addon identity log (report-only split of #3283) (#3427)
+
+### Fixed
+- **gsd**: stop a command tree on Windows only while its shell runs (#3539)
+- **native**: list child processes by start time on Windows (#3535)
+- **gsd**: keep tool limits in print children and closed auto units (#3533)
+- **setup**: stop offering Claude through Google Cloud without models (#3529)
+- **gsd**: end the turn after three refusals of the same tool call (#3525)
+- **loader**: restore installed extensions and Claude skills across session modes (#3523)
+- **session**: preserve compaction boundary when branching omits usage (#3509)
+- **gsd**: keep model routing on the requested provider (#3520)
+- **copilot**: enforce canonical bounded snapshot parity (#3508)
+- **vscode**: make history disclosures keyboard accessible (#3505)
+- **tui**: close only the owning extension overlay (#3500)
+- **tui**: make blocked status and health cues accessible (#3495)
+- **subagent**: bind fanout usage and completion wakes to dispatch session (#3492)
+- **cua**: fail closed on rejected cleanup and revoked consent (#3490)
+- **activity**: retain valid stored runs when one lifecycle status is malformed (#3489)
+- **tui**: preserve requested action text in attention details (#3487)
+- **exec**: preserve full path when clipboard copying fails (#3486)
+- **cmux**: prevent subagent dispatch after cancellation (#3485)
+- **codex**: bound idle WebSocket and HTTP error body reads (#3483)
+- **pi-coding-agent**: keep custom models when models.json cannot be read (#3519)
+- **gsd**: repair three small losses since 1.23.0 (#3517)
+
 ### Fixed
 - **setup**: stop offering Claude through Google Cloud (Anthropic Vertex), which has had no models since 1.24.0; a stored sign-in is kept but no longer counts as a working setup
 - **native**: on Windows, list and end child processes by number and start time; stopping an agent or quitting could include processes that GSD did not start
