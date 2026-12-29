@@ -811,7 +811,7 @@ There is no separate `autonomous` alias: `/gsd auto` is the autonomous entry poi
 | `gsd --no-session` | Disable session persistence |
 | `gsd --extension <path>` | Load an additional extension (can be repeated) |
 | `gsd --append-system-prompt <text>` | Append text to the system prompt |
-| `gsd --tools <list>` | Comma-separated tool names for print, JSON, RPC and MCP modes. An empty list enables no GSD tools. Omit the flag or include `*` for defaults. In RPC mode the list limits the model and leaves host commands unchanged. |
+| `gsd --tools <list>` | Comma-separated GSD tool names for print, JSON, RPC and MCP modes. An empty list selects no GSD tools. Omit the flag or include `*` for defaults. |
 | `gsd --version` (`-v`) | Print version and exit |
 | `gsd --help` (`-h`) | Print help and exit |
 | `gsd sessions` | Interactive session picker — list all saved sessions for the current directory and choose one to resume |
@@ -824,6 +824,8 @@ There is no separate `autonomous` alias: `/gsd auto` is the autonomous entry poi
 | `gsd quick <task>` | Execute a quick task without a TUI (alias for `gsd headless quick <task>`) |
 | `gsd headless --json` | Structured JSONL event stream to stdout for scripting, CI, and troubleshooting (alias: `--output-format stream-json`) |
 | `gsd headless new-milestone` | Create a new milestone from a context file (headless — no TUI required) |
+
+The `--tools` list limits the GSD tools offered to the model. It does not apply to RPC host commands, search built into a provider or external CLI providers. Any GSD process or subagent started by a listed tool uses its own settings.
 
 ### Retry an interrupted quick task
 

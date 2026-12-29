@@ -289,7 +289,7 @@ Mac 桌面工具需要本机交互式终端。无头模式、RPC、打印模式�
 | `gsd --no-session` | 禁用会话持久化 |
 | `gsd --extension <path>` | 加载一个额外扩展（可重复） |
 | `gsd --append-system-prompt <text>` | 向 system prompt 末尾追加文本 |
-| `gsd --tools <list>` | 用逗号分隔的工具名称，适用于打印、JSON、RPC 和 MCP 模式。空列表会禁用所有 GSD 工具。省略此参数或在列表中加入 `*` 即可使用默认工具。在 RPC 模式下，列表只限制模型可用的工具，宿主命令不受影响。 |
+| `gsd --tools <list>` | 用逗号分隔的 GSD 工具名称，适用于打印、JSON、RPC 和 MCP 模式。空列表表示不选择任何 GSD 工具。省略此参数或在列表中加入 `*` 即可使用默认工具。 |
 | `gsd --version`（`-v`） | 输出版本并退出 |
 | `gsd --help`（`-h`） | 输出帮助并退出 |
 | `gsd sessions` | 交互式会话选择器：列出当前目录所有保存的会话并选择一个恢复 |
@@ -298,6 +298,8 @@ Mac 桌面工具需要本机交互式终端。无头模式、RPC、打印模式�
 | `gsd update` | 更新到最新版本 |
 | `gsd headless new-milestone` | 根据上下文文件创建新的 milestone（headless，无需 TUI） |
 | `gsd read snapshot --json --project <path>` | 读取数据库快照，含 `data.authority.schemaVersion`。没有数据库时不会改读 Markdown。 |
+
+`--tools` 列表只限制提供给模型的 GSD 工具。它不适用于 RPC 宿主命令、提供商内置的搜索功能或外部 CLI 提供商。如果列表中的工具启动了另一个 GSD 进程或子代理，该进程或子代理会使用自己的设置。
 
 ## Headless 模式
 
