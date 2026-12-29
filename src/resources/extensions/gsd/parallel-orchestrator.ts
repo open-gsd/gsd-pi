@@ -106,7 +106,7 @@ function stateFilePath(basePath: string): string {
  * Uses atomic write (tmp + rename) to prevent partial reads.
  */
 export function persistState(basePath: string): void {
-  if (!state || state.preserveSnapshot) return;
+  if (!state) return;
   try {
     const dir = gsdRoot(basePath);
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
@@ -133,6 +133,13 @@ export function persistState(basePath: string): void {
     };
 
     const dest = stateFilePath(basePath);
+    // A refused named stop leaves that worker on disk. Keep saving its peers.
+    if (state.preserveSnapshot && existsSync(dest)) {
+      const saved: PersistedState = JSON.parse(readFileSync(dest, "utf8"));
+      for (const worker of saved.workers) {
+        if (!state.workers.has(worker.milestoneId)) persisted.workers.push(worker);
+      }
+    }
     const tmp = dest + TMP_SUFFIX;
     writeFileSync(tmp, JSON.stringify(persisted, null, 2), "utf-8");
     renameSync(tmp, dest);
@@ -157,8 +164,7 @@ function isPidAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
     return true;
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "EPERM") return true;
+  } catch {
     return false;
   }
 }
@@ -906,7 +912,7 @@ export async function stopParallel(
         terminateProcessTree(child ?? pid, signal);
       } catch { logWarning("parallel", `Worker did not accept ${signal}.`); }
       if (signal === "SIGTERM") {
-        try { sendSignal(mid, "stop"); } catch { /* a closed database must not block shutdown */ }
+        try { sendSignal(mid, "stop"); } catch { logWarning("parallel", "Worker stop command was not queued."); }
       }
       // Allow the headless handler to stop its RPC child before escalation (#2798).
       if (await waitForWorkerExit(worker, signal === "SIGTERM" ? 3000 : 250)) break;

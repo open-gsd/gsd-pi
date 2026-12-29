@@ -674,9 +674,7 @@ test("a clean exit stays out of merge selection after the folder moves", async (
   await cleanExitAfterFolderMove(t, 7);
 });
 
-test("a worker started again has no requested-stop mark", async (t) => {
-  const fixture = makeFixture(t);
-  initRepo(fixture.base);
+function useInertWorker(t: TestContext, fixture: Fixture) {
   const cli = join(fixture.cage, "inert.mjs");
   writeFileSync(cli, "setInterval(() => {}, 1000);\n");
   const previousBin = process.env.GSD_BIN_PATH;
@@ -684,6 +682,12 @@ test("a worker started again has no requested-stop mark", async (t) => {
   t.after(() => {
     if (previousBin === undefined) delete process.env.GSD_BIN_PATH; else process.env.GSD_BIN_PATH = previousBin;
   });
+}
+
+test("a worker started again has no requested-stop mark", async (t) => {
+  const fixture = makeFixture(t);
+  initRepo(fixture.base);
+  useInertWorker(t, fixture);
   resetOrchestrator();
   await startParallel(fixture.base, ["M001", "M002"], undefined);
   await waitForWorkers(["M001", "M002"]);
@@ -1071,3 +1075,54 @@ test("parallel start can still stop a live adopted child", async (t) => {
   await stopParallel(base);
   assert.equal(pidAlive(child.pid!), false);
 });
+
+test("parallel start skips a saved worker whose PID probe returns EPERM", async (t) => {
+  const fixture = makeFixture(t);
+  const { base } = fixture;
+  initRepo(base);
+  useInertWorker(t, fixture);
+  const denied = 2147483646;
+  writeSnapshot(base, [liveStatus("M001", { pid: denied })]);
+  const kill = process.kill;
+  t.mock.method(process, "kill", (pid: number, signal: number) => {
+    if (pid === denied) throw Object.assign(new Error("permission denied"), { code: "EPERM" });
+    return kill(pid, signal);
+  });
+  assert.deepEqual((await startParallel(base, ["M002"], undefined)).started, ["M002"]);
+  assert.ok(getOrchestratorState()?.workers.get("M002")?.process);
+});
+
+test("refusing a named stop still saves updates from other workers", async (t) => {
+  const { base } = makeFixture(t);
+  const child = sleepChild(t);
+  const refused = liveStatus("M001", { pid: child.pid });
+  writeSnapshot(base, [refused, { ...liveStatus("M002"), ...verified(process.pid) }]);
+  getWorkerStatuses(base);
+  await assert.rejects(stopParallel(base, "M001"), /orchestrator\.json/);
+  writeSessionStatus(base, liveStatus("M002", { cost: 9 }));
+  getWorkerStatuses(base);
+  const snapshot = () => JSON.parse(readFileSync(join(base, ".gsd", "orchestrator.json"), "utf8")).workers;
+  const workers = snapshot();
+  const peer = workers.find((w: SessionStatus) => w.milestoneId === "M002");
+  assert.equal(peer.cost, 9);
+  assert.equal(peer.processStartIdentity, processStartIdentity(process.pid));
+  assert.equal(workers.find((w: SessionStatus) => w.milestoneId === "M001").pid, child.pid);
+  clearSnapshot(base);
+  getWorkerStatuses(base);
+  assert.deepEqual(snapshot(), [peer]);
+});
+
+for (const phase of ["restore", "refresh"]) {
+  test(`a new PID in status drops the saved identity during ${phase}`, async (t) => {
+    const { base } = makeFixture(t);
+    const child = sleepChild(t);
+    writeSnapshot(base, [{ ...liveStatus("M001"), ...verified(process.pid) }]);
+    if (phase === "refresh") assert.ok(getWorkerStatuses(base)[0].processStartIdentity);
+    writeSessionStatus(base, liveStatus("M001", { pid: child.pid }));
+    const [worker] = getWorkerStatuses(base);
+    assert.equal(worker.pid, child.pid);
+    assert.equal(worker.processStartIdentity, null);
+    await assert.rejects(stopParallel(base), /orchestrator\.json/);
+    assert.ok(pidAlive(child.pid!));
+  });
+}

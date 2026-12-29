@@ -325,11 +325,20 @@ export function clearLock(basePath: string, expected?: LockData, reused = false)
 }
 
 /** Doctor cannot infer liveness on another host. Unreadable locks prevent repair. */
-export function canRetireForeignWorker(basePath: string, pid: number, heartbeat: string): boolean {
-  if (!(Date.parse(heartbeat) < Date.now() - autoWorkerHeartbeatTtlSeconds() * 1000)) return false;
+export function foreignWorkerRecovery(basePath: string, pid: number, heartbeat: string): "wait" | "locked" | "retire" {
+  if (!(Date.parse(heartbeat) < Date.now() - autoWorkerHeartbeatTtlSeconds() * 1000)) return "wait";
   const root = gsdRoot(basePath);
-  return !readdirSync(root, { withFileTypes: true }).some(file => /^auto(?:-.+)?\.lock$/.test(file.name)
-    && (!file.isFile() || JSON.parse(readFileSync(join(root, file.name), "utf8")).pid === pid));
+  try {
+    for (const file of readdirSync(root, { withFileTypes: true })) {
+      if (!/^auto(?:-.+)?\.lock$/.test(file.name)) continue;
+      if (!file.isFile()) return "locked";
+      const owner = JSON.parse(readFileSync(join(root, file.name), "utf8"))?.pid;
+      if (!Number.isSafeInteger(owner) || owner <= 0 || owner === pid) return "locked";
+    }
+    return "retire";
+  } catch {
+    return "locked";
+  }
 }
 
 /**
@@ -348,7 +357,7 @@ export function clearStaleWorkerLock(basePath: string, foreignId?: string): void
     const worker = findStaleWorkerForProject(projectRoot);
     if (!worker) return;
     if (foreignId !== undefined && (worker.worker_id !== foreignId || worker.host === hostname()
-      || !canRetireForeignWorker(basePath, worker.pid, worker.last_heartbeat_at))) return;
+      || foreignWorkerRecovery(basePath, worker.pid, worker.last_heartbeat_at) !== "retire")) return;
     markActiveForWorkerCanceled(worker.worker_id, "crash-recovered");
     markWorkerStopping(worker.worker_id);
     try {

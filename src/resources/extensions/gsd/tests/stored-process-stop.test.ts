@@ -10,7 +10,7 @@ import { checkRemoteAutoSession, forceStopAutoRemote, stopAutoRemote } from "../
 import { readCrashLock, writeLock } from "../crash-recovery.ts";
 import { handleDoctor } from "../commands-handlers.ts";
 import { withCommandCwd } from "../commands/context.ts";
-import { checkRuntimeHealth } from "../doctor-runtime-checks.ts";
+import { runGSDDoctor } from "../doctor.ts";
 import { getAutoWorker, registerAutoWorker } from "../db/auto-workers.ts";
 import { _getAdapter, closeDatabase, openDatabase } from "../gsd-db.ts";
 import { normalizeRealPath } from "../paths.ts";
@@ -206,7 +206,7 @@ for (const scenario of ["fresh", "expired", "matching file", "absent locally", "
     for (const stop of [stopAutoRemote, forceStopAutoRemote]) {
       assert.match(stop(base, () => other).error ?? "", scenario === "matching file" ? /auto\.lock/ : /\/gsd doctor --fix/);
     }
-    await checkRuntimeHealth(base, [], [], code => code === "stale_crash_lock");
+    await runGSDDoctor(base, { fix: true, automatic: true });
     assert.equal(getAutoWorker(id)?.status, "active");
     await withCommandCwd(base, async () => {
       await handleDoctor("--fix --json", { ui: { notify() {} } } as never, {} as never);
@@ -298,3 +298,31 @@ test("doctor keeps a foreign worker with a milestone lock even if its PID is abs
   });
   assert.equal(getAutoWorker(id)?.status, "active");
 });
+
+for (const [name, content] of [
+  ["milestone", JSON.stringify(current)], ["empty", ""], ["broken", "{bad"], ["missing PID", "{}"],
+]) {
+  test(`doctor explains how to free a foreign worker (lock: ${name})`, async (t) => {
+    const { base, path, signals } = remote(t, current);
+    const id = row(base, "previous-host");
+    rmSync(path);
+    const file = name === "milestone" ? join(base, ".gsd", "auto-M001.lock") : path;
+    writeFileSync(file, content);
+    for (const stop of [stopAutoRemote, forceStopAutoRemote]) {
+      assert.match(stop(base).error ?? "", /\/gsd doctor --fix/);
+    }
+    const messages: string[] = [];
+    const fix = () => withCommandCwd(base, () => handleDoctor("--fix", {
+      ui: { notify: (text: string) => messages.push(text) },
+    } as never, {} as never));
+    await fix();
+    assert.equal(getAutoWorker(id)?.status, "active");
+    assert.equal(readFileSync(file, "utf8"), content);
+    assert.match(messages.join("\n"), /lock.*no .*session.*delete \.gsd\/auto\.lock.*\.gsd\/auto-\*\.lock.*\/gsd doctor --fix/i);
+    rmSync(file);
+    await fix();
+    assert.equal(getAutoWorker(id)?.status, "stopping");
+    assert.equal(checkRemoteAutoSession(base).running, false);
+    assert.deepEqual(signals, []);
+  });
+}

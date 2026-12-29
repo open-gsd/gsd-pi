@@ -9,7 +9,7 @@ import { deriveState, invalidateStateCache, isGhostMilestone, isReusableGhostMil
 import { renderStateContent, renderStateProjection } from "./workflow-projections.js";
 import { saveFile } from "./files.js";
 import { nativeIsRepo, nativeForEachRef, nativeUpdateRef } from "./native-git-bridge.js";
-import { readCrashLock, isLockProcessAlive, clearStaleWorkerLock, canRetireForeignWorker } from "./crash-recovery.js";
+import { readCrashLock, isLockProcessAlive, clearStaleWorkerLock, foreignWorkerRecovery } from "./crash-recovery.js";
 import { getActiveAutoWorkers } from "./db/auto-workers.js";
 import { normalizeRealPath } from "./paths.js";
 import { ensureGitignore, isGsdGitignored } from "./gitignore.js";
@@ -420,11 +420,10 @@ export async function checkRuntimeHealth(
     const lock = readCrashLock(basePath);
     if (lock) {
       const foreign = lock.foreignWorker;
-      const stale = foreign
-        ? !foreign.hasLock && canRetireForeignWorker(basePath, lock.pid, foreign.heartbeat)
-        : !isLockProcessAlive(lock);
-      if (stale) {
-        if (shouldFix("stale_crash_lock") && (!foreign || repairForeignWorker)) {
+      const recovery = foreign && foreignWorkerRecovery(basePath, lock.pid, foreign.heartbeat);
+      const stale = foreign ? !foreign.hasLock && recovery === "retire" : !isLockProcessAlive(lock);
+      if (stale || recovery === "locked") {
+        if (stale && shouldFix("stale_crash_lock") && (!foreign || repairForeignWorker)) {
           clearStaleWorkerLock(basePath, foreign?.id);
           fixesApplied.push("cleared stale auto-mode worker state");
         } else {
@@ -433,10 +432,12 @@ export async function checkRuntimeHealth(
             code: "stale_crash_lock",
             scope: "project",
             unitId: "project",
-            message: foreign ? "An expired worker from another host has no matching lock. Check for running sessions before using /gsd doctor --fix."
+            message: recovery === "locked"
+              ? "A lock matches the worker from another host or could not be read. If no GSD session is running in this project on any host or container, delete .gsd/auto.lock and the .gsd/auto-*.lock files, then run /gsd doctor --fix again."
+              : foreign ? "An expired worker from another host has no matching lock. Check for running sessions before using /gsd doctor --fix."
               : `Stale auto-mode worker (PID ${lock.pid}, started ${lock.startedAt}, was executing ${lock.unitType} ${lock.unitId}) — process is no longer running`,
             file: "<workers table>",
-            fixable: true,
+            fixable: stale,
           });
         }
       }
