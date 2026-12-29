@@ -920,6 +920,16 @@ describe('signalAutoLockPid', () => {
     assert.equal(signalAutoLockPid(lock(1, new Date().toISOString()), '/tmp/project', opts), 'already-dead');
   });
 
+  test('compares the Windows process start time with UTC lock times', { skip: process.platform !== 'win32' }, () => {
+    const startMs = Date.now() - process.uptime() * 1_000;
+    const options = { kill: () => {}, getProcessCwd: () => tmp };
+    // Check both sides of the one-minute tolerance to catch offsets east and west of UTC.
+    const current = lock(process.pid, new Date(startMs).toISOString());
+    const stale = lock(process.pid, new Date(startMs - 120_000).toISOString());
+    assert.equal(signalAutoLockPid(current, tmp, options), 'signaled');
+    assert.equal(signalAutoLockPid(stale, tmp, options), 'stale-lock');
+  });
+
   test('refuses to signal a recycled pid whose start time is after the lock', () => {
     const recorded = Date.now() - 1_000;
     const { opts, signals } = probes({ startMs: recorded + 120_000 });
