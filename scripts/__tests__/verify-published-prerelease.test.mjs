@@ -2,18 +2,21 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import YAML from 'yaml';
-import { originalPublication, verifyEvidence } from '../verify-published-prerelease.mjs';
+import { originalPublication, recover, verifyEvidence } from '../verify-published-prerelease.mjs';
 const source = 'a'.repeat(40);
 const repo = 'https://github.com/open-gsd/gsd-pi';
 const workflow = '.github/workflows/npm-publish.yml';
 const version = '1.21.0-dev.aaaaaaaa';
 const bytes = Buffer.from('authenticated existing artifact');
 const digest = createHash('sha512').update(bytes).digest();
-const invocation = `${repo}/actions/runs/123/attempts/1`;
-function fixture() {
-  return { source, version, runId: '123', bytes,
+
+function fixture(attempt = 1, publisher = '123') {
+  const invocation = `${repo}/actions/runs/${publisher}/attempts/${attempt}`;
+  return { source, version, runId: '123', runAttempt: 2, bytes,
     metadata: {name:'@opengsd/gsd-pi',version,dist:{integrity:`sha512-${digest.toString('base64')}`}},
     verified: [{ verificationResult: {
       signature: { certificate: {
@@ -27,7 +30,12 @@ function fixture() {
     } }],
   };
 }
-test('authenticated bytes are eligible for verification-only continuation',()=>assert.match(verifyEvidence(fixture()),/^sha512-/));
+const invocation = fixture().verified[0].verificationResult.signature.certificate.runInvocationURI;
+test('rejects a signed publication by another run or an invalid attempt', () => {
+  for (const evidence of [fixture(2, '124'), fixture(0), fixture(3), fixture('02')]) {
+    assert.throws(() => verifyEvidence(evidence));
+  }
+});
 for (const [label,mutate] of [
   ['wrong bytes',f=>f.bytes=Buffer.from('different')],
   ['missing integrity',f=>delete f.metadata.dist.integrity],
@@ -40,7 +48,7 @@ for (const [label,mutate] of [
   ['wrong signed run',f=>f.verified[0].verificationResult.signature.certificate.runInvocationURI=invocation.replace('123','124')],
   ['wrong subject digest',f=>f.verified[0].verificationResult.statement.subject[0].digest.sha512='00'],
   ['wrong predicate source',f=>f.verified[0].verificationResult.statement.predicate.buildDefinition.resolvedDependencies[0].digest.gitCommit='b'.repeat(40)],
-  ['wrong predicate attempt',f=>f.verified[0].verificationResult.statement.predicate.runDetails.metadata.invocationId=invocation.replace('/1','/2')],
+  ['wrong predicate attempt',f=>f.verified[0].verificationResult.statement.predicate.runDetails.metadata.invocationId=invocation.replace('attempts/1','attempts/2')],
 ]) test(`rejects ${label}`,()=>{const f=fixture();mutate(f);assert.throws(()=>verifyEvidence(f));});
 const run={repository:{full_name:'open-gsd/gsd-pi'},path:workflow,event:'workflow_dispatch',head_branch:'main',head_sha:source,status:'completed',run_attempt:1};
 const logs=`[command]/usr/bin/git log -1 --format=%H\n2026-10-07T18:17:20Z ${source}\nStamped version: ${version}\n`;
@@ -93,13 +101,42 @@ test("both fresh and recovered releases stop if main moves before verification o
   }
 });
 
-test("after a re-run, resume with off reaches planning only for attempt 1 bytes", () => {
-  const evidence = fixture();
+for (const attempt of [1, 2]) test(`resume with off requires signed attempt ${attempt} bytes`, async t => {
+  const evidence = fixture(attempt);
+  const dir = mkdtempSync(join(tmpdir(), 'resume-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const registry = 'https://registry.npmjs.org/';
+  Object.assign(evidence.metadata.dist, { tarball: registry + 'file', attestations: { url: registry + 'proof' } });
+  const versions = { [version]: evidence.metadata, '1.21.0-dev.bbbbbbbb': {} };
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (url === registry + 'file') return new Response(evidence.bytes);
+    if (url === registry + 'proof') {
+      const { predicateType } = evidence.verified[0].verificationResult.statement;
+      return Response.json({ attestations: [{ predicateType, bundle: {} }] });
+    }
+    assert.equal(url, registry + encodeURIComponent(evidence.metadata.name));
+    return Response.json({ versions });
+  });
+  function execute(tool, args) {
+    if (tool === 'git') return source;
+    if (args[0] === 'attestation') return JSON.stringify(evidence.verified);
+    if (args[0] === 'run') {
+      assert.equal(args[args.indexOf('--attempt') + 1], String(attempt));
+      assert.equal(args[args.indexOf('--job') + 1], '42');
+      return logs;
+    }
+    if (args[1].endsWith('/runs/123')) return JSON.stringify({ ...run, run_attempt: 2 });
+    assert.ok(args[1].endsWith(`/runs/123/attempts/${attempt}/jobs?per_page=100`));
+    return JSON.stringify({ jobs: [{ name: 'Publish @dev', id: 42 }] });
+  }
   const gate = wf.jobs["live-provider-check"];
   const plan = wf.jobs["prod-release-plan"];
-  function resume() {
-    evidence.version = originalPublication({ ...run, run_attempt: 2 }, logs, source);
-    verifyEvidence(evidence);
+  async function resume() {
+    await recover('123', dir, execute, join(dir, 'out'));
+    const result = JSON.parse(readFileSync(join(dir, 'verification.json'), 'utf8'));
+    assert.equal(readFileSync(join(dir, 'out'), 'utf8'), `source_sha=${source}\nversion=${version}\n`);
+    assert.equal(result.attempt, attempt);
+    assert.match(result.integrity, /^sha512-/);
     const policy = spawnSync("bash", ["-ec", gate.steps[0].run], { encoding: "utf8",
       env: { MODE: "off", REASON: "provider outage", GITHUB_STEP_SUMMARY: "/dev/null" } });
     assert.equal(policy.status, 0);
@@ -113,7 +150,12 @@ test("after a re-run, resume with off reaches planning only for attempt 1 bytes"
     });
     assert.equal(check.status, 0);
   }
-  resume();
+  await resume();
   evidence.bytes = Buffer.from("different");
-  assert.throws(resume, /registry integrity/);
+  await assert.rejects(resume, /registry integrity/);
+  evidence.bytes = bytes;
+  delete evidence.metadata.dist.attestations;
+  await assert.rejects(resume, /Missing npm provenance/);
+  versions['1.21.0-dev.aaaaaaaaa'] = {};
+  await assert.rejects(resume, /Expected one published dev version/);
 });

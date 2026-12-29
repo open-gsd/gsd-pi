@@ -23,8 +23,6 @@ export function originalPublication(run, logs, source) {
   assert.equal(run.head_branch, 'main');
   assert.equal(run.head_sha, source, 'Original source must still be current main');
   assert.equal(run.status, 'completed');
-  // run_attempt counts later retries too. Only attempt 1 supplies the job,
-  // checkout log and signed publication identity checked below.
   assert.ok(Number.isSafeInteger(run.run_attempt) && run.run_attempt >= 1, 'Missing original attempt');
   const checkout = [...logs.matchAll(/git log -1 --format=%H\r?\n[^\n]*?\b([a-f0-9]{40})\b/g)];
   assert.equal(checkout.length, 1, 'Expected one original checkout SHA');
@@ -35,7 +33,7 @@ export function originalPublication(run, logs, source) {
   return stamps[0][1];
 }
 
-export function verifyEvidence({ metadata, bytes, verified, source, version, runId }) {
+export function verifyEvidence({ metadata, bytes, verified, source, version, runId, runAttempt }) {
   assert.equal(metadata.name, name);
   assert.equal(metadata.version, version);
   const digest = createHash('sha512').update(bytes).digest();
@@ -50,7 +48,9 @@ export function verifyEvidence({ metadata, bytes, verified, source, version, run
   assert.equal(cert.sourceRepositoryDigest, source);
   assert.equal(cert.sourceRepositoryRef, 'refs/heads/main');
   assert.equal(cert.runnerEnvironment, 'github-hosted');
-  const invocation = `${repository}/actions/runs/${runId}/attempts/1`;
+  const attempt = Number(cert.runInvocationURI.split('/').at(-1));
+  assert.ok(Number.isSafeInteger(attempt) && attempt >= 1 && attempt <= runAttempt, 'Invalid signed publication attempt');
+  const invocation = `${repository}/actions/runs/${runId}/attempts/${attempt}`;
   assert.equal(cert.runInvocationURI, invocation);
   const statement = result.statement;
   assert.equal(statement.predicateType, predicateType);
@@ -58,21 +58,17 @@ export function verifyEvidence({ metadata, bytes, verified, source, version, run
   assert.deepEqual(statement.predicate.buildDefinition.externalParameters.workflow, { ref: 'refs/heads/main', repository, path: workflow });
   assert.deepEqual(statement.predicate.buildDefinition.resolvedDependencies, [{ uri: `git+${repository}@refs/heads/main`, digest: { gitCommit: source } }]);
   assert.equal(statement.predicate.runDetails.metadata.invocationId, invocation);
-  return integrity;
+  return { integrity, attempt };
 }
 
-async function recover(runId, directory) {
+export async function recover(runId, directory, execute = execFileSync, output = process.env.GITHUB_OUTPUT) {
   assert.match(runId, /^\d+$/, 'A numeric original workflow run is required');
   directory = resolve(directory);
   mkdirSync(directory, { recursive: true });
-  const command = (exe, args) => execFileSync(exe, args, { encoding: 'utf8', timeout: 120_000, maxBuffer: 32 * 1024 * 1024 });
+  const command = (exe, args) => execute(exe, args, { encoding: 'utf8', timeout: 120_000, maxBuffer: 32 * 1024 * 1024 });
   const api = path => JSON.parse(command('gh', ['api', `repos/${repo}/${path}`]));
   const source = command('git', ['rev-parse', 'origin/main']).trim();
   const run = api(`actions/runs/${runId}`);
-  const jobs = api(`actions/runs/${runId}/attempts/1/jobs?per_page=100`).jobs.filter(job => job.name === 'Publish @dev');
-  assert.equal(jobs.length, 1, 'Expected one original dev publication job');
-  const logs = command('gh', ['run', 'view', runId, '--repo', repo, '--attempt', '1', '--job', String(jobs[0].id), '--log']);
-  const version = originalPublication(run, logs, source);
   const download = async url => {
     const parsed = new URL(url);
     assert.equal(parsed.origin, 'https://registry.npmjs.org');
@@ -80,7 +76,16 @@ async function recover(runId, directory) {
     if (!response.ok) throw new Error(`Registry returned ${response.status} for ${url}; do not republish while validation is pending`);
     return Buffer.from(await response.arrayBuffer());
   };
-  const metadata = JSON.parse(await download(`https://registry.npmjs.org/${encodeURIComponent(name)}/${version}`));
+  // Find the candidate without assuming which attempt reached the stamp or upload.
+  const { versions } = JSON.parse(await download(`https://registry.npmjs.org/${encodeURIComponent(name)}`));
+  const candidates = Object.keys(versions).filter(version => {
+    const stamp = /^\d+\.\d+\.\d+-dev\.([a-f0-9]{7,40})$/.exec(version);
+    return stamp && source.startsWith(stamp[1]);
+  });
+  assert.equal(candidates.length, 1, 'Expected one published dev version for current main');
+  const [version] = candidates;
+  const metadata = versions[version];
+  assert.ok(metadata.dist?.attestations?.url, 'Missing npm provenance');
   const bytes = await download(metadata.dist.tarball);
   const attestations = JSON.parse(await download(metadata.dist.attestations.url));
   const provenance = attestations.attestations.filter(att => att.predicateType === predicateType);
@@ -92,11 +97,15 @@ async function recover(runId, directory) {
   const verified = JSON.parse(command('gh', ['attestation', 'verify', tarball, '--bundle', bundle,
     '--repo', repo, '--cert-identity', identity, '--source-digest', source, '--source-ref', 'refs/heads/main',
     '--deny-self-hosted-runners', '--digest-alg', 'sha512', '--format', 'json']));
-  const integrity = verifyEvidence({ metadata, bytes, verified, source, version, runId });
-  writeFileSync(`${directory}/verification.json`, JSON.stringify({ source, version, runId, integrity, originalTarballAvailable: false, metadata, verified }, null, 2));
+  const { integrity, attempt } = verifyEvidence({ metadata, bytes, verified, source, version, runId, runAttempt: run.run_attempt });
+  const jobs = api(`actions/runs/${runId}/attempts/${attempt}/jobs?per_page=100`).jobs.filter(job => job.name === 'Publish @dev');
+  assert.equal(jobs.length, 1, 'Expected one original dev publication job');
+  const logs = command('gh', ['run', 'view', runId, '--repo', repo, '--attempt', String(attempt), '--job', String(jobs[0].id), '--log']);
+  assert.equal(originalPublication(run, logs, source), version, 'Signed attempt stamped a different version');
+  writeFileSync(`${directory}/verification.json`, JSON.stringify({ source, version, runId, attempt, integrity, originalTarballAvailable: false, metadata, verified }, null, 2));
   writeFileSync(`${directory}/package.tgz.sha512`, `${createHash('sha512').update(bytes).digest('hex')}  package.tgz\n`);
-  if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `source_sha=${source}\nversion=${version}\n`);
-  console.log(`Authenticated ${name}@${version} from ${source}, run ${runId}/attempts/1: ${integrity}`);
+  if (output) appendFileSync(output, `source_sha=${source}\nversion=${version}\n`);
+  console.log(`Authenticated ${name}@${version} from ${source}, run ${runId}/attempts/${attempt}: ${integrity}`);
   console.log('Original runner tarball is unavailable. This authenticates signed registry bytes; it does not compare against the lost local tarball.');
 }
 

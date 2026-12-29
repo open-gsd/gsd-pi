@@ -21,7 +21,7 @@ PR merged to main
 Maintainer runs NPM Publish (workflow_dispatch) with channel = dev | next | latest
         │
         ├── channel=dev    → publish + verify @dev from main
-        ├── channel=next   → publish + verify @next from the next branch
+        ├── channel=next   → publish + verify @next from the selected ref
         └── channel=latest → publish + verify @dev from main FIRST,
                              then plan release + build and check all five native binaries,
                              then WAIT for the `prod` environment approval,
@@ -171,7 +171,7 @@ Content inside fenced code blocks (` ``` `) is excluded — patterns in code exa
 ### Publishing a Prerelease (`@dev` / `@next`)
 
 1. In GitHub Actions, run **NPM Publish**.
-2. Set `channel` to `dev` or `next`. `dev` defaults to the `main` branch and `next` defaults to the `next` branch; override with the `ref` input for a standalone publish from another branch or SHA.
+2. Set `channel` to `dev` or `next`. `dev` defaults to `main`. For `next`, supply a reviewed branch or SHA in `ref` because the default `next` branch does not currently exist.
 3. Leave `publish_auth` at `trusted` (OIDC) unless you are bootstrapping a package that does not exist on npm yet — see [First-time packages](#first-time-packages-bootstrap-with-token).
 4. `prerelease-publish` builds, stamps the prerelease version, runs the gates, publishes with `--tag <channel>`, and polls npm until the version installs. `prerelease-verify` then installs the published package globally and runs the installed-binary gates listed above.
 
@@ -244,20 +244,22 @@ With owner authorization, run this Bash block from the reviewed checkout on a di
 
 ### GitHub Configuration Required
 
+Before merging the provider check, configure the environments below and complete the [ten trials](#ten-paid-trials-before-rollout). After merging, start a fresh NPM Publish run from `main`.
+
 | Setting | Value |
 |---------|-------|
 | npm Trusted Publisher workflow filename | `npm-publish.yml` (for every package in the release set) |
 | Environment: `dev` / `next` | Prerelease publishing. The dev leg of latest uses `dev`. |
 | Environment: `prod` | Limit to `main`, require owner review and disable admin bypass. |
-| Secret: `NPM_TOKEN` | Remove the repository secret. Trusted publishing needs none. For token fallback use only the protected environments below. |
-| Environment: `npm-cleanup` | Weekly unpublishing requires a separate `NPM_CLEANUP_TOKEN` scoped to the CLI. Restrict to `main`. Cleanup warns and skips without it. |
+| Secret: `NPM_TOKEN` | Delete the repository secret. All ten release packages use trusted publishing. |
+| Environment: `npm-cleanup` | Weekly unpublishing requires a separate `NPM_CLEANUP_TOKEN` scoped to the CLI. Restrict to `main` with no reviewer so scheduled cleanup can run. Cleanup warns and skips without the token. |
 | Secret: `RELEASE_PAT` | Prod release checkout, tag push, and the merge-queue version-bump PR when branch rules reject a direct push to `main`. `GITHUB_TOKEN` cannot create PRs on this repo. |
 | Environment: `live-providers` | Allow only the `main` branch, require owner review and disable admin bypass. Store `LIVE_TEST_ANTHROPIC_API_KEY` and `LIVE_TEST_OPENAI_API_KEY` here only. |
 | Secret: `OPENAI_API_KEY` | Existing key for the optional longer live workflow |
 | Secret: `DISCORD_CHANGELOG_WEBHOOK` | Optional — release announcement; the step tolerates a missing webhook |
 | GHCR | Enabled for the `open-gsd` org |
 
-For `publish_auth=token`, set `NPM_TOKEN` only where needed. Protect each such environment with main-only dispatch, owner review and no admin bypass. Check the selected checkout ref before approving. NPM Publish uses `dev` or `next` for the prerelease CLI and `prod` for stable engines and workspaces. The stable CLI itself uses trusted publishing. Build Native Binaries uses `npm-bootstrap` for engine bootstrap and any full next publish. Full next requires both the root and requested platform versions to be next versions.
+If a new package requires `publish_auth=token`, keep `NPM_TOKEN` in protected environments with main-only dispatch, owner review and no admin bypass. Check the selected ref before approving. For `channel=latest`, token fallback needs **both** `dev` for the prerelease CLI and `prod` for stable engines and workspaces. The stable CLI still uses trusted publishing. A standalone prerelease uses its own `dev` or `next` environment.
 
 ### npm Trusted Publishing (all packages)
 
@@ -265,9 +267,9 @@ npm [trusted publishing](https://docs.npmjs.com/trusted-publishers) binds each p
 
 #### First-time packages (bootstrap with token)
 
-Build Native Binaries refuses full stable publishes before uploading any package. Use NPM Publish for stable CLI releases. Dry builds, engine-only bootstrap and `next` remain available.
+Build Native Binaries refuses full stable publishes before uploading any package. Use NPM Publish for stable and `next` CLI releases. Build Native Binaries still supports dry builds and engine-only bootstrap. With `npm-bootstrap` limited to `main`, a full `next` publish cannot run there while the root version is stable.
 
-Use this when any `@opengsd/engine-*` package is missing from npm (today: `@opengsd/engine-darwin-x64`, `@opengsd/engine-linux-x64-gnu`).
+Use these steps only for a new `@opengsd/engine-*` package missing from npm.
 
 1. Create an npm [automation token](https://www.npmjs.com/settings/opengsd/tokens) with **Publish** access to the `@opengsd` scope (must be allowed to create new packages under the org).
 2. Add **`NPM_TOKEN`** to the protected **`npm-bootstrap`** environment only. Remove it after bootstrap.
@@ -321,7 +323,7 @@ package, exactly as `npm-publish.yml` does.
 | Tag | Published | Format | Who uses it |
 |-----|-----------|--------|-------------|
 | `@dev` | Manual **NPM Publish** with `channel=dev` (from `main`) | `2.27.0-dev.a3f2c1b` | Developers verifying fixes |
-| `@next` | Manual **NPM Publish** with `channel=next` (from `next`) | Prerelease stamp | Early adopters, beta testers |
+| `@next` | Manual **NPM Publish** with `channel=next` and a reviewed `ref` | Prerelease stamp | Early adopters, beta testers |
 | `@latest` | Manual **NPM Publish** with `channel=latest` + `prod` environment approval | `2.27.0` | Production users |
 
 The prerelease version stamp is produced by `npm run pipeline:version-stamp`;
@@ -333,7 +335,7 @@ The standalone `test:live` command is separate from the release check. Only run 
 
 ### Recover a dev artifact after registry validation
 
-If a successful upload outlives the verification deadline, do not republish the version. Once npm exposes it, `resume_prerelease_run` selects a separate verification-only path for `channel=latest`. The original run must be complete. Later attempts are allowed, but only attempt 1 can supply the publication job, checkout log, stamped version and signed provenance. Current main must still match its full SHA. GitHub CLI cryptographically verifies the downloaded tarball's npm Sigstore provenance, certificate source/workflow/run identity, subject SHA-512, and signed invocation. Missing, ambiguous, or mismatched evidence fails closed.
+If a successful upload outlives the verification deadline, do not republish the version. Once npm exposes it, `resume_prerelease_run` selects a separate verification-only path for `channel=latest`. The original run must be complete. Recovery looks for exactly one published dev version whose SHA suffix matches current `main`. The verified npm certificate identifies the attempt that published it, including a later attempt after an earlier failure. That attempt must belong to the selected run and its checkout log and stamped version must match the full SHA and package version. GitHub CLI cryptographically verifies the downloaded tarball's npm Sigstore provenance, certificate source/workflow/run identity, subject SHA-512, and signed invocation. Missing, ambiguous, or mismatched evidence fails closed.
 
 The recovered tarball and evidence are retained for 14 days. The normal prerelease tests install that exact tarball; production planning must still use the recovered source, and the production approval and source guards remain. No comparison against the lost original runner tarball is claimed. This path never calls the publication helper or changes its exact-byte retry contract.
 
