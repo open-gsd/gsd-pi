@@ -1,7 +1,7 @@
 // gsd-pi + Cmux-split wrapper liveness (#2652).
 
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
@@ -52,14 +52,11 @@ function makeFakeCmuxClient(surface: FakeSurface, onScript: (script: string) => 
 	} as unknown as CmuxClient;
 }
 
-/** The file-backed script publishes its wrapper pid first: `printf '%s' "$$" > '<path>'; cd ...`. */
+/** Resolve the PID receipt alongside the actual launched wrapper. */
 function pidPathFromScript(command: string): string {
 	const launchPath = command.match(/^bash -l '([^']*)'$/);
 	assert.ok(launchPath, `wrapper bootstrap must invoke its script file, got: ${command}`);
-	const script = readFileSync(launchPath[1]!, "utf-8");
-	const match = script.match(/^printf '%s' "\$\$" > '([^']*)'; cd /);
-	assert.ok(match, `wrapper script must publish its pid first, got: ${script}`);
-	return match[1]!;
+	return join(launchPath[1]!, "..", "pid");
 }
 
 function exitPathFor(pidPath: string): string {
@@ -198,9 +195,80 @@ describe("cmux-split wrapper liveness", () => {
 		);
 
 		assert.equal(result.exitCode, 1);
-		assert.equal(result.stderr, "cmux split execution timed out or was aborted");
+		assert.match(result.stderr, /descendant termination is unconfirmed/i);
+		assert.match(result.errorMessage ?? "", /descendant termination is unconfirmed/i);
 		assert.equal(result.stopReason, "aborted", "a parent abort is interrupted, not a failed child");
 		assert.equal(surface.interrupted, true);
+	});
+
+	it("publishes an already-started wrapper PID even when send acknowledgement races cancellation", async () => {
+		dir = mkdtempSync(join(tmpdir(), "gsd-cmux-liveness-"));
+		process.env.GSD_BIN_PATH = join(dir, "never-executed-bin");
+		const surface: FakeSurface = { script: null, interrupted: false };
+		const controller = new AbortController();
+		const observed: number[] = [];
+		const client = makeFakeCmuxClient(surface, (script) => {
+			writeFileSync(pidPathFromScript(script), String(process.pid), "utf-8");
+			controller.abort();
+		});
+		client.sendInterrupt = async () => {
+			writeFileSync(exitPathFor(pidPathFromScript(surface.script!)), "130", "utf-8");
+			return true;
+		};
+		const result = await runSingleAgentInCmuxSplit(
+			client, "right", dir, [makeAgent(dir)], "cmux-agent", "cancel after dispatch",
+			undefined, undefined, controller.signal, undefined, () => ({}) as never,
+			{ contextMode: "fresh", onChildSpawned: (pid) => { if (pid !== undefined) observed.push(pid); } },
+		);
+		assert.deepEqual(observed, [process.pid], "retain the wrapper's published liveness evidence");
+		assert.equal(result.stopReason, "aborted");
+	});
+
+	it("does not interpret a malformed wrapper exit receipt as success", async () => {
+		dir = mkdtempSync(join(tmpdir(), "gsd-cmux-liveness-"));
+		process.env.GSD_BIN_PATH = join(dir, "never-executed-bin");
+		const surface: FakeSurface = { script: null, interrupted: false };
+		const client = makeFakeCmuxClient(surface, (script) => {
+			const pidPath = pidPathFromScript(script);
+			writeFileSync(pidPath, String(process.pid), "utf-8");
+			writeFileSync(join(pidPath, "..", "stdout.jsonl"), JSON.stringify({
+				type: "message_end",
+				message: {
+					role: "assistant", stopReason: "stop", content: [{ type: "text", text: "partial output" }],
+					usage: { input: 7, output: 3, cost: { total: 0.02 } },
+				},
+			}) + "\n", "utf-8");
+			writeFileSync(exitPathFor(pidPath), "not-an-exit-code", "utf-8");
+		});
+		const result = await runSingleAgentInCmuxSplit(
+			client, "right", dir, [makeAgent(dir)], "cmux-agent", "malformed exit",
+			undefined, undefined, AbortSignal.timeout(10_000), undefined, () => ({}) as never,
+			{ contextMode: "fresh" },
+		);
+		assert.equal(result.exitCode, 1);
+		assert.equal(result.stopReason, "error");
+		assert.match(result.stderr, /invalid exit code/i);
+		assert.match(result.errorMessage ?? "", /invalid exit code/i);
+		assert.equal(result.usage.cost, 0.02, "retain observed usage despite bad exit receipt");
+	});
+
+	it("fails closed when the wrapper exit receipt is a directory rather than readable regular data", async () => {
+		dir = mkdtempSync(join(tmpdir(), "gsd-cmux-liveness-"));
+		process.env.GSD_BIN_PATH = join(dir, "never-executed-bin");
+		const surface: FakeSurface = { script: null, interrupted: false };
+		const client = makeFakeCmuxClient(surface, (script) => {
+			const pidPath = pidPathFromScript(script);
+			writeFileSync(pidPath, String(process.pid), "utf-8");
+			mkdirSync(exitPathFor(pidPath));
+		});
+		const result = await runSingleAgentInCmuxSplit(
+			client, "right", dir, [makeAgent(dir)], "cmux-agent", "invalid receipt type",
+			undefined, undefined, AbortSignal.timeout(10_000), undefined, () => ({}) as never,
+			{ contextMode: "fresh" },
+		);
+		assert.equal(result.exitCode, 1);
+		assert.equal(result.stopReason, "error");
+		assert.match(result.errorMessage ?? "", /invalid exit code/i);
 	});
 
 	it("retains cancellation status and usage when the interrupt flushes a final provider event", async () => {

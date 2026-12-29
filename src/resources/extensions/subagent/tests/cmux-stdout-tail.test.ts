@@ -73,9 +73,9 @@ async function runTailScenario(
 			assert.ok(launchPath, `wrapper bootstrap must invoke its script file, got: ${command}`);
 			const script = readFileSync(launchPath[1]!, "utf-8");
 			paths = {
-				pidPath: pidPathFromScript(script),
+				pidPath: join(launchPath[1]!, "..", "pid"),
 				stdoutPath: stdoutPathFromScript(script),
-				exitPath: exitPathFor(pidPathFromScript(script)),
+				exitPath: join(launchPath[1]!, "..", "exit.code"),
 			};
 			void simulate(paths, { updates, banked }).catch((err) => {
 				simulateError = err;
@@ -120,22 +120,11 @@ async function runTailScenario(
 	return { result, paths: paths!, banked, updates };
 }
 
-/** The file-backed script publishes its wrapper pid first: `printf '%s' "$$" > '<path>'; cd ...`. */
-function pidPathFromScript(script: string): string {
-	const match = script.match(/^printf '%s' "\$\$" > '([^']*)'; cd /);
-	assert.ok(match, `wrapper script must publish its pid first, got: ${script}`);
-	return match[1]!;
-}
-
 /** The piped tee target: `... | tee '<stdoutPath>'`. */
 function stdoutPathFromScript(script: string): string {
 	const match = script.match(/\| tee '([^']*)'/);
 	assert.ok(match, `wrapper script must tee stdout, got: ${script}`);
 	return match[1]!;
-}
-
-function exitPathFor(pidPath: string): string {
-	return join(pidPath, "..", "exit.code");
 }
 
 /** Publish a live wrapper pid so the exit wait never takes the death path. */
