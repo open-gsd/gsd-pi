@@ -22,11 +22,13 @@ async function setup(t: TestContext) {
   t.after(() => rmSync(home, { recursive: true, force: true }));
 
   const requests: ProviderRequest[] = [];
+  const toolLists: string[][] = [];
   const server = createServer(async (req, res) => {
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(chunk);
-    const { model, reasoning_effort } = JSON.parse(Buffer.concat(chunks).toString());
+    const { model, reasoning_effort, tools = [] } = JSON.parse(Buffer.concat(chunks).toString());
     requests.push({ model, reasoning_effort });
+    toolLists.push(tools.map((tool: { function: { name: string } }) => tool.function.name).sort());
     if (reasoning_effort === "none") {
       res.writeHead(400, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ error: { message: "This model always engages in thinking and cannot be disabled" } }));
@@ -88,6 +90,7 @@ async function setup(t: TestContext) {
     childEnv,
     sessionsDir,
     requests,
+    toolLists,
     removeOverrideModel: () => writeFileSync(modelsPath, JSON.stringify({
       providers: { "local-default": models.providers["local-default"] },
     })),
@@ -140,6 +143,38 @@ for (const { name, flags, model, effort, refused } of [
     }
     assert.deepEqual(fixture.requests, [{ model, reasoning_effort: effort }]);
     fixture.checkUnchanged();
+  });
+}
+
+test("print children offer only listed tools, including late extension and MCP registrations", async (t) => {
+  const fixture = await setup(t);
+  const extension = join(fixture.cwd, "late.js");
+  writeFileSync(extension, `export default function (pi) {
+    pi.on("session_start", async () => {
+      for (const name of ["MixedCase", "mcp__docs__Read", "search-the-web", "Unlisted"]) {
+        pi.registerTool({ name, label: name, description: name, parameters: { type: "object", properties: {} },
+          async execute() { return { content: [], details: {} } } });
+      }
+    });
+  }`);
+  const child = buildSubagentProcessEnv(fixture.childEnv);
+  const result = await fixture.run([
+    "--extension", extension, "--mode", "json", "--no-session", "-p",
+    "--tools", " Read, Bash, Glob, Grep, WebSearch, WebFetch, MixedCase, mcp__docs__Read, absent, absent ", prompt,
+  ], child);
+  assert.equal(result.code, 0, result.stderr);
+  assert.deepEqual(fixture.toolLists, [["read", "bash", "find", "grep", "search-the-web", "fetch_page", "MixedCase", "mcp__docs__Read"].sort()]);
+  assert.equal(result.stderr.split("\n").filter(line => line.includes("absent")).length, 1);
+  assert.doesNotMatch(result.stderr, /MixedCase|fetch_page|mcp__docs__Read|search-the-web/);
+});
+
+for (const list of ["", "missing_tool"]) {
+  test(`print children never fall back to defaults for --tools "${list}"`, async (t) => {
+    const fixture = await setup(t);
+    const result = await fixture.run(["--no-session", "-p", "--tools", list, prompt], buildSubagentProcessEnv(fixture.childEnv));
+    assert.equal(result.code, 0, result.stderr);
+    assert.deepEqual(fixture.toolLists, [[]]);
+    if (list) assert.match(result.stderr, /missing_tool/);
   });
 }
 

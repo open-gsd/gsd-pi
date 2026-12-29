@@ -811,12 +811,25 @@ if (isPrintMode) {
     modelRegistry,
   })
 
+  const mode = cliFlags.mode || 'text'
+  let tools: string[] | undefined
+  if (cliFlags.tools && (mode === 'text' || mode === 'json')) {
+    const { allTools } = await import('@gsd/pi-coding-agent/core/tools/index.js')
+    const { CLAUDE_CODE_TOOL_ALIASES, resolveAgentToolName } = await import('@gsd/pi-ai/utils/tool-shims')
+    tools = cliFlags.tools.map(name => {
+      const lower = name.toLowerCase()
+      // Only resolve known aliases. Other names may be case-sensitive or MCP-qualified.
+      if (Object.hasOwn(CLAUDE_CODE_TOOL_ALIASES, lower)) return resolveAgentToolName(name)
+      return allTools.find(tool => tool === lower) ?? name
+    })
+  }
   const { session, extensionsResult, modelFallbackMessage } = await createAgentSession({
     authStorage,
     modelRegistry,
     settingsManager,
     sessionManager,
     resourceLoader,
+    tools,
   })
   markStartup('createAgentSession')
 
@@ -832,8 +845,6 @@ if (isPrintMode) {
 
   applyModelOverride(session, modelRegistry, cliFlags.model)
   if (cliFlags.thinking) session.setThinkingLevel(cliFlags.thinking, { persist: false })
-
-  const mode = cliFlags.mode || 'text'
 
   if (mode === 'rpc') {
     const { runRpcMode } = await loadRpcModeModule()
@@ -871,6 +882,7 @@ if (isPrintMode) {
   await runPrintMode(session, {
     mode: mode as 'text' | 'json',
     messages: cliFlags.messages,
+    tools,
   })
   // Honor any exit code a slash command or extension handler set during the
   // turn (e.g. a machine-readable verdict for headless orchestrators); default

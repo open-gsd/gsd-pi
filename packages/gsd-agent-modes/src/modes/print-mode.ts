@@ -17,6 +17,8 @@ import { createDefaultCommandContextActions } from "./shared/command-context-act
 export interface PrintModeOptions {
 	/** Output mode: "text" for final response only, "json" for all events */
 	mode: "text" | "json";
+	/** Explicit allowlist to check once session_start has registered extension tools. */
+	tools?: string[];
 	/** Array of additional prompts to send after initialMessage */
 	messages?: string[];
 	/** First message to send (may contain @file content) */
@@ -45,6 +47,13 @@ export async function runPrintMode(session: AgentSession, options: PrintModeOpti
 			console.error(`Extension error (${err.extensionPath}): ${err.error}`);
 		},
 	});
+
+	if (options.tools?.length) {
+		const registered = new Set(session.getAllTools().map((tool) => tool.name));
+		for (const name of new Set(options.tools)) {
+			if (!registered.has(name)) console.error(`Warning: --tools requested unregistered tool "${name}"`);
+		}
+	}
 
 	let exitCode = 0;
 	// Always subscribe to enable session persistence via _handleAgentEvent
