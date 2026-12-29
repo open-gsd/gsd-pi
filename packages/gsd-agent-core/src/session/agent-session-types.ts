@@ -65,6 +65,7 @@ export function parseSkillBlock(text: string): ParsedSkillBlock | null {
 /** Session-specific events that extend the core AgentEvent */
 export type AgentSessionEvent =
 	| Exclude<AgentEvent, { type: "agent_end" }>
+	| { type: "agent_settled"; aborted: boolean }
 	| {
 			type: "agent_end";
 			messages: AgentMessage[];
