@@ -38,8 +38,18 @@ on:
         options:
           - "2400000"
           - "7200000"
+      live_provider_check:
+        description: "Short paid provider check before latest (off requires a public reason)"
+        required: true
+        type: choice
+        default: required
+        options: [required, "off"]
+      live_provider_reason:
+        description: "Public reason for turning off the short check (one line, no secrets)"
+        type: string
+        default: ""
       run_live_tests:
-        description: "Opt in to paid live-provider release tests"
+        description: "Also run the longer paid OpenAI workflow before latest"
         required: false
         default: false
         type: boolean
@@ -248,6 +258,8 @@ jobs:
     if: ${{ always() && !cancelled() && (needs.prerelease-publish.result == 'success' || needs.prerelease-resume.result == 'success') }}
     outputs:
       source_sha: ${{ needs.prerelease-resume.outputs.source_sha || needs.prerelease-publish.outputs.source_sha }}
+      version: ${{ needs.prerelease-resume.outputs.version || needs.prerelease-publish.outputs.version }}
+      recovered_digest: ${{ steps.install.outputs.digest }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
     steps:
       - uses: actions/checkout@v7
@@ -282,6 +294,7 @@ jobs:
           cache: pnpm
 
       - name: Install published @opengsd/gsd-pi@${{ github.event.inputs.channel == 'latest' && 'dev' || github.event.inputs.channel }} globally (with extended registry propagation retry)
+        id: install
         env:
           PUBLISH_VERSION: ${{ needs.prerelease-resume.outputs.version || needs.prerelease-publish.outputs.version }}
           CHANNEL: ${{ github.event.inputs.channel == 'latest' && 'dev' || github.event.inputs.channel }}
@@ -289,6 +302,7 @@ jobs:
         run: |
           if [ -n "$RESUME_RUN" ]; then
             (cd recovered-prerelease && sha512sum --check package.tgz.sha512)
+            echo "digest=$(cut -d ' ' -f1 recovered-prerelease/package.tgz.sha512)" >> "$GITHUB_OUTPUT"
             npm install -g ./recovered-prerelease/package.tgz --prefer-online
             exit 0
           fi
@@ -349,12 +363,75 @@ jobs:
           echo "::error::Recommended actions: (1) investigate the failing step above, (2) if the version exists on npm, deprecate it with 'npm deprecate @opengsd/gsd-pi@${PUBLISH_VERSION} \"broken ${CHANNEL} build; see Actions run\"', (3) cut a fix and re-run NPM Publish."
           exit 1
 
-  prod-release-plan:
-    name: Plan Production Release
+  live-provider-check:
+    name: Check live providers
     if: >-
       ${{ !cancelled() && !failure() && github.event.inputs.channel == 'latest' &&
       needs.prerelease-verify.result == 'success' }}
     needs: prerelease-verify
+    runs-on: ubuntu-latest
+    environment: live-providers
+    permissions:
+      contents: read
+    timeout-minutes: 20
+    steps:
+      - name: Require the check or log the exception
+        env:
+          MODE: ${{ inputs.live_provider_check }}
+          REASON: ${{ inputs.live_provider_reason }}
+        run: |
+          if [ "$MODE" = required ]; then exit 0; fi
+          if [ "$MODE" != off ] || [[ ! "$REASON" =~ [[:alnum:]] || "$REASON" =~ [[:cntrl:]] ]]; then
+            echo "::error::Choose required or supply a one-line public reason for off."
+            exit 1
+          fi
+          note="Live provider check off by $GITHUB_ACTOR at $(date -u +%FT%TZ) — $REASON"
+          echo "::warning::${note//%/%25}"
+          printf '    %s\n' "$note" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/checkout@v7
+        if: ${{ inputs.live_provider_check == 'required' }}
+        with:
+          ref: ${{ needs.prerelease-verify.outputs.source_sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        if: ${{ inputs.live_provider_check == 'required' }}
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Install the verified dev version and Claude Code
+        if: ${{ inputs.live_provider_check == 'required' }}
+        env:
+          VERSION: ${{ needs.prerelease-verify.outputs.version }}
+          DIGEST: ${{ needs.prerelease-verify.outputs.recovered_digest }}
+          RESUME: ${{ inputs.resume_prerelease_run }}
+        run: |
+          cd "$RUNNER_TEMP"
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-dev\.[a-f0-9]{7,40}$ ]]
+          package=$(npm pack --ignore-scripts --silent "@opengsd/gsd-pi@$VERSION")
+          if [ -n "$RESUME" ]; then
+            echo "$DIGEST  $package" | sha512sum --check
+          fi
+          npm install --prefix candidate --ignore-scripts "./$package" @anthropic-ai/claude-code@latest
+
+      - name: Run the bounded provider tasks
+        if: ${{ inputs.live_provider_check == 'required' }}
+        env:
+          LIVE_TEST_ANTHROPIC_API_KEY: ${{ secrets.LIVE_TEST_ANTHROPIC_API_KEY }}
+          LIVE_TEST_OPENAI_API_KEY: ${{ secrets.LIVE_TEST_OPENAI_API_KEY }}
+        run: |
+          export GSD_SMOKE_BINARY="$RUNNER_TEMP/candidate/node_modules/.bin/gsd"
+          export CLAUDE_BINARY="$RUNNER_TEMP/candidate/node_modules/@anthropic-ai/claude-code-linux-x64/claude"
+          node tests/live/provider-check.ts
+
+  prod-release-plan:
+    name: Plan Production Release
+    if: >-
+      ${{ !cancelled() && !failure() && github.event.inputs.channel == 'latest' &&
+      needs.prerelease-verify.result == 'success' && needs.live-provider-check.result == 'success' }}
+    needs: [prerelease-verify, live-provider-check]
     runs-on: ubuntu-latest
     outputs:
       source_sha: ${{ steps.release.outputs.source_sha }}
@@ -561,15 +638,6 @@ jobs:
 
       - uses: ./.github/actions/cache-nextjs
 
-      - name: Run live LLM tests (optional)
-        if: ${{ inputs.run_live_tests }}
-        continue-on-error: true
-        run: pnpm run test:live || echo "::warning::Live LLM tests failed - non-blocking, but worth investigating"
-        env:
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          GSD_LIVE_TESTS: "1"
-
       - name: Download release metadata
         uses: actions/download-artifact@v8.0.2
         with:
@@ -631,8 +699,7 @@ jobs:
       - name: Build release
         run: pnpm run build
 
-      # Blocking when opted in: this is the only check that runs a real agent
-      # through the built release, and it runs before anything is published.
+      # This longer opt-in workflow runs against the release build.
       - name: Run live workflow LLM tests (optional)
         if: ${{ inputs.run_live_tests }}
         run: |

@@ -165,7 +165,7 @@ Content inside fenced code blocks (` ``` `) is excluded — patterns in code exa
 - **Native platform packages** (`npm run verify:native-platform-packages`) and **package validation** (`npm run validate-pack`)
 - **Live regression tests** (`npm run test:live-regression`) — against the installed prerelease binary, and again against the release build in `prod-release`
 - **Auto-mode acceptance bed** (`npm run test:auto-acceptance`) — a blocking `prerelease-verify` gate against the globally installed published binary; `channel=latest` must pass this gate on `@dev` before production release planning can begin
-- **Live LLM tests** — `prod-release` only, opt-in with `run_live_tests=true`. `npm run test:live` (provider round trips) is `continue-on-error: true` (non-blocking warnings). `npm run test:live-workflow` (a real agent through the built release) blocks the release when it fails; it runs before any production publish step
+- **Live provider check** — every fresh or resumed `latest` release needs a successful [short check](#short-live-provider-check) or a logged exception. The longer `test:live-workflow` stays optional and blocks publication when selected with `run_live_tests=true`.
 - **Release verification** (`node scripts/verify-npm-release.mjs <version>`) — final gate confirming the main, engine, and workspace packages are all on npm at the release version before the tag is pushed
 
 ### Publishing a Prerelease (`@dev` / `@next`)
@@ -180,7 +180,7 @@ Nothing moves to `@latest` as a side effect of this. A production release is a s
 ### Publishing a Production Release (`@latest`)
 
 1. In GitHub Actions, run **NPM Publish** with `channel=latest`. This always uses `main`, ignoring the `ref` input. Leave `production_version` blank for automatic versioning. To choose the version for this run only, enter a stable `X.Y.Z` without a `v` prefix. Production planning rejects versions at or below either the latest stable tag or the package version. If you start a new run to finish a failed release, enter the same version again. The log shows both the automatic and selected versions. Breaking changes still appear first.
-2. By default, `prerelease-publish` publishes `@dev` from `main`. On a [resumed run](#recover-a-dev-artifact-after-registry-validation), `prerelease-resume` recovers the existing package. Once `prerelease-verify` passes, `prod-release-plan` generates the changelog and computes the version.
+2. By default, `prerelease-publish` publishes `@dev` from `main`. On a [resumed run](#recover-a-dev-artifact-after-registry-validation), `prerelease-resume` recovers the existing package. After `prerelease-verify`, approve `live-providers`. Once that job succeeds, `prod-release-plan` generates the changelog and computes the version. Both paths require the same full source SHA from publication through planning. If `main` moves, start a new run from current `main` with an empty `resume_prerelease_run`.
 3. `prod-native-build` builds all five native binaries. It builds the Apple silicon and Intel binaries on `macos-15` for macOS 11 and later, and the Linux x64 binary on `ubuntu-24.04`.
 4. `prod-native-check` downloads the native artifacts and checks that all five `gsd_engine.node` files are present and nonempty. If any file is missing or empty, the workflow stops before requesting production approval.
 5. `prod-release` targets the `prod` environment and shows "Waiting for review". Click **Review deployments** → select `prod` → **Approve**.
@@ -208,6 +208,14 @@ docker push ghcr.io/open-gsd/gsd-pi:latest
 
 For `@dev` or `@next`, roll back the same way (`npm dist-tag add`) or re-run **NPM Publish** for that channel from a good ref. Nothing overwrites those tags on its own.
 
+### Short live provider check
+
+Run **NPM Publish** from `main`. Keep `live_provider_check=required` (default). The Linux job installs the exact verified dev version and checks the SHA-512 of a recovered tarball. It runs GSD through Anthropic and Claude Code with `claude-haiku-5-5`, and OpenAI with `gpt-6-luna`. Each must run `node mark.js` once and return its random word as the final answer. This covers API keys only. Pull requests use loopback stand-ins in `test:e2e`.
+
+Use dedicated keys with low provider spending limits. Only the final step receives them. A local relay supplies credentials to the matching API, offers only Bash and limits each request to 64 KiB and 4,000 output tokens. Each attempt has 120 seconds and three requests. Claude Code also has three turns, a $0.05 budget per start and one start per attempt. A connection loss or HTTP 429, 500, 502, 503, 504 or 529 can trigger one fresh attempt after 30 seconds, only before the command runs. Credit and budget errors stop immediately. The total request limits are four per direct provider and six for Claude Code. Expect about $0.05 per release. Pricing and token counts can vary.
+
+Missing keys, failed tasks and skipped jobs stop production planning. For an outage, dispatch again with `live_provider_check=off` and a one-line public `live_provider_reason`. The job records the actor, UTC time and reason in a warning and the run summary. Never enter credentials in the reason. Review the run and the exact source before approving `prod`.
+
 ### GitHub Configuration Required
 
 | Setting | Value |
@@ -218,8 +226,8 @@ For `@dev` or `@next`, roll back the same way (`npm dist-tag add`) or re-run **N
 | Environment: `prod` | Required reviewers: maintainers — this is the approval gate for `@latest` |
 | Secret: `NPM_TOKEN` | Not required for trusted publishing; set for token-fallback bootstrap/manual native publishes (`publish_auth=token`) |
 | Secret: `RELEASE_PAT` | Prod release checkout, tag push, and the merge-queue version-bump PR when branch rules reject a direct push to `main`. `GITHUB_TOKEN` cannot create PRs on this repo. |
-| Secret: `ANTHROPIC_API_KEY` | Prod environment only (non-blocking live LLM tests) |
-| Secret: `OPENAI_API_KEY` | Prod environment only (non-blocking provider round-trip step and blocking live workflow step) |
+| Environment: `live-providers` | Allow only the `main` branch, require owner review and disable admin bypass. Store `LIVE_TEST_ANTHROPIC_API_KEY` and `LIVE_TEST_OPENAI_API_KEY` here only. |
+| Secret: `OPENAI_API_KEY` | Existing key for the optional longer live workflow |
 | Secret: `DISCORD_CHANGELOG_WEBHOOK` | Optional — release announcement; the step tolerates a missing webhook |
 | GHCR | Enabled for the `open-gsd` org |
 
@@ -228,6 +236,8 @@ For `@dev` or `@next`, roll back the same way (`npm dist-tag add`) or re-run **N
 npm [trusted publishing](https://docs.npmjs.com/trusted-publishers) binds each package to a single GitHub Actions workflow filename. It can only be configured **after** a package already exists on npm — you cannot set it up for packages that return 404.
 
 #### First-time packages (bootstrap with token)
+
+Build Native Binaries refuses full stable publishes before uploading any package. Use NPM Publish for stable CLI releases. Dry builds, engine-only bootstrap and `next` remain available.
 
 Use this when any `@opengsd/engine-*` package is missing from npm (today: `@opengsd/engine-darwin-x64`, `@opengsd/engine-linux-x64-gnu`).
 
@@ -291,7 +301,7 @@ platform package versions are synced by `npm run sync-platform-versions`.
 
 Old `-dev.` versions are removed weekly by `cleanup-dev-versions.yml` (30-day retention).
 
-Paid live-provider release tests are opt-in: dispatch **NPM Publish** with `run_live_tests=true` only when those calls are authorized. The default is false; deterministic release regression and acceptance checks still run.
+The standalone `test:live` command is separate from the release check. Only run paid tests locally with explicit authorization.
 
 ### Recover a dev artifact after registry validation
 
