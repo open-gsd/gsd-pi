@@ -30,6 +30,8 @@ export interface DeltaPatch {
 
 export interface MergeResult {
 	success: boolean;
+	/** Cancellation observed before applying any changes to the parent. */
+	aborted?: true;
 	appliedPatches: string[];
 	failedPatches: string[];
 	error?: string;
@@ -436,7 +438,10 @@ export async function createIsolation(
 export async function mergeDeltaPatches(
 	repoRoot: string,
 	patches: DeltaPatch[],
+	signal?: AbortSignal,
 ): Promise<MergeResult> {
+	const aborted = (): MergeResult => ({ success: false, appliedPatches: [], failedPatches: [], aborted: true });
+	if (signal?.aborted) return aborted();
 	if (patches.length === 0) {
 		return { success: true, appliedPatches: [], failedPatches: [] };
 	}
@@ -461,7 +466,8 @@ export async function mergeDeltaPatches(
 				repoRoot,
 			);
 		} catch (err) {
-			// Dry run failed — patches conflict
+			// Dry run failed — patches conflict, unless cancellation already won.
+			if (signal?.aborted) return aborted();
 			for (const p of patches) failedPatches.push(p.path);
 			return {
 				success: false,
@@ -471,7 +477,9 @@ export async function mergeDeltaPatches(
 			};
 		}
 
-		// Apply for real
+		// Last cancellation boundary before starting the actual mutation. Once
+		// git apply is launched, report its outcome; do not claim a rollback.
+		if (signal?.aborted) return aborted();
 		await git(["apply", "--binary", patchFile], repoRoot);
 		for (const p of patches) appliedPatches.push(p.path);
 

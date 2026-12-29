@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { test } from "node:test";
@@ -107,9 +107,12 @@ for (const mode of ["single", "chain", "parallel", "parallel-retry", "resume"] a
 }
 
 
-for (const mode of ["single", "parallel-aborted", "detached-aborted"] as const) {
-	const childAbort = mode !== "single";
-	const isolatedTestName = `isolated child cancellation discards partial tracked edit and retains paid usage: ${mode}`;
+for (const mode of ["single", "parallel-aborted", "detached-aborted", "single-failed", "single-capture-cancel", "parallel-capture-cancel", "single-merge-check-cancel", "single-success"] as const) {
+	const childAbort = mode === "parallel-aborted" || mode === "detached-aborted";
+	const cancelCapture = mode.endsWith("capture-cancel");
+	const cancelCheck = mode === "single-merge-check-cancel";
+	const finishChild = cancelCapture || cancelCheck || mode === "single-failed" || mode === "single-success";
+	const isolatedTestName = `isolated child outcome preserves correct parent edits and paid usage: ${mode}`;
 	test(isolatedTestName, {
 		skip: process.platform === "win32" ? "SIGTERM flush fixture requires POSIX signal delivery" : false,
 	}, async t => {
@@ -140,7 +143,7 @@ for (const mode of ["single", "parallel-aborted", "detached-aborted"] as const) 
 		const dir = mkdtempSync(join(tmpdir(), "gsd-cancel-isolated-"));
 		const cwd = join(dir, "repo");
 		const agentDir = join(dir, "agent");
-		const isolatedEnvKeys = [...envKeys, "GSD_HOME", "FIXTURE_CANCEL_EDIT_FILE", "FIXTURE_CHILD_ABORT"] as const;
+		const isolatedEnvKeys = [...envKeys, "GSD_HOME", "FIXTURE_CANCEL_EDIT_FILE", "FIXTURE_CHILD_ABORT", "FIXTURE_CHILD_FINISH", "PATH", "FIXTURE_REAL_GIT", "FIXTURE_GIT_PAUSE"] as const;
 		const saved = new Map(isolatedEnvKeys.map(key => [key, process.env[key]]));
 		const controller = new AbortController();
 		let execution: Promise<any> | undefined;
@@ -149,7 +152,8 @@ for (const mode of ["single", "parallel-aborted", "detached-aborted"] as const) 
 				controller.abort();
 				// Detached execution has no turn signal. Release the fixture and
 				// wait for its terminal record before deleting the test directory.
-				if (childAbort && execution) writeFileSync(join(dir, "child-abort-now"), "1");
+				if ((childAbort || finishChild) && execution) writeFileSync(join(dir, "child-abort-now"), "1");
+				if (cancelCapture || cancelCheck) writeFileSync(join(dir, "git-release"), "1");
 				await execution?.catch(() => undefined);
 				if (mode === "detached-aborted" && execution) {
 					const cleanupStore = new SubagentRunStore(join(agentDir, "subagent-runs"));
@@ -171,6 +175,30 @@ for (const mode of ["single", "parallel-aborted", "detached-aborted"] as const) 
 		process.env.FIXTURE_CANCEL_EDIT_FILE = "tracked.txt";
 		delete process.env.FIXTURE_CANCEL_RETRY;
 		if (childAbort) process.env.FIXTURE_CHILD_ABORT = "1"; else delete process.env.FIXTURE_CHILD_ABORT;
+		if (finishChild) process.env.FIXTURE_CHILD_FINISH = mode === "single-failed" ? "error" : "stop"; else delete process.env.FIXTURE_CHILD_FINISH;
+		if (cancelCapture || cancelCheck) {
+			// Pause exactly at the real Git delta capture or dry-run. No sleeps
+			// for race timing and no mocking the production isolation or merge.
+			const realGit = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+			const bin = join(dir, "bin");
+			mkdirSync(bin);
+			const wrapper = join(bin, "git");
+			writeFileSync(wrapper, `#!/bin/sh
+set -eu
+if { [ "$FIXTURE_GIT_PAUSE" = capture ] && [ "\${1:-}" = diff ] && [ "\${2:-}" = --cached ] && [ "\${3:-}" = --binary ] && [ "\${4:-}" = HEAD ]; } || { [ "$FIXTURE_GIT_PAUSE" = check ] && [ "\${1:-}" = apply ] && [ "\${2:-}" = --check ]; }; then
+  : > "$FIXTURE_CANCELLATION_DIR/git-paused"
+  i=0
+  while [ ! -f "$FIXTURE_CANCELLATION_DIR/git-release" ]; do
+    i=$((i + 1)); [ "$i" -lt 500 ] || exit 99; sleep 0.02
+  done
+fi
+exec "$FIXTURE_REAL_GIT" "$@"
+`);
+			chmodSync(wrapper, 0o755);
+			process.env.FIXTURE_REAL_GIT = realGit;
+			process.env.FIXTURE_GIT_PAUSE = cancelCapture ? "capture" : "check";
+			process.env.PATH = `${bin}:${process.env.PATH}`;
+		}
 		writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ taskIsolation: { mode: "worktree" } }));
 		mkdirSync(join(cwd, ".gsd", "agents"), { recursive: true });
 		writeFileSync(join(cwd, ".gsd", "agents", "fixture.md"), "---\nname: fixture\ndescription: synthetic isolated cancellation\n---\n");
@@ -204,7 +232,7 @@ for (const mode of ["single", "parallel-aborted", "detached-aborted"] as const) 
 		});
 		const originalFile = sessionManager.getSessionFile()!;
 		const task = { agent: "fixture", task: "edit tracked file then wait" };
-		const params = mode === "parallel-aborted" ? { tasks: [task] } : { ...task, background: mode === "detached-aborted" };
+		const params = mode.startsWith("parallel-") ? { tasks: [task] } : { ...task, background: mode === "detached-aborted" };
 		execution = tool.execute("isolated-cancel", { action: "launch", isolated: true, ...params },
 			controller.signal, undefined, { cwd, hasUI: false, sessionManager });
 		const mid = await waitFor(() => {
@@ -217,14 +245,31 @@ for (const mode of ["single", "parallel-aborted", "detached-aborted"] as const) 
 		assert.equal(readFileSync(join(worktree, "tracked.txt"), "utf8"), "partial isolated child edit\n");
 		assert.equal(readFileSync(join(cwd, "tracked.txt"), "utf8"), "original parent content\n");
 		const pid = Number(readFileSync(join(dir, "pid"), "utf8"));
-		if (childAbort) writeFileSync(join(dir, "child-abort-now"), "1"); else controller.abort();
+		if (childAbort || finishChild) writeFileSync(join(dir, "child-abort-now"), "1"); else controller.abort();
+		if (cancelCapture || cancelCheck) {
+			await waitFor(() => existsSync(join(dir, "git-paused")) ? true : undefined);
+			assert.throws(() => process.kill(pid, 0), (error: any) => error.code === "ESRCH", "child already reaped at capture/merge boundary");
+			controller.abort();
+			writeFileSync(join(dir, "git-release"), "1");
+		}
 		const result = await execution;
 		const final = await waitFor(() => {
 			const record = store.get(mid.runId);
 			return record && record.status !== "running" ? record : undefined;
 		});
-		if (mode === "single") assert.equal(result.isError, true);
-		if (mode === "parallel-aborted") {
+		if (mode === "single-failed" || mode === "single-success") {
+			const success = mode === "single-success";
+			assert.equal(final.status, success ? "succeeded" : "failed");
+			assert.equal(final.children[0].stopReason, success ? "stop" : "error");
+			assert.equal(readFileSync(join(cwd, "tracked.txt"), "utf8"), success ? "partial isolated child edit\n" : "original parent content\n", "only successful child changes merge");
+			assert.equal(!!result.details.results[0].mergeResult, success);
+			assertCost(final.children[0].usage!.cost, 0.03, "paid usage survives completion/failure");
+			assert.equal(existsSync(worktree), false);
+			return;
+		}
+		assert.equal(readFileSync(join(cwd, "tracked.txt"), "utf8"), "original parent content\n", "partial cancelled edit must not merge");
+		if (mode.startsWith("single")) assert.equal(result.isError, true);
+		if (mode.startsWith("parallel-")) {
 			assert.match(result.content[0].text, /Parallel: 0\/1 succeeded/);
 			assert.match(result.content[0].text, /failed/);
 		}
@@ -236,7 +281,6 @@ for (const mode of ["single", "parallel-aborted", "detached-aborted"] as const) 
 			assert.equal(result.details.results[0].mergeResult, undefined);
 		}
 		assertCost(SessionManager.open(originalFile).getUsageTotals({ includeExternalUsage: true }).cost, 0.03, "reopened parent cost");
-		assert.equal(readFileSync(join(cwd, "tracked.txt"), "utf8"), "original parent content\n", "partial cancelled edit must not merge");
 		assert.equal(git("diff", "--", "tracked.txt"), "", "parent tracked file remains unchanged");
 		assert.equal(final.children[0].merge, undefined);
 		assert.equal(readFileSync(join(dir, "attempt-count"), "utf8"), "1", "an interrupted child is never retried");

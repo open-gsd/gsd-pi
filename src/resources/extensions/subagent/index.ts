@@ -639,6 +639,48 @@ function finalizeChildResponse(result: SingleResult): void {
 	markMissingFinalResponse(result);
 }
 
+// Preserve the child response and paid usage when the turn is cancelled
+// after the child exits, but before its isolated changes are applied.
+function markIsolationMergeAborted(result: SingleResult): void {
+	result.exitCode = 1;
+	result.stopReason = "aborted";
+	result.errorMessage = "Subagent was aborted before isolated changes were merged";
+	result.stderr = result.stderr || result.errorMessage;
+}
+
+async function mergeSuccessfulIsolation(
+	isolation: IsolationEnvironment,
+	effectiveCwd: string,
+	result: SingleResult,
+	signal?: AbortSignal,
+	recordEmpty = false,
+): Promise<MergeResult | undefined> {
+	if (result.exitCode !== 0 || result.stopReason === "error" || result.stopReason === "aborted") return;
+	if (signal?.aborted) {
+		markIsolationMergeAborted(result);
+		return;
+	}
+	const patches = await isolation.captureDelta();
+	if (signal?.aborted) {
+		markIsolationMergeAborted(result);
+		return;
+	}
+	if (patches.length === 0 && !recordEmpty) return;
+	const mergeResult = await mergeDeltaPatches(effectiveCwd, patches, signal);
+	if (mergeResult.aborted) {
+		markIsolationMergeAborted(result);
+		return;
+	}
+	result.mergeResult = mergeResult;
+	if (!mergeResult.success) {
+		result.exitCode = 1;
+		result.stopReason = "error";
+		result.errorMessage = `Patch merge failed: ${mergeResult.error || "unknown error"}`;
+		result.stderr = result.stderr || result.errorMessage;
+	}
+	return mergeResult;
+}
+
 // Exported for tests (missing-final-response.test.ts).
 export function markMissingFinalResponse(result: SingleResult): void {
 	if (result.exitCode !== 0) return;
@@ -2327,18 +2369,8 @@ export default function (pi: ExtensionAPI) {
 								projectRoot,
 								isolation ? effectiveCwd : undefined,
 							);
-							if (isolation && result.exitCode === 0) {
-								const patches = await isolation.captureDelta();
-								const mergeResult = patches.length > 0
-									? await mergeDeltaPatches(effectiveCwd, patches)
-									: { success: true, appliedPatches: [], failedPatches: [] };
-								result.mergeResult = mergeResult;
-								if (!mergeResult.success) {
-									result.exitCode = 1;
-									result.stopReason = "error";
-									result.errorMessage = `Patch merge failed: ${mergeResult.error || "unknown error"}`;
-									result.stderr = result.stderr || result.errorMessage;
-								}
+							if (isolation) {
+								await mergeSuccessfulIsolation(isolation, effectiveCwd, result, batchSignal, true);
 							}
 							return result;
 						} finally {
@@ -2461,18 +2493,8 @@ export default function (pi: ExtensionAPI) {
 								questionCtx: ctx,
 							},
 						);
-						if (isolation && result.exitCode === 0) {
-							const patches = await isolation.captureDelta();
-							if (patches.length > 0) {
-								const mergeResult = await mergeDeltaPatches(effectiveCwd, patches);
-								result.mergeResult = mergeResult;
-								if (!mergeResult.success) {
-									result.exitCode = 1;
-									result.stopReason = "error";
-									result.errorMessage = `Patch merge failed: ${mergeResult.error || "unknown error"}`;
-									result.stderr = result.stderr || result.errorMessage;
-								}
-							}
+						if (isolation) {
+							await mergeSuccessfulIsolation(isolation, effectiveCwd, result);
 						}
 						return result;
 					} finally {
@@ -2610,19 +2632,9 @@ export default function (pi: ExtensionAPI) {
 						);
 					finalResults = [result];
 
-					// Cancellation must not merge a partially edited isolated worktree.
-					if (isolation && result.stopReason !== "aborted") {
-						const patches = await isolation.captureDelta();
-						if (patches.length > 0) {
-							mergeResult = await mergeDeltaPatches(effectiveCwd, patches);
-							result.mergeResult = mergeResult;
-							if (!mergeResult.success) {
-								result.exitCode = 1;
-								result.stopReason = "error";
-								result.errorMessage = `Patch merge failed: ${mergeResult.error || "unknown error"}`;
-								result.stderr = result.stderr || result.errorMessage;
-							}
-						}
+					// Successful foreground children may merge only before the turn is cancelled.
+					if (isolation) {
+						mergeResult = await mergeSuccessfulIsolation(isolation, effectiveCwd, result, signal);
 					}
 
 					const isError = result.exitCode !== 0 || result.stopReason === "error" || result.stopReason === "aborted";

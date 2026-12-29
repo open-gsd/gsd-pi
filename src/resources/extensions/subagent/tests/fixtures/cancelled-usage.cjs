@@ -50,3 +50,14 @@ if (process.env.FIXTURE_CHILD_ABORT === "1") {
 		process.exitCode = 0;
 	}, 20);
 }
+
+if (process.env.FIXTURE_CHILD_FINISH) {
+	const poll = setInterval(() => {
+		if (!fs.existsSync(path.join(dir, "child-abort-now"))) return;
+		clearInterval(poll);
+		clearTimeout(deadline);
+		const reason = process.env.FIXTURE_CHILD_FINISH;
+		emit("child finished", 0.02, reason);
+		process.exitCode = reason === "error" ? 1 : 0;
+	}, 20);
+}
