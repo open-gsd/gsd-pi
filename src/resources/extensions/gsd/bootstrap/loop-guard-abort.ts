@@ -18,8 +18,8 @@ import { logWarning } from "../workflow-logger.js";
  * PauseAutoOptions.loopGuard without an ErrorContext, so the
  * unit resolves as a bare pause-origin cancellation.
  *
- * Auto-mode only: interactive sessions have no unit to land in a repair
- * state, so they keep the plain block-as-error behavior.
+ * Only auto mode has a unit to pause. Outside auto mode register-hooks
+ * checks the whole response for repeated refusals at turn_end.
  */
 
 let abortInFlight = false;

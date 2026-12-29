@@ -16,6 +16,7 @@ const CHARS_PER_TOKEN = 3.5;
 const ESTIMATED_IMAGE_CHARS = 4800;
 
 export function calculateContextTokens(usage: Usage): number {
+	if (usage.liveContextTokens && usage.liveContextTokens > 0) return usage.liveContextTokens;
 	return usage.totalTokens || usage.input + usage.output + usage.cacheRead + usage.cacheWrite;
 }
 

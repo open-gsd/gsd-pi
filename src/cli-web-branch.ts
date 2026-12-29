@@ -154,7 +154,7 @@ export function parseCliArgs(argv: string[]): CliFlags {
     } else if (arg === '--append-system-prompt' && i + 1 < args.length) {
       flags.appendSystemPrompt = args[++i]
     } else if (arg === '--tools' && i + 1 < args.length) {
-      flags.tools = args[++i].split(',')
+      flags.tools = args[++i].split(',').map(name => name.trim()).filter(Boolean)
     } else if (arg === '--bare') {
       // Forwarded by the headless orchestrator / MCP session manager to the
       // spawned RPC child (`--mode rpc ... --bare`); must parse at top level.

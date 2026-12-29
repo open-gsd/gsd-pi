@@ -43,6 +43,8 @@ Or inside a session: `/login`
 export ANTHROPIC_API_KEY="sk-ant-..."
 ```
 
+GSD has no built-in models for Claude on Google Cloud (Vertex AI); to use it, run a proxy and add it as a [custom provider](custom-models.md).
+
 ### Cursor Agent
 
 Use Cursor Agent when you want GSD to route model calls through Cursor's local `cursor-agent` CLI and your existing Cursor session. The provider id is `cursor-agent`; its default model is `composer-2.5`.
@@ -148,13 +150,6 @@ export AWS_BEARER_TOKEN_BEDROCK="..."
 ```
 
 ECS task roles and IRSA (Kubernetes) are also detected automatically.
-
-### Anthropic on Vertex AI
-
-```bash
-gcloud auth application-default login
-export ANTHROPIC_VERTEX_PROJECT_ID="my-project-id"
-```
 
 ### Azure OpenAI
 

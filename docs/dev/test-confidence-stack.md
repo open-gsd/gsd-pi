@@ -15,6 +15,7 @@ This document maps **what protects what** across local scripts and CI. Use it wh
 | Coverage thresholds | `npm run test:coverage` | `Coverage report` workflow | Separate workflow |
 | Docker paths changed | `npm run test:e2e:docker` | `package-e2e` Docker e2e step | Yes when triggered |
 | Portability paths changed | Windows job + package tests | `windows-portability` | Yes when triggered |
+| External CLI tool results | `GSD_SMOKE_BINARY="$PWD/dist/loader.js" pnpm run test:e2e:external-cli` | Linux `package-e2e` and the `external-cli-provider` matrix | Yes when `heavy-code-changed` |
 | Windows smoke (experimental) | `npm run test:e2e:windows-smoke` | `windows-smoke-e2e` | **Warn only** (`continue-on-error`) |
 
 **Node 26+:** `c8` depends on `yargs` v17, which breaks under Node 26’s module resolution. The repo pins `yargs@^18` via `package.json` `overrides` (CI uses Node 24).
@@ -65,6 +66,8 @@ Three Linux jobs restore the build and run in parallel.
 1. `unit` splits the compiled files across three runners. Part 1 runs the isolated performance baseline first. Each part checks the completed file list.
 2. `integration` installs Chromium and runs the integration suites.
 3. `package-e2e` runs extension type checks, package validation, workspace and extension coverage checks, package tests, `@gsd/pi-ai`, daemon tests, e2e and G8. Docker e2e runs when `docker-changed=true`.
+
+The required `external-cli-provider` matrix checks Claude Code text and JSON print on Windows and macOS using the portable build and the published native engine. Linux runs the same file in `test:e2e` and also covers one headless auto turn and a synthetic Cursor replay. The [provider fixture](../../tests/e2e/README.md#external-cli-providers) uses a loopback API and needs no sign-in. NPM Publish runs it against the installed prerelease and again against the release build before publishing.
 
 For `portability-changed=true`, `package-e2e` sets up the same Rust toolchain and cache as `build` before running native package tests. Other changes skip those native tests.
 

@@ -5,6 +5,7 @@
 **Author:** Jeremy (@jeremymcs)
 **Related:** ADR-005 (multi-model provider tool strategy), Issue #4478, Issue #4384
 **Prior art:** PR #2235 (doctor-side Brave warning fix — did not touch native-search)
+**Current state (2026-12-28):** `anthropic-vertex` is no longer a built-in provider or a registered API; the text below describes the state when this decision was made.
 
 ## Context
 

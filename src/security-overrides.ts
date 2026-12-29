@@ -20,8 +20,8 @@ export function applySecurityOverrides(settingsManager: SettingsManager): void {
       setAllowedCommandPrefixes(prefixes)
     }
   } else {
-    const settingsPrefixes = settingsManager.getAllowedCommandPrefixes()
-    if (settingsPrefixes && settingsPrefixes.length > 0) {
+    const settingsPrefixes = settingsManager.getGlobalSettings().allowedCommandPrefixes
+    if (Array.isArray(settingsPrefixes)) {
       setAllowedCommandPrefixes(settingsPrefixes)
     }
   }

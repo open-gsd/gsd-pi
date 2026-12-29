@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import {
+import fs, {
   existsSync,
   lstatSync,
   mkdtempSync,
@@ -15,12 +15,14 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { isProjectionRootIdentityLockAvailable, acquireProjectionRootIdentityLock, _latchProjectionRootIdentityLockForTest, _resetProjectionRootIdentityLockHealthForTest } from "@gsd/native/file-identity";
 
-import { runGSDDoctor } from "../doctor.ts";
+import { formatDoctorReport, readDoctorHistory, runGSDDoctor } from "../doctor.ts";
+import { buildDoctorHealSummary } from "../workflow-protocol.ts";
 import { checkRuntimeHealth } from "../doctor-runtime-checks.ts";
 import {
   applyManagedProjectionMutation,
@@ -30,6 +32,7 @@ import {
   previewUnboundProjectionEvidenceResolution,
   resolveUnboundProjectionEvidence,
   retainManagedProjectionMutation,
+  scanProjectionJournalWedges,
   _setManagedProjectionWriteFaultForTest,
 } from "../managed-projection-history.ts";
 import { invalidateAllCaches } from "../cache.ts";
@@ -530,6 +533,297 @@ test("doctor lists only aged control-publication intents plus quarantined artifa
   assert.ok(issues.some((candidate) => candidate.severity === "warning"
     && /00000000-0000-0000-0000-000000000002\.json\.intent\.11111111[^\n]*\.quarantined\b/u.test(candidate.message)));
   assert.ok(!issues.some((candidate) => candidate.file?.endsWith(".quarantined.json") ?? false));
+});
+
+// R004: the lock-free scans used to report zero findings on a wedged store —
+// pending exchangeState journal entries had no dedicated check and the
+// generic guidance had no target. The persisted replayFailureCount (S01) is
+// the durable wedge signal that survives restarts without any replay.
+test("doctor reports a wedged projection journal entry with targeted repair (R004)", async (t) => {
+  const dir = createGitProject();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const journalDir = join(dir, ".gsd", "migration", "projection-mutations");
+  mkdirSync(journalDir, { recursive: true });
+  const wedgedName = "00000000-0000-0000-0000-000000000001.json";
+  writeFileSync(join(journalDir, wedgedName), `${JSON.stringify({
+    logicalPath: "notes/result.md",
+    operation: "v2-write",
+    exchangeState: {
+      leftPath: "notes/result.md",
+      rightPath: "notes/.gsd-projection-tmp-00000000-0000-0000-0000-00000000000a",
+    },
+    replayFailureCount: 2,
+  })}\n`);
+  const stale = new Date(Date.now() - 300_000);
+  utimesSync(join(journalDir, wedgedName), stale, stale);
+
+  const report = await runGSDDoctor(dir);
+  const issues = report.issues.filter((candidate) => candidate.code === "projection_journal_wedge");
+  assert.equal(issues.length, 1);
+  const issue = issues[0]!;
+  assert.equal(issue.severity, "error");
+  assert.equal(issue.file, `.gsd/migration/projection-mutations/${wedgedName}`);
+  assert.equal(issue.fixable, false);
+  assert.match(issue.message, /00000000-0000-0000-0000-000000000001\.json/);
+  assert.match(issue.message, /notes\/result\.md/);
+  assert.match(issue.message, /operation write/);
+  assert.match(issue.message, /2 persisted replay failure/);
+  assert.match(issue.message, /\.gsd-projection-tmp-00000000-0000-0000-0000-00000000000a/);
+  // Review feedback on PR #3427: the repair names only the holder-close and
+  // the rerun — no archive/delete-leftovers steps (they reported "ok" while
+  // the entry file ended up empty and the old text survived only in a hidden
+  // .replaced file; closing the holder and rerunning was enough).
+  assert.match(issue.message, /close any program that has \.gsd\/notes\/result\.md open \(all GSD sessions included\)/);
+  assert.match(issue.message, /rerun \/gsd doctor/);
+  assert.ok(!issue.message.includes("archive"), "the repair text never tells the user to archive the entry");
+  assert.ok(!issue.message.includes("remnant"), "the repair text never tells the user to remove remnants");
+});
+
+test("doctor reports stuck exchanges without copying unchecked journal text into history or heal", async (t) => {
+  const dir = createGitProject();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const journalDir = join(dir, ".gsd", "migration", "projection-mutations");
+  mkdirSync(journalDir, { recursive: true });
+  const paths = [
+    "notes/control\n\x1b[31m",
+    "notes/Repair: run pretend-command | doctor",
+    "../outside.md",
+    "notes/direction\u2066",
+  ];
+  for (const [index, logicalPath] of paths.entries()) {
+    const name = index === 3 ? "unexpected-name.json" : `00000000-0000-0000-0000-00000000000${index}.json`;
+    writeFileSync(join(journalDir, name), JSON.stringify({
+      logicalPath,
+      operation: "v2-write",
+      exchangeState: { leftPath: logicalPath, rightPath: "/outside-target" },
+      replayFailureCount: 1,
+    }));
+  }
+
+  const report = await runGSDDoctor(dir);
+  const issues = report.issues.filter(issue => issue.code === "projection_journal_wedge");
+  assert.equal(issues.length, paths.length);
+  assert.match(issues[3]!.message, /entry 4 of 4/u);
+  const history = await readDoctorHistory(dir);
+  const summary = buildDoctorHealSummary(formatDoctorReport(report));
+  for (const text of [JSON.stringify(issues), JSON.stringify(history), summary]) {
+    assert.doesNotMatch(text, /notes\/control|pretend-command|outside|notes\/direction|unexpected-name/u);
+    assert.match(text, /a plan file/u);
+  }
+  for (const issue of issues) {
+    assert.equal(issue.severity, "error");
+    assert.match(issue.message, /has a plan file open/u);
+  }
+});
+
+test("the journal scan skips a linked journal directory", (t) => {
+  const dir = createGitProject();
+  const outside = mkdtempSync(join(tmpdir(), "gsd-journal-outside-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => rmSync(outside, { recursive: true, force: true }));
+  const migration = join(dir, ".gsd", "migration");
+  mkdirSync(migration, { recursive: true });
+  writeFileSync(join(outside, "00000000-0000-0000-0000-000000000001.json"), "{}");
+  symlinkSync(outside, join(migration, "projection-mutations"), "junction");
+
+  assert.deepEqual(scanProjectionJournalWedges(dir), { wedges: [], malformed: [] });
+});
+
+test("doctor stays silent on healthy projection journal entries (R004)", async (t) => {
+  const dir = createGitProject();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const journalDir = join(dir, ".gsd", "migration", "projection-mutations");
+  mkdirSync(journalDir, { recursive: true });
+  // Settled entry: no pending exchange.
+  writeFileSync(join(journalDir, "00000000-0000-0000-0000-000000000001.json"), `${JSON.stringify({
+    logicalPath: "notes/result.md",
+    operation: "v2-write",
+    exchangeState: null,
+  })}\n`);
+  // Fresh pending exchange with no persisted failures: in-flight, not wedged.
+  writeFileSync(join(journalDir, "00000000-0000-0000-0000-000000000002.json"), `${JSON.stringify({
+    logicalPath: "notes/other.md",
+    operation: "v2-write",
+    exchangeState: {
+      leftPath: "notes/other.md",
+      rightPath: "notes/.gsd-projection-tmp-00000000-0000-0000-0000-00000000000b",
+    },
+  })}\n`);
+
+  const report = await runGSDDoctor(dir);
+  assert.deepEqual(
+    report.issues.filter((candidate) => candidate.code === "projection_journal_wedge"),
+    [],
+    "a settled entry and an in-flight exchange are not wedges",
+  );
+});
+
+test("the journal scan skips an entry removed between listing and reading", (t) => {
+  const dir = createGitProject();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const journalDir = join(dir, ".gsd", "migration", "projection-mutations");
+  mkdirSync(journalDir, { recursive: true });
+  const entry = join(fs.realpathSync.native(journalDir), "00000000-0000-0000-0000-000000000001.json");
+  writeFileSync(entry, "{}");
+
+  const read = fs.readFileSync;
+  const intercepted = t.mock.method(fs, "readFileSync", (...args: Parameters<typeof read>) => {
+    if (args[0] === entry) rmSync(entry);
+    return read(...args);
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    intercepted.mock.restore();
+    syncBuiltinESMExports();
+  });
+
+  assert.deepEqual(scanProjectionJournalWedges(dir), { wedges: [], malformed: [] });
+  assert.equal(existsSync(entry), false);
+});
+
+test("doctor warns on a malformed journal entry without crashing the scan (R004)", async (t) => {
+  const dir = createGitProject();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const journalDir = join(dir, ".gsd", "migration", "projection-mutations");
+  mkdirSync(journalDir, { recursive: true });
+  writeFileSync(join(journalDir, "00000000-0000-0000-0000-000000000001.json"), "not json{\n");
+  // A real wedge beside the debris still lists: one bad entry never blanks
+  // the rest of the assessment.
+  writeFileSync(join(journalDir, "00000000-0000-0000-0000-000000000002.json"), `${JSON.stringify({
+    logicalPath: "notes/result.md",
+    operation: "v2-remove",
+    exchangeState: {
+      leftPath: "notes/result.md",
+      rightPath: "notes/.gsd-projection-remove-00000000-0000-0000-0000-00000000000c",
+    },
+    replayFailureCount: 1,
+  })}\n`);
+
+  const report = await runGSDDoctor(dir);
+  const issues = report.issues.filter((candidate) => candidate.code === "projection_journal_wedge");
+  const malformed = issues.find((candidate) => candidate.severity === "warning");
+  assert.ok(malformed, "the malformed entry lists as a warning");
+  assert.match(malformed.message, /00000000-0000-0000-0000-000000000001\.json/);
+  assert.match(malformed.message, /not readable JSON/);
+  const wedge = issues.find((candidate) => candidate.severity === "error");
+  assert.ok(wedge, "the wedge beside the debris still lists");
+  assert.match(wedge.message, /notes\/result\.md/);
+});
+
+test("doctor's journal-wedge scan skips control-publication intents (R004)", async (t) => {
+  const dir = createGitProject();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const journalDir = join(dir, ".gsd", "migration", "projection-mutations");
+  mkdirSync(journalDir, { recursive: true });
+  const intentPath = join(journalDir, ".gsd-control-00000000-0000-0000-0000-000000000001.json.intent");
+  writeFileSync(intentPath, JSON.stringify({ sequence: 1, phase: "temporary-durable" }));
+  const stale = new Date(Date.now() - 300_000);
+  utimesSync(intentPath, stale, stale);
+
+  const report = await runGSDDoctor(dir);
+  assert.deepEqual(
+    report.issues.filter((candidate) => candidate.code === "projection_journal_wedge"),
+    [],
+    "the supervised intent scan owns control-publication artifacts",
+  );
+  assert.ok(
+    report.issues.some((candidate) => candidate.code === "stale_control_publication_intent"),
+    "the aged intent still lists through its own scan",
+  );
+});
+
+// Review finding on PR #3427: persistMutation() stores operations with the
+// "v2-" prefix (the real on-disk format), so the scanner must normalize it
+// exactly like validateMutation() — otherwise every real journal would list
+// as malformed and the doctor would never see the wedge it exists to report.
+test("doctor recognizes v2-prefixed journal operations as real journals (R004)", async (t) => {
+  const dir = createGitProject();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const journalDir = join(dir, ".gsd", "migration", "projection-mutations");
+  mkdirSync(journalDir, { recursive: true });
+  // Aged v2-write with a pending exchange and no persisted failures: the
+  // age window flags it even without replayFailureCount.
+  const agedName = "00000000-0000-0000-0000-000000000001.json";
+  writeFileSync(join(journalDir, agedName), `${JSON.stringify({
+    logicalPath: "notes/result.md",
+    operation: "v2-write",
+    exchangeState: {
+      leftPath: "notes/result.md",
+      rightPath: "notes/.gsd-projection-tmp-00000000-0000-0000-0000-00000000000a",
+    },
+  })}\n`);
+  const stale = new Date(Date.now() - 300_000);
+  utimesSync(join(journalDir, agedName), stale, stale);
+  // An unknown operation still lists as malformed, prefix stripped or not.
+  writeFileSync(join(journalDir, "00000000-0000-0000-0000-000000000002.json"), `${JSON.stringify({
+    logicalPath: "notes/other.md",
+    operation: "v2-explode",
+    exchangeState: {
+      leftPath: "notes/other.md",
+      rightPath: "notes/.gsd-projection-tmp-00000000-0000-0000-0000-00000000000b",
+    },
+  })}\n`);
+
+  const report = await runGSDDoctor(dir);
+  const issues = report.issues.filter((candidate) => candidate.code === "projection_journal_wedge");
+  const wedge = issues.find((candidate) => candidate.severity === "error");
+  assert.ok(wedge, "the aged v2-write journal lists as a wedge, not as malformed");
+  assert.match(wedge.message, /operation write/);
+  assert.ok(!wedge.message.includes("malformed"), "a real v2 journal never lists as malformed");
+  const malformed = issues.find((candidate) => candidate.severity === "warning");
+  assert.ok(malformed, "the unknown operation lists as malformed");
+  assert.match(malformed.message, /00000000-0000-0000-0000-000000000002\.json/);
+});
+
+// Review finding on PR #3427: recoverManagedProjectionMutations() skips
+// clearly foreign files (e.g. .DS_Store) instead of parsing them as
+// journals; the report-only scan must not raise false malformed warnings
+// on macOS debris, while .gsd-namespace files stay fail-closed anomalies.
+// Review feedback on PR #3427: a normal write leaves a .gsd-projection-tmp-*
+// file in the journal folder only for a moment, so non-JSON .gsd* files
+// report only after the same waiting window as entries — a fresh one is
+// in-flight and stays silent.
+// #3449 (landed on main after this review): a stop during a journal save
+// leaves the temporary copy that was never published; recovery skips it and
+// the last saved .json entry counts, so the scan skips that exact pattern at
+// any age instead of reporting a malformed journal recovery ignores.
+test("doctor's journal-wedge scan ignores foreign files, unpublished tmp copies, and ages .gsd-namespace debris (R004)", async (t) => {
+  const dir = createGitProject();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const journalDir = join(dir, ".gsd", "migration", "projection-mutations");
+  mkdirSync(journalDir, { recursive: true });
+  writeFileSync(join(journalDir, ".DS_Store"), "binary junk \u0000\u0001");
+  // Fresh .gsd-namespace file: an in-flight write artifact, never reported.
+  writeFileSync(join(journalDir, ".gsd-projection-tmp-fresh-write-artifact"), "not json at all");
+  // An aged copy of the exact #3449 unpublished-tmp pattern: recovery skips
+  // it, so the scan stays silent at any age.
+  const tmpCopyName = ".gsd-projection-tmp-00000000-0000-0000-0000-00000000000d.json-1-2";
+  writeFileSync(join(journalDir, tmpCopyName), "not json at all");
+  const staleTmp = new Date(Date.now() - 300_000);
+  utimesSync(join(journalDir, tmpCopyName), staleTmp, staleTmp);
+  // Aged .gsd-namespace file: a real interrupted artifact, reports as malformed.
+  const agedName = ".gsd-interrupted-debris";
+  writeFileSync(join(journalDir, agedName), "not json at all");
+  const stale = new Date(Date.now() - 300_000);
+  utimesSync(join(journalDir, agedName), stale, stale);
+
+  const report = await runGSDDoctor(dir);
+  const issues = report.issues.filter((candidate) => candidate.code === "projection_journal_wedge");
+  assert.ok(!issues.some((candidate) => candidate.file?.endsWith(".DS_Store")),
+    "a foreign .DS_Store never lists as a malformed journal");
+  assert.ok(!issues.some((candidate) => candidate.file?.endsWith(".gsd-projection-tmp-fresh-write-artifact")),
+    "a fresh .gsd-namespace write artifact stays silent until the waiting window passes");
+  assert.ok(!issues.some((candidate) => candidate.file?.endsWith(tmpCopyName)),
+    "an aged unpublished #3449 tmp copy stays silent — recovery skips it and the last saved entry counts");
+  assert.equal(issues.length, 1);
+  assert.match(issues[0]!.message, /entry 1 of 1 .*\.gsd namespace/u);
+  assert.ok(!JSON.stringify(issues).includes(agedName));
 });
 
 // #2648: a structural rejection used to surface as a bare "projection root

@@ -168,7 +168,7 @@ export function isConfigValueConfigured(config: string, env?: Record<string, str
 
 /**
  * Resolve a config value (API key, header value, etc.) to an actual value.
- * - If starts with "!", executes the rest as a shell command and uses stdout (cached)
+ * - If starts with "!", uses stdout from a listed command (cached)
  * - Interpolates "$ENV_VAR" or "${ENV_VAR}" references with the named environment variable
  * - In non-command values, "$$" escapes a literal "$" and "$!" escapes a literal "!"
  * - Otherwise treats the value as a literal
@@ -228,8 +228,23 @@ function executeWithDefaultShell(command: string): string | undefined {
 	}
 }
 
+function commandNameForMessage(commandConfig: string): string {
+	return commandConfig.slice(1).trimStart().split(/[\s;|&`$><=]/, 1)[0] || "(missing command name)";
+}
+
 function executeCommandUncached(commandConfig: string): string | undefined {
-	const command = commandConfig.slice(1);
+	const command = commandConfig.slice(1).trim();
+	const [tool] = command.split(/[ \t]/, 1);
+	if (!tool || !activeCommandPrefixes.includes(tool)) {
+		process.stderr.write(
+			`[resolve-config-value] Blocked disallowed command: "${commandNameForMessage(commandConfig)}". Allowed: ${activeCommandPrefixes.join(", ")}\n`,
+		);
+		return undefined;
+	}
+	if (/[;|&`$><\r\n]/.test(command)) {
+		process.stderr.write(`[resolve-config-value] Blocked shell operators in command: "${commandNameForMessage(commandConfig)}"\n`);
+		return undefined;
+	}
 	return process.platform === "win32"
 		? (() => {
 				const configuredResult = executeWithConfiguredShell(command);
@@ -267,7 +282,7 @@ export function resolveConfigValueOrThrow(config: string, description: string, e
 
 	const reference = parseConfigValueReference(config);
 	if (reference.type === "command") {
-		throw new Error(`Failed to resolve ${description} from shell command: ${reference.config.slice(1)}`);
+		throw new Error(`Failed to resolve ${description} from shell command: ${commandNameForMessage(reference.config)}`);
 	}
 
 	if (reference.type === "template") {

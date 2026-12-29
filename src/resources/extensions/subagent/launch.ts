@@ -168,7 +168,7 @@ export function buildSubagentProcessArgs(
 	// Reasoning effort travels with the model (ADR-026 / #508). The child CLI
 	// validates `--thinking` and clamps to the resolved model at dispatch.
 	if (thinkingSelection.requested) args.push("--thinking", thinkingSelection.requested);
-	if (agent.tools && agent.tools.length > 0) args.push("--tools", agent.tools.join(","));
+	if (agent.tools) args.push("--tools", agent.tools.join(","));
 	if (tmpPromptPath) args.push("--append-system-prompt", tmpPromptPath);
 	args.push(`Task: ${task}`);
 	return args;

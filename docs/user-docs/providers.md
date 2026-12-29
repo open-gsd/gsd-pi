@@ -16,7 +16,6 @@ Step-by-step setup instructions for every LLM provider GSD supports. If you ran 
   - [Mistral](#mistral)
   - [GitHub Copilot](#github-copilot)
   - [Amazon Bedrock](#amazon-bedrock)
-  - [Anthropic on Vertex AI](#anthropic-on-vertex-ai)
   - [Azure OpenAI](#azure-openai)
 - [Local Providers](#local-providers)
   - [Ollama](#ollama)
@@ -152,6 +151,8 @@ From inside a GSD session, check that the MCP server is reachable:
 /gsd mcp status
 ```
 
+GSD has no built-in models for Claude on Google Cloud (Vertex AI); to use it, run a proxy and add it as a [custom provider](./custom-models.md).
+
 ### Cursor Agent
 
 Use Cursor Agent when you want GSD to route model calls through Cursor's local `cursor-agent` CLI and your existing Cursor session. The provider id is `cursor-agent`; its default model is `composer-2.5`.
@@ -219,6 +220,8 @@ Or run `gsd config`, choose "Paste an API key", then "OpenRouter".
 
 Inside a GSD session, type `/model` and select an OpenRouter model. Models are prefixed with `openrouter/` (e.g., `openrouter/anthropic/claude-sonnet-4`).
 
+If you saved a name that starts with a known provider and want to keep using OpenRouter, add `openrouter/`. For example, change `openai/x` to `openrouter/openai/x`. For other gateways, add the gateway’s own prefix.
+
 **Optional — Add custom OpenRouter models via `models.json`:**
 
 If you want models not in the built-in list, add them to `~/.gsd/agent/models.json`:
@@ -228,7 +231,7 @@ If you want models not in the built-in list, add them to `~/.gsd/agent/models.js
   "providers": {
     "openrouter": {
       "baseUrl": "https://openrouter.ai/api/v1",
-      "apiKey": "OPENROUTER_API_KEY",
+      "apiKey": "$OPENROUTER_API_KEY",
       "api": "openai-completions",
       "models": [
         {
@@ -246,7 +249,7 @@ If you want models not in the built-in list, add them to `~/.gsd/agent/models.js
 }
 ```
 
-Note: the `apiKey` field here is the *name* of the environment variable, not the literal key. GSD resolves it automatically. You can also use a literal value or a shell command (see [Value Resolution](./custom-models.md#value-resolution)).
+Use `$OPENROUTER_API_KEY` to read the value of the `OPENROUTER_API_KEY` environment variable. You can also use a literal value or a shell command (see [Value Resolution](./custom-models.md#value-resolution)).
 
 **Optional — Route through specific providers:**
 
@@ -338,19 +341,6 @@ export AWS_BEARER_TOKEN_BEDROCK="..."
 ECS task roles and IRSA (Kubernetes) are also detected automatically.
 
 Set `AWS_REGION` (or `AWS_DEFAULT_REGION` if unset) when a model is listed only under inference profiles. For an unprefixed model ID, GSD tries a matching regional profile first. In supported commercial regions it can fall back to a global profile, which can process requests in other regions. GovCloud never uses that fallback. To control the choice or if GSD can’t choose, select a listed profile explicitly with `/model`.
-
-### Anthropic on Vertex AI
-
-Uses Google Cloud Application Default Credentials:
-
-```bash
-gcloud auth application-default login
-export ANTHROPIC_VERTEX_PROJECT_ID="my-project-id"
-```
-
-Or set `GOOGLE_CLOUD_PROJECT` and ensure ADC credentials exist at `~/.config/gcloud/application_default_credentials.json`.
-
-Supported Claude-on-Vertex models are built in and appear automatically once Vertex auth is configured. You do not need a `models.json` entry unless you want to override metadata or route through a proxy.
 
 ### Azure OpenAI
 
@@ -511,7 +501,7 @@ This writes `~/.gsd/agent/models.json` for you automatically.
   "providers": {
     "my-provider": {
       "baseUrl": "https://my-endpoint.example.com/v1",
-      "apiKey": "MY_PROVIDER_API_KEY",
+      "apiKey": "$MY_PROVIDER_API_KEY",
       "api": "openai-completions",
       "models": [
         {
@@ -536,7 +526,7 @@ This writes `~/.gsd/agent/models.json` for you automatically.
   "providers": {
     "litellm-proxy": {
       "baseUrl": "https://litellm.example.com/v1",
-      "apiKey": "MY_API_KEY",
+      "apiKey": "$MY_API_KEY",
       "api": "openai-completions",
       "headers": {
         "x-custom-header": "value"

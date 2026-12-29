@@ -41,9 +41,6 @@ importers:
       '@anthropic-ai/sdk':
         specifier: ^0.91.1
         version: 0.91.1(zod@4.6.7)
-      '@anthropic-ai/vertex-sdk':
-        specifier: ^0.14.4
-        version: 0.14.4(zod@4.6.7)
       '@aws-sdk/client-bedrock-runtime':
         specifier: ^3.983.0
         version: 3.1048.0
@@ -200,20 +197,20 @@ importers:
         specifier: 0.3.6
         version: 0.3.6
       '@opengsd/engine-darwin-arm64':
-        specifier: 1.24.0
-        version: 1.24.0
+        specifier: 1.24.1
+        version: 1.24.1
       '@opengsd/engine-darwin-x64':
-        specifier: 1.24.0
-        version: 1.24.0
+        specifier: 1.24.1
+        version: 1.24.1
       '@opengsd/engine-linux-arm64-gnu':
-        specifier: 1.24.0
-        version: 1.24.0
+        specifier: 1.24.1
+        version: 1.24.1
       '@opengsd/engine-linux-x64-gnu':
-        specifier: 1.24.0
-        version: 1.24.0
+        specifier: 1.24.1
+        version: 1.24.1
       '@opengsd/engine-win32-x64-msvc':
-        specifier: 1.24.0
-        version: 1.24.0
+        specifier: 1.24.1
+        version: 1.24.1
       fsevents:
         specifier: ~2.3.3
         version: 2.3.3
@@ -862,9 +859,6 @@ packages:
     peerDependenciesMeta:
       zod:
         optional: true
-
-  '@anthropic-ai/vertex-sdk@0.14.4':
-    resolution: {integrity: sha512-BZUPRWghZxfSFtAxU563wH+jfWBPoedAwsVxG35FhmNsjeV8tyfN+lFriWhCpcZApxA4NdT6Soov+PzfnxxD5g==}
 
   '@ata-validator/native-darwin-arm64@1.61.3':
     resolution: {integrity: sha512-DC+iozKe5mNpsmT4MLuMxG2pIeGPVR3YBYuBmops0AF5UG6eSxg/X0484hW/Nmc2dil54+b4N41hIhS5U9rExg==}
@@ -2165,28 +2159,28 @@ packages:
     resolution: {integrity: sha512-ZLi+kb3ff554n2ndH4iEviVRWHI1t78LZu7qf/NSXkYf4STcl6vEnJ5A2FBhfUaTLVk/HRs09LzyFnySOkwpvQ==}
     engines: {bun: '>=1.4.4', node: '>=20'}
 
-  '@opengsd/engine-darwin-arm64@1.24.0':
-    resolution: {integrity: sha512-12/jA/qS6nmtEaKf82bzq9NNuLCss54aqhkYxKCtkJxM3t5bzbH/PKrRs+zKF8Hjf+acvTVW2v/0se3qCmQfUA==}
+  '@opengsd/engine-darwin-arm64@1.24.1':
+    resolution: {integrity: sha512-/9cWOKDfF0QaKW+mGvM10qYOvUkozZIxsp0aTCIG4/jA0uSL4+2/ozM1rKkbdHvVhF0bj7pRtbJ38cuE2vWpHA==}
     cpu: [arm64]
     os: [darwin]
 
-  '@opengsd/engine-darwin-x64@1.24.0':
-    resolution: {integrity: sha512-WMdQtQw8wEPKP3wuEjA5pY/+OnPZDpTRRFNhmRxN/9xWan2ZOemPjcFsD0DSljc2hy8Jg0V+tAm+xaXH/uB0bw==}
+  '@opengsd/engine-darwin-x64@1.24.1':
+    resolution: {integrity: sha512-tLKBGvnRiM/7JwWePwFkiD3eljSuJiPzUb7Coz4UzlwjM/3IXwWywLn69doRa8ZNjaYhKlWRWviNHMuXiI5QQA==}
     cpu: [x64]
     os: [darwin]
 
-  '@opengsd/engine-linux-arm64-gnu@1.24.0':
-    resolution: {integrity: sha512-638HMkC8AM4+Ik/L5ogpiL3mSxIYUFhMMNYjk8kbiW2GTyX4CQ27fOVDDhpwez051rtHt4FWkuAZcEywcTDi8Q==}
+  '@opengsd/engine-linux-arm64-gnu@1.24.1':
+    resolution: {integrity: sha512-jASVY6TlxsbDBJ7mw+LSxBxpD+mpw0iDBVTBeSQS+aph6joUYq0RoIHpPe13VfWt033hVSRU1X9gmcTekZqMEA==}
     cpu: [arm64]
     os: [linux]
 
-  '@opengsd/engine-linux-x64-gnu@1.24.0':
-    resolution: {integrity: sha512-j1j+MoKrFKZn+m6mZ8glr1p2k/5A102ZCrWfMczc/3FvNbJm/oA8gm6jyE+YkM+eyJIv9NfSwBhJROGNiPZ1Rg==}
+  '@opengsd/engine-linux-x64-gnu@1.24.1':
+    resolution: {integrity: sha512-1uC0gkzrz33P9QPbJ8E8o0CCjDaZ0xEaV59U6dCkKzOUgUK8HxntO9AB3jk9MRKHWht7jWMUTm9jNCQ0O4xKYw==}
     cpu: [x64]
     os: [linux]
 
-  '@opengsd/engine-win32-x64-msvc@1.24.0':
-    resolution: {integrity: sha512-7/iGBDOrkyUTk/zh95J9O7Dwq+p9IKzv3/aji83MAF8hcM108n90d0j4QaQK7ek0nPsd5Zphn4dm8yaG8rnctQ==}
+  '@opengsd/engine-win32-x64-msvc@1.24.1':
+    resolution: {integrity: sha512-/t7lIetaqngbP1kcRZzczW/cvGDC6LePzNIGjbrpS9fK1aI7mFzYPsCDU8dERHxVRpG4aMPUDbFndxInlXa1Ug==}
     cpu: [x64]
     os: [win32]
 
@@ -4410,10 +4404,6 @@ packages:
     resolution: {integrity: sha512-bTIgTsM2bWn3XklZISBTQX7ZSddGW+IO3bMdGaemHZ3tbqExMENHLx6kKZ/KlejgrMtj8q7wBItt51yegqalrA==}
     engines: {node: '>=18'}
 
-  gcp-metadata@6.1.1:
-    resolution: {integrity: sha512-a4tiq7E0/5fTjxPAaH4jpjkSv/uCaU2p5KC6HVGrvl0cDjA8iBZv4vv1gyzlmK0ZUKqwpOyQMKzZQe3lTit77A==}
-    engines: {node: '>=14'}
-
   gcp-metadata@8.1.2:
     resolution: {integrity: sha512-zV/5HKTfCeKWnxG0Dmrw51hEWFGfcF2xiXqcA3+J90WDuP0SvoiSO5ORvcBsifmx/FoIjgQN3oNOGaQ5PhLFkg==}
     engines: {node: '>=18'}
@@ -4485,14 +4475,6 @@ packages:
     resolution: {integrity: sha512-e27Z6EThmVNNvtYASwQxose/G57rkRuaRbQyxM2bvYLLX/GqWZ5chWq2EBoUchJbCc57eC9ArzO5wMsEmWftCw==}
     engines: {node: '>=18'}
 
-  google-auth-library@9.15.1:
-    resolution: {integrity: sha512-Jb6Z0+nvECVz+2lzSMt9u98UsoakXxA2HGHMCxh+so3n90XgYWkq5dur19JAJV7ONiJY22yBTyJB1TSkvPq9Ng==}
-    engines: {node: '>=14'}
-
-  google-logging-utils@0.0.2:
-    resolution: {integrity: sha512-NEgUnEcBiP5HrPzufUkBzJOD/Sxsco3rLNo1F1TNf7ieU8ryUzBhqba8r756CjLX7rn3fHl6iLEwPYuqpoKgQQ==}
-    engines: {node: '>=14'}
-
   google-logging-utils@1.1.3:
     resolution: {integrity: sha512-eAmLkjDjAFCVXg7A1unxHsLf961m6y17QFqXqAXGj/gVkKFrEICfStRfwUlGNfeCEjNRa32JEWOUTlYXPyyKvA==}
     engines: {node: '>=14'}
@@ -4503,10 +4485,6 @@ packages:
 
   graceful-fs@4.2.11:
     resolution: {integrity: sha512-RbJ5/jmFcNNCcDV5o9eTnBLJ/HszWV0P73bc+Ff4nS/rJj+YaS6IGyiOL0VoBYX+l1Wrl3k63h/KrH+nhJ0XvQ==}
-
-  gtoken@7.1.0:
-    resolution: {integrity: sha512-pCcEwRi+TKpMlxAQObHDQ56KawURgyAf6jtIY046fJ5tIv3zDe/LEIubckAO8fj6JnAxLdmWkUfNyulQ2iKdEw==}
-    engines: {node: '>=14.0.0'}
 
   has-bigints@1.1.0:
     resolution: {integrity: sha512-R3pbpkcIqv2Pm3dUwgjclDRVmWpTJW2DcMzcIhEXEx1oh/CEMObMm3KLmRJOdvhM7o4uQBnwr8pzRK2sJWIqfg==}
@@ -6365,14 +6343,6 @@ snapshots:
     optionalDependencies:
       zod: 4.6.7
 
-  '@anthropic-ai/vertex-sdk@0.14.4(zod@4.6.7)':
-    dependencies:
-      '@anthropic-ai/sdk': 0.91.1(zod@4.6.7)
-      google-auth-library: 9.15.1
-    transitivePeerDependencies:
-      - supports-color
-      - zod
-
   '@ata-validator/native-darwin-arm64@1.61.3':
     optional: true
 
@@ -7825,19 +7795,19 @@ snapshots:
 
   '@oh-my-pi/omptype@18.13.3': {}
 
-  '@opengsd/engine-darwin-arm64@1.24.0':
+  '@opengsd/engine-darwin-arm64@1.24.1':
     optional: true
 
-  '@opengsd/engine-darwin-x64@1.24.0':
+  '@opengsd/engine-darwin-x64@1.24.1':
     optional: true
 
-  '@opengsd/engine-linux-arm64-gnu@1.24.0':
+  '@opengsd/engine-linux-arm64-gnu@1.24.1':
     optional: true
 
-  '@opengsd/engine-linux-x64-gnu@1.24.0':
+  '@opengsd/engine-linux-x64-gnu@1.24.1':
     optional: true
 
-  '@opengsd/engine-win32-x64-msvc@1.24.0':
+  '@opengsd/engine-win32-x64-msvc@1.24.1':
     optional: true
 
   '@opengsd/gsd-browser@0.2.4': {}
@@ -10311,14 +10281,6 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  gcp-metadata@6.1.1:
-    dependencies:
-      gaxios: 7.1.4
-      google-logging-utils: 0.0.2
-      json-bigint: 1.0.0
-    transitivePeerDependencies:
-      - supports-color
-
   gcp-metadata@8.1.2:
     dependencies:
       gaxios: 7.1.4
@@ -10401,31 +10363,11 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  google-auth-library@9.15.1:
-    dependencies:
-      base64-js: 1.5.1
-      ecdsa-sig-formatter: 1.0.11
-      gaxios: 7.1.4
-      gcp-metadata: 6.1.1
-      gtoken: 7.1.0
-      jws: 4.0.1
-    transitivePeerDependencies:
-      - supports-color
-
-  google-logging-utils@0.0.2: {}
-
   google-logging-utils@1.1.3: {}
 
   gopd@1.2.0: {}
 
   graceful-fs@4.2.11: {}
-
-  gtoken@7.1.0:
-    dependencies:
-      gaxios: 7.1.4
-      jws: 4.0.1
-    transitivePeerDependencies:
-      - supports-color
 
   has-bigints@1.1.0: {}
 

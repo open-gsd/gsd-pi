@@ -131,7 +131,9 @@ function mergeExtensionWarnings(
 	warnings: Array<{ path: string; warning: string }>,
 ): void {
 	result.warnings = [
-		...new Map([...(result.warnings ?? []), ...warnings].map((warning) => [warning.path, warning])).values(),
+		...new Map(
+			[...(result.warnings ?? []), ...warnings].map((warning) => [warning.path || warning.warning, warning]),
+		).values(),
 	];
 }
 
@@ -333,7 +335,7 @@ export interface DefaultResourceLoaderOptions {
 	systemPrompt?: string;
 	appendSystemPrompt?: string[];
 	/** GSD host: reshape extension paths (merge installed dirs, registry filter, sort) before load. */
-	extensionPathsTransform?: (paths: string[]) => { paths: string[]; diagnostics?: string[] };
+	extensionPathsTransform?: (paths: string[], cliPaths: string[]) => { paths: string[]; diagnostics?: string[] };
 	extensionsOverride?: (base: LoadExtensionsResult) => LoadExtensionsResult;
 	skillsOverride?: (base: { skills: Skill[]; diagnostics: ResourceDiagnostic[] }) => {
 		skills: Skill[];
@@ -374,7 +376,7 @@ export class DefaultResourceLoader implements ResourceLoader {
 	private noContextFiles: boolean;
 	private systemPromptSource?: string;
 	private appendSystemPromptSource?: string[];
-	private extensionPathsTransform?: (paths: string[]) => { paths: string[]; diagnostics?: string[] };
+	private extensionPathsTransform?: (paths: string[], cliPaths: string[]) => { paths: string[]; diagnostics?: string[] };
 	private extensionsOverride?: (base: LoadExtensionsResult) => LoadExtensionsResult;
 	private skillsOverride?: (base: { skills: Skill[]; diagnostics: ResourceDiagnostic[] }) => {
 		skills: Skill[];
@@ -610,6 +612,16 @@ export class DefaultResourceLoader implements ResourceLoader {
 		const enabledPrompts = getEnabledPaths(resolvedPaths.prompts);
 		const enabledThemes = getEnabledPaths(resolvedPaths.themes);
 
+		// Package resolution puts project resources first. Keep bundled skills ahead of
+		// project Claude skills without changing the scope used by settings and diagnostics.
+		const projectClaudeDir = join(this.cwd, ".claude");
+		const skillRank = ({ metadata }: ResolvedResource): number => {
+			if (metadata.origin === "package") return 3;
+			if (metadata.source !== "auto") return 0;
+			if (metadata.scope === "project") return metadata.baseDir === projectClaudeDir ? 1 : 0;
+			return metadata.baseDir === this.agentDir ? 0 : 2;
+		};
+		enabledSkillResources.sort((a, b) => skillRank(a) - skillRank(b));
 		const enabledSkills = enabledSkillResources.map((resource) => this.mapSkillPath(resource, metadataByPath));
 
 		// Add CLI paths metadata
@@ -639,7 +651,7 @@ export class DefaultResourceLoader implements ResourceLoader {
 
 		const transformDiagnostics: string[] = [];
 		if (this.extensionPathsTransform) {
-			const transformed = this.extensionPathsTransform(extensionPaths);
+			const transformed = this.extensionPathsTransform(extensionPaths, cliEnabledExtensions);
 			extensionPaths = transformed.paths;
 			if (transformed.diagnostics?.length) {
 				transformDiagnostics.push(...transformed.diagnostics);

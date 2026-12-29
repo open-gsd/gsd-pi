@@ -18,7 +18,7 @@ The file reloads each time you open `/model` — no restart needed.
   "providers": {
     "my-provider": {
       "baseUrl": "https://my-endpoint.example.com/v1",
-      "apiKey": "MY_PROVIDER_API_KEY",
+      "apiKey": "$MY_PROVIDER_API_KEY",
       "api": "openai-completions",
       "models": [
         {
@@ -40,7 +40,7 @@ The file reloads each time you open `/model` — no restart needed.
 
 The `apiKey` field can be:
 
-- **An environment variable name**: `"OPENROUTER_API_KEY"` — GSD resolves it automatically
+- **An environment variable reference** — `"$OPENROUTER_API_KEY"` reads the value of `OPENROUTER_API_KEY`
 - **A literal value**: `"sk-abc123..."` — used directly
 - **A dummy value**: `"not-needed"` — for local servers that don't require auth
 
@@ -79,7 +79,7 @@ For proxies that need extra headers:
   "providers": {
     "litellm-proxy": {
       "baseUrl": "https://litellm.example.com/v1",
-      "apiKey": "MY_API_KEY",
+      "apiKey": "$MY_API_KEY",
       "api": "openai-completions",
       "headers": {
         "x-custom-header": "value"

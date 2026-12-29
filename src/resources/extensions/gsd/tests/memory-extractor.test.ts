@@ -280,3 +280,36 @@ for (const [account, access, enterpriseUrl, host] of [
     assert.equal(model.baseUrl, "https://model.invalid");
   });
 }
+
+for (const [id, name, temperature] of [
+  ['claude-haiku-4-5', 'Haiku 4.5', undefined],
+  ['us.anthropic.claude-haiku-5-5-v1:0', 'Haiku 5.5 (US)', undefined],
+  ['anthropic/Claude-Fable-5', 'Fable 5', undefined],
+  ['company-default', 'Claude Haiku 5.5', undefined],
+  ['small-model', 'Small Model', 0],
+  ['own-haiku', 'Own Haiku', 0],
+] as const) {
+  test(`memory extraction sends ${temperature === undefined ? 'no temperature' : 'temperature 0'} to ${id} (${name})`, async (t) => {
+    const model = {
+      id, name, provider: 'own-server', api: 'openai-completions', baseUrl: 'https://model.invalid/v1',
+      input: ['text'], contextWindow: 1000, maxTokens: 100,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    };
+    const bodies: Record<string, unknown>[] = [];
+    t.mock.method(globalThis, 'fetch', async (_input: unknown, init?: RequestInit) => {
+      bodies.push(JSON.parse(String(init?.body)));
+      return new Response(null, { status: 400 });
+    });
+    const call = buildMemoryLLMCall({
+      modelRegistry: {
+        getAvailable: () => [model],
+        getApiKeyAndHeaders: async () => ({ ok: true, apiKey: `key-${id}` }),
+      },
+    } as any);
+    assert.ok(call);
+    await call('summarize', 'example');
+    assert.equal(bodies.length, 1);
+    assert.equal(bodies[0].model, id);
+    assert.equal(bodies[0].temperature, temperature);
+  });
+}

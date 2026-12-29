@@ -21,8 +21,11 @@ import {
   type ProjectionRootIdentityLock,
 } from "@gsd/native/file-identity";
 
+import { isValidCompatMarker } from "./compat/compat-marker-validation.js";
+import { computeProjectionSha } from "./projection-content-hash.js";
 import { withProjectionMutationSync } from "./database-maintenance-fence.js";
-import { gsdProjectionRoot } from "./paths.js";
+import { gsdProjectionRoot, normalizeRealPath } from "./paths.js";
+import { nonPlainStatePath } from "./safe-path.js";
 import { classifyGsdLogicalPath } from "./projection-path-policy.js";
 import { shouldCopyDeleteOnRenameFailure } from "./projection-observation.js";
 
@@ -370,15 +373,33 @@ export function isStructuralProjectionRootError(error: unknown): boolean {
   return false;
 }
 
+class ProjectionRecordError extends Error {
+  readonly path: string;
+
+  constructor(path: string, reason: string, cause?: unknown) {
+    super(`${reason}: ${path}`, { cause });
+    this.path = path;
+  }
+}
+
+// JSON.parse can quote file contents. Keep its exception out of logs and notices.
+function parseProjectionJson(path: string, bytes: Buffer): unknown {
+  try {
+    return JSON.parse(bytes.toString("utf8"));
+  } catch {
+    throw new ProjectionRecordError(path, "Invalid JSON");
+  }
+}
+
 // Reads a protocol control file through the lock. Engine builds before #2648
 // reject a directory occupant with a bare, path-less "projection root
 // contains an unsupported node", which leaves the node unidentifiable once
 // the tree has changed. Name the obstructed logical path the way the
 // write-target obstruction gate does. The kind probe runs only after a
 // failed read, so the healthy path costs nothing.
-function readProjectionControlFile(handle: ProjectionRootIdentityLock, logicalPath: string): Buffer {
+function readProjectionControlFile(handle: ProjectionRootIdentityLock, logicalPath: string): unknown {
   try {
-    return handle.readFile(logicalPath);
+    return parseProjectionJson(logicalPath, handle.readFile(logicalPath));
   } catch (error) {
     if (!isStructuralProjectionRootError(error)) throw error;
     let occupantKind: string;
@@ -388,10 +409,7 @@ function readProjectionControlFile(handle: ProjectionRootIdentityLock, logicalPa
       throw error;
     }
     if (occupantKind !== "directory") throw error;
-    throw new Error(
-      `managed projection control file is obstructed by a directory: ${logicalPath}`,
-      { cause: error },
-    );
+    throw new ProjectionRecordError(logicalPath, "managed projection control file is obstructed by a directory", error);
   }
 }
 
@@ -559,6 +577,158 @@ function quarantineStaleControlPublicationIntents(targetRoot: string): boolean {
   });
 }
 
+// Wedge-detection floor for pending projection-journal exchanges (R004).
+// Same derivation as CONTROL_INTENT_QUARANTINE_MIN_AGE_MS (2x the 61s
+// transient replay backoff schedule) doubled again: an exchange that is
+// still pending WITHOUT a persisted replay failure is expected to be
+// in-flight or mid-retry, so only an entry past this window is reported as
+// wedged. A persisted replayFailureCount >= 1 flags regardless of age.
+export const PROJECTION_JOURNAL_WEDGE_MIN_AGE_MS = 244_000;
+
+export interface ProjectionJournalWedgeFinding {
+  readonly journalName: string;
+  readonly logicalPath: string;
+  readonly operation: string;
+  readonly exchangeState: { readonly leftPath: string; readonly rightPath: string };
+  readonly replayFailureCount: number | null;
+  readonly ageMs: number;
+}
+
+export interface ProjectionJournalMalformedEntry {
+  readonly journalName: string;
+  readonly reason: string;
+}
+
+export interface ProjectionJournalWedgeScan {
+  readonly wedges: ProjectionJournalWedgeFinding[];
+  readonly malformed: ProjectionJournalMalformedEntry[];
+}
+
+// Recovery accepts names that can also contain terminal controls or command
+// text. Keep reporting the exchange, but only display ordinary plan paths.
+export function projectionJournalDisplayPath(value: string, kind: "journal" | "plan"): string | undefined {
+  if (kind === "journal") {
+    return /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.json$/u.test(value)
+      ? `.gsd/${JOURNAL_LOGICAL_ROOT}/${value}` : undefined;
+  }
+  return isProjectRelativePath(value) && /^[\p{L}\p{M}\p{N}._/-]+$/u.test(value)
+    ? `.gsd/${value}` : undefined;
+}
+
+// Lock-free journal-wedge scan (R004): plain readdir + read + parse, never
+// opens the projection-root identity lock and never replays, so it reports
+// on exactly the wedged stores where every managed open throws. Control-
+// publication intents have their own supervised scan and are skipped. An
+// entry with a pending exchangeState is a wedge when its replay already
+// failed (persisted replayFailureCount >= 1, surviving restarts per #2108)
+// or when it simply aged past PROJECTION_JOURNAL_WEDGE_MIN_AGE_MS; a fresh
+// pending exchange is in-flight and stays unreported. Per-entry parse
+// failures list as malformed findings instead of throwing; only a journal
+// directory read failure other than ENOENT bubbles (the doctor caller
+// converts it to a warning).
+export function scanProjectionJournalWedges(basePath: string): ProjectionJournalWedgeScan {
+  const journalDirectory = journalRoot(basePath);
+  const wedges: ProjectionJournalWedgeFinding[] = [];
+  const malformed: ProjectionJournalMalformedEntry[] = [];
+  if (nonPlainStatePath(gsdProjectionRoot(basePath), journalDirectory, "links")) return { wedges, malformed };
+  let names: string[];
+  try {
+    names = readdirSync(journalDirectory);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { wedges, malformed };
+    throw error;
+  }
+  const now = Date.now();
+  for (const name of names.sort()) {
+    if (isControlPublicationIntentName(name)) continue;
+    const entryPath = join(journalDirectory, name);
+    let stat;
+    try {
+      stat = lstatSync(entryPath);
+    } catch {
+      // Raced away by a converging managed open between readdir and stat:
+      // nothing to report for this name.
+      continue;
+    }
+    if (stat.isSymbolicLink() || !stat.isFile()) continue;
+    // Same filter as recoverManagedProjectionMutations: clearly foreign
+    // files (e.g. .DS_Store) are skipped, never parsed as journals; files
+    // inside the .gsd namespace are interrupted journal-bound artifacts,
+    // which recovery treats as fail-closed anomalies, so they list as
+    // malformed instead of silently disappearing from the report. Review
+    // feedback on PR #3427: a normal write leaves a .gsd-projection-tmp-*
+    // file in the journal folder only for a moment, so non-JSON .gsd*
+    // files report only after the same waiting window as entries
+    // (PROJECTION_JOURNAL_WEDGE_MIN_AGE_MS) — a fresh one is in-flight.
+    if (!name.endsWith(".json")) {
+      // #3449: a stop during a journal save on macOS or Linux leaves the
+      // temporary copy that was never published; recovery skips it and the
+      // last saved .json entry counts, so the wedge scan skips it too
+      // instead of reporting a malformed journal recovery deliberately
+      // ignores.
+      if (/^\.gsd-projection-tmp-[0-9a-f-]{36}\.json-\d+-\d+$/u.test(name)) continue;
+      if (name.startsWith(".gsd") && now - stat.mtimeMs >= PROJECTION_JOURNAL_WEDGE_MIN_AGE_MS) {
+        malformed.push({ journalName: name, reason: "non-JSON file in the .gsd namespace (recovery treats it as an invalid journal)" });
+      }
+      continue;
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(readFileSync(entryPath, "utf8"));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      malformed.push({ journalName: name, reason: "entry is not readable JSON" });
+      continue;
+    }
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+      malformed.push({ journalName: name, reason: "entry is not a JSON object" });
+      continue;
+    }
+    const record = parsed as Record<string, unknown>;
+    const logicalPath = record["logicalPath"];
+    // persistMutation() stores the operation with the "v2-" prefix; strip
+    // it exactly like validateMutation() does so real journals are
+    // recognized instead of listing as malformed.
+    const storedOperation = record["operation"];
+    const operation = typeof storedOperation === "string" ? storedOperation.replace(/^v2-/u, "") : storedOperation;
+    if (typeof logicalPath !== "string" || logicalPath.length === 0
+      || (operation !== "write" && operation !== "remove" && operation !== "remove-tree")) {
+      malformed.push({ journalName: name, reason: "entry lacks logicalPath or a known operation" });
+      continue;
+    }
+    const exchange = record["exchangeState"];
+    if (exchange === null || exchange === undefined) continue;
+    if (typeof exchange !== "object" || Array.isArray(exchange)
+      || typeof (exchange as Record<string, unknown>)["leftPath"] !== "string"
+      || typeof (exchange as Record<string, unknown>)["rightPath"] !== "string") {
+      malformed.push({ journalName: name, reason: "entry holds a pending exchange in an unreadable shape" });
+      continue;
+    }
+    // Same lenient read as validateMutation: a corrupted count reads as
+    // "no failures yet" (worst case: age-based detection catches it later).
+    const rawFailureCount = record["replayFailureCount"];
+    const replayFailureCount = typeof rawFailureCount === "number"
+      && Number.isInteger(rawFailureCount) && rawFailureCount >= 0
+      ? rawFailureCount
+      : null;
+    const ageMs = now - stat.mtimeMs;
+    if ((replayFailureCount ?? 0) >= 1 || ageMs >= PROJECTION_JOURNAL_WEDGE_MIN_AGE_MS) {
+      wedges.push({
+        journalName: name,
+        logicalPath,
+        operation,
+        exchangeState: {
+          leftPath: (exchange as Record<string, unknown>)["leftPath"] as string,
+          rightPath: (exchange as Record<string, unknown>)["rightPath"] as string,
+        },
+        replayFailureCount,
+        ageMs,
+      });
+    }
+  }
+  return { wedges, malformed };
+}
+
 export function _withManagedProjectionRootForTest<T>(
   open: () => ProjectionRootIdentityLock,
   operation: (handle: ProjectionRootIdentityLock) => T,
@@ -607,14 +777,12 @@ function readFallbackManagedProjectionPaths(path: string): string[] {
   if (stat.isSymbolicLink() || !stat.isFile()) {
     throw new Error("managed projection history is not a regular file");
   }
-  return parseManagedProjectionPaths(JSON.parse(readFileSync(path, "utf8")) as unknown);
+  return parseManagedProjectionPaths(parseProjectionJson(HISTORY_LOGICAL_PATH, readFileSync(path)));
 }
 
 function readManagedProjectionPaths(handle: ProjectionRootIdentityLock): string[] {
   if (!handle.pathExists(HISTORY_LOGICAL_PATH)) return [];
-  return parseManagedProjectionPaths(
-    JSON.parse(readProjectionControlFile(handle, HISTORY_LOGICAL_PATH).toString("utf8")) as unknown,
-  );
+  return parseManagedProjectionPaths(readProjectionControlFile(handle, HISTORY_LOGICAL_PATH));
 }
 
 function recordManagedProjectionLogicalPath(handle: ProjectionRootIdentityLock, logicalPath: string): void {
@@ -695,8 +863,12 @@ function isControlCompanion(path: string): boolean {
     && /^\.gsd-projection-(?:remove|exchange)-[0-9a-f-]{36}$/u.test(basename(path));
 }
 
+function invalidEvidenceRecord(): ProjectionRecordError {
+  return new ProjectionRecordError(UNBOUND_EVIDENCE_LOGICAL_PATH, "unbound projection evidence is invalid");
+}
+
 function checkEvidencePaths(value: unknown): asserts value is unknown[] {
-  if (!Array.isArray(value)) throw new Error("unbound projection evidence is invalid");
+  if (!Array.isArray(value)) throw invalidEvidenceRecord();
   for (const entry of value) {
     const r = entry?.resolution;
     if (!isProjectRelativePath(entry?.evidencePath) || !isProjectRelativePath(entry.logicalPath)
@@ -704,7 +876,7 @@ function checkEvidencePaths(value: unknown): asserts value is unknown[] {
       || (r !== undefined && (r === null || typeof r !== "object"
         || [r.guardPath, r.exchangePath, r.stagingPath, r.destinationPath]
           .some(path => path != null && !isProjectRelativePath(path))))) {
-      throw new Error("unbound projection evidence is invalid");
+      throw invalidEvidenceRecord();
     }
   }
 }
@@ -715,14 +887,12 @@ function readFallbackUnboundProjectionEvidence(targetRoot: string): UnboundProje
   // Same named obstruction the lock-backed read raises (#2648), instead of a
   // bare EISDIR that differs by platform.
   if (lstatSync(path).isDirectory()) {
-    throw new Error(
-      `managed projection control file is obstructed by a directory: ${UNBOUND_EVIDENCE_LOGICAL_PATH}`,
-    );
+    throw new ProjectionRecordError(UNBOUND_EVIDENCE_LOGICAL_PATH, "managed projection control file is obstructed by a directory");
   }
-  const value = JSON.parse(readFileSync(path, "utf8")) as unknown;
+  const value = parseProjectionJson(UNBOUND_EVIDENCE_LOGICAL_PATH, readFileSync(path));
   checkEvidencePaths(value);
   return value.map((entry): UnboundProjectionEvidence => {
-    if (entry === null || typeof entry !== "object") throw new Error("unbound projection evidence is invalid");
+    if (entry === null || typeof entry !== "object") throw invalidEvidenceRecord();
     const evidence = entry as Record<string, unknown>;
     const scope = evidence.scope;
     const kind = evidence.kind;
@@ -743,14 +913,14 @@ function readFallbackUnboundProjectionEvidence(targetRoot: string): UnboundProje
         && !(kind === "canonical" && scope === "file" && isControlCompanion(logicalPath)))
       || (kind === "canonical" && evidencePath !== logicalPath)
       || evidence.evidenceId !== evidenceId(evidencePath, kind, logicalPath, scope)) {
-      throw new Error("unbound projection evidence is invalid");
+      throw invalidEvidenceRecord();
     }
     if (evidence.resolution !== undefined) {
       const r = evidence.resolution as Record<string, unknown>;
       const defaults = evidenceResolutionPaths(evidence.evidenceId, evidencePath, null);
       r.guardPath ??= defaults.guardPath;
       r.exchangePath ??= defaults.exchangePath;
-      if (!validResolutionArtifacts(r, evidencePath)) throw new Error("unbound projection evidence is invalid");
+      if (!validResolutionArtifacts(r, evidencePath)) throw invalidEvidenceRecord();
     }
     fallbackProjectionPath(targetRoot, evidencePath);
     return evidence as unknown as UnboundProjectionEvidence;
@@ -1113,16 +1283,15 @@ function parseNativeDeletionAcknowledgement(
 
 function readUnboundProjectionEvidence(handle: ProjectionRootIdentityLock): UnboundProjectionEvidence[] {
   const value = handle.pathExists(UNBOUND_EVIDENCE_LOGICAL_PATH)
-    ? JSON.parse(readProjectionControlFile(handle, UNBOUND_EVIDENCE_LOGICAL_PATH).toString("utf8")) as unknown
+    ? readProjectionControlFile(handle, UNBOUND_EVIDENCE_LOGICAL_PATH)
     : [];
   checkEvidencePaths(value);
   const nativeEvidencePaths = new Map<string, string>();
   if (handle.pathExists(NATIVE_EVIDENCE_LOGICAL_ROOT)) {
     for (const name of handle.listDirectory(NATIVE_EVIDENCE_LOGICAL_ROOT)) {
       if (!/^[0-9a-f-]{36}\.json$/u.test(name)) throw new Error("native projection evidence is invalid");
-      const descriptor = parseNativeEvidenceDescriptor(name, JSON.parse(
-        readProjectionControlFile(handle, `${NATIVE_EVIDENCE_LOGICAL_ROOT}/${name}`).toString("utf8"),
-      ));
+      const path = `${NATIVE_EVIDENCE_LOGICAL_ROOT}/${name}`;
+      const descriptor = parseNativeEvidenceDescriptor(name, readProjectionControlFile(handle, path));
       const resolving = value.some(entry => entry !== null
         && typeof entry === "object"
         && (entry as Record<string, unknown>).evidencePath === descriptor.evidencePath
@@ -1164,7 +1333,7 @@ function readUnboundProjectionEvidence(handle: ProjectionRootIdentityLock): Unbo
     }
   }
   const parseEntries = (): UnboundProjectionEvidence[] => value.map((entry): UnboundProjectionEvidence => {
-    if (entry === null || typeof entry !== "object") throw new Error("unbound projection evidence is invalid");
+    if (entry === null || typeof entry !== "object") throw invalidEvidenceRecord();
     const {
       evidenceId: recordedEvidenceId,
       evidencePath,
@@ -1248,7 +1417,7 @@ function readUnboundProjectionEvidence(handle: ProjectionRootIdentityLock): Unbo
           && parsedResolution.phase !== "guarded"
           && parsedResolution.phase !== "published"
           && parsedResolution.phase !== "deleting")))) {
-      throw new Error("unbound projection evidence is invalid");
+      throw invalidEvidenceRecord();
     }
     const contentDigest = typeof recordedContentDigest === "string"
       ? recordedContentDigest
@@ -1386,7 +1555,7 @@ function removeNativeEvidenceDescriptor(
   for (const name of handle.listDirectory(NATIVE_EVIDENCE_LOGICAL_ROOT)) {
     if (!name.endsWith(".json")) continue;
     const path = `${NATIVE_EVIDENCE_LOGICAL_ROOT}/${name}`;
-    const descriptor = parseNativeEvidenceDescriptor(name, JSON.parse(readProjectionControlFile(handle, path).toString("utf8")));
+    const descriptor = parseNativeEvidenceDescriptor(name, readProjectionControlFile(handle, path));
     if (descriptor.evidencePath === evidencePath) {
       handle.removeFileViaGuardExact(
         path,
@@ -1407,10 +1576,7 @@ function markNativeEvidenceDescriptorResolving(
   for (const name of handle.listDirectory(NATIVE_EVIDENCE_LOGICAL_ROOT)) {
     if (!name.endsWith(".json")) continue;
     const path = `${NATIVE_EVIDENCE_LOGICAL_ROOT}/${name}`;
-    const descriptor = parseNativeEvidenceDescriptor(
-      name,
-      JSON.parse(readProjectionControlFile(handle, path).toString("utf8")),
-    );
+    const descriptor = parseNativeEvidenceDescriptor(name, readProjectionControlFile(handle, path));
     if (descriptor.evidencePath !== evidencePath || descriptor.phase === "resolving") continue;
     const resolving = { ...descriptor, phase: "resolving" as const };
     const binding = nativeEvidenceBinding(resolving);
@@ -1425,15 +1591,17 @@ function evidenceConflictsWithPath(
   evidence: UnboundProjectionEvidence,
   logicalPath: string,
 ): boolean {
-  const affects = (protectedPath: string, scope: "file" | "tree"): boolean => protectedPath === logicalPath
-    || protectedPath.startsWith(`${logicalPath}/`)
-    || (scope === "tree" && logicalPath.startsWith(`${protectedPath}/`));
-  return affects(evidence.logicalPath, evidence.scope)
-    || affects(evidence.evidencePath, evidence.scope);
+  // Logical paths use "/" and must not be resolved against the process cwd.
+  const key = (path: string) => process.platform === "win32" ? path.toLowerCase() : path;
+  const path = key(logicalPath);
+  const affects = (protectedPath: string) => protectedPath === path
+    || protectedPath.startsWith(`${path}/`)
+    || (evidence.scope === "tree" && path.startsWith(`${protectedPath}/`));
+  return affects(key(evidence.logicalPath)) || affects(key(evidence.evidencePath));
 }
 
 function validateMutation(value: unknown, targetRoot: string, path: string): PersistedManagedProjectionMutation {
-  if (value === null || typeof value !== "object") throw new Error("managed projection mutation is invalid");
+  if (value === null || typeof value !== "object") throw new ProjectionRecordError(path, "managed projection mutation is invalid");
   const mutation = value as Record<string, unknown>;
   const logicalPath = mutation["logicalPath"];
   const stored = mutation["operation"];
@@ -1534,11 +1702,11 @@ function validateMutation(value: unknown, targetRoot: string, path: string): Per
       || parsedExchange.rightIdentity !== exchangeRightIdentity
       || parsedExchange.guardPath !== exchangeGuardPath
       || parsedExchange.guardIdentity !== exchangeGuardIdentity))) {
-    throw new Error("managed projection mutation is invalid");
+    throw new ProjectionRecordError(path, "managed projection mutation is invalid");
   }
   return {
     targetRoot,
-    journalPath: path,
+    journalPath: join(gsdProjectionRoot(targetRoot), path),
     logicalPath,
     operation,
     legacyCleanup,
@@ -2030,14 +2198,32 @@ function applyWriteMutation(
     return;
   }
   if (!handle.pathExists(mutation.logicalPath)) {
-    if (mutation.replacementIdentity !== null && mutation.replacementIdentity !== "-") {
-      throw new Error("managed projection target identity changed");
+    // Older comparisons could move the empty placeholder away mid-exchange.
+    // Resume only if the original file is still in its recorded slot. If not,
+    // someone deleted the file: close the journal and keep a record.
+    const setAside = mutation.replacementIdentity !== null && mutation.replacementIdentity !== ABSENT_PROJECTION_IDENTITY;
+    if (setAside && projectedIdentity(handle, mutation.replacementPath!) !== mutation.replacementIdentity) {
+      retireExchangeWithRetainedEvidence(handle, mutation);
+    }
+    if (setAside && mutation.exchangeGuardIdentity !== null) {
+      removePlaceholder(handle, mutation.exchangeGuardPath, mutation.exchangeGuardIdentity, mutation.logicalPath, false);
+      mutation.exchangeGuardIdentity = null;
+      persistMutation(handle, mutation);
     }
     // The rename never replaces a file, so a new target needs no placeholder.
     if (handle.pathIdentity(mutation.temporaryPath!) !== mutation.temporaryIdentity
       || !handle.readFile(mutation.temporaryPath!).equals(expected)
       || handle.quarantineFile(mutation.temporaryPath!, mutation.logicalPath) !== mutation.temporaryIdentity) {
       retireExchangeWithRetainedEvidence(handle, mutation);
+    }
+    if (setAside) {
+      // The file may have changed during publication. Keep both versions for
+      // review unless the intended bytes and identity are now at the target.
+      if (projectedIdentity(handle, mutation.logicalPath) !== mutation.temporaryIdentity
+        || !handle.readFile(mutation.logicalPath).equals(expected)) {
+        retireExchangeWithRetainedEvidence(handle, mutation);
+      }
+      removeMutationContent(handle, mutation, mutation.replacementPath!, mutation.replacementIdentity!);
     }
     return;
   }
@@ -2313,6 +2499,34 @@ function applyLegacyCleanupMutation(
   removeMutationContent(handle, mutation, activeQuarantinePath, mutation.quarantineIdentity!);
 }
 
+// Normal writes include copies restored by a layout rollback. Only a replay
+// replacing the known baseline may advance it before the next comparison.
+function refreshReplayedBaseline(handle: ProjectionRootIdentityLock, mutation: PersistedManagedProjectionMutation): void {
+  if (mutation.operation !== "write" || !mutation.originalDigest) return;
+  try {
+    if (!handle.pathExists(".compat.json")) return;
+    const marker = readProjectionControlFile(handle, ".compat.json");
+    const entry = isValidCompatMarker(marker) && marker.projections[mutation.logicalPath];
+    // The marker stores 16 hex digits of a normalized SHA-256. If the raw
+    // digest differs (including line ending differences), keep the old hash.
+    if (!entry || entry.sha.length !== 16 || !mutation.originalDigest.startsWith(`sha256:${entry.sha}`)
+      || projectedIdentity(handle, mutation.logicalPath) !== mutation.temporaryIdentity) return;
+    const bytes = handle.readFile(mutation.logicalPath);
+    if (!bytes.equals(Buffer.from(mutation.content!, mutation.encoding!))) return;
+    const sha = computeProjectionSha(bytes.toString("utf8"));
+    if (entry.sha === sha) return;
+    entry.sha = sha;
+    handle.writeFile(".compat.json", Buffer.from(JSON.stringify(marker, null, 2)));
+  } catch {
+    // A marker failure must not strand a completed file change.
+  }
+}
+
+function finishMutation(handle: ProjectionRootIdentityLock, mutation: PersistedManagedProjectionMutation): void {
+  if (mutation.operation !== "remove-tree") recordManagedProjectionLogicalPath(handle, mutation.logicalPath);
+  handle.removeFile(`${JOURNAL_LOGICAL_ROOT}/${basename(mutation.journalPath)}`);
+}
+
 function recoverManagedProjectionMutations(
   targetRoot: string,
   handle: ProjectionRootIdentityLock,
@@ -2327,17 +2541,26 @@ function recoverManagedProjectionMutations(
       // Files inside the .gsd namespace may be interrupted journal-bound
       // artifacts and stay fail-closed; clearly foreign files (e.g.
       // .DS_Store) must not wedge every projection operation forever.
-      if (name.startsWith(".gsd")) throw new Error("managed projection mutation journal is invalid");
+      if (name.startsWith(".gsd")) {
+        throw new ProjectionRecordError(`${JOURNAL_LOGICAL_ROOT}/${name}`, "managed projection mutation journal is invalid");
+      }
       console.warn(`gsd: skipping foreign file in managed projection mutation journal: ${name}`);
       continue;
     }
     const journalPath = `${JOURNAL_LOGICAL_ROOT}/${name}`;
-    const mutation = validateMutation(
-      JSON.parse(readProjectionControlFile(handle, journalPath).toString("utf8")),
-      targetRoot,
-      join(journalRoot(targetRoot), name),
-    );
+    const mutation = validateMutation(readProjectionControlFile(handle, journalPath), targetRoot, journalPath);
     try {
+      // An in-place edit keeps its file identity. Check the bytes before
+      // resuming even an exchange whose intent was already persisted.
+      if (mutation.operation === "write" && handle.pathExists(mutation.logicalPath)
+        && handle.pathKind(mutation.logicalPath) === "file") {
+        const identity = handle.pathIdentity(mutation.logicalPath);
+        if ((identity === mutation.replacementIdentity
+            && projectionContentDigest(handle, mutation.logicalPath, "file") !== mutation.originalDigest)
+          || (identity === mutation.placeholderIdentity && handle.readFile(mutation.logicalPath).length !== 0)) {
+          retireExchangeWithRetainedEvidence(handle, mutation);
+        }
+      }
       removeUnsavedMutationFiles(handle, mutation);
       retainMovedPlaceholder(handle, mutation.exchangeGuardPath, mutation.exchangeGuardIdentity, mutation.logicalPath);
       const slot = mutation.temporaryPath ?? mutation.logicalPath;
@@ -2372,10 +2595,8 @@ function recoverManagedProjectionMutations(
       persistMutation(handle, mutation);
       throw error;
     }
-    if (mutation.operation !== "remove-tree") {
-      recordManagedProjectionLogicalPath(handle, mutation.logicalPath);
-    }
-    handle.removeFile(journalPath);
+    refreshReplayedBaseline(handle, mutation);
+    finishMutation(handle, mutation);
   }
 }
 
@@ -2529,6 +2750,56 @@ export function loadUnboundProjectionEvidenceLockFree(targetRoot: string): Unbou
     historyPath(targetRoot),
     () => readFallbackUnboundProjectionEvidence(targetRoot),
   );
+}
+
+// A plain filesystem write cannot distinguish an interrupted exchange from
+// an outside edit. Do not follow links or read journal contents in this mode.
+export function pendingProjectionJournalEntry(targetRoot: string): string | undefined {
+  const root = gsdProjectionRoot(targetRoot);
+  const journal = journalRoot(targetRoot);
+  for (const directory of [join(root, "migration"), journal]) {
+    const stat = lstatSync(directory, { throwIfNoEntry: false });
+    if (!stat) return;
+    if (!stat.isDirectory()) throw new Error(`managed projection mutation journal is invalid: ${directory}`);
+  }
+  const name = readdirSync(journal).find((name) => name.endsWith(".json"));
+  return name && `${JOURNAL_LOGICAL_ROOT}/${name}`;
+}
+
+function requireEmptyJournal(targetRoot: string): void {
+  const entry = pendingProjectionJournalEntry(targetRoot);
+  if (entry) throw new ProjectionRecordError(entry, "the native engine is unavailable while a plan file change is pending");
+}
+
+/** Called under the projection claim before comparing or moving any file. */
+export function finishOpenProjectionMutations(targetRoot: string): (absPath: string) => boolean {
+  const root = gsdProjectionRoot(targetRoot);
+  try {
+    if (!lstatSync(root, { throwIfNoEntry: false })) return () => false;
+    if (!isProjectionRootIdentityLockAvailable()) requireEmptyJournal(targetRoot);
+    const retained = loadUnboundProjectionEvidence(targetRoot);
+    return (absPath) => {
+      if (!retained.length) return false;
+      const path = relative(root, normalizeRealPath(absPath)).replaceAll("\\", "/");
+      return retained.some((entry) => evidenceConflictsWithPath(entry, path));
+    };
+  } catch (error) {
+    if (isTransientProjectionRootLockError(error)) {
+      throw new Error("Plan files are in use by another GSD process. Close it or try again.", { cause: error });
+    }
+    if (isControlPublicationEvidenceError(error)) {
+      throw new Error("A stopped plan file change could not be finished. Run /gsd doctor.", { cause: error });
+    }
+    const reason = projectionErrorMessage(error) ?? "plan file recovery failed";
+    const path = error instanceof ProjectionRecordError ? error.path : "";
+    const journal = path.startsWith(`${JOURNAL_LOGICAL_ROOT}/`);
+    const advice = journal || path === UNBOUND_EVIDENCE_LOGICAL_PATH
+      ? " If the problem stays, stop all GSD processes and back up .gsd. Move the named item outside .gsd, " +
+        "keep it, and run /gsd rebuild markdown."
+      : "";
+    const prefix = journal ? "A stopped plan file change could not be finished: " : "";
+    throw new Error(`${prefix}${reason}. Run /gsd doctor.${advice}`, { cause: error });
+  }
 }
 
 export function loadUnboundProjectionEvidence(targetRoot: string): UnboundProjectionEvidence[] {
@@ -3853,6 +4124,7 @@ export function beginManagedProjectionMutation(
   const target = managedProjectionTarget(filePath);
   if (target === null) return null;
   if (!isProjectionRootIdentityLockAvailable()) {
+    requireEmptyJournal(target.targetRoot);
     if (operation === "write") {
       recordFallbackProjectionObstruction(target.targetRoot, target.logicalPath);
     }
@@ -3942,10 +4214,7 @@ export function applyManagedProjectionMutation(mutation: ManagedProjectionMutati
 export function commitManagedProjectionMutation(mutation: ManagedProjectionMutation | null): void {
   if (mutation === null) return;
   try {
-    if (mutation.operation !== "remove-tree") {
-      recordManagedProjectionLogicalPath(mutation.handle, mutation.logicalPath);
-    }
-    mutation.handle.removeFile(`${JOURNAL_LOGICAL_ROOT}/${basename(mutation.journalPath)}`);
+    finishMutation(mutation.handle, mutation);
   } finally {
     mutation.handle.close();
   }

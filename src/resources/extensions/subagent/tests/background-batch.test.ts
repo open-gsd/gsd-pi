@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { afterEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { SessionManager } from "../../../../../packages/pi-coding-agent/src/core/session-manager.ts";
 import subagentExtension from "../index.js";
 
 const ECHO_FIXTURE = fileURLToPath(new URL("./fixtures/echo-task.cjs", import.meta.url));
@@ -37,6 +38,7 @@ async function waitFor<T>(probe: () => T | undefined, timeoutMs = 15000): Promis
 function makeHarness(): Harness {
 	const sent: SentMessage[] = [];
 	const attempts = { count: 0 };
+	const sessionManager = SessionManager.inMemory();
 	let tool: { execute: (...args: any[]) => Promise<unknown> } | undefined;
 	subagentExtension({
 		on: () => {},
@@ -58,7 +60,7 @@ function makeHarness(): Harness {
 			return attempts.count;
 		},
 		execute: (params, ctx = { hasUI: true }, signal) =>
-			tool!.execute("tool-call-1", params, signal, undefined, ctx),
+			tool!.execute("tool-call-1", params, signal, undefined, { sessionManager, ...ctx }),
 		runStoreDir: join(process.env.GSD_CODING_AGENT_DIR!, "subagent-runs"),
 	};
 }
@@ -263,7 +265,7 @@ describe("background batch dispatch", () => {
 		const cwd = freshEnv();
 		const harness = makeHarness();
 
-		// context: "fork" without a parent session manager throws during launch
+		// context: "fork" without a persisted parent session throws during launch
 		// setup — the injectable per-task throw.
 		const result: any = await harness.execute(
 			{

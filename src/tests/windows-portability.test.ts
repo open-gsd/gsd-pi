@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { listDescendants } from "@gsd/native";
+import { type DescendantProcess, endDescendantProcess, listDescendantProcesses, processStartTime } from "@gsd/native";
 import { buildSdkOptions } from "../resources/extensions/claude-code-cli/stream-adapter.ts";
 import { encodeCwd } from "../resources/extensions/subagent/isolation.ts";
 import {
@@ -143,15 +143,13 @@ test("aborting a Claude Code turn leaves no tool process holding the worktree (#
 	].join("\n"));
 	const pidFile = join(cliDir, "cli.pid");
 	const pingOutput = join(worktree, "ping.out");
-	let tree: number[] = [];
+	let tree: DescendantProcess[] = [];
+	const controller = new AbortController();
 	t.after(() => {
-		for (const pid of tree) {
-			try {
-				process.kill(pid, "SIGKILL");
-			} catch {
-				// already gone
-			}
-		}
+		// Ends the CLI through its own handle if an assertion failed before the abort.
+		controller.abort();
+		// By start time: a number can belong to another program by now.
+		for (const listed of tree) endDescendantProcess(listed, "SIGKILL");
 		rmSync(worktree, { recursive: true, force: true, maxRetries: 5 });
 		rmSync(cliDir, { recursive: true, force: true });
 	});
@@ -161,7 +159,6 @@ test("aborting a Claude Code turn leaves no tool process holding the worktree (#
 		pathToClaudeCodeExecutable: fakeCli,
 		env: { GSD_3121_PID_FILE: pidFile },
 	});
-	const controller = new AbortController();
 	const { query } = await import("@anthropic-ai/claude-agent-sdk");
 	async function* prompt() {
 		await new Promise<void>((resolve) => controller.signal.addEventListener("abort", () => resolve(), { once: true }));
@@ -174,13 +171,15 @@ test("aborting a Claude Code turn leaves no tool process holding the worktree (#
 
 	assert.ok(await waitUntil(() => existsSync(pingOutput) && statSync(pingOutput).size > 0, 20_000), "the CLI's tool process started");
 	const cliPid = Number(readFileSync(pidFile, "utf8"));
-	tree = [cliPid, ...listDescendants(cliPid)];
-	assert.ok(tree.length >= 3, `the CLI has a tool process tree (${tree.join(", ")})`);
+	const cliStartTime = processStartTime(cliPid);
+	assert.ok(cliStartTime, "the native engine reads start times (build it from this source)");
+	tree = [{ pid: cliPid, startTime: cliStartTime }, ...listDescendantProcesses(cliPid, cliStartTime)];
+	assert.ok(tree.length >= 3, `the CLI has a tool process tree (${tree.map(({ pid }) => pid).join(", ")})`);
 
 	controller.abort();
 	await run;
 
-	assert.ok(await waitUntil(() => tree.every((pid) => !isProcessAlive(pid)), 10_000), "no tool process survives the abort");
+	assert.ok(await waitUntil(() => tree.every(({ pid, startTime }) => !isProcessAlive(pid) || processStartTime(pid) !== startTime), 10_000), "no tool process survives the abort");
 	// Windows lets go of the folder slightly after the last exit code.
 	const started = Date.now();
 	let firstError: unknown;

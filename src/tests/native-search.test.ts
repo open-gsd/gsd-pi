@@ -6,8 +6,11 @@ import {
   BRAVE_TOOL_NAMES,
   CUSTOM_SEARCH_TOOL_NAMES,
   MAX_NATIVE_SEARCHES_PER_SESSION,
+  supportsNativeWebSearch,
   type NativeSearchPI,
 } from "../resources/extensions/search-the-web/native-search.ts";
+import { isAnthropicApi } from "@gsd/pi-ai";
+import { getRegisteredApis } from "@gsd/pi-ai/providers/provider-capabilities";
 
 /**
  * Tests for native Anthropic web search injection.
@@ -1132,13 +1135,14 @@ test("stripThinkingFromHistory removes redacted_thinking too", () => {
   assert.equal(messages[1].content[0].type, "text");
 });
 
-test("stripThinkingFromHistory preserves complete native search assistant blocks", () => {
+test("stripThinkingFromHistory removes thinking but keeps complete native search pairs", () => {
   const messages: any[] = [
     { role: "user", content: "search" },
     {
       role: "assistant",
       content: [
         { type: "thinking", thinking: "need search", signature: "sig1" },
+        { type: "redacted_thinking", data: "opaque" },
         { type: "server_tool_use", id: "srv1", name: "web_search", input: { query: "gsd" } },
         { type: "web_search_tool_result", tool_use_id: "srv1", content: [] },
         { type: "text", text: "response" },
@@ -1149,10 +1153,9 @@ test("stripThinkingFromHistory preserves complete native search assistant blocks
 
   stripThinkingFromHistory(messages);
 
-  assert.equal(messages[1].content.length, 4);
-  assert.equal(messages[1].content[0].type, "thinking");
-  assert.equal(messages[1].content[1].type, "server_tool_use");
-  assert.equal(messages[1].content[2].type, "web_search_tool_result");
+  assert.deepEqual(messages[1].content.map((block: { type: string }) => block.type), [
+    "server_tool_use", "web_search_tool_result", "text",
+  ]);
 });
 
 test("stripThinkingFromHistory strips thinking from partial native search blocks", () => {
@@ -1285,31 +1288,17 @@ test("#4478 claude-code OAuth provider injects native web_search", async () => {
   );
 });
 
-test("#4478 anthropic-vertex provider injects native web_search", async () => {
-  const pi = createMockPI();
-  registerNativeSearchHooks(pi);
+test("anthropic-vertex is not a native web search provider", () => {
+  assert.equal(supportsNativeWebSearch({ provider: "anthropic-vertex", api: "anthropic-vertex" }), false);
+  assert.equal(supportsNativeWebSearch({ provider: "anthropic-vertex", api: "anthropic-messages" }), false);
+  assert.equal(supportsNativeWebSearch({ provider: "anthropic", api: "anthropic-messages" }), true);
+});
 
-  await pi.fire("model_select", {
-    type: "model_select",
-    model: { provider: "anthropic-vertex", api: "anthropic-vertex", name: "claude-sonnet-4-6" },
-    previousModel: undefined,
-    source: "set",
-  });
-
-  const payload: Record<string, unknown> = {
-    model: "claude-sonnet-4-6",
-    tools: [{ name: "bash", type: "custom" }],
-  };
-  const result = await pi.fire("before_provider_request", {
-    type: "before_provider_request",
-    payload,
-    model: { provider: "anthropic-vertex", id: "claude-sonnet-4-6", api: "anthropic-vertex" },
-  });
-  const tools = ((result as any)?.tools ?? payload.tools) as any[];
-  assert.ok(
-    tools.some((t) => t.type === "web_search_20250305"),
-    "Should inject native web_search for anthropic-vertex",
-  );
+test("anthropic-vertex is no Anthropic API and has no capability entry", () => {
+  assert.equal(isAnthropicApi({ api: "anthropic-vertex" }), false);
+  assert.equal(isAnthropicApi({ api: "anthropic-messages" }), true);
+  assert.ok(!getRegisteredApis().includes("anthropic-vertex"));
+  assert.ok(getRegisteredApis().includes("google-vertex"));
 });
 
 test("#4478 vercel-ai-gateway with anthropic-messages api injects native web_search", async () => {
