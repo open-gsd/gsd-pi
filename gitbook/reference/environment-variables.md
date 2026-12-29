@@ -44,7 +44,6 @@ For `GSD_WEB_*` variables, see the authoritative [configuration reference](https
 | `AWS_SECRET_ACCESS_KEY` | Amazon Bedrock (IAM keys) |
 | `AWS_REGION` | Amazon Bedrock (region) |
 | `AWS_BEARER_TOKEN_BEDROCK` | Amazon Bedrock (bearer token) |
-| `ANTHROPIC_VERTEX_PROJECT_ID` | Vertex AI |
 | `GOOGLE_APPLICATION_CREDENTIALS` | Vertex AI (ADC) |
 | `AZURE_OPENAI_API_KEY` | Azure OpenAI |
 
