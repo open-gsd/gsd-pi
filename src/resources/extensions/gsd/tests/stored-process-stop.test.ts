@@ -289,6 +289,20 @@ test("a real child can stop through an older lock after its start tick", { timeo
   await exited;
 });
 
+for (const hasLock of [false, true]) {
+  test(`doctor reports the recorded PID of an expired foreign worker (matching lock: ${hasLock})`, async (t) => {
+    const { base, path } = project(t);
+    row(base, `other-${hostname()}`);
+    if (hasLock) writeFileSync(path, JSON.stringify(old));
+
+    const report = await runGSDDoctor(base);
+    const issue = report.issues.find(issue => issue.code === "stale_crash_lock");
+    assert.ok(issue);
+    assert.ok(issue.message.includes(`PID ${pid}`), issue.message);
+    assert.equal(issue.fixable, !hasLock);
+  });
+}
+
 test("doctor keeps a foreign worker with a milestone lock even if its PID is absent locally", async (t) => {
   const { base } = project(t);
   const id = row(base, "previous-host");
