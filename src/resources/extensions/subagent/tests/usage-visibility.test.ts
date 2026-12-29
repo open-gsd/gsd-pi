@@ -292,6 +292,39 @@ describe("subagent usage reconciliation into the parent session", () => {
 		assert.equal(session.getUsageTotals({ includeExternalUsage: true }).cost, 0.03);
 	});
 
+	async function runChildOnce(messages: unknown[], exitCode: number) {
+		const cwd = freshEnv();
+		const marker = join(cwd, "starts");
+		const child = join(cwd, "child.cjs");
+		writeFileSync(child, `
+			require("node:fs").appendFileSync(${JSON.stringify(marker)}, "x");
+			for (const message of ${JSON.stringify(messages)}) console.log(JSON.stringify({ type: "message_end", message }));
+			process.exitCode = ${exitCode};
+		`);
+		process.env.GSD_BIN_PATH = child;
+		const result = await makeExecute(undefined)({ tasks: [{ agent: "usage-emitter", task: "go" }] });
+		assert.equal(readFileSync(marker, "utf8"), "x");
+		return result;
+	}
+
+	const report = { type: "text", text: "Report: all good" };
+	const call = { type: "toolCall", id: "1", name: "read", arguments: {} };
+	for (const [name, tail] of [
+		["empty stop", { role: "assistant", stopReason: "stop", content: [] }],
+		["thinking stop", { role: "assistant", stopReason: "stop", content: [{ type: "thinking", thinking: "done" }] }],
+		["custom message", { role: "custom", customType: "notice", content: "end" }],
+	] as const) {
+		it(`output limit preserves an uncut child report before ${name}`, async () => {
+			const messages = tail.role === "custom" ? [{ role: "assistant", content: [report], stopReason: "stop" }] : [
+				{ role: "assistant", content: [report, call], stopReason: "toolUse" },
+				{ role: "toolResult", toolCallId: "1", content: [] },
+			];
+			const result = await runChildOnce([...messages, tail], 0);
+			assert.equal(result.details.results[0].exitCode, 0);
+			assert.ok(result.content[0].text.endsWith(report.text));
+		});
+	}
+
 	for (const [stopReason, exitCode, errorMessage] of [
 		["error", 1, "[length-halt] Output limit reached."],
 		["error", 0, "provider declined"],
@@ -299,9 +332,6 @@ describe("subagent usage reconciliation into the parent session", () => {
 		["stop", 0, undefined],
 	] as const) {
 		it(`output limit child with ${stopReason} and exit ${exitCode} runs once`, async () => {
-			const cwd = freshEnv();
-			const marker = join(cwd, "starts");
-			const child = join(cwd, "child.cjs");
 			const messages = [
 				{ role: "assistant", content: [{ type: "text", text: "old" }], stopReason: "stop" },
 				{ role: "custom", customType: "gsd-auto", content: "go", display: false },
@@ -311,14 +341,7 @@ describe("subagent usage reconciliation into the parent session", () => {
 					? [{ type: "text", text: "" }]
 					: [{ type: "text", text: "B" }, { type: "text", text: "C" }] },
 			];
-			writeFileSync(child, `
-				require("node:fs").appendFileSync(${JSON.stringify(marker)}, "x");
-				for (const message of ${JSON.stringify(messages)}) console.log(JSON.stringify({ type: "message_end", message }));
-				process.exitCode = ${exitCode};
-			`);
-			process.env.GSD_BIN_PATH = child;
-			const result = await makeExecute(undefined)({ tasks: [{ agent: "usage-emitter", task: "go" }] });
-			assert.equal(readFileSync(marker, "utf8"), "x");
+			const result = await runChildOnce(messages, exitCode);
 			assert.equal(result.details.results[0].exitCode, errorMessage ? 1 : 0);
 			assert.equal(!!result.isError, !!errorMessage);
 			assert.ok(result.content[0].text.endsWith(errorMessage || "AB\nC"), result.content[0].text);

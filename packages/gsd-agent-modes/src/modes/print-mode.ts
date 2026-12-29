@@ -75,8 +75,8 @@ export async function runPrintMode(session: AgentSession, options: PrintModeOpti
 		if (event.type === "message_end") answer?.add(event.message);
 		const result = executionResult(event, session.hasCutAnswer);
 		if (result?.status === "error") {
+			if (answer && session.hasCutAnswer && !exitCode) console.error(result.reason);
 			exitCode = 1;
-			if (answer) answer.error = result.reason;
 		}
 		// In JSON mode, output all events
 		if (mode === "json") {
@@ -96,10 +96,18 @@ export async function runPrintMode(session: AgentSession, options: PrintModeOpti
 			await session.prompt(message);
 		}
 
-		if (answer?.error) {
-			console.error(answer.error);
-			exitCode = 1;
-		} else if (answer) {
+		if (answer && !session.hasCutAnswer) {
+			const { messages } = session.state;
+			const last = messages.findLast(m => m.role !== "toolResult");
+			if (last?.role === "assistant") {
+				if (last.stopReason === "error" || last.stopReason === "aborted") {
+					console.error(last.errorMessage || `Request ${last.stopReason}`);
+					exitCode = 1;
+				} else if (last === messages.at(-1) || last.content.every(p => p.type !== "toolCall" || p.externalResult)) {
+					for (const part of last.content) if (part.type === "text") console.log(part.text);
+				}
+			}
+		} else if (answer && !exitCode) {
 			for (const part of answer.parts) console.log(part);
 		}
 

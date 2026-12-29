@@ -172,3 +172,10 @@ test("auto mode pauses on the output limit without a recorded Task result", asyn
   const run = await autoFixture(t, "execute-task", []);
   assert.match(await run([], 4) ?? "", /length-halt/);
 });
+
+test("auto mode pauses a plan-slice unit after the output limit budget is exhausted", async t => {
+  const run = await autoFixture(t, "plan-slice", []);
+  const reason = await run([], 4) ?? "";
+  assert.match(reason, /length-halt/);
+  assert.doesNotMatch(reason, /dedicated recovery classification/);
+});

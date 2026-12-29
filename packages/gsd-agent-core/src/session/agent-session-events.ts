@@ -82,7 +82,7 @@ export class AgentSessionEventsModule {
 		// Notify all listeners
 		await this.emit(event.type === "agent_end" ? { ...event, willRetry: agentEndWillRetry ?? false } : event);
 
-		if (event.type === "turn_end") this.host._lengthContinuation?.afterTurn();
+		if (event.type === "turn_end" && event.message.role === "assistant") this.host._lengthContinuation?.afterTurn(event.message);
 
 		// Handle session persistence
 		if (event.type === "message_end") {

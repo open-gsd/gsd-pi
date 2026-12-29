@@ -89,10 +89,7 @@ for (const [name, steps] of [
 	["no output space after a failed tool", [cut(), usage(invalid(), 8100, 92)]],
 	["failed tool before silent overflow", [cut(), invalid(), usage(answer(""), 8400)]],
 	["no request after agent_end on explicit overflow", [cut(), failure("prompt is too long")]],
-	["a cut local call", [answer(local, { stopReason: "length" })]],
-	["an external call and cut text", [answer([external, fauxText("partial")], { stopReason: "length" })]],
-	["thinking only", [answer(fauxThinking(""), { stopReason: "length" })]],
-	["whitespace only", [cut("  ")]],
+	["tool resends share the budget", [cut(), answer(local, { stopReason: "length" }), cut(), cut(), cut()]],
 	["a provider diagnostic cannot restart a halt", [
 		cut(), cut(), cut(), { ...usage(cut(), 7300), errorMessage: "prompt is too long: 9000 tokens > 8192 maximum" },
 	]],
@@ -114,6 +111,55 @@ for (const [name, steps] of [
 		assert.deepEqual(exit.mock.calls.map(c => c.arguments), [[1]]);
 	});
 }
+
+const toolCut = answer([fauxText("progress"), local], { stopReason: "length" });
+const thinkingCut = answer(fauxThinking("reasoning"), { stopReason: "length" });
+for (const [name, steps] of [
+	["a cut local call", [toolCut, answer(local, { stopReason: "toolUse" }), answer("done")]],
+	["an external call and cut text", [answer([external, fauxText("partial")], { stopReason: "length" })]],
+	["thinking only", [thinkingCut]],
+	["whitespace only", [cut("  ")]],
+] as const) {
+	test(`output limit leaves ${name} to Pi`, async t => {
+		const { session, requests, ends, errors } = await scripted(t, [...steps]);
+		await session.prompt("go");
+		assert.deepEqual(ends, [steps.length]);
+		assert.deepEqual(errors, []);
+		if (steps.length > 1) {
+			assert.deepEqual(requests, ["user", "toolResult", "toolResult"]);
+			const failed = session.state.messages.find(m => m.role === "toolResult");
+			assert.match(JSON.stringify(failed), /re-issue the tool call/i);
+		}
+	});
+}
+
+for (const [name, steps, method] of [
+	["a thinking cut", [thinkingCut], "steer"],
+	["a tool cut", [toolCut], "steer"],
+	["the fourth cut", [cut(), cut(), cut(), cut()], "followUp"],
+] as const) {
+	test(`output limit processes ${method} during ${name} in the same run`, async t => {
+		const { session, requests, ends, errors } = await scripted(t, [...steps, answer("NEW reply")]);
+		session.subscribe(async event => {
+			if (event.type === "message_end" && event.message.role === "assistant" &&
+				event.message.stopReason === "length" && requests.length === steps.length) await session[method]("NEW");
+		});
+		await session.prompt("go");
+		assert.deepEqual(ends, [steps.length + 1]);
+		assert.deepEqual(errors, []);
+		assert.equal(requests.at(-1), "user");
+		assert.match(JSON.stringify(session.state.messages.at(-1)), /NEW reply/);
+	});
+}
+
+test("output limit keeps a completed answer that exactly fills the context", async t => {
+	const { session } = await scripted(t, [cut(), usage(answer("B"), 8000, 192)]);
+	const log = t.mock.method(console, "log", () => {});
+	const exit = t.mock.method(process, "exit", (() => undefined) as never);
+	await runPrintMode(session, { mode: "text", initialMessage: "go" });
+	assert.equal(exit.mock.callCount(), 0);
+	assert.deepEqual(log.mock.calls.map(c => c.arguments), [["AB"]]);
+});
 
 test("output limit preserves text through threshold compaction", async t => {
 	const { session, requests } = await scripted(t, [cut(), usage(answer("B"), 7300)]);
@@ -229,6 +275,7 @@ test("output limit fails JSON when the continuation is declined", async t => {
 
 for (const [name, steps] of [
 	["four cuts", [cut(), cut(), cut(), cut()]],
+	["a follow_up at the fourth cut", [cut(), cut(), cut(), cut(), answer("NEW reply")]],
 	["a successful retry", [cut(), failure("overloaded_error"), answer("B")]],
 	["successful compaction recovery", [usage(answer(""), 8400), answer("B")]],
 	["a retry before the fourth cut", [cut(), failure("overloaded_error"), cut(), cut(), cut()]],
@@ -238,7 +285,7 @@ for (const [name, steps] of [
 	["a retry before the first cut", [failure("overloaded_error"), cut(), cut(), cut(), cut()]],
 ] as const) {
 	test(`output limit reports one RPC v2 result for ${name}`, async t => {
-		const { session, errors } = await scripted(t, [...steps]);
+		const { session, requests, errors } = await scripted(t, [...steps]);
 		const input = new PassThrough();
 		const output = new PassThrough();
 		t.mock.getter(process, "stdin", () => input as unknown as typeof process.stdin);
@@ -247,13 +294,24 @@ for (const [name, steps] of [
 		const prompt = t.mock.method(session, "prompt");
 		session.subscribe(event => {
 			if (event.type === "auto_retry_start" && cancel) queueMicrotask(() => session.abortRetry());
+			if (name === "a follow_up at the fourth cut" && requests.length === 4 &&
+				event.type === "message_end" && event.message.role === "assistant" && event.message.stopReason === "length") {
+				input.write('{"type":"follow_up","message":"NEW"}\n');
+			}
 		});
 		void runRpcMode(session);
-		input.end('{"type":"init"}\n{"type":"prompt","message":"go"}\n');
+		input.write('{"type":"init"}\n{"type":"prompt","message":"go"}\n');
 		await prompt.mock.calls[0].result;
+		input.end();
 		const events = output.read().toString().trim().split("\n").map((s: string) => JSON.parse(s));
 		const completions = events.filter((e: { type: string }) => e.type === "execution_complete");
 		assert.equal(completions.length, 1);
+		if (name === "a follow_up at the fourth cut") {
+			const queued = events.find((e: { command: string }) => e.command === "follow_up");
+			assert.ok(queued, "expected follow_up to run");
+			assert.equal(completions[0].runId, queued.runId);
+			assert.match(JSON.stringify(session.state.messages.at(-1)), /NEW reply/);
+		}
 		if (steps.at(-1)?.stopReason === "stop") {
 			assert.equal(completions[0].status, "completed");
 			const before = events.slice(0, events.indexOf(completions[0]));

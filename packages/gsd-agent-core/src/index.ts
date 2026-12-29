@@ -41,7 +41,7 @@ export {
 	truncateForSummary,
 } from "./compaction/index.js";
 export type { CompactionPreparation } from "./compaction/compaction.js";
-export { FinalAnswer } from "./session/length-continuation.js";
+export { FinalAnswer, isCutText } from "./session/length-continuation.js";
 export { type BashResult, executeBashWithOperations } from "./bash-executor.js";
 export { buildSystemPrompt, type BuildSystemPromptOptions } from "./system-prompt.js";
 export {
