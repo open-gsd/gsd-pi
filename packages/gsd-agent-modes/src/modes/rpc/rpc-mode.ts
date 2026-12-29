@@ -676,12 +676,9 @@ export async function runRpcMode(session: AgentSession): Promise<never> {
 					}
 					currentRunId = null;
 				};
-				// Recovery may produce the first cut after an earlier agent_end. Publish that
-				// earlier result only if the prompt settles without another terminal event.
-				const last = event.type === "agent_end" && event.messages.findLast(m => m.role === "assistant");
-				const recovering = (event.type === "agent_end" && event.willRetry) ||
-					(last && isContextOverflow(last, session.model?.contextWindow));
-				if (recovering && activePrompt) void activePrompt.then(complete);
+				// Before the first text cut, keep RPC's original completion at agent_end.
+				const last = session.hasCutAnswer && event.type === "agent_end" && event.messages.findLast(m => m.role === "assistant");
+				if (last && activePrompt && isContextOverflow(last, session.model?.contextWindow)) void activePrompt.then(complete);
 				else complete();
 			}
 

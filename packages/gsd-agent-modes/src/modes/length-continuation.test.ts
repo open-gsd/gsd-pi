@@ -273,16 +273,16 @@ test("output limit fails JSON when the continuation is declined", async t => {
 	assert.deepEqual(exit.mock.calls.map(c => c.arguments), [[1]]);
 });
 
-for (const [name, steps] of [
+for (const [name, steps, recovery] of [
 	["four cuts", [cut(), cut(), cut(), cut()]],
 	["a follow_up at the fourth cut", [cut(), cut(), cut(), cut(), answer("NEW reply")]],
 	["a successful retry", [cut(), failure("overloaded_error"), answer("B")]],
-	["successful compaction recovery", [usage(answer(""), 8400), answer("B")]],
+	["successful compaction recovery", [usage(answer(""), 8400), answer("B")], "compaction_start"],
 	["a retry before the fourth cut", [cut(), failure("overloaded_error"), cut(), cut(), cut()]],
 	["a declined continuation", [cut(), failure("declined")]],
 	["a cancelled retry", [cut(), failure("overloaded_error")]],
-	["a cut after compaction", [usage(answer(""), 8400), cut()]],
-	["a retry before the first cut", [failure("overloaded_error"), cut(), cut(), cut(), cut()]],
+	["a cut after compaction", [usage(answer(""), 8400), cut()], "compaction_start"],
+	["a retry before the first cut", [failure("overloaded_error"), cut(), cut(), cut(), cut()], "auto_retry_start"],
 ] as const) {
 	test(`output limit reports one RPC v2 result for ${name}`, async t => {
 		const { session, requests, errors } = await scripted(t, [...steps]);
@@ -312,7 +312,11 @@ for (const [name, steps] of [
 			assert.equal(completions[0].runId, queued.runId);
 			assert.match(JSON.stringify(session.state.messages.at(-1)), /NEW reply/);
 		}
-		if (steps.at(-1)?.stopReason === "stop") {
+		if (recovery) {
+			assert.equal(completions[0].status, "completed");
+			const start = events.findIndex((e: { type: string }) => e.type === recovery);
+			assert.ok(events.indexOf(completions[0]) < start, `expected completion before ${recovery}`);
+		} else if (steps.at(-1)?.stopReason === "stop") {
 			assert.equal(completions[0].status, "completed");
 			const before = events.slice(0, events.indexOf(completions[0]));
 			assert.equal(before.filter((e: { type: string }) => e.type === "cost_update").length, steps.length);
@@ -322,3 +326,32 @@ for (const [name, steps] of [
 		}
 	});
 }
+
+test("RPC v2 completes both prompts when the second arrives during an uncut retry pause", async t => {
+	const { session } = await scripted(t, [failure("overloaded_error"), answer("second")]);
+	const input = new PassThrough();
+	const output = new PassThrough();
+	t.mock.getter(process, "stdin", () => input as unknown as typeof process.stdin);
+	t.mock.getter(process, "stdout", () => output as unknown as typeof process.stdout);
+	const prompt = t.mock.method(session, "prompt");
+	const paused = Promise.withResolvers<void>();
+	session.subscribe(event => {
+		if (event.type === "auto_retry_start") paused.resolve();
+	});
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	void runRpcMode(session);
+	input.write('{"type":"init"}\n{"type":"prompt","message":"first"}\n');
+	await paused.promise;
+	input.write('{"type":"prompt","message":"second"}\n');
+	await prompt.mock.calls[1].result;
+	session.abortRetry();
+	await prompt.mock.calls[0].result;
+	input.end();
+	const events = output.read().toString().trim().split("\n").map((s: string) => JSON.parse(s));
+	const runs = events.filter((e: { command: string }) => e.command === "prompt");
+	const done = events.filter((e: { type: string }) => e.type === "execution_complete");
+	assert.equal(runs.length, 2);
+	assert.notEqual(runs[0].runId, runs[1].runId);
+	assert.deepEqual(done.map((e: { runId: string, status: string }) => [e.runId, e.status]),
+		[[runs[0].runId, "completed"], [runs[1].runId, "completed"]]);
+});
