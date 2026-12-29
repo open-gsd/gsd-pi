@@ -10,6 +10,7 @@ This changelog starts from the `open-gsd/gsd-pi` ownership baseline. Earlier pro
 
 ### Fixed
 - **setup**: stop offering Claude through Google Cloud (Anthropic Vertex), which has had no models since 1.24.0; a stored sign-in is kept but no longer counts as a working setup
+- **native**: on Windows, list and end child processes by number and start time; stopping an agent or quitting could include processes that GSD did not start
 
 ## [1.24.1] - 2026-12-28
 

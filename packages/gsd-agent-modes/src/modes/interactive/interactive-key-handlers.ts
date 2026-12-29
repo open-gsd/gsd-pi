@@ -5,7 +5,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { ImageContent } from "@gsd/pi-ai";
-import { listDescendants } from "@gsd/native";
+import { type DescendantProcess, endDescendantProcess, listDescendantProcesses } from "@gsd/native";
 import { spawnSync } from "child_process";
 import { readClipboardImage } from "@gsd/pi-coding-agent/utils/clipboard-image.js";
 import { theme } from "@gsd/pi-coding-agent/theme/theme.js";
@@ -188,24 +188,28 @@ export function handleCtrlD(host: InteractiveModeDelegateHost): void {
 	 * Emits shutdown event to extensions, then exits.
 	 */
 
+type EndDescendant = (descendant: DescendantProcess, signal: "SIGTERM" | "SIGKILL") => unknown;
+
 /**
- * Send a signal to every pid, swallowing per-pid failures (races with a pid
- * exiting mid-sweep are expected).
+ * Send a signal to every descendant, swallowing single failures (races with a
+ * process exiting mid-sweep are expected). On Windows a process is ended only
+ * if its number still belongs to the captured process: the sweeps run up to
+ * several seconds after the capture.
  */
-function killAll(pids: number[], signal: "SIGTERM" | "SIGKILL"): void {
-	for (const childPid of pids) {
-		try { process.kill(childPid, signal); } catch {}
+function killAll(descendants: DescendantProcess[], signal: "SIGTERM" | "SIGKILL", end: EndDescendant): void {
+	for (const descendant of descendants) {
+		try { end(descendant, signal); } catch {}
 	}
 }
 
 /**
- * Snapshot the descendant pid set for the orphan sweep. Degrades to an empty
+ * Snapshot the descendant set for the orphan sweep. Degrades to an empty
  * snapshot when the native enumeration is unavailable (GSD_NATIVE_DISABLE,
  * unbuilt addon) — shutdown must never fail to start because of it.
  */
-function defaultCaptureDescendants(): number[] {
+function defaultCaptureDescendants(): DescendantProcess[] {
 	try {
-		return listDescendants(process.pid);
+		return listDescendantProcesses(process.pid);
 	} catch {
 		return [];
 	}
@@ -235,9 +239,9 @@ function guardedTerminalCleanup(host: InteractiveModeDelegateHost): void {
  * of the graceful sweep below. Past the hard deadline the graceful sweep
  * never ran (or stalled mid-way), so quit must still stay orphan-free.
  */
-function forceKillDescendants(pids: number[]): void {
+function forceKillDescendants(descendants: DescendantProcess[], end: EndDescendant): void {
 	try {
-		killAll(pids, "SIGKILL");
+		killAll(descendants, "SIGKILL", end);
 	} catch {}
 }
 
@@ -267,7 +271,9 @@ export async function shutdown(
 		opts?: {
 			hardExitMs?: number;
 			/** Test seam: override the descendant enumeration. */
-			listDescendants?: () => number[];
+			listDescendants?: () => DescendantProcess[];
+			/** Test seam: override how one captured descendant is ended. */
+			endDescendant?: EndDescendant;
 		},
 	): Promise<void> {
 		const shutdownBehavior = host.options.shutdownBehavior ?? "exit_process";
@@ -284,14 +290,15 @@ export async function shutdown(
 		// reparented and invisible to a fresh enumeration, so a re-scan at
 		// watchdog time would miss it and quit would orphan it.
 		const captureDescendants = opts?.listDescendants ?? defaultCaptureDescendants;
-		const teardownPids = shutdownBehavior === "exit_process" ? captureDescendants() : [];
+		const endDescendant = opts?.endDescendant ?? endDescendantProcess;
+		const descendants = shutdownBehavior === "exit_process" ? captureDescendants() : [];
 
 		// Referenced on purpose — it must stay able to fire even if the loop
 		// goes quiet while a teardown step hangs.
 		const hardExitTimer = shutdownBehavior === "exit_process"
 			? setTimeout(() => {
 				guardedTerminalCleanup(host);
-				forceKillDescendants(teardownPids);
+				forceKillDescendants(descendants, endDescendant);
 				process.exit(0);
 			}, opts?.hardExitMs ?? SHUTDOWN_HARD_EXIT_MS)
 			: undefined;
@@ -324,10 +331,10 @@ export async function shutdown(
 
 			// Kill ALL descendant processes to prevent orphans (next-server, pnpm dev, etc.)
 			try {
-				killAll(teardownPids, "SIGTERM");
-				if (teardownPids.length > 0) {
+				killAll(descendants, "SIGTERM", endDescendant);
+				if (descendants.length > 0) {
 					await new Promise(resolve => setTimeout(resolve, 500));
-					killAll(teardownPids, "SIGKILL");
+					killAll(descendants, "SIGKILL", endDescendant);
 				}
 			} catch {}
 		} catch (err) {
@@ -336,7 +343,7 @@ export async function shutdown(
 			// a terminal outcome (#2515): a rejection alone only sets exitCode —
 			// active handles keep the frozen process alive.
 			guardedTerminalCleanup(host);
-			forceKillDescendants(teardownPids);
+			forceKillDescendants(descendants, endDescendant);
 			process.exit(0);
 		} finally {
 			clearTimeout(hardExitTimer);
