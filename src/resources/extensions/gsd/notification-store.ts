@@ -94,6 +94,7 @@ export function appendNotification(
   if (!_basePath) return;
   if (_suppressCount > 0) return;
   let occDedupKey: string | undefined;
+  let legacyDedup: { key: string; timestamp: number } | undefined;
   const persistedMessage = message.length > 500 ? message.slice(0, 500) + "…" : message;
   if (meta?.occurrence) {
     // Adopted producer (#2935): dedup on the canonical occurrence tuple only.
@@ -110,12 +111,7 @@ export function appendNotification(
     const now = Date.now();
     const lastSeen = _recentMessageTimestamps.get(dedupKey);
     if (lastSeen !== undefined && now - lastSeen < DEDUP_WINDOW_MS) return;
-    _recentMessageTimestamps.set(dedupKey, now);
-    if (_recentMessageTimestamps.size > DEDUP_PRUNE_THRESHOLD) {
-      for (const [key, ts] of _recentMessageTimestamps) {
-        if (now - ts > DEDUP_WINDOW_MS) _recentMessageTimestamps.delete(key);
-      }
-    }
+    legacyDedup = { key: dedupKey, timestamp: now };
   }
 
   const entry: NotificationEntry = {
@@ -133,8 +129,17 @@ export function appendNotification(
     const dir = join(_basePath, ".gsd");
     mkdirSync(dir, { recursive: true });
     appendFileSync(join(dir, FILENAME), JSON.stringify(entry) + "\n", "utf-8");
-    // Admit the occurrence only after the write succeeded: a failed append must
-    // not suppress a later retry of the same occurrence.
+    // Admit dedup identities only after persistence succeeds. A failed append
+    // must not suppress a retry, for either a legacy key or an occurrence.
+    if (legacyDedup) {
+      const { key, timestamp } = legacyDedup;
+      _recentMessageTimestamps.set(key, timestamp);
+      if (_recentMessageTimestamps.size > DEDUP_PRUNE_THRESHOLD) {
+        for (const [recentKey, ts] of _recentMessageTimestamps) {
+          if (timestamp - ts > DEDUP_WINDOW_MS) _recentMessageTimestamps.delete(recentKey);
+        }
+      }
+    }
     if (occDedupKey !== undefined) {
       _occurrenceSeen.add(occDedupKey);
       if (_occurrenceSeen.size > OCCURRENCE_CAP) {
