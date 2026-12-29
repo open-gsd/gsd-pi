@@ -32,13 +32,48 @@ for (const provider of ["slack", "telegram"] as const) {
     }
   });
 
-  test(`${provider} preserves HTTP failure and never reads its body`, async (t) => {
-    const response = new Response("synthetic-secret", { status: 429 });
+  test(`${provider} preserves HTTP failure and cancels its unread body without waiting`, async (t) => {
+    let pulls = 0;
+    let cancelled = false;
+    const response = new Response(new ReadableStream<Uint8Array>({
+      pull() { pulls++; },
+      cancel() { cancelled = true; return new Promise<void>(() => {}); },
+    }, { highWaterMark: 0 }), { status: 429 });
     t.mock.method(globalThis, "fetch", async () => response);
     await assert.rejects(sendConfiguredNotification(config(provider), "stop", "synthetic-message"), {
       message: `${name} HTTP 429`,
     });
-    assert.equal(response.bodyUsed, false);
+    assert.equal(pulls, 0, "HTTP error content must not be read");
+    assert.equal(cancelled, true, "HTTP error response must release its unread body");
+    assert.equal(response.body?.locked, false);
+  });
+
+  test(`${provider} ignores rejected HTTP-error body disposal and does not leak provider text`, async (t) => {
+    let cancelled = false;
+    const response = new Response(new ReadableStream<Uint8Array>({
+      cancel() { cancelled = true; return Promise.reject(new Error("synthetic-private-body")); },
+    }, { highWaterMark: 0 }), { status: 503 });
+    t.mock.method(globalThis, "fetch", async () => response);
+    await assert.rejects(sendConfiguredNotification(config(provider), "stop", "synthetic-message"), {
+      message: `${name} HTTP 503`,
+    });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(cancelled, true);
+  });
+
+  test(`${provider} requires an own explicit acknowledgement even if Object.prototype is polluted`, async (t) => {
+    const response = new Response("{}");
+    t.mock.method(globalThis, "fetch", async () => response);
+    const previous = Object.getOwnPropertyDescriptor(Object.prototype, "ok");
+    Object.defineProperty(Object.prototype, "ok", { value: true, configurable: true });
+    try {
+      await assert.rejects(sendConfiguredNotification(config(provider), "stop", "synthetic-message"), {
+        message: `${name} invalid acknowledgement`,
+      });
+    } finally {
+      if (previous) Object.defineProperty(Object.prototype, "ok", previous);
+      else Reflect.deleteProperty(Object.prototype, "ok");
+    }
   });
 
   test(`${provider} caps UTF-8 bytes and cancels an oversized body`, async (t) => {

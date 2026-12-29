@@ -57,7 +57,12 @@ const MAX_ACK_BYTES = 64 * 1024;
 
 /** Slack and Telegram signal provider refusals independently of HTTP status. */
 async function requireProviderAcknowledgement(response: Response, provider: "Slack" | "Telegram"): Promise<void> {
-  if (!response.ok) throw new Error(`${provider} HTTP ${response.status}`);
+  if (!response.ok) {
+    // Do not read provider error content, but dispose of the response body.
+    // Disposal is best-effort and must not delay or replace the HTTP error.
+    void response.body?.cancel().catch(() => undefined);
+    throw new Error(`${provider} HTTP ${response.status}`);
+  }
   const reader = response.body?.getReader();
   if (!reader) throw new Error(`${provider} invalid acknowledgement`);
 
@@ -85,7 +90,8 @@ async function requireProviderAcknowledgement(response: Response, provider: "Sla
     }
 
     const acknowledgement: unknown = JSON.parse(json);
-    if (!acknowledgement || typeof acknowledgement !== "object" || !("ok" in acknowledgement) ||
+    if (!acknowledgement || typeof acknowledgement !== "object" || Array.isArray(acknowledgement) ||
+        !("ok" in acknowledgement) || !Object.hasOwn(acknowledgement, "ok") ||
         typeof acknowledgement.ok !== "boolean") {
       throw new Error("invalid acknowledgement");
     }
