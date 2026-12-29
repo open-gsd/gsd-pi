@@ -148,15 +148,18 @@ for (const exhausted of [false, true]) {
 	});
 }
 
-for (const stop of [false, true]) {
-	test(`overflow compaction ${stop ? "stopped" : "continues"}`, async t => {
+for (const outcome of ["continues", "stopped", "stopped before continuation"]) {
+	test(`overflow compaction ${outcome}`, async t => {
 		const { session, provider, check } = await open(t);
 		provider.setResponses([full, done]);
 		session.subscribe(event => {
-			if (stop && event.type === "compaction_start") void session.abort();
+			if (outcome === "stopped" && event.type === "compaction_start") void session.abort();
+			if (outcome === "stopped before continuation" && event.type === "compaction_end") {
+				queueMicrotask(() => void session.abort());
+			}
 		});
 		await session.prompt("go");
-		if (stop) check(1, ...compact, stopped);
+		if (outcome !== "continues") check(1, ...compact, stopped);
 		else check(2, ...compact, "end", settled);
 	});
 }
@@ -184,6 +187,21 @@ for (const failed of [false, true]) {
 		assert.deepEqual(session.getFollowUpMessages(), failed ? ["next"] : []);
 		if (failed) check(1, "end", settled);
 		else check(2, "end", "end", settled);
+	});
+}
+
+for (const failed of [false, true]) {
+	test(`stop with a queued follow-up at a ${failed ? "failed" : "successful"} end`, async t => {
+		const { session, provider, check } = await open(t);
+		provider.setResponses([failed ? fauxAssistantMessage("", { stopReason: "error" }) : done]);
+		session.subscribe(async event => {
+			if (event.type !== "agent_end") return;
+			await session.followUp("later");
+			void session.abort();
+		});
+		await session.prompt("go");
+		assert.deepEqual(session.getFollowUpMessages(), ["later"]);
+		check(1, "end", failed ? settled : stopped);
 	});
 }
 
@@ -228,7 +246,10 @@ for (const recovery of ["backoff", "compaction"]) {
 	});
 }
 
-for (const outcome of ["stop before run", "stop during recovery", "end listener failure", "hook failure"]) {
+for (const outcome of [
+	"stop before run", "stop during recovery", "stop at recovery end", "stop before start",
+	"stop at preflight result", "end listener failure", "hook failure",
+]) {
 	test(`recovery before prompt with ${outcome}`, async t => {
 		const { session, provider, check } = await open(t);
 		const user = { role: "user" as const, content: "earlier", timestamp: 1 };
@@ -247,8 +268,21 @@ for (const outcome of ["stop before run", "stop during recovery", "end listener 
 			if (outcome === "stop during recovery") void session.abort();
 			return done;
 		}, done]);
-		if (outcome === "stop during recovery") {
-			await session.prompt("new");
+		if (outcome === "stop at recovery end") {
+			session.subscribe(event => {
+				if (event.type === "agent_end") void session.abort();
+			});
+		}
+		if (outcome === "stop before start") {
+			const before = session.extensionRunner.emitBeforeAgentStart.bind(session.extensionRunner);
+			t.mock.method(session.extensionRunner, "emitBeforeAgentStart", async (...args: Parameters<typeof before>) => {
+				await session.abort();
+				return before(...args);
+			});
+		}
+		if (outcome.startsWith("stop")) {
+			const preflightResult = outcome === "stop at preflight result" ? () => void session.abort() : undefined;
+			await session.prompt("new", { preflightResult });
 			check(1, "compaction_start", "compaction_end", "end", stopped);
 		} else if (outcome === "end listener failure") {
 			// The agent reports the listener failure with a second end before rejecting.
@@ -284,4 +318,122 @@ test("cut text settles after all queued continuations", async t => {
 	});
 	await session.prompt("go");
 	check(3, "end", settled);
+});
+
+test("a direct agent stop still reports the aborted answer", async t => {
+	const { session, provider, check } = await open(t);
+	provider.setResponses([() => {
+		session.agent.abort();
+		return done;
+	}]);
+	await session.prompt("go");
+	check(1, "end", stopped);
+});
+
+test("a failing end listener cannot lose a streaming stop", async t => {
+	const { session, provider, check } = await open(t);
+	provider.setResponses([() => {
+		void session.abort();
+		return done;
+	}]);
+	session.subscribe(event => {
+		if (event.type === "agent_end") throw new Error("end failed");
+	});
+	await assert.rejects(session.prompt("go"), /end failed/);
+	check(1, "end", "end", stopped);
+});
+
+test("manual compaction disconnects the stream before stopping it", async t => {
+	const { session, provider, check } = await open(t);
+	let compaction!: Promise<unknown>;
+	provider.setResponses([() => {
+		compaction = session.compact();
+		return done;
+	}]);
+	await session.prompt("go");
+	await compaction;
+	check(1, "compaction_start", stopped, "compaction_end");
+});
+
+test("a newer completed prompt supersedes a stop during overflow recovery", { timeout: 5000 }, async t => {
+	const release = Promise.withResolvers<void>();
+	const started = Promise.withResolvers<void>();
+	const { session, provider, check } = await open(t, release.promise);
+	provider.setResponses([full, done]);
+	session.subscribe(event => {
+		if (event.type === "compaction_start") started.resolve();
+	});
+	const first = session.prompt("first");
+	await started.promise;
+	await session.abort();
+	await session.prompt("second");
+	check(2, "end", "compaction_start", "end");
+	release.resolve();
+	await first;
+	check(2, "end", "compaction_start", "end", "compaction_end", settled);
+});
+
+for (const action of ["abortCompaction", "synchronous abortCompaction", "abort and abortCompaction"]) {
+	test(`${action} during overflow recovery when compaction returns false`, async t => {
+		const { session, provider, check } = await open(t);
+		provider.setResponses([full, done]);
+		session.subscribe(event => {
+			if (event.type !== "compaction_start") return;
+			if (action === "synchronous abortCompaction") return session.abortCompaction();
+			queueMicrotask(() => {
+				if (action === "abort and abortCompaction") void session.abort();
+				session.abortCompaction();
+			});
+		});
+		await session.prompt("go");
+		check(1, ...compact, stopped);
+	});
+}
+
+test("a throwing compaction start listener still rejects and clears the controller", async t => {
+	const { session, provider, check } = await open(t);
+	provider.setResponses([full]);
+	session.subscribe(event => {
+		if (event.type === "compaction_start") throw new Error("compaction listener failed");
+	});
+	await assert.rejects(session.prompt("go"), /compaction listener failed/);
+	assert.equal(session.isCompacting, false);
+	check(1, "end", "compaction_start", settled);
+});
+
+test("a throwing settlement listener cannot mask a prompt failure or starve later listeners", async t => {
+	const { session, provider, check } = await open(t);
+	provider.setResponses([done]);
+	const received: unknown[] = [];
+	session.subscribe(event => {
+		if (event.type === "agent_end") {
+			assert.ok(session._activeTurnLatency);
+			t.mock.method(session, "flushPendingBashMessages", () => { throw new Error("flush failed"); });
+		}
+		if (event.type === "agent_settled") throw new Error("listener failed");
+	});
+	session.subscribe(event => {
+		if (event.type === "agent_settled") received.push(event);
+	});
+	await assert.rejects(session.prompt("go"), /flush failed/);
+	assert.deepEqual(received, [settled]);
+	assert.equal(session._activeTurnLatency, undefined);
+	check(1, "end", settled);
+});
+
+test("a newer prompt finishes before the original backoff expires", { timeout: 5000 }, async t => {
+	const { session, provider, check } = await open(t);
+	provider.setResponses([busy, done]);
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const waiting = Promise.withResolvers<void>();
+	session.subscribe(event => {
+		if (event.type === "auto_retry_start") waiting.resolve();
+	});
+	const first = session.prompt("first");
+	await waiting.promise;
+	await session.prompt("second");
+	check(2, ...retry, "auto_retry_end", "end");
+	t.mock.timers.tick(1);
+	await assert.rejects(first, /Cannot continue from message role: assistant/);
+	check(2, ...retry, "auto_retry_end", "end", settled);
 });

@@ -13,7 +13,7 @@ const filter = ["cost_update", "execution_complete", "agent_end", "auto_retry_st
 for (const mode of ["rpc v1", "rpc v2", "json"]) {
   const json = mode === "json";
   const v2 = mode === "rpc v2";
-  for (const scenario of json ? ["normal", "retry", "abort", "follow_up"] : ["normal", "abort", "follow_up"]) {
+  for (const scenario of ["normal", "retry", "abort", "follow_up"]) {
     test(`${mode} settles once after ${scenario}`, async t => {
       const home = mkdtempSync(join(tmpdir(), "gsd-settled-"));
       t.after(() => rmSync(home, { recursive: true, force: true }));
@@ -102,14 +102,14 @@ for (const mode of ["rpc v1", "rpc v2", "json"]) {
           if (event.command === "follow_up") finishFirst();
           if (event.command === "get_state") send("shutdown");
         }
-        if (event.type === "auto_retry_start") send("abort");
+        if (abort && event.type === "auto_retry_start") send("abort");
         // Use a round trip so a missing event fails the assertion without hanging the host.
-        if (event.type === (abort ? "auto_retry_end" : "agent_end")) send("get_state");
+        if (abort ? event.type === "auto_retry_end" : event.type === "agent_end" && !event.willRetry) send("get_state");
       }
       const [code] = await closed;
       assert.equal(code, 0, stderr);
       assert.equal(requests, followUp || scenario === "retry" ? 2 : 1);
-      const expected = v2 ? [...Array(requests).fill("cost_update"), "execution_complete"] : [];
+      const expected = v2 ? [...Array(followUp ? 2 : 1).fill("cost_update"), "execution_complete"] : [];
       if (abort || scenario === "retry") expected.push("end:retry", "auto_retry_start", "auto_retry_end");
       if (!abort) expected.push("end");
       assert.deepEqual(events, [...expected, { type: "agent_settled", aborted: abort }]);

@@ -39,6 +39,7 @@ import type {
 	SessionStats,
 	ToolDefinitionEntry,
 } from "./agent-session-types.js";
+import type { PromptRun } from "./agent-session-prompt.js";
 import type { SessionStartEvent } from "@gsd/pi-coding-agent/core/extensions/index.js";
 import type {
 	BeginTurnLatencyOptions,
@@ -98,6 +99,7 @@ export interface AgentSessionHost {
 	_toolPromptGuidelines: Map<string, string[]>;
 	_baseSystemPrompt: string;
 	_baseSystemPromptOptions: BuildSystemPromptOptions;
+	_promptRun?: PromptRun;
 	_lastAssistantMessage: AssistantMessage | undefined;
 	_activeTurnLatency: TurnLatencyRecord | undefined;
 

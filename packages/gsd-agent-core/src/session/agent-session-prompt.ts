@@ -21,31 +21,46 @@ type NoProgressTerminalRetryFingerprint = {
 	lastContextMessage: AgentMessage | undefined;
 };
 
+// Shared by overlapping prompts until the last one closes. A rejected
+// prompt/continue never emits agent_start and must not clear a previous stop.
+export class PromptRun {
+	open = 0;
+	state: "pending" | "completed" | "failed" = "pending";
+	aborted: boolean | undefined;
+
+	stop(): void {
+		if (this.aborted === false) this.aborted = true;
+	}
+}
+
 export class AgentSessionPromptModule {
 	private lastNoProgressTerminalRetry: NoProgressTerminalRetryFingerprint | undefined;
 
-	// Prompts can overlap while the agent is idle during backoff or compaction.
-	private openRuns = 0;
+	// A prompt can still be waiting to start after its recovery answer finishes.
+	private preparing = 0;
 	// A stop applies to every run already open, never to a subsequent prompt.
 	private stopVersion = 0;
-	private aborted: boolean | undefined;
 
 	constructor(readonly host: AgentSessionHost) {}
 
+	private openRun(): void {
+		const run = (this.host._promptRun ??= new PromptRun());
+		run.open++;
+	}
+
 	private closeRun(): void {
-		if (--this.openRuns > 0 || this.aborted === undefined) return;
-		const aborted = this.aborted;
-		this.aborted = undefined;
-		this.host.emit({ type: "agent_settled", aborted });
+		const run = this.host._promptRun;
+		if (!run || --run.open > 0) return;
+		this.host._promptRun = undefined;
+		if (run.aborted !== undefined) this.host.emit({ type: "agent_settled", aborted: run.aborted });
 	}
 
 	async runAgentPrompt(messages: AgentMessage | AgentMessage[]): Promise<void> {
-		this.openRuns++;
+		this.openRun();
 		return this.runWithLatency(messages, this.stopVersion).finally(() => this.closeRun());
 	}
 
 	private async runWithLatency(messages: AgentMessage | AgentMessage[], version: number): Promise<void> {
-		if (!this.host.isStreaming) this.aborted = false;
 		const previousLatencyMark = this.host.agent.latencyMark;
 		this.host.agent.latencyMark = (phase, data) => {
 			previousLatencyMark?.(phase, data);
@@ -70,10 +85,7 @@ export class AgentSessionPromptModule {
 
 	private async continuePendingRuns(version: number): Promise<void> {
 		for (let next = await this.nextRun(version); next; next = await this.nextRun(version)) {
-			if (version !== this.stopVersion) {
-				this.aborted = true;
-				return;
-			}
+			if (version !== this.stopVersion) return;
 			this.host._inAutoRetry = next === "retry";
 			try {
 				await this.host.agent.continue();
@@ -90,9 +102,7 @@ export class AgentSessionPromptModule {
 			return false;
 		}
 
-		if (this.openRuns) this.aborted = msg.stopReason === "aborted";
-		const retry = this.canPrepareRetry(msg);
-		if (version === this.stopVersion && retry && (await this.prepareRetry(msg))) {
+		if (version === this.stopVersion && this.canPrepareRetry(msg) && (await this.prepareRetry(msg))) {
 			return "retry";
 		}
 
@@ -106,13 +116,8 @@ export class AgentSessionPromptModule {
 			this.host._retryAttempt = 0;
 		}
 
+		if (version !== this.stopVersion) return false;
 		const success = msg.stopReason !== "error" && msg.stopReason !== "aborted";
-		if (version !== this.stopVersion) {
-			// A session switch may abort an already completed answer with no work left.
-			this.aborted ||= retry || isContextOverflow(msg, this.host.model?.contextWindow)
-				|| (success && this.host.agent.hasQueuedMessages());
-			return false;
-		}
 		// Listeners may queue input at agent_end, after the loop's last poll.
 		return (await this.host.checkCompaction(msg)) || (success && this.host.agent.hasQueuedMessages());
 	}
@@ -232,7 +237,8 @@ export class AgentSessionPromptModule {
 			});
 
 			// Check if we need to compact before sending (catches aborted responses)
-			this.openRuns++;
+			this.openRun();
+			this.preparing++;
 			version = this.stopVersion;
 			const lastAssistant = this.host.findLastAssistantMessage();
 			this.host.markTurnLatency("session.compaction_check.start", { hasLastAssistant: !!lastAssistant });
@@ -240,11 +246,7 @@ export class AgentSessionPromptModule {
 				if (version !== this.stopVersion) return preflightResult?.(true);
 				try {
 					this.host.markTurnLatency("session.compaction_continue.start");
-					// A listener can throw before nextRun sees the first recovered answer.
-					const previousSignal = this.host.agent.signal;
-					const recovery = this.host.agent.continue();
-					if (this.host.agent.signal !== previousSignal) this.aborted = false;
-					await recovery;
+					await this.host.agent.continue();
 					await this.continuePendingRuns(version);
 					this.host.markTurnLatency("session.compaction_continue.end");
 				} finally {
@@ -309,7 +311,10 @@ export class AgentSessionPromptModule {
 			throw error;
 		} finally {
 			if (latencyStatus !== "completed" || !messages) {
-				if (version !== undefined) this.closeRun();
+				if (version !== undefined) {
+					this.preparing--;
+					this.closeRun();
+				}
 				this.host.finishTurnLatency(latencyStatus);
 			}
 		}
@@ -319,7 +324,11 @@ export class AgentSessionPromptModule {
 		}
 
 		try {
-			preflightResult?.(true);
+			try {
+				preflightResult?.(true);
+			} finally {
+				this.preparing--;
+			}
 			if (version !== this.stopVersion) return;
 			this.host.markTurnLatency("session.agent_run.start", { messages: messages.length });
 			await this.runWithLatency(messages, version);
@@ -541,6 +550,13 @@ export class AgentSessionPromptModule {
 	}
 
 	async abort(origin?: AgentAbortOrigin): Promise<void> {
+		const run = this.host._promptRun;
+		// agent_end listeners may switch sessions after all work has finished,
+		// even though the underlying agent still reports isStreaming.
+		const followUp = run?.state === "completed" && this.host.agent.hasQueuedMessages();
+		if (run?.state === "pending" || this.preparing || this.host._autoCompactionAbortController || followUp) {
+			run?.stop();
+		}
 		this.stopVersion++;
 		this.abortRetry();
 		this.host.agent.abort(origin);
@@ -613,7 +629,6 @@ export class AgentSessionPromptModule {
 			const attempt = this.host._retryAttempt;
 			this.host._retryAttempt = 0;
 			if (!controller.signal.aborted) throw error;
-			if (this.openRuns) this.aborted = true;
 			this.host.emit({
 				type: "auto_retry_end",
 				success: false,
@@ -682,7 +697,9 @@ export class AgentSessionPromptModule {
 	}
 
 	abortRetry(): void {
-		this.host._retryAbortController?.abort();
+		if (!this.host._retryAbortController) return;
+		this.host._promptRun?.stop();
+		this.host._retryAbortController.abort();
 	}
 
 	get isRetrying(): boolean {

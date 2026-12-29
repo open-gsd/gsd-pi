@@ -22,17 +22,14 @@ export class AgentSessionEventsModule {
 
 	emit(event: AgentSessionEvent): void | Promise<void> {
 		let pending: Promise<void>[] | undefined;
-		// Owner-transition events are lifecycle pairs (starting/settled). A listener that
-		// throws must not stop delivery to the others, or a later settled never reaches
-		// the footer and its counter stays open. Isolate each listener.
-		const lifecycle = event.type === "owner_generation_transition";
+		// One broken listener must not hide a lifecycle event from later subscribers.
+		const lifecycle = event.type === "owner_generation_transition" || event.type === "agent_settled";
 		for (const l of this.host._eventListeners) {
 			try {
 				const result = l(event);
 				if (result) (pending ??= []).push(lifecycle ? result.catch(() => {}) : result);
 			} catch (error) {
 				if (!lifecycle) throw error;
-				// Swallowed on purpose: one broken listener must not break the pair.
 			}
 		}
 		if (pending) return Promise.all(pending).then(() => {});
@@ -47,6 +44,16 @@ export class AgentSessionEventsModule {
 	}
 
 	handleAgentEvent = async (event: AgentEvent): Promise<void> => {
+		const run = this.host._promptRun;
+		if (run && event.type === "agent_start") {
+			run.aborted = false;
+			run.state = "pending";
+		}
+		// The interactive UI can also abort the agent directly.
+		if (event.type === "message_end" && event.message.role === "assistant" && event.message.stopReason === "aborted") {
+			run?.stop();
+		}
+
 		// When a user message starts, check if it's from either queue and remove it BEFORE emitting
 		// This ensures the UI sees the updated queue state
 		if (event.type === "message_start" && event.message.role === "user") {
@@ -70,6 +77,14 @@ export class AgentSessionEventsModule {
 		}
 
 		const agentEndWillRetry = event.type === "agent_end" ? this.willRetryAfterAgentEnd(event) : undefined;
+
+		// Keep the work pending across the gap between recovery and the next request.
+		if (run && event.type === "agent_end" && !agentEndWillRetry) {
+			const msg = this.host._lastAssistantMessage;
+			if (msg && !isContextOverflow(msg, this.host.model?.contextWindow)) {
+				run.state = this.turnOutcome(msg) === "completed" ? "completed" : "failed";
+			}
+		}
 
 		// Emit to extensions first
 		await this.emitExtensionEvent(event, agentEndWillRetry);
