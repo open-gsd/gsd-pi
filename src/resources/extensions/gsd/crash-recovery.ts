@@ -16,8 +16,7 @@
  * writers log a warning and skip their DB half.
  *
  * The session lock file (.gsd/auto.lock, see session-lock.ts) is still
- * written. It is never a crash record. readCrashLock reads it only to point
- * at a session whose process is alive now.
+ * written. It supplies process identity for a matching PID, never evidence of a crash.
  *
  * emitCrashRecoveredUnitEnd is independent of the lock mechanism: it records
  * the unit-end outcome on the unit runtime row and emits the journal event.
@@ -27,9 +26,12 @@ import {
   emitJournalEvent,
   queryJournal,
 } from "./journal.js";
-import { readFileSync, unlinkSync, existsSync } from "node:fs";
+import { readFileSync, readdirSync, unlinkSync, existsSync } from "node:fs";
+import { hostname } from "node:os";
+import { processScope, processStartIdentity } from "./process-start-identity.js";
 import { join } from "node:path";
 import {
+  autoWorkerHeartbeatTtlSeconds,
   findStaleWorkerForProject,
   getAllAutoWorkers,
   markWorkerStopping,
@@ -56,6 +58,9 @@ import { settleRunningAttemptsForWorker } from "./task-execution-domain-operatio
 
 export interface LockData {
   pid: number;
+  processStartIdentity?: string | null;
+  processScope?: string | null;
+  foreignWorker?: { id: string; hasLock: boolean; heartbeat: string };
   startedAt: string;
   unitType: string;
   unitId: string;
@@ -85,7 +90,9 @@ function readLegacyLock(basePath: string): LockData | null {
   try {
     const p = lockPath(basePath);
     if (!existsSync(p)) return null;
-    return JSON.parse(readFileSync(p, "utf-8")) as LockData;
+    const data = JSON.parse(readFileSync(p, "utf-8")) as LockData;
+    delete data.foreignWorker; // Only the database can identify a foreign worker.
+    return data;
   } catch {
     return null;
   }
@@ -201,6 +208,8 @@ export function writeLock(
   try {
     const data: LockData = {
       pid: process.pid,
+      processStartIdentity: processStartIdentity(process.pid),
+      processScope: processScope(),
       startedAt: new Date().toISOString(),
       unitType,
       unitId,
@@ -238,8 +247,13 @@ export function writeLock(
  * session_file runtime_kv row so a follow-up crash detection doesn't pick up
  * a stale session-file pointer.
  */
-export function clearLock(basePath: string): void {
+export function clearLock(basePath: string, expected?: LockData, reused = false): void {
   const legacyLock = readLegacyLock(basePath);
+  // A replacement may have taken the lock while a force stop waited.
+  if (expected && legacyLock && (expected.pid !== legacyLock.pid
+    || expected.processStartIdentity !== legacyLock.processStartIdentity
+    || expected.processScope !== legacyLock.processScope
+    || (!expected.processStartIdentity && expected.startedAt !== legacyLock.startedAt))) return;
   clearLegacyLockFile(basePath);
 
   if (!isDbAvailable()) {
@@ -266,7 +280,7 @@ export function clearLock(basePath: string): void {
       }
     }
 
-    const staleWorker = findStaleWorkerForProject(projectRoot);
+    const staleWorker = reused ? null : findStaleWorkerForProject(projectRoot);
     if (staleWorker) {
       cleanupDeadWorker(staleWorker.worker_id);
       return;
@@ -277,13 +291,15 @@ export function clearLock(basePath: string): void {
     // status-gated paths for the rest of the process. isLockProcessAlive
     // treats our own pid as alive (#2470), matching the !isPidAlive guards
     // on the markWorkerStoppingByPid call sites in session-lock.ts.
-    if (legacyLock?.pid && !isLockProcessAlive(legacyLock)) {
+    if (legacyLock?.pid && (reused || !isLockProcessAlive(legacyLock))) {
+      const cutoff = Date.now() - autoWorkerHeartbeatTtlSeconds() * 1000;
       // Process every matching worker row, not just the oldest: repeated
       // sessions can leave several rows sharing one dead PID and project root,
       // and the oldest need not own the running Attempt or lease.
       const workersByLegacyPid = getAllAutoWorkers().filter(
         (w) =>
           w.pid === legacyLock.pid
+          && (!reused || Date.parse(w.last_heartbeat_at) < cutoff)
           && normalizeRealPath(w.project_root_realpath) === projectRoot,
       );
       for (const workerByLegacyPid of workersByLegacyPid) {
@@ -295,6 +311,7 @@ export function clearLock(basePath: string): void {
         }
       }
     }
+    if (reused) return;
     const worker = findActiveWorkerForCurrentProcess(projectRoot);
     if (worker) deleteRuntimeKv("worker", worker.worker_id, SESSION_FILE_KV_KEY);
 
@@ -307,13 +324,21 @@ export function clearLock(basePath: string): void {
   }
 }
 
+/** Doctor cannot infer liveness on another host. Unreadable locks prevent repair. */
+export function canRetireForeignWorker(basePath: string, pid: number, heartbeat: string): boolean {
+  if (!(Date.parse(heartbeat) < Date.now() - autoWorkerHeartbeatTtlSeconds() * 1000)) return false;
+  const root = gsdRoot(basePath);
+  return !readdirSync(root, { withFileTypes: true }).some(file => /^auto(?:-.+)?\.lock$/.test(file.name)
+    && (!file.isFile() || JSON.parse(readFileSync(join(root, file.name), "utf8")).pid === pid));
+}
+
 /**
  * Clear a stale DB-backed worker lock after readCrashLock/findStaleWorkerForProject
  * has identified a dead worker. Unlike clearLock(), this targets the stale
  * worker row instead of the current process's active worker. It does not
  * touch the session lock file: a live session may own that file.
  */
-export function clearStaleWorkerLock(basePath: string): void {
+export function clearStaleWorkerLock(basePath: string, foreignId?: string): void {
   if (!isDbAvailable()) {
     logWarning("recovery", "stale worker row not cleared: workflow DB is unavailable");
     return;
@@ -322,6 +347,8 @@ export function clearStaleWorkerLock(basePath: string): void {
     const projectRoot = normalizeRealPath(basePath);
     const worker = findStaleWorkerForProject(projectRoot);
     if (!worker) return;
+    if (foreignId !== undefined && (worker.worker_id !== foreignId || worker.host === hostname()
+      || !canRetireForeignWorker(basePath, worker.pid, worker.last_heartbeat_at))) return;
     markActiveForWorkerCanceled(worker.worker_id, "crash-recovered");
     markWorkerStopping(worker.worker_id);
     try {
@@ -351,7 +378,15 @@ export function readCrashLock(basePath: string): LockData | null {
     try {
       const projectRoot = normalizeRealPath(basePath);
       const stale = findStaleWorkerForProject(projectRoot);
-      if (stale) return workerToLockData(basePath, stale);
+      if (stale) {
+        const lock = workerToLockData(basePath, stale);
+        const file = readLegacyLock(basePath);
+        const owner = file?.pid === stale.pid ? file : null;
+        lock.processStartIdentity = owner?.processStartIdentity ?? null; // No legacy time fallback for a row.
+        lock.processScope = owner?.processScope;
+        if (stale.host !== hostname()) lock.foreignWorker = { id: stale.worker_id, hasLock: !!owner, heartbeat: stale.last_heartbeat_at };
+        return lock;
+      }
     } catch {
       // No crash record can be read. Only a live session is reported below.
     }

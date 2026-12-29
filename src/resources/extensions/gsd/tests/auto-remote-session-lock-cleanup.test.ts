@@ -67,6 +67,8 @@ function insertDispatch(workerId: string, status: string, unitId: string): numbe
   return Number((result as { lastInsertRowid?: unknown }).lastInsertRowid);
 }
 
+const remoteStart = () => ({ identity: `sha256:${"a".repeat(64)}`, startedAt: 1 });
+
 function writeLegacyLock(base: string, pid: number): void {
   const now = new Date().toISOString();
   writeFileSync(join(base, ".gsd", "auto.lock"), JSON.stringify({
@@ -130,7 +132,7 @@ test("forceStopAutoRemote escalates a live remote PID and releases worker state"
     process.kill = originalKill;
   });
 
-  const result = forceStopAutoRemote(base);
+  const result = forceStopAutoRemote(base, remoteStart);
 
   assert.deepEqual(result, { found: true, pid });
   assert.ok(signals.includes("SIGTERM"), "force stop should request graceful termination first");
@@ -208,7 +210,7 @@ test("forceStopAutoRemote with no open DB still reports the killed PID and remov
     process.kill = originalKill;
   });
 
-  const result = forceStopAutoRemote(base);
+  const result = forceStopAutoRemote(base, remoteStart);
 
   assert.ok(signals.includes("SIGKILL"), "precondition: the PID was escalated to SIGKILL");
   assert.deepEqual(result, { found: true, pid });
@@ -248,7 +250,7 @@ test("forceStopAutoRemote does not SIGKILL a PID that exits during the grace win
     process.kill = originalKill;
   });
 
-  const result = forceStopAutoRemote(base);
+  const result = forceStopAutoRemote(base, remoteStart);
 
   assert.deepEqual(result, { found: true, pid });
   assert.ok(signals.includes("SIGTERM"), "force stop should request graceful termination first");
@@ -280,7 +282,7 @@ test("#2532: force stop releases leases for every worker row sharing the pid, no
     process.kill = originalKill;
   });
 
-  const result = forceStopAutoRemote(base);
+  const result = forceStopAutoRemote(base, remoteStart);
 
   assert.deepEqual(result, { found: true, pid: 434_343 });
   assert.equal(getAutoWorker(olderId)?.status, "stopping", "older worker remains stopping");

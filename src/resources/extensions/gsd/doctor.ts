@@ -143,7 +143,7 @@ export async function selectDoctorScope(basePath: string, requestedScope?: strin
   return state.registry[0]?.id;
 }
 
-export async function runGSDDoctor(basePath: string, options?: { fix?: boolean; dryRun?: boolean; scope?: string; fixLevel?: "task" | "all"; isolationMode?: "none" | "worktree" | "branch"; includeBuild?: boolean; includeTests?: boolean; importFileOverrides?: boolean }): Promise<DoctorReport> {
+export async function runGSDDoctor(basePath: string, options?: { fix?: boolean; automatic?: boolean; dryRun?: boolean; scope?: string; fixLevel?: "task" | "all"; isolationMode?: "none" | "worktree" | "branch"; includeBuild?: boolean; includeTests?: boolean; importFileOverrides?: boolean }): Promise<DoctorReport> {
   const issues: DoctorIssue[] = [];
   const fixesApplied: string[] = [];
   // A project that is stuck between two layouts is changed only by `/gsd doctor rescue`.
@@ -210,7 +210,7 @@ export async function runGSDDoctor(basePath: string, options?: { fix?: boolean; 
 
   // Runtime health checks — timed
   const t0runtime = Date.now();
-  await checkRuntimeHealth(basePath, issues, fixesApplied, shouldFix);
+  await checkRuntimeHealth(basePath, issues, fixesApplied, shouldFix, !options?.automatic);
   const runtimeMs = Date.now() - t0runtime;
 
   // Global health checks — cross-project state (e.g. orphaned project state dirs)
