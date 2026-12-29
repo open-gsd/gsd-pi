@@ -372,16 +372,18 @@ export class CmuxClient {
     return extractSurfaceIds(parsed);
   }
 
-  async createSplit(direction: "right" | "down" | "left" | "up"): Promise<string | null> {
-    return this.createSplitFrom(this.config.surfaceId, direction);
+  async createSplit(direction: "right" | "down" | "left" | "up", signal?: AbortSignal): Promise<string | null> {
+    return this.createSplitFrom(this.config.surfaceId, direction, signal);
   }
 
   async createSplitFrom(
     sourceSurfaceId: string | undefined,
     direction: "right" | "down" | "left" | "up",
+    signal?: AbortSignal,
   ): Promise<string | null> {
-    if (!this.config.splits) return null;
+    if (!this.config.splits || signal?.aborted) return null;
     const before = new Set(await this.listSurfaceIds());
+    if (signal?.aborted) return null;
     const args = ["new-split", direction];
     const scopedArgs = this.appendSurface(this.appendWorkspace(args), sourceSurfaceId);
     const created = parseCreatedSurfaceId(await this.runAsync(scopedArgs));
@@ -408,32 +410,32 @@ export class CmuxClient {
    *
    * Returns surface IDs in order, or empty array on failure.
    */
-  async createGridLayout(count: number): Promise<string[]> {
-    if (!this.config.splits || count <= 0) return [];
+  async createGridLayout(count: number, signal?: AbortSignal): Promise<string[]> {
+    if (!this.config.splits || count <= 0 || signal?.aborted) return [];
     const surfaces: string[] = [];
 
     // First split: create right column from the gsd surface
-    const rightCol = await this.createSplitFrom(this.config.surfaceId, "right");
+    const rightCol = await this.createSplitFrom(this.config.surfaceId, "right", signal);
     if (!rightCol) return [];
     surfaces.push(rightCol);
-    if (count === 1) return surfaces;
+    if (count === 1 || signal?.aborted) return surfaces;
 
     // Second split: split right column down → bottom-right
-    const bottomRight = await this.createSplitFrom(rightCol, "down");
+    const bottomRight = await this.createSplitFrom(rightCol, "down", signal);
     if (!bottomRight) return surfaces;
     surfaces.push(bottomRight);
-    if (count === 2) return surfaces;
+    if (count === 2 || signal?.aborted) return surfaces;
 
     // Third split: split gsd surface down → bottom-left
-    const bottomLeft = await this.createSplitFrom(this.config.surfaceId, "down");
+    const bottomLeft = await this.createSplitFrom(this.config.surfaceId, "down", signal);
     if (!bottomLeft) return surfaces;
     surfaces.push(bottomLeft);
-    if (count === 3) return surfaces;
+    if (count === 3 || signal?.aborted) return surfaces;
 
     // Fourth+: split subsequent surfaces down from the last created
     let lastSurface = bottomRight;
-    for (let i = 3; i < count; i++) {
-      const next = await this.createSplitFrom(lastSurface, "down");
+    for (let i = 3; i < count && !signal?.aborted; i++) {
+      const next = await this.createSplitFrom(lastSurface, "down", signal);
       if (!next) break;
       surfaces.push(next);
       lastSurface = next;

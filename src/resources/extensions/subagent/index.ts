@@ -1008,6 +1008,8 @@ async function runSingleAgent(
 	makeDetails: (results: SingleResult[]) => SubagentDetails,
 	options: SubagentRunOptions,
 ): Promise<SingleResult> {
+	// An already canceled turn cannot create a child, prompt, or fork.
+	if (signal?.aborted) throw new Error("Subagent was aborted");
 	const {
 		modelOverride,
 		contextMode,
@@ -1141,6 +1143,8 @@ async function runSingleAgent(
 		let wasAborted = false;
 
 		const exitCode = await new Promise<number>((resolve) => {
+			// A synchronous launch hook may have canceled since the initial guard.
+			if (signal?.aborted) throw new Error("Subagent was aborted");
 			const bundledPaths = (process.env.GSD_BUNDLED_EXTENSION_PATHS ?? "").split(path.delimiter).map(s => s.trim()).filter(Boolean);
 			const extensionArgs = bundledPaths.flatMap(p => ["--extension", p]);
 			const proc = spawn(
@@ -1372,7 +1376,7 @@ export async function runSingleAgentInCmuxSplit(
 		const isDirection = directionOrSurfaceId === "right" || directionOrSurfaceId === "down"
 			|| directionOrSurfaceId === "left" || directionOrSurfaceId === "up";
 		const cmuxSurfaceId = isDirection
-			? await cmuxClient.createSplit(directionOrSurfaceId as "right" | "down" | "left" | "up")
+			? await cmuxClient.createSplit(directionOrSurfaceId as "right" | "down" | "left" | "up", signal)
 			: directionOrSurfaceId;
 		if (signal?.aborted) return abortBeforeDispatch();
 		if (!cmuxSurfaceId) {
@@ -2262,10 +2266,23 @@ export default function (pi: ExtensionAPI) {
 				const batchId = crypto.randomUUID();
 				const batchSize = taskParams.length;
 				// Pre-create a grid layout for cmux splits so agents get a clean tiled arrangement
-				const gridSurfaces = cmuxSplitsEnabled
-					? await cmuxClient.createGridLayout(Math.min(batchSize, MAX_CONCURRENCY))
+				const gridSurfaces = cmuxSplitsEnabled && !batchSignal?.aborted
+					? await cmuxClient.createGridLayout(Math.min(batchSize, MAX_CONCURRENCY), batchSignal)
 					: [];
 				const results = await mapWithConcurrencyLimit(taskParams, MAX_CONCURRENCY, async (t, index) => {
+					// Cancellation settles still-queued slots without creating an OS
+					// child, reserving a worker row or promoting a closed turn.
+					if (batchSignal?.aborted) {
+						const result = {
+							...allResults[index],
+							...makeFailureResult(new Error("Subagent was aborted"), t.agent, t.task, undefined, dispatchTrackingNames[index], batchSignal),
+							queued: false, running: false, completedAt: Date.now(),
+						};
+						allResults[index] = result;
+						persistRunResults([...allResults]);
+						emitParallelUpdate();
+						return result;
+					}
 					const taskModel = t.model || params.model;
 					const taskThinking = t.thinking ?? params.thinking;
 					const workerId = registerWorker(t.agent, t.task, index, batchSize, batchId, workerIdentities[index]);
@@ -2353,6 +2370,8 @@ export default function (pi: ExtensionAPI) {
 							);
 					};
 					const runTask = async () => {
+						// The initial observational update can itself cancel the turn.
+						if (batchSignal?.aborted) throw new Error("Subagent was aborted");
 						let isolation: IsolationEnvironment | null = null;
 						const effectiveCwd = resolveSubagentWorktreeCwd(ctx.cwd, t.cwd);
 						try {
@@ -2601,7 +2620,9 @@ export default function (pi: ExtensionAPI) {
 				try {
 					const effectiveCwd = resolveSubagentWorktreeCwd(ctx.cwd, params.cwd);
 
-					if (useIsolation) {
+					// Avoid opening a worktree for canceled work; let each
+					// executor preserve its existing interruption contract.
+					if (useIsolation && !signal?.aborted) {
 						const taskId = crypto.randomUUID();
 						isolation = await createIsolation(effectiveCwd, taskId, isolationMode);
 					}
