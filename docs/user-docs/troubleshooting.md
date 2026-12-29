@@ -431,7 +431,7 @@ If preferences combine `mode: team` with `workspace.mode: parent`, GSD also warn
 
 **Fix:** Let the other session finish or run `/gsd stop`. Use **Force start** from `/gsd auto` only if that session is stuck. After three seconds, GSD can forcibly stop the session and its child processes. You may lose unfinished work.
 
-If a session crashed, review `/gsd doctor` before running `/gsd doctor fix` to clear stale runtime records. Then retry `/gsd auto`. Leave `.gsd/auto.lock` in place. GSD uses it to see which session is running. If GSD prints a command to remove the lock, run it only after all other sessions for this project have stopped.
+If GSD cannot verify the session, close it in its original terminal. For a background worker, confirm it belongs to this project before ending it in your process manager. Check other hosts and containers sharing the project. Only when no session is running, remove the files named in the stop message. For an unmatched worker from another host, wait a minute for its heartbeat to expire, review `/gsd doctor`, then run `/gsd doctor --fix`. Retry `/gsd auto`.
 
 ### Git merge conflicts
 

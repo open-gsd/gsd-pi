@@ -1,3 +1,7 @@
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { SettingsManager, getAllowedCommandPrefixes, SAFE_COMMAND_PREFIXES, setAllowedCommandPrefixes } from "@gsd/pi-coding-agent";
@@ -66,6 +70,48 @@ describe("applySecurityOverrides — env var and settings precedence", () => {
     const sm = SettingsManager.inMemory();
     applySecurityOverrides(sm);
     assert.deepEqual([...getAllowedCommandPrefixes()], [...SAFE_COMMAND_PREFIXES]);
+  });
+
+  it("reads the command list from global settings", () => {
+    const sm = SettingsManager.fromStorage({
+      withLock(scope, read) {
+        read(JSON.stringify({ allowedCommandPrefixes: [scope] }));
+      },
+    });
+    applySecurityOverrides(sm);
+    assert.deepEqual(getAllowedCommandPrefixes(), ["global"]);
+  });
+
+  it("honors an empty global command list", () => {
+    applySecurityOverrides(SettingsManager.inMemory({ allowedCommandPrefixes: [] }));
+    assert.deepEqual(getAllowedCommandPrefixes(), []);
+  });
+
+  it("uses the global command list at startup", (t) => {
+    const home = mkdtempSync(join(tmpdir(), "cli-settings-"));
+    t.after(() => rmSync(home, { recursive: true, force: true }));
+    mkdirSync(join(home, "agent"));
+    writeFileSync(join(home, "agent", "settings.json"), JSON.stringify({ allowedCommandPrefixes: ["example"] }));
+
+    const probe = `
+      import { getAllowedCommandPrefixes, ModelRegistry } from "@gsd/pi-coding-agent";
+      ModelRegistry.create = () => {
+        console.log(JSON.stringify(getAllowedCommandPrefixes()));
+        process.exit(0);
+      };
+      process.chdir(process.env.GSD_HOME);
+      await import("./dist/cli.js");
+    `;
+    const result = spawnSync(process.execPath, ["--input-type=module", "-e", probe, "--", "gsd", "--list-models"], {
+      env: {
+        PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: home, USERPROFILE: home,
+        GSD_HOME: home, TMPDIR: home, TEMP: home, TMP: home, PI_OFFLINE: "1", GSD_RTK_DISABLED: "1",
+      },
+      encoding: "utf8",
+      timeout: 30000,
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.trim(), '["example"]');
   });
 
   // --- Fetch URL allowlist ---

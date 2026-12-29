@@ -130,7 +130,7 @@ The `apiKey` and `headers` fields support three formats:
 - **Environment variable:** Uses the value of the named variable
 
   ```json
-  "apiKey": "MY_API_KEY"
+  "apiKey": "$MY_API_KEY"
   ```
 
 - **Literal value:** Used directly
@@ -141,13 +141,13 @@ The `apiKey` and `headers` fields support three formats:
 
 #### Command Allowlist
 
-Shell commands (`!command`) are restricted to a set of known credential tools. Only commands starting with one of these are allowed to execute:
+Shell commands (`!command`) are restricted to a set of known credential tools. The first word must match a listed tool exactly.
 
 `pass`, `op`, `aws`, `gcloud`, `vault`, `security`, `gpg`, `bw`, `gopass`, `lpass`
 
 Commands not on this list are blocked and the value resolves to `undefined`. A warning is written to stderr.
 
-Shell operators (`;`, `|`, `&`, `` ` ``, `$`, `>`, `<`) are also blocked in command arguments to prevent injection.
+Use a single line without shell operators (`;`, `|`, `&`, `` ` ``, `$`, `>`, `<`).
 
 **Customizing the allowlist:**
 
@@ -159,7 +159,7 @@ If you use a credential tool not on the default list, override it in global sett
 }
 ```
 
-This replaces the default list entirely — include any defaults you still want.
+This replaces the default list entirely — include any defaults you still want. Restart GSD after changing the command list.
 
 Alternatively, set the `GSD_ALLOWED_COMMAND_PREFIXES` environment variable (comma-separated). The env var takes precedence over settings.json:
 
@@ -176,10 +176,10 @@ export GSD_ALLOWED_COMMAND_PREFIXES="pass,op,sops,doppler"
   "providers": {
     "custom-proxy": {
       "baseUrl": "https://proxy.example.com/v1",
-      "apiKey": "MY_API_KEY",
+      "apiKey": "$MY_API_KEY",
       "api": "anthropic-messages",
       "headers": {
-        "x-portkey-api-key": "PORTKEY_API_KEY",
+        "x-portkey-api-key": "$PORTKEY_API_KEY",
         "x-secret": "!op read 'op://vault/item/secret'"
       },
       "models": [...]
@@ -230,7 +230,7 @@ To merge custom models into a built-in provider, include the `models` array:
   "providers": {
     "anthropic": {
       "baseUrl": "https://my-proxy.example.com/v1",
-      "apiKey": "ANTHROPIC_API_KEY",
+      "apiKey": "$ANTHROPIC_API_KEY",
       "api": "anthropic-messages",
       "models": [...]
     }
@@ -437,7 +437,7 @@ Example:
   "providers": {
     "openrouter": {
       "baseUrl": "https://openrouter.ai/api/v1",
-      "apiKey": "OPENROUTER_API_KEY",
+      "apiKey": "$OPENROUTER_API_KEY",
       "api": "openai-completions",
       "models": [
         {
@@ -463,7 +463,7 @@ Vercel AI Gateway example:
   "providers": {
     "vercel-ai-gateway": {
       "baseUrl": "https://ai-gateway.vercel.sh/v1",
-      "apiKey": "AI_GATEWAY_API_KEY",
+      "apiKey": "$AI_GATEWAY_API_KEY",
       "api": "openai-completions",
       "models": [
         {

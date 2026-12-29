@@ -40,11 +40,15 @@ export type {
 } from "./grep/index.js";
 
 export {
+  endDescendantProcess,
   killTree,
+  listDescendantProcesses,
   listDescendants,
   processGroupId,
+  processStartTime,
   killProcessGroup,
 } from "./ps/index.js";
+export type { DescendantProcess } from "./ps/index.js";
 
 export { glob, invalidateFsScanCache } from "./glob/index.js";
 export type {

@@ -153,3 +153,16 @@ test("native snapshot guard accepts schema versions independently of lifecycle v
 test("native snapshot guard accepts older producers without optional lifecycle or truncation flags", () => {
 	(payloadGuards as any).assertCanonicalProjectSnapshot(snapshotFixture());
 });
+
+test("native snapshot guard accepts exactly 50 rows per bounded collection without modifying the payload", () => {
+	const value = snapshotFixture();
+	value.blockers = Array.from({ length: 50 }, (_, i) => ({ ...blockerFixture, blockerId: `B${i}` }));
+	value.openQuestions = Array.from({ length: 50 }, (_, i) => ({ questionId: `Q${i}`, questionText: "Resolve", createdAt: value.capturedAt }));
+	value.milestones.items = Array.from({ length: 50 }, (_, i) => ({ id: `M${i}`, title: "", status: "pending", sequence: i }));
+	value.blockersTruncated = true;
+	value.openQuestionsTruncated = true;
+	value.milestones.truncated = true;
+	const before = JSON.stringify(value);
+	payloadGuards.assertCanonicalProjectSnapshot(value);
+	assert.equal(JSON.stringify(value), before);
+});

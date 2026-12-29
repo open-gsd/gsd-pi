@@ -114,3 +114,32 @@ test("a child missing required fields is rejected, not filled with defaults", ()
 	assert.equal(scan.items.length, 0);
 	assert.deepEqual(scan.gaps, ["invalid-record"]);
 });
+
+// A historical record with an unsupported lifecycle status must not hide a
+// valid stored run from the native producer read (#2936).
+test("unknown run and child status make the scan partial, not the entire native facet unavailable", async (t) => {
+	const base = tmpDir();
+	t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+	const { readProducer } = await import("../../../../../packages/gsd-agent-modes/src/modes/interactive/producer-activity-read.ts");
+	const write = (runId: string, status: string, childStatus: string) => {
+		fs.writeFileSync(path.join(base, `${runId}.json`), JSON.stringify({
+			schemaVersion: 1, runId, mode: "single", contextMode: "fresh", cwd: "/x",
+			status, startedAt: readAt, updatedAt: readAt,
+			children: [{ index: 0, agent: "scout", task: "t", status: childStatus }],
+		}));
+	};
+	write("valid", "running", "queued");
+	write("bad-run", "completed", "queued");
+	write("bad-child", "running", "completed");
+	const result = await readProducer(
+		{ getRuntimeReadHandler: () => async () => scanPersistedSubagentRuns(base, readAt) },
+		"subagent_runs_snapshot", () => true,
+	);
+	assert.equal(result.status, "available");
+	const scan = result.snapshot as ReturnType<typeof scanPersistedSubagentRuns>;
+	assert.equal(scan.availability, "available");
+	if (scan.availability !== "available") return;
+	assert.equal(scan.completeness, "partial");
+	assert.deepEqual(scan.items.map((run) => run.runId), ["valid"]);
+	assert.deepEqual(scan.gaps, ["invalid-record", "invalid-record"]);
+});

@@ -305,10 +305,15 @@ export function readManifest(extensionDir: string): ExtensionManifest | null {
  * resolve the parent directory and read its manifest.
  */
 export function readManifestFromEntryPath(entryPath: string): ExtensionManifest | null {
-  let dir = dirname(resolve(entryPath));
+  return findExtensionManifest(entryPath)?.manifest ?? null;
+}
+
+/** The manifest directory identifies one copy, even when entries are nested. */
+export function findExtensionManifest(entryPath: string): { dir: string; manifest: ExtensionManifest } | null {
+  let dir = resolve(entryPath);
   while (true) {
     const manifest = readManifest(dir);
-    if (manifest) return manifest;
+    if (manifest) return { dir, manifest };
     const parent = dirname(dir);
     if (parent === dir) return null;
     dir = parent;

@@ -2,9 +2,11 @@
 // File Purpose: Routes work to appropriate models while preserving configured ceilings.
 
 import { getProviderCapabilities, type Api, type Model, type ProviderCapabilities } from "@gsd/pi-ai";
+import { namesProvider, sameProvider } from "@gsd/agent-core/named-provider.js";
 import { getToolCompatibility } from "@gsd/pi-coding-agent";
 import type { ClassificationResult, ComplexityTier, TaskMetadata } from "./complexity-classifier.js";
 import { isSimpleTask, tierOrdinal } from "./complexity-classifier.js";
+import { isConfiguredProvider } from "./configured-provider.js";
 import { incrementLegacyTelemetry } from "./legacy-telemetry.js";
 import { resolveModelEconomics } from "./model-cost-table.js";
 import type { ResolvedModelConfig } from "./preferences.js";
@@ -651,12 +653,43 @@ export function scoreEligibleModels(
   return scored;
 }
 
+/** Canonicalize the model spelling without dropping a gateway's organization. */
+function canonicalRouteId(id: string): string {
+  return id.slice(0, id.lastIndexOf("/") + 1).toLowerCase() + canonicalizeModelId(id);
+}
+
+/** Distinguish an unavailable named route from a bare or unregistered name. */
+export function resolveNamedModel(
+  name: string | undefined,
+  availableModelIds: string[],
+): { name: string; match?: string } | undefined {
+  if (!name) return undefined;
+  const provider = modelProvider(name);
+  if (!provider) return undefined;
+
+  const candidates = availableModelIds.filter(id => sameProvider(modelProvider(id) ?? "", provider));
+  if (!candidates.length && !namesProvider(provider) && !isConfiguredProvider(provider)) return undefined;
+
+  // Prefer exact IDs, including IDs that repeat their own provider.
+  const modelId = (route: string) => route.slice(route.indexOf("/") + 1).toLowerCase();
+  const id = modelId(name);
+  const findVariant = (requested: string) => {
+    const key = canonicalRouteId(requested);
+    return candidates.find(candidate => canonicalRouteId(modelId(candidate)) === key);
+  };
+  const match = candidates.find(candidate => modelId(candidate) === id)
+    ?? candidates.find(candidate => modelId(candidate) === name.toLowerCase())
+    ?? findVariant(id)
+    ?? findVariant(name);
+  return { name, match };
+}
+
 /**
  * Return all models eligible for a given tier, sorted cheapest first.
  * A runtime preferred model (the user's selected/session model) is returned
  * first when it is available and satisfies the requested tier.
- * If routingConfig.tier_models[tier] is set and available, returns only that
- * model. Otherwise filters availableModelIds by tier from MODEL_CAPABILITY_TIER.
+ * A provider-qualified pin admits only that route. Bare pins and unregistered
+ * prefixes can fall back to automatic tier selection.
  */
 export function getEligibleModels(
   tier: ComplexityTier,
@@ -670,7 +703,9 @@ export function getEligibleModels(
   if (explicitModel) {
     // Exact match
     if (availableModelIds.includes(explicitModel)) return [explicitModel];
-    // Provider-prefix-stripped match
+    const pin = resolveNamedModel(explicitModel, availableModelIds);
+    if (pin) return pin.match ? [pin.match] : [];
+    // Bare names and unregistered organization prefixes keep canonical matching.
     const canonicalExplicitModelId = canonicalizeModelId(explicitModel);
     const match = availableModelIds.find(id => canonicalizeModelId(id) === canonicalExplicitModelId);
     if (match) return [match];
@@ -828,6 +863,21 @@ export function resolveModelForComplexity(
       reason: crossProviderEquivalent
         ? `cross-provider ${configuredTier}-tier equivalent`
         : `tier ${requestedTier} >= configured ${configuredTier}`,
+      selectionMethod: "tier-only",
+    };
+  }
+
+  // Keep a named route intact for dispatch. If it is unavailable, the usual
+  // resolver warns with the gateway route and tries the configured fallbacks.
+  const pin = resolveNamedModel(routingConfig.tier_models?.[requestedTier], availableModelIds);
+  if (pin) {
+    const modelId = pin.match ?? pin.name;
+    return {
+      modelId,
+      fallbacks: buildFallbackChain(modelId, phaseConfig),
+      tier: requestedTier,
+      wasDowngraded: true,
+      reason: classification.reason,
       selectionMethod: "tier-only",
     };
   }
@@ -1141,6 +1191,9 @@ export function resolveModelForTier(
     ? routingConfigOrCrossProvider
     : crossProvider ?? routingConfig.cross_provider !== false;
 
+  const pin = resolveNamedModel(routingConfig.tier_models?.[tier], availableModelIds);
+  if (pin) return pin.match ?? pin.name;
+
   // No available models known — prefer the session model when provided, else canonical
   if (availableModelIds.length === 0) {
     if (preferredModelId) {
@@ -1177,16 +1230,11 @@ function findAvailableModelId(
   if (!preferredModelId) return undefined;
   if (availableModelIds.includes(preferredModelId)) return preferredModelId;
 
+  const route = resolveNamedModel(preferredModelId, availableModelIds);
+  if (route) return route.match;
+
   const preferredBare = canonicalizeModelId(preferredModelId);
   if (!preferredBare) return undefined;
-  const preferredProvider = modelProvider(preferredModelId)?.toLowerCase();
-  if (preferredProvider) {
-    const providerMatch = availableModelIds.find(id =>
-      modelProvider(id)?.toLowerCase() === preferredProvider && canonicalizeModelId(id) === preferredBare
-    );
-    if (providerMatch) return providerMatch;
-  }
-
   return availableModelIds.find(id => canonicalizeModelId(id) === preferredBare);
 }
 

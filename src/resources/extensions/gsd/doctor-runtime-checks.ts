@@ -9,7 +9,7 @@ import { deriveState, invalidateStateCache, isGhostMilestone, isReusableGhostMil
 import { renderStateContent, renderStateProjection } from "./workflow-projections.js";
 import { saveFile } from "./files.js";
 import { nativeIsRepo, nativeForEachRef, nativeUpdateRef } from "./native-git-bridge.js";
-import { readCrashLock, isLockProcessAlive, clearStaleWorkerLock } from "./crash-recovery.js";
+import { readCrashLock, isLockProcessAlive, clearStaleWorkerLock, foreignWorkerRecovery } from "./crash-recovery.js";
 import { getActiveAutoWorkers } from "./db/auto-workers.js";
 import { normalizeRealPath } from "./paths.js";
 import { ensureGitignore, isGsdGitignored } from "./gitignore.js";
@@ -28,6 +28,8 @@ import {
   isExhaustedTransientProjectionSharingError,
   isStructuralProjectionRootError,
   scanProjectionRootStructure,
+  scanProjectionJournalWedges,
+  projectionJournalDisplayPath,
   CONTROL_INTENT_QUARANTINE_MIN_AGE_MS,
 } from "./managed-projection-history.js";
 import {
@@ -142,6 +144,7 @@ export async function checkRuntimeHealth(
   issues: DoctorIssue[],
   fixesApplied: string[],
   shouldFix: (code: DoctorIssueCode) => boolean,
+  repairForeignWorker = false,
 ): Promise<void> {
   const root = gsdRoot(basePath);
   const hadDatabaseAtStart = existsSync(join(root, "gsd.db"));
@@ -254,6 +257,74 @@ export async function checkRuntimeHealth(
         fixable: false,
       });
     }
+    // ── Pending projection-journal wedges (R004) ──────────────────────
+    // Lock-free counterpart of the intent scan above: an entry whose
+    // exchange is still pending while its replay already failed (persisted
+    // replayFailureCount) — or that simply aged past the wedge window —
+    // names the journal entry, its target, and the targeted repair. Never
+    // opens the projection lock; own try/catch so a scan failure cannot
+    // pollute the control-publication findings above.
+    try {
+      const wedgeScan = scanProjectionJournalWedges(basePath);
+      // /gsd doctor rescue owns layout-migration-blocked projects: it moves
+      // migration/projection-mutations under .gsd/quarantine/ without
+      // executing or deleting it. On such a project the journal entries are
+      // part of the unfinished move, so manual archiving must not be
+      // presented as the repair; elsewhere the entry-specific steps apply.
+      for (const [index, wedge] of wedgeScan.wedges.entries()) {
+        const file = projectionJournalDisplayPath(wedge.journalName, "journal");
+        const plan = projectionJournalDisplayPath(wedge.logicalPath, "plan") ?? "a plan file";
+        const left = projectionJournalDisplayPath(wedge.exchangeState.leftPath, "plan");
+        const right = projectionJournalDisplayPath(wedge.exchangeState.rightPath, "plan");
+        const exchange = left && right ? ` ${left} -> ${right}` : "";
+        const failureNote = wedge.replayFailureCount !== null
+          ? `${wedge.replayFailureCount} persisted replay failure(s)`
+          : "no persisted replay failures yet";
+        // Review feedback on PR #3427: the repair text names only the
+        // holder-close and the rerun. Archive/delete-leftovers steps were
+        // removed on maintainer testing: they reported "ok" while the entry
+        // file ended up empty and the old text survived only in a hidden
+        // .replaced file; closing the program that holds the file and
+        // rerunning /gsd doctor was enough.
+        const wedgeRepair = rescueReason !== null
+          ? `A layout migration is also blocking this project. The journal entries are part of the unfinished move. Run /gsd doctor rescue first — it moves migration/projection-mutations under .gsd/quarantine/ without executing or deleting it — then rerun /gsd doctor. Do not archive entries manually while the rescue is pending.`
+          : `Repair: close any program that has ${plan} open (all GSD sessions included), then rerun /gsd doctor.`;
+        issues.push({
+          severity: "error",
+          code: "projection_journal_wedge",
+          scope: "project",
+          unitId: "project",
+          message: `Projection journal entry ${file ?? `${index + 1} of ${wedgeScan.wedges.length}`} has not converged. The pending exchange${exchange} for ${plan} (operation ${wedge.operation}) is ${Math.round(wedge.ageMs / 1000)}s old with ${failureNote}. ${wedgeRepair}`,
+          file,
+          fixable: false,
+        });
+      }
+      const malformedRepair = rescueReason !== null
+        ? `A layout migration is also blocking this project. The /gsd doctor rescue command moves migration/projection-mutations under .gsd/quarantine/ without executing or deleting it, so review the file only after the rescue.`
+        : `Review the file, then close any program holding it (all GSD sessions included) and rerun /gsd doctor.`;
+      for (const [index, entry] of wedgeScan.malformed.entries()) {
+        const file = projectionJournalDisplayPath(entry.journalName, "journal");
+        issues.push({
+          severity: "warning",
+          code: "projection_journal_wedge",
+          scope: "project",
+          unitId: "project",
+          message: `Projection journal entry ${file ?? `${index + 1} of ${wedgeScan.malformed.length}`} could not be assessed (${entry.reason}). ${malformedRepair}`,
+          file,
+          fixable: false,
+        });
+      }
+    } catch {
+      issues.push({
+        severity: "warning",
+        code: "projection_journal_wedge",
+        scope: "project",
+        unitId: "project",
+        message: "Projection journal wedge scan could not read .gsd/migration/projection-mutations.",
+        file: ".gsd/migration/projection-mutations",
+        fixable: false,
+      });
+    }
     // Quarantined publications from the supervised reconciliation: listed so
     // the retained bytes stay reviewable after the wedge is defused.
     const quarantineDir = join(root, "migration", "quarantined-control-publications");
@@ -348,10 +419,12 @@ export async function checkRuntimeHealth(
   try {
     const lock = readCrashLock(basePath);
     if (lock) {
-      const alive = isLockProcessAlive(lock);
-      if (!alive) {
-        if (shouldFix("stale_crash_lock")) {
-          clearStaleWorkerLock(basePath);
+      const foreign = lock.foreignWorker;
+      const recovery = foreign && foreignWorkerRecovery(basePath, lock.pid, foreign.heartbeat);
+      const stale = foreign ? !foreign.hasLock && recovery === "retire" : !isLockProcessAlive(lock);
+      if (stale || recovery === "locked") {
+        if (stale && shouldFix("stale_crash_lock") && (!foreign || repairForeignWorker)) {
+          clearStaleWorkerLock(basePath, foreign?.id);
           fixesApplied.push("cleared stale auto-mode worker state");
         } else {
           issues.push({
@@ -359,9 +432,12 @@ export async function checkRuntimeHealth(
             code: "stale_crash_lock",
             scope: "project",
             unitId: "project",
-            message: `Stale auto-mode worker (PID ${lock.pid}, started ${lock.startedAt}, was executing ${lock.unitType} ${lock.unitId}) — process is no longer running`,
+            message: recovery === "locked"
+              ? "A lock matches the worker from another host or could not be read. If no GSD session is running in this project on any host or container, delete .gsd/auto.lock and the .gsd/auto-*.lock files, then run /gsd doctor --fix again."
+              : foreign ? "An expired worker from another host has no matching lock. Check for running sessions before using /gsd doctor --fix."
+              : `Stale auto-mode worker (PID ${lock.pid}, started ${lock.startedAt}, was executing ${lock.unitType} ${lock.unitId}) — process is no longer running`,
             file: "<workers table>",
-            fixable: true,
+            fixable: stale,
           });
         }
       }

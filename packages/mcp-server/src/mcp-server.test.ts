@@ -12,10 +12,12 @@
 
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join, resolve } from 'node:path';
-import { EventEmitter } from 'node:events';
+import { spawn } from 'node:child_process';
+import { EventEmitter, once } from 'node:events';
+import { registerHooks } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
 import { SessionManager } from './session-manager.js';
@@ -1415,6 +1417,64 @@ describe('createMcpServer tool registration', () => {
     }
   });
 
+  it('gsd_execute uses the shared project check and keeps status lookups stable', async (t) => {
+    const base = mkdtempSync(join(tmpdir(), 'mcp-execute-'));
+    const previousRoot = process.env.GSD_WORKFLOW_PROJECT_ROOT;
+    t.after(() => {
+      restoreEnvironmentValue('GSD_WORKFLOW_PROJECT_ROOT', previousRoot);
+      rmSync(base, { recursive: true, force: true });
+    });
+    const project = join(base, 'project');
+    const nested = join(project, 'nested');
+    const sibling = join(base, 'sibling');
+    const alias = join(project, 'alias');
+    const linkedSibling = join(project, 'link');
+    mkdirSync(nested, { recursive: true });
+    mkdirSync(sibling);
+    symlinkSync(nested, alias, 'junction');
+    symlinkSync(sibling, linkedSibling, 'junction');
+    process.env.GSD_WORKFLOW_PROJECT_ROOT = project;
+
+    const cases: [string, string, boolean][] = [
+      ['project', project, true],
+      ['nested', nested, true],
+      ['alias', alias, true],
+      ['sibling', sibling, false],
+      ['parent', project + '/..', false],
+      ['linked sibling', linkedSibling, false],
+    ];
+    if (process.platform === 'win32' && /^[a-z]:/i.test(project)) {
+      const drive = project[0].toUpperCase();
+      const alternateCase = project[0] === drive ? drive.toLowerCase() : drive;
+      cases.push(['drive case', alternateCase + project.slice(1), true]);
+      cases.push(['different drive', (drive === 'C' ? 'D' : 'C') + project.slice(1), false]);
+    }
+    cases.push(['relative without a root', '.', true]);
+    const start = t.mock.method(sm, 'startSession');
+    const { server } = await createMcpServer(sm, { includeWorkflowTools: false });
+    const tools = (server as any)._registeredTools;
+    for (const [name, projectDir, allowed] of cases) {
+      await t.test(name, async () => {
+        if (projectDir === '.') delete process.env.GSD_WORKFLOW_PROJECT_ROOT;
+        const before = start.mock.callCount();
+        const result = await tools.gsd_execute.handler({ projectDir });
+        if (!allowed) {
+          assert.equal(result.isError, true);
+          assert.match(result.content[0].text, /configured workflow project root/);
+          assert.equal(start.mock.callCount(), before);
+          return;
+        }
+        assert.equal(result.isError, undefined);
+        assert.equal(start.mock.callCount(), before + 1);
+        const status = await tools.gsd_status.handler({ projectDir });
+        assert.equal(status.isError, undefined);
+        const started = JSON.parse(result.content[0].text);
+        assert.equal(started.status, 'started');
+        assert.equal(JSON.parse(status.content[0].text).sessionId, started.sessionId);
+      });
+    }
+  });
+
   it('gsd_execute flow returns sessionId on success', async () => {
     const sessionId = await sm.startSession('/tmp/tool-exec', { cliPath: '/usr/bin/gsd' });
     assert.equal(typeof sessionId, 'string');
@@ -1595,6 +1655,77 @@ describe('createMcpServer tool registration', () => {
     await sm.cancelSessionByDir(projectDir);
     assert.equal(session.status, 'cancelled');
   });
+
+  for (const variant of ['standalone', 'legacy', 'current', 'different identity', 'different scope', 'null identity', 'check error']) {
+    it(`cancelSessionByDir applies the shared process check (${variant})`, { timeout: 15_000 }, async (t) => {
+      const dir = mkdtempSync(join(tmpdir(), 'mcp-cancel-'));
+      const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { cwd: dir, stdio: 'ignore' });
+      const exited = once(child, 'exit');
+      t.after(async () => {
+        if (child.exitCode === null && child.signalCode === null) child.kill();
+        await exited;
+        rmSync(dir, { recursive: true, force: true });
+      });
+      await once(child, 'spawn');
+      assert.ok(child.pid);
+      const lock: Record<string, unknown> = { pid: child.pid, startedAt: new Date().toISOString() };
+      if (variant === 'standalone') {
+        const hooks = registerHooks({
+          resolve(specifier, context, next) {
+            if (/\/process-start-identity\.[jt]s$/.test(specifier)) throw new Error('Extension unavailable');
+            return next(specifier, context);
+          },
+        });
+        t.after(() => hooks.deregister());
+        lock.processStartIdentity = null;
+      } else if (variant !== 'legacy') {
+        const { processStartIdentity, processScope } = await importNativeFixtureModule<{
+          processStartIdentity(pid: number): string | null;
+          processScope(): string | null;
+        }>('process-start-identity');
+        const identity = processStartIdentity(child.pid);
+        if (process.platform !== 'freebsd') assert.ok(identity);
+        lock.processStartIdentity = identity;
+        lock.processScope = processScope();
+        if (variant === 'different identity') lock.processStartIdentity = 'sha256:' + '0'.repeat(64);
+        if (variant === 'different scope') lock.processScope = 'other:pid:[0]';
+        if (variant === 'null identity') lock.processStartIdentity = null;
+      }
+      mkdirSync(join(dir, '.gsd'));
+      writeFileSync(join(dir, '.gsd', 'auto.lock'), JSON.stringify(lock));
+
+      if (variant === 'standalone' || variant === 'legacy' || (variant === 'current' && process.platform !== 'freebsd')) {
+        await sm.cancelSessionByDir(dir);
+        await exited;
+      } else {
+        let check: { checked: boolean } | undefined;
+        if (variant === 'check error') {
+          const source = `
+            export let checked = false;
+            export function readProcessStart() { return null; }
+            export function checkStoredProcess() { checked = true; throw new Error('Check failed'); }
+          `;
+          const url = `data:text/javascript,${encodeURIComponent(source)}`;
+          const hooks = registerHooks({
+            resolve(specifier, context, next) {
+              if (/\/process-start-identity\.[jt]s$/.test(specifier)) return { url, shortCircuit: true };
+              return next(specifier, context);
+            },
+          });
+          t.after(() => hooks.deregister());
+          check = await import(url);
+        }
+        const signals = check && t.mock.method(process, 'kill', () => true);
+        await assert.rejects(sm.cancelSessionByDir(dir), /Session not found for projectDir/);
+        if (variant === 'check error') {
+          assert.ok(check?.checked);
+          assert.deepEqual(signals?.mock.calls.map((call) => call.arguments), [[child.pid, 0]]);
+        }
+        assert.equal(child.exitCode, null);
+        assert.equal(child.signalCode, null);
+      }
+    });
+  }
 
   it('cancelSessionByDir supports Hermes gsd_cancel_by_project flow', async () => {
     const projectDir = resolve('/tmp/hermes-cancel-by-project');

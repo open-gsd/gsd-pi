@@ -243,6 +243,52 @@ describe("cmux-split wrapper liveness", () => {
 		assert.equal(result.messages.length, 1);
 	});
 
+	for (const scenario of ["pre-aborted direction", "pre-aborted surface", "cancel during split", "cancel during failed split", "cancel during failed send"] as const) {
+		it(`does not dispatch another child: ${scenario}`, async () => {
+			dir = mkdtempSync(join(tmpdir(), "gsd-cmux-liveness-"));
+			process.env.GSD_BIN_PATH = join(dir, "never-executed-bin");
+			const controller = new AbortController();
+			let splitCalls = 0;
+			let sendCalls = 0;
+			let interruptCalls = 0;
+			let launchPath: string | undefined;
+			const spawned: number[] = [];
+			if (scenario.startsWith("pre-aborted")) controller.abort();
+			const client = {
+				createSplit: async () => {
+					splitCalls++;
+					if (scenario.startsWith("cancel during") && scenario !== "cancel during failed send") controller.abort();
+					return scenario === "cancel during failed split" ? null : "surface-under-test";
+				},
+				sendSurface: async (_id: string, command: string) => {
+					sendCalls++;
+					launchPath = pidPathFromScript(command);
+					controller.abort();
+					return scenario !== "cancel during failed send";
+				},
+				sendInterrupt: async () => {
+					interruptCalls++;
+					if (launchPath) writeFileSync(exitPathFor(launchPath), "1", "utf-8");
+					return true;
+				},
+			} as unknown as CmuxClient;
+			const result = await runSingleAgentInCmuxSplit(
+				client, scenario === "pre-aborted surface" ? "pre-created-surface" : "right",
+				dir, [makeAgent(dir)], "cmux-agent", "cancel before execution",
+				undefined, undefined, controller.signal, undefined, () => ({}) as never,
+				{ contextMode: "fresh", onChildSpawned: (pid) => { if (pid !== undefined) spawned.push(pid); } },
+			);
+			assert.equal(splitCalls, scenario.startsWith("pre-aborted") ? 0 : 1);
+			assert.equal(sendCalls, scenario === "cancel during failed send" ? 1 : 0);
+			assert.equal(interruptCalls, scenario === "cancel during failed send" ? 1 : 0);
+			assert.deepEqual(spawned, [], "no second direct child is launched");
+			assert.equal(result.exitCode, 1);
+			assert.equal(result.running, false);
+			assert.equal(result.stopReason, "aborted");
+			assert.equal(result.usage.cost, 0);
+		});
+	}
+
 	it("reports a deadline as a failure rather than a parent cancellation", async (t) => {
 		t.mock.timers.enable({ apis: ["Date"] });
 		dir = mkdtempSync(join(tmpdir(), "gsd-cmux-liveness-"));

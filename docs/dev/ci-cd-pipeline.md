@@ -110,6 +110,7 @@ See [Test confidence stack](./test-confidence-stack.md) for the code-area → ru
 | Fast gates | `fast-gates` | Every PR/push (secrets, docs injection, skill refs, PR policy, tier-map drift) | Yes |
 | Build | `build` | `heavy-code-changed=true` builds the native addon, core and web host | Yes |
 | Linux tests | `unit` (3 parts), `integration`, `package-e2e` | After a successful heavy build | Yes |
+| External CLI | `external-cli-provider` checks Claude Code text and JSON print on Windows and macOS | After a successful heavy build | Yes |
 | Oldest Node | `node22-smoke` | Heavy changes; starts the built CLI on Node 22.19.0 | Yes |
 | Aggregate | `ci-gate` | Always checks every job, including `workflow-lint` and `native-attended` | Yes |
 | Coverage | `Coverage report` workflow | Manual, weekly schedule, or PR labeled `coverage` | Separate workflow |

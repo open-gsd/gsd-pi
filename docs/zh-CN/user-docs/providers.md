@@ -15,7 +15,6 @@
   - [Mistral](#mistral)
   - [GitHub Copilot](#github-copilot)
   - [Amazon Bedrock](#amazon-bedrock)
-  - [Vertex AI 上的 Anthropic](#anthropic-on-vertex-ai)
   - [Azure OpenAI](#azure-openai)
 - [本地 Providers](#local-providers)
   - [Ollama](#ollama)
@@ -59,7 +58,7 @@
 
 ### Anthropic（Claude）
 
-**推荐。** Anthropic models 集成最深，支持内置 Web 搜索、extended thinking 和 prompt caching。
+**推荐。** Anthropic models 集成最深，支持内置 Web 搜索、extended thinking 和 prompt caching。内置 Web 搜索不需要 Brave 或 Tavily 密钥。默认情况下，在会话中切换到此 provider 下的 Claude 模型后（例如使用 `/model`），GSD 会启用它。重新选择当前模型不会触发切换。若要在切换之前就能搜索（包括首次提问），请设置 Brave 或 Tavily 密钥。默认情况下，启用后内置搜索会替换 Brave 或 Tavily 搜索。若要保留后者，请设置对应密钥，并在 `PREFERENCES.md` 中设置 `search_provider: brave` 或 `tavily`。
 
 **选项 A：API key（推荐）**
 
@@ -148,6 +147,8 @@ MCP server 会暴露 GSD 的完整 workflow 工具面：milestone planning、tas
 /gsd mcp status
 ```
 
+GSD 没有内置 Google Cloud（Vertex AI）上的 Claude models；如需使用，请运行一个代理，并将其添加为[自定义 provider](./custom-models.md)。
+
 <a id="openai"></a>
 
 ### OpenAI
@@ -201,7 +202,7 @@ export OPENROUTER_API_KEY="sk-or-..."
   "providers": {
     "openrouter": {
       "baseUrl": "https://openrouter.ai/api/v1",
-      "apiKey": "OPENROUTER_API_KEY",
+      "apiKey": "$OPENROUTER_API_KEY",
       "api": "openai-completions",
       "models": [
         {
@@ -219,7 +220,7 @@ export OPENROUTER_API_KEY="sk-or-..."
 }
 ```
 
-注意：这里的 `apiKey` 字段写的是**环境变量名**，不是字面 key。GSD 会自动解析它。你也可以改用字面值或 shell 命令（见 [值解析](./custom-models.md#value-resolution)）。
+在 `apiKey` 字段中填写 `$OPENROUTER_API_KEY`，GSD 会读取环境变量 `OPENROUTER_API_KEY` 的值。你也可以改用字面值或 shell 命令（见 [值解析](./custom-models.md#value-resolution)）。
 
 **可选：路由到指定上游 provider**
 
@@ -310,21 +311,6 @@ export AWS_BEARER_TOKEN_BEDROCK="..."
 ECS task roles 和 IRSA（Kubernetes）也会被自动检测。
 
 如果模型只列在推理配置文件（inference profile）下，请设置 `AWS_REGION`（未设置时使用 `AWS_DEFAULT_REGION`）。对于不带区域前缀的模型 ID，GSD 优先选择匹配的区域配置。在支持的商业区域中，若没有匹配项，GSD 可能改用全球配置，请求可能在其他区域处理。GovCloud 不会这样回退。如果要指定配置或 GSD 无法选择，请用 `/model` 明确选择列表中的配置。
-
-<a id="anthropic-on-vertex-ai"></a>
-
-### Vertex AI 上的 Anthropic
-
-使用 Google Cloud Application Default Credentials：
-
-```bash
-gcloud auth application-default login
-export ANTHROPIC_VERTEX_PROJECT_ID="my-project-id"
-```
-
-或者设置 `GOOGLE_CLOUD_PROJECT`，并确保 ADC 凭据存在于 `~/.config/gcloud/application_default_credentials.json`。
-
-支持的 Claude-on-Vertex models 会内置注册，并在 Vertex auth 配置完成后自动出现。除非你要覆盖 metadata 或通过代理路由，否则不需要添加 `models.json`。
 
 <a id="azure-openai"></a>
 
@@ -499,7 +485,7 @@ gsd config
   "providers": {
     "my-provider": {
       "baseUrl": "https://my-endpoint.example.com/v1",
-      "apiKey": "MY_PROVIDER_API_KEY",
+      "apiKey": "$MY_PROVIDER_API_KEY",
       "api": "openai-completions",
       "models": [
         {
@@ -524,7 +510,7 @@ gsd config
   "providers": {
     "litellm-proxy": {
       "baseUrl": "https://litellm.example.com/v1",
-      "apiKey": "MY_API_KEY",
+      "apiKey": "$MY_API_KEY",
       "api": "openai-completions",
       "headers": {
         "x-custom-header": "value"

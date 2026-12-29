@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -73,6 +73,50 @@ describe("native ps: listDescendants()", () => {
     assert.ok(native.listDescendants(process.pid).includes(child.pid), "enumeration must include our direct child");
     assert.ok(native.listDescendants(child.pid).includes(grandchildPid), "enumeration must include our grandchild");
     assert.ok(native.listDescendants(process.pid).includes(grandchildPid), "enumeration must traverse the child branch");
+  });
+});
+
+const windowsOnly = process.platform === "win32" ? false : "Windows start times";
+
+describe("native ps: start times on Windows", { skip: windowsOnly }, () => {
+  test("a process that is its own parent does not crash the list", () => {
+    // Windows names process 0 as the parent of process 0. A crash cannot be
+    // caught, so the call runs in its own process. Nothing is ended here.
+    const script = `
+      let native;
+      for (const path of ${JSON.stringify(candidates)}) {
+        try { native = require(path); break; } catch {}
+      }
+      process.stdout.write(JSON.stringify(native.listDescendants(0)));
+    `;
+    const result = spawnSync(process.execPath, ["-e", script], { encoding: "utf8", timeout: 30_000 });
+    assert.equal(result.status, 0, `exit ${result.status}: ${result.stderr}`);
+    assert.equal(result.stdout, "[]");
+  });
+
+  test("lists and ends a process only with its own start time", async (t) => {
+    const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+    t.after(() => child.kill("SIGKILL"));
+    const exited = once(child, "exit");
+    await once(child, "spawn");
+    const startTime = native.processStartTime(child.pid);
+    assert.match(startTime, /^\d+$/);
+    const listed = native.listDescendantProcesses(process.pid);
+    assert.deepEqual(listed.find(({ pid }) => pid === child.pid), { pid: child.pid, startTime });
+    assert.deepEqual(
+      native.listDescendants(process.pid).filter((pid) => pid === child.pid),
+      [child.pid],
+    );
+
+    const other = String(BigInt(startTime) + 1n);
+    assert.deepEqual(native.listDescendantProcesses(process.pid, other), []);
+    assert.equal(native.terminateProcess(child.pid, other), false);
+    assert.equal(native.terminateProcess(child.pid, "not a time"), false);
+    assert.equal(child.exitCode, null);
+    process.kill(child.pid, 0); // throws if the child has ended
+
+    assert.equal(native.terminateProcess(child.pid, startTime), true);
+    await exited;
   });
 });
 

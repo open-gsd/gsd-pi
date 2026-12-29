@@ -188,7 +188,7 @@ export class AgentSessionCompactionModule {
 
 	async checkCompaction(assistantMessage: AssistantMessage, skipAbortedCheck = true): Promise<boolean> {
 		const settings = this.host.settingsManager.getCompactionSettings();
-		if (!settings.enabled) return false;
+		if (!settings.enabled || assistantMessage.errorMessage?.startsWith("[length-halt]")) return false;
 
 		// Skip if message was aborted (user cancelled) - unless skipAbortedCheck is false
 		if (skipAbortedCheck && assistantMessage.stopReason === "aborted") return false;

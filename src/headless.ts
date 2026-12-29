@@ -19,8 +19,10 @@ import { resolve } from 'node:path'
 import { ChildProcess } from 'node:child_process'
 
 import { RpcClient } from '@gsd/agent-modes/modes/rpc/rpc-client.js'
+import { REFUSED_CALL_REASON } from '@opengsd/contracts'
 import { SessionManager } from '@gsd/pi-coding-agent'
 import type { SessionInfo } from '@gsd/pi-coding-agent'
+import { otherRoutesHint } from '@gsd/agent-core/named-provider.js'
 import { findModelOverride } from './cli-model-override.js'
 import { getProjectSessionsDir } from './project-sessions.js'
 import { loadAndValidateAnswerFile, AnswerInjector } from './headless-answers.js'
@@ -380,8 +382,8 @@ export async function runHeadless(options: HeadlessOptions): Promise<void> {
       process.exit(result.exitCode)
     }
 
-    // Don't restart if SIGINT/SIGTERM was received
-    if (result.interrupted) {
+    // A signal or a deliberate loop stop must not replay the command.
+    if (result.interrupted || result.refusedCallStop) {
       process.exit(result.exitCode)
     }
 
@@ -403,7 +405,7 @@ export async function runHeadless(options: HeadlessOptions): Promise<void> {
   }
 }
 
-async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): Promise<{ exitCode: number; interrupted: boolean; totalEvents: number; toolCallCount: number; recentEvents: TrackedEvent[]; status: string }> {
+async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): Promise<{ exitCode: number; interrupted: boolean; refusedCallStop?: boolean; totalEvents: number; toolCallCount: number; recentEvents: TrackedEvent[]; status: string }> {
   let interrupted = false
   const startTime = Date.now()
   const isNewMilestone = options.command === 'new-milestone'
@@ -594,6 +596,7 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): 
   let toolCallCount = 0
   let blocked = false
   let completed = false
+  let refusedCallStop = false
   let exitCode = 0
   let milestoneReady = false  // tracks "Milestone X ready." for auto-chaining
   const recentEvents: TrackedEvent[] = []
@@ -756,7 +759,7 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): 
   let finishMove: (() => void) | undefined
   // Event handler
   client.onEvent((event) => {
-    if (commandSettled) return
+    if (commandSettled || refusedCallStop) return
     const eventObj = event as unknown as Record<string, unknown>
     // Readiness also ends the wait if the move's end notice never arrives.
     if (eventObj.type === 'extensions_ready') finishMove?.()
@@ -958,10 +961,11 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): 
       }
     }
 
-    // Handle execution_complete (v2 structured completion)
-    // Skip for multi-turn commands (auto, next) — their completion is detected via
-    // isTerminalNotification("Auto-mode stopped..."/"Step-mode stopped..."), not per-turn events
-    if (eventObj.type === 'execution_complete' && !completed && !isMultiTurnCommand) {
+    // Multi-turn commands normally wait for a workflow outcome. A repeated
+    // refusal ends the run and must survive late UI events and crash recovery.
+    if (eventObj.type === 'execution_complete' && !completed) {
+      refusedCallStop = eventObj.status === 'error' && eventObj.reason === REFUSED_CALL_REASON
+      if (isMultiTurnCommand && !refusedCallStop) return
       completed = true
       const status = String(eventObj.status ?? 'success')
       // A blocked notification that raced ahead of this event must keep its
@@ -1254,8 +1258,10 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): 
   // CLI's warning-and-fallback behavior is unsafe for unattended prompts.
   if (options.model && extensionReadiness !== 'terminated' && !completed && !timedOut) {
     try {
-      const match = findModelOverride(await client.getAvailableModels(), options.model)
-      if (!match) throw new Error(`Model not found: ${options.model}. Use --list-models to see available models.`)
+      const { isCustomProvider } = await import('./resources/extensions/gsd/preferences-models.js')
+      const available = await client.getAvailableModels()
+      const match = findModelOverride(available, options.model, isCustomProvider)
+      if (!match) throw new Error(`Model not found: ${options.model}. Use --list-models to see available models.${otherRoutesHint(options.model, available)}`)
       await client.setModel(match.provider, match.id, { persist: false })
       if (options.thinking) await client.setThinkingLevel(options.thinking, { persist: false })
     } catch (err) {
@@ -1398,6 +1404,7 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): 
   const duration = ((Date.now() - startTime) / 1000).toFixed(1)
   const status = classifyHeadlessFinalStatus({ blocked, exitCode, timedOut, recentEvents })
 
+  if (refusedCallStop) process.stderr.write(`[headless] ${REFUSED_CALL_REASON}\n`)
   process.stderr.write(`[headless] Status: ${status}\n`)
   process.stderr.write(`[headless] Duration: ${duration}s\n`)
   process.stderr.write(`[headless] Events: ${totalEvents} total, ${toolCallCount} tool calls\n`)
@@ -1435,5 +1442,5 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): 
     process.stderr.write('', () => { clearTimeout(deadline); resolve() })
   })
 
-  return { exitCode, interrupted, totalEvents, toolCallCount, recentEvents: [...recentEvents], status }
+  return { exitCode, interrupted, refusedCallStop, totalEvents, toolCallCount, recentEvents: [...recentEvents], status }
 }

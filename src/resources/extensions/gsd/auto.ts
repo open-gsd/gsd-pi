@@ -21,6 +21,7 @@ import type {
 } from "@gsd/pi-coding-agent";
 import { setBeforeAgentStartContext, terminateProcessTree } from "@gsd/pi-coding-agent";
 import { randomUUID } from "node:crypto";
+import { otherRoutesHint } from "@gsd/agent-core/named-provider.js";
 
 import { GSD_AUTO_MODE, recordAutoMode } from "../shared/gsd-session-metadata.js";
 import { deriveState, invalidateStateCache } from "./state.js";
@@ -362,6 +363,7 @@ import { gsdHome } from "./gsd-home.js";
 import { createWorkspace, scopeMilestone } from "./workspace.js";
 import {
   registerAutoWorker,
+  autoWorkerHeartbeatTtlSeconds,
   markWorkerStopping,
   markWorkerStopped,
   getAutoWorker,
@@ -370,6 +372,7 @@ import {
 } from "./db/auto-workers.js";
 import { releaseMilestoneLease, forceReleaseLeasesForWorker } from "./db/milestone-leases.js";
 import { normalizeRealPath } from "./paths.js";
+import { checkStoredProcess, processScope, readProcessStart } from "./process-start-identity.js";
 import {
   formatStopNoticePrefix,
   isBlockedStopReason,
@@ -1154,48 +1157,21 @@ function lockBase(): string {
  *
  * Returns true if a remote session was found and signaled, false otherwise.
  */
-export function stopAutoRemote(projectRoot: string): {
-  found: boolean;
-  pid?: number;
-  error?: string;
-} {
-  const lock = readCrashLock(projectRoot);
-  if (!lock) return { found: false };
-
-  // Never SIGTERM ourselves — a stale lock with our own PID is not a remote
-  // session, it is leftover from a prior loop exit in this process. (#2730)
-  if (lock.pid === process.pid) {
-    clearLock(projectRoot);
-    return { found: false };
-  }
-
-  if (!isLockProcessAlive(lock)) {
-    // Stale lock — clean it up
-    clearLock(projectRoot);
-    return { found: false };
-  }
-
-  // Send SIGTERM — the auto-mode process has a handler that clears the lock and exits
-  try {
-    terminateProcessTree(lock.pid, "SIGTERM");
-    return { found: true, pid: lock.pid };
-  } catch (err) {
-    return { found: false, error: (err as Error).message };
-  }
+export function stopAutoRemote(projectRoot: string, readStart = readProcessStart) {
+  return stopRemoteSession(projectRoot, false, readStart);
 }
 
-/**
- * Force-stop a remote auto-mode session before stealing its lock.
- * The normal stop path stays SIGTERM-only so cooperative sessions can clean up;
- * this path is only for the explicit "Force start" action.
- */
+export function forceStopAutoRemote(projectRoot: string, readStart = readProcessStart) {
+  return stopRemoteSession(projectRoot, true, readStart);
+}
+
 // Grace window between SIGTERM and SIGKILL so the target can run its cleanup
 // handler (lock release, DB snapshot flush, worktree teardown). Polled so a
 // process that exits early is not made to wait the full window.
 const FORCE_STOP_GRACE_MS = 3000;
 const FORCE_STOP_POLL_MS = 100;
 
-export function forceStopAutoRemote(projectRoot: string): {
+function stopRemoteSession(projectRoot: string, force: boolean, readStart: typeof readProcessStart): {
   found: boolean;
   pid?: number;
   error?: string;
@@ -1203,18 +1179,35 @@ export function forceStopAutoRemote(projectRoot: string): {
   const lock = readCrashLock(projectRoot);
   if (!lock) return { found: false };
 
-  if (lock.pid === process.pid) {
-    clearLock(projectRoot);
-    return { found: false };
-  }
-
-  if (!isLockProcessAlive(lock)) {
+  const unmatched = lock.foreignWorker && !lock.foreignWorker.hasLock;
+  const unknown = { found: false, error: "GSD could not verify the session process. Close the other GSD session. " +
+    "If none is running in this project on any host or container, " + (unmatched
+      ? "run /gsd doctor --fix after the heartbeat expires and try again." : "delete .gsd/auto.lock and try again.") };
+  if (unmatched) return unknown;
+  if (lock.pid === process.pid || !isLockProcessAlive(lock)) {
     clearLock(projectRoot);
     return { found: false };
   }
 
   try {
+    const legacy = lock.processStartIdentity === undefined;
+    if (legacy && isDbAvailable()) {
+      // A reused live PID can hide an expired worker from the crash lookup.
+      const cutoff = Date.now() - autoWorkerHeartbeatTtlSeconds() * 1000;
+      const rows = getAllAutoWorkers().filter(w => w.pid === lock.pid && (w.status === "active" || w.status === "stopping")
+        && normalizeRealPath(w.project_root_realpath) === normalizeRealPath(projectRoot));
+      if (rows.length && !rows.some(w => w.status === "active" && Date.parse(w.last_heartbeat_at) >= cutoff)) return unknown;
+    }
+    const scope = legacy ? processScope() : lock.processScope;
+    const start = readStart(lock.pid, legacy);
+    const match = checkStoredProcess(lock.processStartIdentity, start, lock.processScope, lock.startedAt);
+    if (!start || match === "unknown") return unknown;
+    if (match === "another") {
+      clearLock(projectRoot, lock, true);
+      return { found: false };
+    }
     terminateProcessTree(lock.pid, "SIGTERM");
+    if (!force) return { found: true, pid: lock.pid };
     // Poll for graceful exit before escalating. Synchronous sleep keeps this
     // function sync for its callers (Atomics.wait times out with no notify).
     const deadline = Date.now() + FORCE_STOP_GRACE_MS;
@@ -1222,7 +1215,9 @@ export function forceStopAutoRemote(projectRoot: string): {
       if (!isLockProcessAlive(lock)) break;
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, FORCE_STOP_POLL_MS);
     }
-    if (isLockProcessAlive(lock)) {
+    const remaining = isLockProcessAlive(lock) ? checkStoredProcess(start.identity, readStart(lock.pid), scope) : "gone";
+    if (remaining === "unknown") return unknown;
+    if (remaining === "same") {
       terminateProcessTree(lock.pid, "SIGKILL");
       // #2532: clearLock now only retires verifiably-dead holders, and a
       // SIGKILLed pid can stay observable through kernel teardown (or, in
@@ -1250,7 +1245,7 @@ export function forceStopAutoRemote(projectRoot: string): {
         logWarning("session", `force-stopped worker ${lock.pid} not retired: ${err instanceof Error ? err.message : String(err)}`, { file: "auto.ts" });
       }
     }
-    clearLock(projectRoot);
+    clearLock(projectRoot, lock, remaining === "another");
     return { found: true, pid: lock.pid };
   } catch (err) {
     return { found: false, error: (err as Error).message };
@@ -3697,7 +3692,7 @@ async function startAutoImplementation(
     }
     if (!isAutoStartCurrent(startup)) return;
     try {
-      const report = await runGSDDoctor(s.basePath, { fix: true });
+      const report = await runGSDDoctor(s.basePath, { fix: true, automatic: true });
       if (!isAutoStartCurrent(startup)) return;
       if (report.fixesApplied.length > 0) {
         ctx.ui.notify(
@@ -4078,8 +4073,9 @@ export async function dispatchHookUnit(
       }
     }
     if (!applied) {
-      const message = `Hook ${hookName} not started: none of its listed models is available ` +
-        `(${modelCandidates.map(fallbackModelId).join(", ")}).`;
+      const ids = modelCandidates.map(fallbackModelId);
+      const hint = ids.map(id => otherRoutesHint(id, availableModels)).find(Boolean) ?? "";
+      const message = `Hook ${hookName} not started: none of its listed models is available (${ids.join(", ")}).${hint}`;
       ctx.ui.notify(message, "error");
       resetHookState();
       // Stopping would also clear saved hook state, including any gate block.

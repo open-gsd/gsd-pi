@@ -28,19 +28,16 @@ See [CHANGELOG.md](./CHANGELOG.md) for release-by-release fixes and [Legacy Rele
 ## Latest Release Highlights
 
 <!-- release-highlights:start -->
-Latest release: **v1.24.0**
+Latest release: **v1.24.2**
 
-### Breaking Changes
-- **gsd:** Validate worktree names before cleanup (#3345).
-
-### Other highlights
-- **gsd:** Add /gsd doctor rescue for a project with two plan layouts (#3370).
-- **search:** Add opt-in SpecStream web search (#3265).
-- **pi:** Upgrade to Pi 1.10.0 and honor saved CLI models (#3252).
-- **context:** Content-address memory reinjection; opt-in superseded_injections (#3202).
-- **gsd:** Add a read-only native attention overview.
-- **universal-config:** Discover Codex MCP servers from TOML (#3188).
-- **compaction:** Cache-aware summarization requests (capability-gated cache breakpoints) (#3179).
+- **gsd:** Report projection journal wedges in doctor + addon identity log (report-only split of #3283) (#3427).
+- **gsd:** Stop a command tree on Windows only while its shell runs (#3539).
+- **native:** List child processes by start time on Windows (#3535).
+- **gsd:** Keep tool limits in print children and closed auto units (#3533).
+- **setup:** Stop offering Claude through Google Cloud without models (#3529).
+- **gsd:** End the turn after three refusals of the same tool call (#3525).
+- **loader:** Restore installed extensions and Claude skills across session modes (#3523).
+- **session:** Preserve compaction boundary when branching omits usage (#3509).
 
 <!-- release-highlights:end -->
 

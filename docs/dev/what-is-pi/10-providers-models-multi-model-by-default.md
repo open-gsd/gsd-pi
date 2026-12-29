@@ -14,7 +14,7 @@ Pi isn't locked to one provider. It supports 20+ providers out of the box and le
 
 **API keys (via environment variables):**
 
-- Anthropic, Anthropic (Vertex AI), OpenAI, Azure OpenAI, Google Gemini, Google Vertex, Amazon Bedrock
+- Anthropic, OpenAI, Azure OpenAI, Google Gemini, Google Vertex, Amazon Bedrock
 - Mistral, Groq, Cerebras, xAI, OpenRouter, Vercel AI Gateway
 - ZAI, OpenCode Zen, OpenCode Go, Hugging Face, Kimi, MiniMax
 
@@ -50,7 +50,7 @@ Add providers via `~/.gsd/agent/models.json` (simple) or extensions (advanced wi
   "providers": [{
     "name": "my-proxy",
     "baseUrl": "https://proxy.example.com",
-    "apiKey": "PROXY_API_KEY",
+    "apiKey": "$PROXY_API_KEY",
     "api": "anthropic-messages",
     "models": [{ "id": "claude-sonnet-4", "name": "Sonnet via Proxy", ... }]
   }]

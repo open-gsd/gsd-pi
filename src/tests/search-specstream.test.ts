@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { AuthStorage } from "@gsd/pi-coding-agent";
@@ -59,6 +59,50 @@ test("CLI setup saves the selected provider and hydrates the key on relaunch", a
   await runWebSearchStep(ui as any, colors as any, auth, false);
   assert.equal(resolveSearchProvider(), "brave");
 });
+
+for (const [choice, saved, expected = choice, fileProvider] of [
+  ["brave"], ["brave", "auto"], ["tavily", "auto"],
+  ["brave", "tavily"], ["brave", undefined, "brave", "tavily"],
+  ["anthropic-native", "brave", "brave"], ["anthropic-native", "specstream", "auto"],
+] as const) {
+  const prior = fileProvider ? "Tavily in PREFERENCES.md" : saved ?? "a Tavily key";
+  test(`CLI setup selects ${choice} with ${prior}`, async () => {
+    const path = join(process.env.GSD_HOME!, "agent", "auth.json");
+    const auth = AuthStorage.create(path);
+    if (choice === "anthropic-native") {
+      auth.set("anthropic", { type: "api_key", key });
+      process.env.BRAVE_API_KEY = key;
+    }
+    if (saved) auth.set("search_provider", { type: "api_key", key: saved });
+    if (fileProvider) writeFileSync(join(process.env.GSD_HOME!, "PREFERENCES.md"), `---\nsearch_provider: ${fileProvider}\n---\n`);
+    process.env.TAVILY_API_KEY = "other-provider";
+    const ui = { select: async () => choice, password: async () => key, isCancel: () => false, log: { success() {} } };
+    await runWebSearchStep(ui as any, { green: String, dim: String } as any, auth, true);
+    const reopened = AuthStorage.create(path);
+    if (choice !== "anthropic-native") assert.deepEqual(reopened.get(choice), { type: "api_key", key });
+    assert.deepEqual(reopened.get("search_provider"), { type: "api_key", key: expected });
+    assert.equal(resolveSearchProvider(), fileProvider ?? (expected === "auto" ? "tavily" : expected));
+  });
+}
+
+const cancel = Symbol("cancel");
+for (const [action, choice, input] of [
+  ["keep", "keep"], ["skip", "skip"], ["cancel", cancel],
+  ["cancelled key", "brave", cancel], ["empty key", "brave", "  "],
+] as const) {
+  test(`CLI setup writes nothing on ${action}`, async (t) => {
+    const auth = AuthStorage.inMemory({ tavily: { type: "api_key", key } });
+    const writes = t.mock.method(auth, "set");
+    const ui = {
+      select: async () => choice,
+      isCancel: (value: unknown) => value === cancel,
+      password: async () => input ?? assert.fail("Unexpected key prompt"),
+    };
+    const result = await runWebSearchStep(ui as any, { dim: String } as any, auth, false);
+    assert.equal(result, choice === "keep" ? "Tavily" : null);
+    assert.equal(writes.mock.callCount(), 0);
+  });
+}
 
 test("preferences and key management recognize SpecStream", () => {
   const validated = validatePreferences({ search_provider: "specstream" });

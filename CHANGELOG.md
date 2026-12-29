@@ -8,6 +8,77 @@ This changelog starts from the `open-gsd/gsd-pi` ownership baseline. Earlier pro
 
 ## [Unreleased]
 
+## [1.24.2] - 2026-12-29
+
+### Added
+- **gsd**: report projection journal wedges in doctor + addon identity log (report-only split of #3283) (#3427)
+
+### Fixed
+- **gsd**: stop a command tree on Windows only while its shell runs (#3539)
+- **native**: list child processes by start time on Windows (#3535)
+- **gsd**: keep tool limits in print children and closed auto units (#3533)
+- **setup**: stop offering Claude through Google Cloud without models (#3529)
+- **gsd**: end the turn after three refusals of the same tool call (#3525)
+- **loader**: restore installed extensions and Claude skills across session modes (#3523)
+- **session**: preserve compaction boundary when branching omits usage (#3509)
+- **gsd**: keep model routing on the requested provider (#3520)
+- **copilot**: enforce canonical bounded snapshot parity (#3508)
+- **vscode**: make history disclosures keyboard accessible (#3505)
+- **tui**: close only the owning extension overlay (#3500)
+- **tui**: make blocked status and health cues accessible (#3495)
+- **subagent**: bind fanout usage and completion wakes to dispatch session (#3492)
+- **cua**: fail closed on rejected cleanup and revoked consent (#3490)
+- **activity**: retain valid stored runs when one lifecycle status is malformed (#3489)
+- **tui**: preserve requested action text in attention details (#3487)
+- **exec**: preserve full path when clipboard copying fails (#3486)
+- **cmux**: prevent subagent dispatch after cancellation (#3485)
+- **codex**: bound idle WebSocket and HTTP error body reads (#3483)
+- **pi-coding-agent**: keep custom models when models.json cannot be read (#3519)
+- **gsd**: repair three small losses since 1.23.0 (#3517)
+
+### Fixed
+- **setup**: stop offering Claude through Google Cloud (Anthropic Vertex), which has had no models since 1.24.0; a stored sign-in is kept but no longer counts as a working setup
+- **native**: on Windows, list and end child processes by number and start time; stopping an agent or quitting could include processes that GSD did not start
+
+## [1.24.1] - 2026-12-28
+
+### Fixed
+- **pi**: use listed commands for config values and check package refs (#3514)
+- **gsd**: try listed fallbacks when a provider runs out of credit (#3513)
+- **agent-modes**: print the answer when tool results follow it (#3511)
+- **pi-ai**: keep Anthropic web search results and restore the session limit (#3507)
+- **gsd**: finish an open plan change before comparing files (#3502)
+- **pi-agent-core**: prevent schema overload after three turns of failing commands (#3494)
+- **agent**: prevent repeated tool runs and false context retries (#3488)
+- **gsd**: stop cycling through models after request rejections (#3481)
+- **vault**: restore strict exact session resume binding (#3480)
+- **tui**: restore authored prose measure in cached Markdown blocks (#3479)
+- **subagent**: distinguish cmux cancellation from deadlines (#3478)
+- **cmux-cua**: reject duplicate selectable native identities (#3477)
+- **gsd**: distinguish hard billing quota from temporary throttling (#3476)
+- **gsd**: recover roadmap checkboxes and flag unread slice entries (#3474)
+- **pi-ai**: avoid blocking terminal Codex SSE cleanup (#3472)
+- **native**: list the projection root from its start on every call (#3451)
+- **gsd**: finish interrupted plan file changes when the journal is replayed (#3450)
+- **gsd**: skip journal copies that were never published (#3449)
+- **gsd**: keep the session read current after an answered question (#3462)
+- **gsd**: offer only allowed tools and pause after repeated refusals (#3461)
+- **gsd**: stop calling normal retries and pauses a stuck loop (#3458)
+- **gsd**: keep database reads working after a WAL checkpoint (#3457)
+- **gsd**: check reconciliation before clearing a wedge (#3456)
+- **gsd**: run a stored milestone validation retry once (#3455)
+- **gsd**: keep recovery on listed routes after a sign-in failure (#3454)
+- **gsd**: give every auto-mode step the whole project rules (#3452)
+- **install**: leave development packages out of installed copies (#3467)
+- **pi**: list only real conflicts when staging a new Pi version (#3465)
+- **deps**: update minimatch to 11 and remove unused glob (#3463)
+- **gsd**: identify blocked recovery rows before approval (#3445)
+- **gsd**: coordinate resource refreshes for sessions sharing a home (#3444)
+- **gsd**: shorten safety backup paths for recovery and migration (#3469)
+
+### Fixed
+- Command values use the tools in `allowedCommandPrefixes` from global settings, or in `GSD_ALLOWED_COMMAND_PREFIXES`. Add your tool there. An empty list in the settings turns command values off. Put pipes into a script. Package refs use letters, digits and `._/@+-` and cannot start with a hyphen.
+
 ## [1.24.0] - 2026-12-28
 
 ### Breaking Changes

@@ -6,8 +6,9 @@
  * - `pi --mode json "prompt"` - JSON event stream
  */
 
-import type { AssistantMessage, ImageContent } from "@gsd/pi-ai";
-import type { AgentSession } from "@gsd/agent-core";
+import { executionResult } from "./shared/execution-result.js";
+import type { ImageContent } from "@gsd/pi-ai";
+import { type AgentSession, FinalAnswer } from "@gsd/agent-core";
 import { createDefaultCommandContextActions } from "./shared/command-context-actions.js";
 
 /**
@@ -16,12 +17,23 @@ import { createDefaultCommandContextActions } from "./shared/command-context-act
 export interface PrintModeOptions {
 	/** Output mode: "text" for final response only, "json" for all events */
 	mode: "text" | "json";
+	/** Explicit allowlist to check once session_start has registered extension tools. */
+	tools?: string[];
 	/** Array of additional prompts to send after initialMessage */
 	messages?: string[];
 	/** First message to send (may contain @file content) */
 	initialMessage?: string;
 	/** Images to attach to the initial message */
 	initialImages?: ImageContent[];
+}
+
+function formatToolNames(names: string[]): string {
+	const valid = names.filter((name) => /^[A-Za-z0-9_.:-]{1,64}$/.test(name));
+	const invalid = names.length - valid.length;
+	const parts = valid.slice(0, 10);
+	if (invalid) parts.push(invalid === 1 ? "1 name that is not valid" : `${invalid} names that are not valid`);
+	if (valid.length > 10) parts.push(`and ${valid.length - 10} more`);
+	return parts.join(", ");
 }
 
 /**
@@ -45,15 +57,32 @@ export async function runPrintMode(session: AgentSession, options: PrintModeOpti
 		},
 	});
 
-	// Always subscribe to enable session persistence via _handleAgentEvent
-	const unsubscribe = session.subscribe((event) => {
-		// In JSON mode, output all events
-		if (mode === "json") {
-			console.log(JSON.stringify(event));
+	let toolWarning: string | undefined;
+	if (options.tools?.length) {
+		const requested = [...new Set(options.tools)];
+		const registered = new Set(session.getAllTools().map((tool) => tool.name));
+		const missing = requested.filter((name) => !registered.has(name));
+		if (missing.length) console.error(`Warning: --tools requested unregistered tools: ${formatToolNames(missing)}`);
+		if (process.env.GSD_SUBAGENT_CHILD === "1" && !session.getActiveToolNames().length) {
+			toolWarning = `Warning: No GSD tools available from the requested list (${formatToolNames(requested)}).`;
 		}
-	});
+	}
 
 	let exitCode = 0;
+	const answer = mode === "text" ? new FinalAnswer() : undefined;
+	// Always subscribe to enable session persistence via _handleAgentEvent
+	const unsubscribe = session.subscribe((event) => {
+		if (event.type === "message_end") answer?.add(event.message);
+		const result = executionResult(event, session.hasCutAnswer);
+		if (result?.status === "error") {
+			if (answer && session.hasCutAnswer && !exitCode) console.error(result.reason);
+			exitCode = 1;
+		}
+		// In JSON mode, output all events
+		if (mode === "json") {
+			console.log(JSON.stringify(toolWarning && event.type === "message_end" ? { ...event, toolWarning } : event));
+		}
+	});
 
 	try {
 		// Send initial message with attachments
@@ -63,30 +92,23 @@ export async function runPrintMode(session: AgentSession, options: PrintModeOpti
 
 		// Send remaining messages
 		for (const message of messages) {
+			if (exitCode && session.hasCutAnswer) break;
 			await session.prompt(message);
 		}
 
-		// In text mode, output final response
-		if (mode === "text") {
-			const state = session.state;
-			const lastMessage = state.messages[state.messages.length - 1];
-
-			if (lastMessage?.role === "assistant") {
-				const assistantMsg = lastMessage as AssistantMessage;
-
-				// Check for error/aborted
-				if (assistantMsg.stopReason === "error" || assistantMsg.stopReason === "aborted") {
-					console.error(assistantMsg.errorMessage || `Request ${assistantMsg.stopReason}`);
+		if (answer && !session.hasCutAnswer) {
+			const { messages } = session.state;
+			const last = messages.findLast(m => m.role !== "toolResult");
+			if (last?.role === "assistant") {
+				if (last.stopReason === "error" || last.stopReason === "aborted") {
+					console.error(last.errorMessage || `Request ${last.stopReason}`);
 					exitCode = 1;
-				} else {
-					// Output text content
-					for (const content of assistantMsg.content) {
-						if (content.type === "text") {
-							console.log(content.text);
-						}
-					}
+				} else if (last === messages.at(-1) || last.content.every(p => p.type !== "toolCall" || p.externalResult)) {
+					for (const part of last.content) if (part.type === "text") console.log(part.text);
 				}
 			}
+		} else if (answer && !exitCode) {
+			for (const part of answer.parts) console.log(part);
 		}
 
 		// Ensure stdout is fully flushed before returning

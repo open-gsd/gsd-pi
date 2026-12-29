@@ -17,6 +17,7 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { FinalAnswer, isCutText } from "@gsd/agent-core";
 import type { AgentToolResult } from "@gsd/pi-agent-core";
 import type { Message } from "@gsd/pi-ai";
 import { StringEnum, Type } from "@gsd/pi-ai";
@@ -182,6 +183,21 @@ type ExternalUsageSink = {
 	) => void;
 };
 
+/** Capture the dispatch's owner before queued slots or retries can begin in a different session. */
+function bindDispatchUsageSink(sessionManager: (ExternalUsageSink & { getSessionId?: () => string }) | undefined): ExternalUsageSink {
+	if (!sessionManager || typeof sessionManager.addExternalUsage !== "function" || typeof sessionManager.getSessionId !== "function") return {};
+	let ownerId: string;
+	try { ownerId = sessionManager.getSessionId(); } catch { return {}; }
+	if (!ownerId) return {};
+	return {
+		addExternalUsage(key, usage) {
+			// The SessionManager still reconciles each attempt's high-water and generation.
+			// This guard covers attempts whose keys did not exist before a session switch.
+			if (sessionManager.getSessionId?.() === ownerId) sessionManager.addExternalUsage?.(key, usage);
+		},
+	};
+}
+
 /**
  * Reconcile a child's cumulative provider-reported usage into the parent
  * session's external-usage accumulator (#2821). The sink banks only positive
@@ -324,13 +340,15 @@ interface SubagentDetails {
 }
 
 function getFinalOutput(messages: Message[]): string {
+	if (messages.some(isCutText)) {
+		const answer = new FinalAnswer();
+		for (const message of messages) answer.add(message);
+		return answer.parts.join("\n");
+	}
 	for (let i = messages.length - 1; i >= 0; i--) {
 		const msg = messages[i];
-		if (msg.role === "assistant") {
-			for (const part of msg.content) {
-				if (part.type === "text") return part.text;
-			}
-		}
+		const text = msg.role === "assistant" && msg.content.find(p => p.type === "text");
+		if (text) return text.text;
 	}
 	return "";
 }
@@ -396,6 +414,10 @@ function processSubagentEventLine(
 		currentResult.messages.push(msg);
 
 		if (msg.role === "assistant") {
+			if (event.toolWarning) {
+				const answer = msg.content.find(part => part.type === "text");
+				if (answer?.text.trim()) answer.text = `${event.toolWarning}\n${answer.text}`;
+			}
 			currentResult.usage.turns++;
 			const usage = msg.usage;
 			if (usage) {
@@ -684,6 +706,10 @@ async function mergeSuccessfulIsolation(
 // Exported for tests (missing-final-response.test.ts).
 export function markMissingFinalResponse(result: SingleResult): void {
 	if (result.exitCode !== 0) return;
+	if (result.messages.some(isCutText) && (result.stopReason === "error" || result.stopReason === "aborted" || result.stopReason === "length")) {
+		result.exitCode = 1;
+		return;
+	}
 	if (getFinalOutput(result.messages).trim()) return;
 	const originalStopReason = result.stopReason;
 	result.exitCode = 1;
@@ -1006,6 +1032,8 @@ interface SubagentRunOptions {
 	modelOverride?: string;
 	contextMode: SubagentContextMode;
 	parentSessionManager?: Parameters<typeof createSubagentLaunchPlan>[0]["parentSessionManager"];
+	/** Usage sink bound to the owning session at dispatch, before any child can be queued. */
+	boundUsageSink?: ExternalUsageSink;
 	sessionOverride?: SubagentSessionArgs;
 	trackingName?: string;
 	thinkingOverride?: string;
@@ -1112,7 +1140,7 @@ async function runSingleAgent(
 	// of the same slot is a fresh attempt with a fresh key, so its spend is
 	// added on top of the failed attempt's banked usage instead of colliding.
 	const externalUsageKey = `subagent:${trackingName ?? agentName}:${crypto.randomUUID()}`;
-	const externalUsageSink = options.parentSessionManager as ExternalUsageSink | undefined;
+	const externalUsageSink = options.boundUsageSink ?? (options.parentSessionManager as ExternalUsageSink | undefined);
 
 	const emitUpdate = () => {
 		reconcileChildUsage(externalUsageSink, externalUsageKey, currentResult.usage);
@@ -1366,7 +1394,7 @@ export async function runSingleAgentInCmuxSplit(
 
 	// Same per-attempt usage reconciliation as the direct-spawn path (#2821).
 	const externalUsageKey = `subagent:${trackingName ?? agentName}:${crypto.randomUUID()}`;
-	const externalUsageSink = options.parentSessionManager as ExternalUsageSink | undefined;
+	const externalUsageSink = options.boundUsageSink ?? (options.parentSessionManager as ExternalUsageSink | undefined);
 
 	const emitUpdate = () => {
 		reconcileChildUsage(externalUsageSink, externalUsageKey, currentResult.usage);
@@ -1378,7 +1406,19 @@ export async function runSingleAgentInCmuxSplit(
 		}
 	};
 
+	const abortBeforeDispatch = (): SingleResult => {
+		currentResult.exitCode = 1;
+		currentResult.running = false;
+		currentResult.completedAt = Date.now();
+		currentResult.stderr = "cmux split execution timed out or was aborted";
+		currentResult.stopReason = "aborted";
+		return currentResult;
+	};
+
 	try {
+		// Cancellation may arrive while the split RPC is in flight. Never
+		// launch a child or send an interrupt to an idle, undispatched surface.
+		if (signal?.aborted) return abortBeforeDispatch();
 		// Bind before any await — see the direct-spawn path.
 		reconcileChildUsage(externalUsageSink, externalUsageKey, currentResult.usage);
 		if (agent.systemPrompt.trim()) {
@@ -1400,6 +1440,7 @@ export async function runSingleAgentInCmuxSplit(
 		const cmuxSurfaceId = isDirection
 			? await cmuxClient.createSplit(directionOrSurfaceId as "right" | "down" | "left" | "up")
 			: directionOrSurfaceId;
+		if (signal?.aborted) return abortBeforeDispatch();
 		if (!cmuxSurfaceId) {
 			return runSingleAgent(defaultCwd, agents, agentName, task, cwd, step, signal, onUpdate, makeDetails, options);
 		}
@@ -1463,8 +1504,12 @@ export async function runSingleAgentInCmuxSplit(
 		// line limit even when sendSurface acknowledges the transport write.
 		const launchScriptPath = path.join(tmpOutputDir, "launch.sh");
 		fs.writeFileSync(launchScriptPath, innerScript, { mode: 0o600 });
+		if (signal?.aborted) return abortBeforeDispatch();
 		const sent = await cmuxClient.sendSurface(cmuxSurfaceId, `bash -l ${bashPath(launchScriptPath)}`);
-		if (!sent) {
+		// A failed transport acknowledgement during cancellation does not prove
+		// that dispatch was never received; do not spawn a second direct child.
+		// Retain the existing interrupt/drain path for the attempted dispatch.
+		if (!sent && !signal?.aborted) {
 			return runSingleAgent(defaultCwd, agents, agentName, task, cwd, step, signal, onUpdate, makeDetails, options);
 		}
 		// #2713: the child is live in the split — start routing its forwarded
@@ -1751,6 +1796,8 @@ export default function (pi: ExtensionAPI) {
 				};
 			}
 
+			const boundUsageSink = bindDispatchUsageSink(ctx.sessionManager);
+
 			if (action === "resume") {
 				if (!params.runId) {
 					return {
@@ -1801,6 +1848,7 @@ export default function (pi: ExtensionAPI) {
 						modelOverride: params.model,
 						contextMode: "fresh",
 						parentSessionManager: ctx.sessionManager,
+						boundUsageSink,
 						sessionOverride: { mode: "fork", sessionFile: preflight.sessionFile, sessionDir: path.dirname(preflight.sessionFile) },
 						trackingName: selected.trackingName,
 						thinkingOverride: params.thinking,
@@ -1851,6 +1899,10 @@ export default function (pi: ExtensionAPI) {
 						: [];
 			const dispatchId = crypto.randomUUID();
 			const dispatchStartMs = Date.now();
+			// Detached completion can outlive a session switch. Only the original
+			// dispatch owner may receive the turn-starting notification.
+			let dispatchSessionId: string | undefined;
+			try { dispatchSessionId = ctx.sessionManager.getSessionId(); } catch { /* Stale runtime. */ }
 			let finalResults: SingleResult[] = [];
 			let dispatchCompletedEmitted = false;
 			const usedTrackingNames = new Set<string>();
@@ -2115,7 +2167,7 @@ export default function (pi: ExtensionAPI) {
 		let backgroundWakeSent = false;
 		const wakeSessionAfterDetachedCompletion = (results: SingleResult[]): void => {
 			try {
-				if (!ctx.hasUI || backgroundWakeSent) return;
+				if (!ctx.hasUI || backgroundWakeSent || !dispatchSessionId || ctx.sessionManager.getSessionId() !== dispatchSessionId) return;
 				backgroundWakeSent = true;
 				const successCount = results.filter((r) => r.exitCode === 0).length;
 				const failureCount = results.length - successCount;
@@ -2195,6 +2247,7 @@ export default function (pi: ExtensionAPI) {
 							modelOverride: step.model || params.model,
 							contextMode: step.context ?? contextMode,
 							parentSessionManager: ctx.sessionManager,
+							boundUsageSink,
 							trackingName: dispatchTrackingNames[i],
 							thinkingOverride: step.thinking ?? params.thinking,
 							onChildSpawned: noteChildPid(i),
@@ -2317,6 +2370,7 @@ export default function (pi: ExtensionAPI) {
 							modelOverride: taskModel,
 							contextMode: t.context ?? contextMode,
 							parentSessionManager: ctx.sessionManager,
+							boundUsageSink,
 							trackingName: dispatchTrackingNames[index],
 							thinkingOverride: taskThinking,
 							projectRoot,
@@ -2383,7 +2437,7 @@ export default function (pi: ExtensionAPI) {
 
 						// Auto-retry failed tasks (likely API rate limit or transient error)
 						const isFailed = result.exitCode !== 0 || (result.messages.length === 0 && !batchSignal?.aborted);
-						if (isFailed && result.stopReason !== "aborted" && MAX_RETRIES > 0 && !batchSignal?.aborted) {
+						if (isFailed && result.stopReason !== "aborted" && MAX_RETRIES > 0 && !batchSignal?.aborted && !result.messages.some(isCutText)) {
 							// The superseded attempt's billable usage must not vanish
 							// from the card or run record (#2821): bank it and fold it
 							// into every later view of this slot. The parent-session
@@ -2485,6 +2539,7 @@ export default function (pi: ExtensionAPI) {
 								modelOverride: params.model,
 								contextMode,
 								parentSessionManager: ctx.sessionManager,
+								boundUsageSink,
 								trackingName: dispatchTrackingNames[0],
 								thinkingOverride: params.thinking,
 								projectRoot,
@@ -2571,6 +2626,7 @@ export default function (pi: ExtensionAPI) {
 						},
 					],
 					details: makeDetails("parallel")(results),
+					...(results.some(r => r.exitCode !== 0 && r.messages.some(isCutText)) ? { isError: true } : {}),
 				};
 			}
 
@@ -2596,6 +2652,7 @@ export default function (pi: ExtensionAPI) {
 						modelOverride: params.model,
 						contextMode,
 						parentSessionManager: ctx.sessionManager,
+						boundUsageSink,
 						trackingName: dispatchTrackingNames[0],
 						thinkingOverride: params.thinking,
 						projectRoot,

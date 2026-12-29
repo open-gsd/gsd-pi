@@ -1,14 +1,16 @@
 import type { DefaultResourceLoader as DefaultResourceLoaderType } from '@gsd/pi-coding-agent'
+import { getPathComparisonKey, isPathWithin, normalizePath } from '@gsd/pi-coding-agent/utils/paths.js'
+import { minimatch } from 'minimatch'
 import { createHash, randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { homedir } from 'node:os'
 import { chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, readdirSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { basename, dirname, join, relative, resolve } from 'node:path'
+import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { compareSemver } from './update-check.js'
-import { discoverExtensionEntryPaths, mergeExtensionEntryPaths } from './extension-discovery.js'
-import { loadRegistry, readManifestFromEntryPath, isExtensionEnabled, ensureRegistryEntries } from './extension-registry.js'
+import { discoverExtensionEntryPaths, resolveExtensionEntries } from './extension-discovery.js'
+import { loadRegistry, readManifest, readManifestFromEntryPath, isExtensionEnabled, ensureRegistryEntries } from './extension-registry.js'
 import { resolveBundledResourcesDirFromPackageRoot } from './bundled-resource-path.js'
 
 type PiCodingAgentModule = typeof import('@gsd/pi-coding-agent')
@@ -30,6 +32,7 @@ function loadPiCodingAgentModule(): Promise<PiCodingAgentModule> {
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 let resourcesDir = resolveBundledResourcesDirFromPackageRoot(packageRoot)
 let bundledExtensionsDir = join(resourcesDir, 'extensions')
+let bundledEntries: string[] | undefined
 const resourceVersionManifestName = 'managed-resources.json'
 const resourceFingerprintFileName = '.managed-resources-content-hash'
 const gsdBrowserSkillName = 'gsd-browser'
@@ -232,6 +235,7 @@ export function setGsdBrowserPackageSkillPathForTests(skillPath: string | null |
 export function setBundledResourcesDirForTests(dir: string | null | undefined): void {
   resourcesDir = dir ?? resolveBundledResourcesDirFromPackageRoot(packageRoot)
   bundledExtensionsDir = join(resourcesDir, 'extensions')
+  bundledEntries = undefined
 }
 
 export function setAfterResourceSyncForTests(callback: (() => void) | undefined): void {
@@ -962,22 +966,6 @@ function collectRelativeFiles(rootDir: string): Set<string> {
 }
 
 /**
- * Constructs a DefaultResourceLoader that loads extensions from
- * ~/.gsd/agent/extensions/ (GSD's default) only.
- */
-// Cache bundled extension keys at module load — avoids re-scanning the extensions
-// directory in buildResourceLoader() (already scanned by loader.ts for env var).
-let _bundledExtensionKeys: Set<string> | null = null
-function getBundledExtensionKeys(): Set<string> {
-  if (!_bundledExtensionKeys) {
-    _bundledExtensionKeys = new Set(
-      discoverExtensionEntryPaths(bundledExtensionsDir).map((entryPath) => getExtensionKey(entryPath, bundledExtensionsDir)),
-    )
-  }
-  return _bundledExtensionKeys
-}
-
-/**
  * The suppression subset of the loader's constructor options that --bare sets.
  * Derived from the real option type so a key typo (or an upstream rename) fails
  * typecheck instead of silently degrading --bare to a no-op.
@@ -991,8 +979,7 @@ type BareResourceLoaderOptions = Partial<
 
 /**
  * Resource-loader options for --bare mode: skip user skills, prompt templates,
- * themes, and the CLAUDE.md/AGENTS.md ancestor walk. Single source of truth so
- * the print-mode and interactive loader construction sites cannot drift.
+ * themes, and the CLAUDE.md/AGENTS.md ancestor walk.
  */
 export function bareResourceLoaderOptions(bare: boolean | undefined): BareResourceLoaderOptions {
   return bare
@@ -1002,43 +989,98 @@ export function bareResourceLoaderOptions(bare: boolean | undefined): BareResour
 
 interface BuildResourceLoaderOptions {
   additionalExtensionPaths?: string[]
+  appendSystemPrompt?: string[]
   extensionFactories?: ConstructorParameters<typeof DefaultResourceLoaderType>[0]['extensionFactories']
   /** --bare: minimal context (see bareResourceLoaderOptions) */
   bare?: boolean
+}
+
+// The package manager applies these overrides before the transform adds installed
+// entries. Match its exclusion, exact inclusion and exact exclusion precedence.
+function installedExtensionEnabled(path: string, agentDir: string, overrides: string[]): boolean {
+  const absolute = path.split(sep).join('/')
+  const rel = relative(agentDir, path).split(sep).join('/')
+  let excluded = false
+  let included = false
+  for (const entry of overrides) {
+    if (!entry.startsWith('!') && !entry.startsWith('+') && !entry.startsWith('-')) continue
+    const pattern = normalizePath(entry.slice(1)).split(sep).join('/')
+    if (entry.startsWith('!')) {
+      if ([rel, basename(path), absolute].some(value => minimatch(value, pattern))) excluded = true
+    } else if (pattern === absolute || pattern.replace(/^\.\//, '') === rel) {
+      if (entry.startsWith('-')) return false
+      if (entry.startsWith('+')) included = true
+    }
+  }
+  return included || !excluded
 }
 
 export async function buildResourceLoader(
   agentDir: string,
   options: BuildResourceLoaderOptions = {},
 ): Promise<DefaultResourceLoaderType> {
-  const { DefaultResourceLoader } = await loadPiCodingAgentModule()
+  const { DefaultResourceLoader, SettingsManager } = await loadPiCodingAgentModule()
   const { sortExtensionPaths } = await import('./extension-sort.js')
-  const registry = loadRegistry()
-  const bundledKeys = getBundledExtensionKeys()
-  const additionalExtensionPaths = [
-    ...(options.additionalExtensionPaths ?? []),
-  ]
+  const cwd = process.cwd()
+  const installedDir = join(dirname(agentDir), 'extensions')
+  const settingsManager = SettingsManager.create(cwd, agentDir)
 
-  return new DefaultResourceLoader({
+  // Match only the entry files GSD syncs into the agent directory.
+  bundledEntries ??= discoverExtensionEntryPaths(bundledExtensionsDir)
+  const bundledFiles = new Set(bundledEntries.map(entry =>
+    getPathComparisonKey(join(agentDir, 'extensions', relative(bundledExtensionsDir, entry))),
+  ))
+  const isBundled = (path: string) => bundledFiles.has(getPathComparisonKey(path))
+
+  // Subagents forward the full bundle as --extension arguments. Leave those files
+  // to automatic discovery so they follow the same switches and order as the parent.
+  const child = process.env.GSD_SUBAGENT_CHILD === '1'
+  const additionalExtensionPaths = (options.additionalExtensionPaths ?? []).filter(path => !child || !isBundled(path))
+
+  const loader = new DefaultResourceLoader({
     agentDir,
-    cwd: process.cwd(),
+    cwd,
+    settingsManager,
     additionalExtensionPaths,
+    appendSystemPrompt: options.appendSystemPrompt,
     extensionFactories: options.extensionFactories,
-    bundledExtensionKeys: bundledKeys,
     ...bareResourceLoaderOptions(options.bare),
-    extensionPathsTransform: (paths: string[]) => {
-      // 1. Add slash-command-installed extensions, with installed versions
-      // taking precedence over bundled extensions that declare the same ID.
-      const mergedPaths = mergeExtensionEntryPaths(paths, join(dirname(agentDir), 'extensions'))
+    extensionPathsTransform: (paths: string[], cliPaths: string[]) => {
+      // The engine resolves package sources, but can pass a plain directory through unchanged.
+      const explicit = new Set(cliPaths.flatMap(path => {
+        const entries = resolveExtensionEntries(path)
+        return entries.length ? entries : [path]
+      }))
+      const installed: string[] = []
+      if (existsSync(installedDir)) {
+        for (const name of readdirSync(installedDir)) {
+          const dir = join(installedDir, name)
+          if (readManifest(dir)) installed.push(...resolveExtensionEntries(dir))
+        }
+      }
 
-      // 2. Filter community extensions through the GSD registry
-      const filteredPaths = mergedPaths.filter((entryPath) => {
+      // The first copy wins. Keep project files after all files of the user.
+      const automatic = paths.filter(path => !cliPaths.includes(path))
+      const bundled = automatic.filter(isBundled)
+      const metadata = loader.getPathMetadata()
+      const user = automatic.filter(path => metadata.get(path)?.scope !== 'project')
+      const mergedPaths = new Set([...explicit, ...installed, ...bundled, ...user, ...automatic])
+      const registry = loadRegistry(join(installedDir, 'registry.json'))
+      const overrides = settingsManager.getGlobalSettings().extensions ?? []
+
+      const filteredPaths = [...mergedPaths].filter((entryPath) => {
+        if (entryPath.endsWith('.d.ts')) return false
+        if (explicit.has(entryPath)) return true
         const manifest = readManifestFromEntryPath(entryPath)
-        if (!manifest) return true // no manifest = always load
+        if (isPathWithin(installedDir, entryPath)) {
+          // A project record for the same ID cannot enable a disabled user copy.
+          if (manifest && registry.entries[manifest.id]?.enabled === false) return false
+          if (!installedExtensionEnabled(entryPath, agentDir, overrides)) return false
+        }
+        if (!manifest) return true
         return isExtensionEnabled(registry, manifest.id)
       })
 
-      // 3. Sort in topological dependency order
       const { sortedPaths, warnings } = sortExtensionPaths(filteredPaths)
 
       return {
@@ -1047,4 +1089,5 @@ export async function buildResourceLoader(
       }
     },
   } as ConstructorParameters<typeof DefaultResourceLoader>[0])
+  return loader
 }

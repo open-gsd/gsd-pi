@@ -57,7 +57,7 @@ test('only explicit classifier decisions permit skips', () => {
   assert.equal(runGate(skipped, { ...irrelevant, 'native-attended-changed': '' }), 1);
   assert.equal(runGate(skipped, { ...irrelevant, 'windows-e2e-changed': 'true' }), 1);
   assert.equal(runGate({ ...skipped, build: 'skipped', unit: 'skipped', integration: 'skipped',
-    'package-e2e': 'skipped', 'node22-smoke': 'skipped' },
+    'package-e2e': 'skipped', 'external-cli-provider': 'skipped', 'node22-smoke': 'skipped' },
     { ...irrelevant, 'heavy-code-changed': 'false' }), 0);
   for (const flag of Object.keys(flags)) {
     assert.equal(runGate({}, { [flag]: '' }), 1, flag);
@@ -82,7 +82,7 @@ test('report the combined unit counts and warn above the reference skip count', 
 
 test('every positive path classifier requires a heavy build', () => {
   const light = Object.fromEntries(Object.keys(flags).map(key => [key, 'false']));
-  const skipped = Object.fromEntries(['build', 'unit', 'integration', 'package-e2e',
+  const skipped = Object.fromEntries(['build', 'unit', 'integration', 'package-e2e', 'external-cli-provider',
     'windows-portability', 'node22-smoke', 'native-attended'].map(job => [job, 'skipped']));
   assert.equal(runGate(skipped, light), 0);
   for (const flag of Object.keys(flags)) {

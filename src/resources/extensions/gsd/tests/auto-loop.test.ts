@@ -427,6 +427,61 @@ test("resolveAgentEnd resolves a pending runUnit promise", async () => {
   assert.deepEqual(result.event, event);
 });
 
+for (const [unit, required] of [
+  ["run-uat", "gsd_uat_result_save"],
+  ["replan-task", "gsd_replan_task"],
+  ["validate-milestone", "gsd_validate_milestone"],
+  ["execute-task", "gsd_task_complete"],
+]) {
+  test(`runUnit applies the ${unit} tool policy after session and model changes`, async (t) => {
+    _resetPendingResolve();
+    t.after(_resetPendingResolve);
+    const full = ["read", "bash", "edit", "write", "fetch_page", "get_library_docs", "mcp__docs__lookup", required];
+    let active = ["read"];
+    const s = makeMockSession({ onNewSessionSettle: () => { active = full; } });
+    s.currentUnitModel = { provider: "local", id: "test" };
+    const pi = makeMockPi();
+    pi.getActiveTools = () => active;
+    pi.setActiveTools = (names: string[]) => { active = names; };
+    pi.setModel = async () => { active = full; return true; };
+    let offered: string[] = [];
+    pi.sendMessage = () => {
+      offered = active;
+      resolveAgentEnd(makeEvent());
+    };
+
+    const result = await runUnit(makeMockCtx(), pi, s, unit, "M001/S01/T01", "prompt");
+    assert.equal(result.status, "completed");
+    assert.deepEqual(active, full);
+    if (unit === "execute-task") assert.deepEqual(offered, full);
+    else assert.deepEqual(full.filter(name => offered.includes(name)), ["read", required]);
+  });
+}
+
+for (const end of ["abort", "pause", "throw"]) {
+  test(`runUnit restores tools on ${end} during run-uat`, async (t) => {
+    _resetPendingResolve();
+    t.after(_resetPendingResolve);
+    const full = ["read", "bash", "edit", "write", "fetch_page", "gsd_uat_exec", "gsd_uat_result_save"];
+    let active = full;
+    const s = makeMockSession();
+    const pi = makeMockPi();
+    pi.getActiveTools = () => active;
+    pi.setActiveTools = (names: string[]) => { active = names; };
+    pi.sendMessage = () => {
+      assert.ok(active.includes("gsd_uat_exec"));
+      assert.ok(!active.includes("bash"));
+      if (end === "throw") throw new Error("dispatch failed");
+      s.paused = end === "pause";
+      resolveAgentEndCancelled();
+    };
+    const result = runUnit(makeMockCtx(), pi, s, "run-uat", "M001/S01", "prompt");
+    if (end === "throw") await assert.rejects(result, /dispatch failed/);
+    else assert.equal((await result).status, "cancelled");
+    assert.deepEqual(active, full);
+  });
+}
+
 test("runUnit clears scoped skill visibility after a manifest-scoped unit completes", async () => {
   _resetPendingResolve();
 
@@ -2636,7 +2691,19 @@ test("a custom workflow step fails loudly when its dispatch cannot be terminaliz
   }
 });
 
-test("autoLoop resumes canonical closeout when a transient provider error follows durable Task completion (#1907)", async () => {
+test("autoLoop verifies durable Task completion after an output limit halt", () =>
+  checkDurableCloseout({ errorMessage: "[length-halt] Output limit reached." }));
+
+test("autoLoop resumes canonical closeout when a transient provider error follows durable Task completion (#1907)", () =>
+  checkDurableCloseout({ errorMessage: "Provider error: Codex usage_limit_reached: The usage limit has been reached" }));
+
+test("autoLoop finishes durable Task completion without a fallback turn after a billing error", () =>
+  checkDurableCloseout({ errorMessage: '429: {"code":"insufficient_quota"}' }));
+
+test("autoLoop finishes durable Task completion when only the rendered provider error reports billing", () =>
+  checkDurableCloseout({ content: [{ type: "text", text: 'Provider error: 429: {"code":"insufficient_quota"}' }] }));
+
+async function checkDurableCloseout(error: { errorMessage: string } | { content: { type: "text"; text: string }[] }) {
   _resetPendingResolve();
 
   const originalCwd = process.cwd();
@@ -2717,6 +2784,13 @@ test("autoLoop resumes canonical closeout when a transient provider error follow
     assert.equal(getTask("M001", "S01", "T01")?.status, "in_progress");
     await waitForMicrotasks(() => pi.calls.length === 1, "unit dispatch");
 
+    ctx.model = { provider: "first", id: "primary" };
+    ctx.modelRegistry = { getAvailable: () => [ctx.model, { provider: "second", id: "backup" }] };
+    writeFileSync(join(basePath, ".gsd", "PREFERENCES.md"), [
+      "---", "models:", "  execution:", "    model: first/primary", "    fallbacks:", "      - second/backup", "---",
+    ].join("\n"));
+    const { clearGSDPreferencesCache } = await import("../preferences.js");
+    clearGSDPreferencesCache();
     autoSession.reset();
     autoSession.active = true;
     autoSession.basePath = basePath;
@@ -2730,16 +2804,22 @@ test("autoLoop resumes canonical closeout when a transient provider error follow
     process.chdir(basePath);
     try {
       await handleAgentEnd(pi, {
+        willRetry: false,
         messages: [{
           role: "assistant",
           stopReason: "error",
-          errorMessage: "Provider error: Codex usage_limit_reached: The usage limit has been reached",
+          ...error,
         }],
       } as AgentEndEvent, ctx);
     } finally {
       process.chdir(originalCwd);
     }
+    // Release a stranded dispatch on regression so the test need not wait for its watchdog.
+    const pending = _hasPendingResolveForTest();
+    if (pending) resolveAgentEnd(makeEvent());
     await loopPromise;
+    assert.deepEqual(pi.setModelCalls, [], "host verification needs no fallback");
+    assert.equal(pending, false, "the closing error must settle the dispatch");
 
     const attempt = readLatestTaskAttempt({ milestoneId: "M001", sliceId: "S01", taskId: "T01" });
     assert.equal(
@@ -2763,7 +2843,7 @@ test("autoLoop resumes canonical closeout when a transient provider error follow
     try { closeDatabase(); } catch { /* noop */ }
     rmSync(basePath, { recursive: true, force: true });
   }
-});
+}
 
 test("autoLoop resumes host verification for a settled succeeded Attempt without rerunning the executor", async () => {
   _resetPendingResolve();
