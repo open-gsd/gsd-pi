@@ -49,6 +49,21 @@ test("known terminal markers are hints, not live protocol verification", t => {
   assert.doesNotMatch(status(home, { TERM_PROGRAM: "unknown\u001b[31m-private" }), /\u001b|private/);
 });
 
+test("Alacritty hints match the existing terminfo and window-marker detection", t => {
+  const home = homeFixture(t);
+  writeFixture(join(home, ".config/alacritty/alacritty.toml"), "private-fixture-content");
+  for (const env of [
+    { TERM: "xterm-256color", ALACRITTY_WINDOW_ID: "synthetic-window-id" },
+    { TERM: "alacritty-direct" },
+  ]) {
+    const text = status(home, env);
+    assert.match(text, /Terminal hints: Alacritty/);
+    assert.match(text, /XDG Alacritty\/alacritty\.toml: present/);
+    assert.match(text, /#alacritty/);
+    assert.doesNotMatch(text, /synthetic-window-id|private-fixture-content/);
+  }
+});
+
 test("Ghostty both conventional config names are considered, raw advice is not a request to add a legacy Shift+Enter binding", t => {
   const home = homeFixture(t);
   const legacy = join(home, ".config/ghostty/config");
@@ -112,6 +127,30 @@ test("JSONC malformed input and oversized or binary input are never interpreted"
   // without a timing assertion or a recursive parser in the status command.
   writeFixture(keys, "[".repeat(16_000) + "0" + ",]".repeat(16_000));
   assert.doesNotThrow(() => status(home, { TERM_PROGRAM: "vscode" }));
+});
+
+test("Ghostty files containing embedded NULs are not interpreted even with valid UTF-8", t => {
+  const home = homeFixture(t);
+  const path = join(home, ".config/ghostty/config.ghostty");
+  writeFixture(path, Buffer.from("malformed\0\nkeybind = shift+enter=text:\\n\n"));
+  const before = snapshot([path]);
+  const text = status(home, { TERM_PROGRAM: "ghostty" });
+  assert.match(text, /XDG Ghostty\/config\.ghostty: unreadable/);
+  assert.doesNotMatch(text, /raw-linefeed declaration found|malformed/);
+  assert.deepEqual(snapshot([path]), before);
+});
+
+test("Zellij inherited terminal hints stay metadata-only", t => {
+  const home = homeFixture(t);
+  const path = join(home, ".config/ghostty/config.ghostty");
+  writeFixture(path, "keybind = shift+enter=text:\\n\n");
+  for (const value of ["0", ""]) {
+    const text = status(home, { TERM_PROGRAM: "ghostty", TERM: "xterm-256color", ZELLIJ: value });
+    assert.match(text, /Connection: TTY · multiplexer/);
+    assert.match(text, /Metadata only: direct terminal identity is not established/);
+    assert.match(text, /XDG Ghostty\/config\.ghostty: present/);
+    assert.doesNotMatch(text, /raw-linefeed declaration found/);
+  }
 });
 
 test("metadata-only discovery across families and inherited/ambiguous hints do not interpret config bytes", t => {

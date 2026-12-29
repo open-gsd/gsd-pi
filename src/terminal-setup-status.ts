@@ -69,7 +69,8 @@ function terminalHints(env: NodeJS.ProcessEnv): Family[] {
   // TERM can survive a proxy connection; use only distinctive names as hints.
   if (env.TERM === "xterm-kitty") hints.add("kitty");
   if (env.TERM === "xterm-ghostty") hints.add("ghostty");
-  if (env.TERM === "alacritty") hints.add("alacritty");
+  // Align with the existing terminal-image detector, including fallback terminfo.
+  if ((env.TERM ?? "").toLowerCase().startsWith("alacritty") || env.ALACRITTY_WINDOW_ID) hints.add("alacritty");
   return hints.size > 0 ? [...hints] : ["unknown"];
 }
 
@@ -162,7 +163,9 @@ function inspect(candidate: Candidate, readContents: boolean): Observation {
     const after = fstatSync(fd);
     if (read > MAX_CONFIG_BYTES) return { status: "too-large" };
     if (after.nlink !== 1 || after.size !== opened.size || after.mtimeMs !== opened.mtimeMs || after.ctimeMs !== opened.ctimeMs || read !== opened.size) return { status: "skipped" };
-    return { status: "present", text: new TextDecoder("utf-8", { fatal: true }).decode(buffer.subarray(0, read)) };
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(buffer.subarray(0, read));
+    if (text.includes("\0")) return { status: "unreadable" };
+    return { status: "present", text };
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code === "ENOENT") return { status: "missing" };
@@ -316,7 +319,8 @@ export function describeTerminalSetupStatus(context: StatusContext): string {
   const hints = terminalHints(env);
   const remote = Boolean(env.SSH_CONNECTION || env.SSH_CLIENT || env.SSH_TTY);
   const tmux = Boolean(env.TMUX || /^tmux(-|$)/i.test(env.TERM ?? "") || /^tmux$/i.test(env.TERM_PROGRAM ?? ""));
-  const mux = tmux || Boolean(env.STY || /^screen(-|$)/i.test(env.TERM ?? "") || /^screen$/i.test(env.TERM_PROGRAM ?? ""));
+  // Zellij can preserve an outer TERM_PROGRAM and sets ZELLIJ even when its value is empty.
+  const mux = tmux || env.ZELLIJ !== undefined || Boolean(env.STY || /^screen(-|$)/i.test(env.TERM ?? "") || /^screen$/i.test(env.TERM_PROGRAM ?? ""));
   const wsl = Boolean(env.WSL_DISTRO_NAME || env.WSL_INTEROP);
   const lines = [
     "Terminal setup status (read-only)",
