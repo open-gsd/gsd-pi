@@ -10,6 +10,9 @@ const exports = {} as any;
 // Execute the built production renderer, stubbing only the VS Code host module.
 runInNewContext(readFileSync(compiledUrl, "utf8"), {
 	exports,
+	Error,
+	setInterval: () => 1,
+	clearInterval: () => {},
 	require: (id: string) => id === "vscode" ? {} : requireCompiled(id),
 });
 const proto = exports.GsdSidebarProvider.prototype;
@@ -110,4 +113,98 @@ test("actual webview script restores disclosure ARIA state and dispatches only e
 	assert.deepEqual(posts, []);
 	onClick({ target: { closest: (s: string) => s === "[data-command]" ? {dataset: { command: "switchModel" }} : null } });
 	assert.deepEqual(posts, ["switchModel"]);
+});
+
+// Exercise the real provider and refresh coordinator rather than comparing
+// normalized HTML alone. The stand-in webview counts actual setter calls.
+function refreshFixture() {
+	const state = {
+		model: { provider: "fixture", id: "offline" }, sessionId: "fixture",
+		sessionName: "Synthetic", messageCount: 1, pendingMessageCount: 0,
+		thinkingLevel: "off", isStreaming: false, isCompacting: false,
+		autoCompactionEnabled: true, steeringMode: "one-at-a-time", followUpMode: "all",
+	};
+	let progressError: string | null = null;
+	let stats: any = null;
+	const client = {
+		isConnected: true, autoRetryEnabled: false,
+		onConnectionChange: () => ({ dispose() {} }), onEvent: () => ({ dispose() {} }),
+		async getState() { return { ...state }; }, async getSessionStats() { return stats; },
+		async getProjectProgress() { if (progressError) throw new Error(progressError); return null; },
+	};
+	const provider = new exports.GsdSidebarProvider({}, client);
+	const createView = () => {
+		let html = "";
+		const writes: string[] = [];
+		return { writes, view: { webview: {
+			get html() { return html; }, set html(value: string) { writes.push(value); html = value; },
+			onDidReceiveMessage() {},
+		} } };
+	};
+	const open = async () => {
+		const result = createView();
+		provider.resolveWebviewView(result.view, {}, {});
+		await provider.refresh(true);
+		return result;
+	};
+	return { provider, state, client, open, setError: (value: string | null) => { progressError = value; }, setStats: (value: any) => { stats = value; } };
+}
+
+function scriptNonce(html: string): string {
+	const nonce = html.match(/<script nonce="([A-Za-z0-9]{32})">/)?.[1];
+	assert.ok(nonce);
+	assert.match(html, new RegExp(`script-src 'nonce-${nonce}'`));
+	return nonce;
+}
+
+test("unchanged periodic and explicit refreshes preserve the existing document", async () => {
+	const f = refreshFixture();
+	const { writes, view } = await f.open();
+	const original = view.webview.html;
+	await f.provider.refresh();
+	await f.provider.refresh(true);
+	assert.equal(writes.length, 1);
+	assert.equal(view.webview.html, original);
+	assert.equal(scriptNonce(view.webview.html), scriptNonce(original));
+	// Host document replacement must not be hidden by a stale cached snapshot.
+	view.webview.html = "";
+	await f.provider.refresh();
+	assert.equal(writes.length, 3);
+	assert.notEqual(scriptNonce(view.webview.html), scriptNonce(original));
+	f.provider.dispose();
+});
+
+test("rendered settings, statistics, errors, connectivity and new views still receive a fresh document", async () => {
+	const f = refreshFixture();
+	const { writes, view } = await f.open();
+	let last = scriptNonce(view.webview.html);
+	const changed = async (pattern: RegExp, force = false) => {
+		const previous = writes.length;
+		await f.provider.refresh(force);
+		assert.equal(writes.length, previous + 1);
+		assert.match(view.webview.html, pattern);
+		const nonce = scriptNonce(view.webview.html);
+		assert.notEqual(nonce, last);
+		last = nonce;
+		await f.provider.refresh(force);
+		assert.equal(writes.length, previous + 1);
+	};
+	f.state.autoCompactionEnabled = false;
+	await changed(/aria-label="Auto-compact" aria-pressed="false"/);
+	f.setStats({ tokens: { input: 9, output: 1, cacheRead: 0, cacheWrite: 0 }, cost: 0, totalMessages: 1, toolCalls: 1 });
+	await changed(/Session tokens: 10/);
+	f.setError("Unknown command: fixture");
+	await changed(/Unsupported GSD runtime/, true);
+	f.setError("fixture failure");
+	await changed(/Project progress unavailable/, true);
+	f.setError(null);
+	await changed(/No project progress available/, true);
+	f.client.isConnected = false;
+	await changed(/Agent is not running/);
+	f.client.isConnected = true;
+	await changed(/Connected/);
+	const next = await f.open();
+	assert.equal(next.writes.length, 1);
+	assert.notEqual(scriptNonce(next.view.webview.html), last);
+	f.provider.dispose();
 });

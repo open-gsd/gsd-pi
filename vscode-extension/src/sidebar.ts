@@ -41,6 +41,7 @@ export class GsdSidebarProvider implements vscode.WebviewViewProvider {
 	public static readonly viewId = "gsd-sidebar";
 
 	private view?: vscode.WebviewView;
+	private renderedNonce?: string;
 	private disposables: vscode.Disposable[] = [];
 	private refreshTimer: ReturnType<typeof setInterval> | undefined;
 	private readonly refreshCoordinator: SidebarRefreshCoordinator;
@@ -98,6 +99,7 @@ export class GsdSidebarProvider implements vscode.WebviewViewProvider {
 		_token: vscode.CancellationToken,
 	): void {
 		this.view = webviewView;
+		this.renderedNonce = undefined;
 
 		webviewView.webview.options = {
 			enableScripts: true,
@@ -305,7 +307,7 @@ export class GsdSidebarProvider implements vscode.WebviewViewProvider {
 
 		const connected = this.client.isConnected;
 
-		this.view.webview.html = this.getHtml({
+		const info = {
 			connected,
 			modelName,
 			modelShort,
@@ -323,7 +325,18 @@ export class GsdSidebarProvider implements vscode.WebviewViewProvider {
 			projectProgressError: this.projectProgressError,
 			steeringMode,
 			followUpMode,
-		});
+		};
+
+		// Assigning webview.html reloads the document. Reuse the last published
+		// nonce only to compare the complete rendered output; if anything visible
+		// changes (or the host replaced the document), publish with a fresh nonce.
+		const webview = this.view.webview;
+		if (this.renderedNonce !== undefined && webview.html === this.getHtml(info, this.renderedNonce)) {
+			return;
+		}
+		const nonce = getNonce();
+		webview.html = this.getHtml(info, nonce);
+		this.renderedNonce = nonce;
 	}
 
 	dispose(): void {
@@ -353,7 +366,7 @@ export class GsdSidebarProvider implements vscode.WebviewViewProvider {
 		projectProgressError: string | null;
 		steeringMode: "all" | "one-at-a-time";
 		followUpMode: "all" | "one-at-a-time";
-	}): string {
+	}, nonce = getNonce()): string {
 		const statusColor = sidebarStatusColor(info.connected);
 		const statusLabel = info.isStreaming ? "Working" : info.isCompacting ? "Compacting" : info.connected ? "Connected" : "Disconnected";
 
@@ -379,8 +392,6 @@ export class GsdSidebarProvider implements vscode.WebviewViewProvider {
 			info.projectProgress,
 			info.projectProgressError,
 		);
-
-		const nonce = getNonce();
 
 		// Build stat rows only for non-zero values
 		let statRows = "";
