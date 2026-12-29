@@ -12,7 +12,7 @@ import { createTempDir, runGsd } from "./cli-process.ts";
 
 type ProviderRequest = { model: string; reasoning_effort?: string };
 
-async function setup(t: TestContext) {
+async function setup(t: TestContext, childAgent?: string) {
   const home = createTempDir("gsd-session-overrides-");
   const cwd = join(home, "project");
   const gsdHome = join(home, ".gsd");
@@ -23,10 +23,11 @@ async function setup(t: TestContext) {
 
   const requests: ProviderRequest[] = [];
   const toolLists: string[][] = [];
+  const toolResults: string[] = [];
   const server = createServer(async (req, res) => {
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(chunk);
-    const { model, reasoning_effort, tools = [] } = JSON.parse(Buffer.concat(chunks).toString());
+    const { model, reasoning_effort, tools = [], messages } = JSON.parse(Buffer.concat(chunks).toString());
     requests.push({ model, reasoning_effort });
     toolLists.push(tools.map((tool: { function: { name: string } }) => tool.function.name).sort());
     if (reasoning_effort === "none") {
@@ -34,9 +35,15 @@ async function setup(t: TestContext) {
       res.end(JSON.stringify({ error: { message: "This model always engages in thinking and cannot be disabled" } }));
       return;
     }
+    if (messages.at(-1)?.role === "tool") toolResults.push(messages.at(-1).content);
+    const launch = childAgent && requests.length === 1;
+    const delta = launch ? { tool_calls: [{
+      index: 0, id: "delegate", type: "function",
+      function: { name: "subagent", arguments: JSON.stringify({ agent: childAgent, agentScope: "project", task: prompt }) },
+    }] } : { content: "OK" };
     res.writeHead(200, { "Content-Type": "text/event-stream" });
     res.end([
-      `data: ${JSON.stringify({ id: "local", model, choices: [{ index: 0, delta: { content: "OK" }, finish_reason: "stop" }] })}`,
+      `data: ${JSON.stringify({ id: "local", model, choices: [{ index: 0, delta, finish_reason: launch ? "tool_calls" : "stop" }] })}`,
       "data: [DONE]",
       "",
       "",
@@ -91,6 +98,7 @@ async function setup(t: TestContext) {
     sessionsDir,
     requests,
     toolLists,
+    toolResults,
     removeOverrideModel: () => writeFileSync(modelsPath, JSON.stringify({
       providers: { "local-default": models.providers["local-default"] },
     })),
@@ -166,6 +174,30 @@ test("print children offer only listed tools, including late extension and MCP r
   assert.deepEqual(fixture.toolLists, [["read", "bash", "find", "grep", "search-the-web", "fetch_page", "MixedCase", "mcp__docs__Read"].sort()]);
   assert.equal(result.stderr.split("\n").filter(line => line.includes("absent")).length, 1);
   assert.doesNotMatch(result.stderr, /MixedCase|fetch_page|mcp__docs__Read|search-the-web/);
+});
+
+test("print children keep the default toolset for a wildcard", async (t) => {
+  const fixture = await setup(t);
+  const child = buildSubagentProcessEnv(fixture.childEnv);
+  for (const args of [[], ["--tools", "*"]]) {
+    const result = await fixture.run(["--no-session", "-p", ...args, prompt], child);
+    assert.equal(result.code, 0, result.stderr);
+    assert.doesNotMatch(result.stderr, /unregistered tool/);
+  }
+  assert.ok(fixture.toolLists[0].includes("read"));
+  assert.deepEqual(fixture.toolLists[1], fixture.toolLists[0]);
+});
+
+test("the parent reports an unmatched list alongside the child answer", async (t) => {
+  const fixture = await setup(t, "limited");
+  const dir = join(fixture.cwd, ".gsd", "agents");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "limited.md"), '---\nname: limited\ndescription: test\ntools: "Bash(git:*), missing_tool"\n---\n');
+  const result = await fixture.run(["--no-session", "-p", prompt]);
+  assert.equal(result.code, 0, result.stderr);
+  assert.deepEqual(fixture.toolLists[1], []);
+  assert.match(fixture.toolResults[0], /Bash\(git:\*\).*missing_tool/);
+  assert.match(fixture.toolResults[0], /OK/);
 });
 
 for (const list of ["", "missing_tool"]) {

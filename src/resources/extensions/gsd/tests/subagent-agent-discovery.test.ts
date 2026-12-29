@@ -4,6 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { allTools } from "@gsd/pi-coding-agent/core/tools/index.js";
+import { buildParallelResearchSlicesPrompt, buildResearchProjectPrompt } from "../auto-prompts.js";
+import { registerSearchTool } from "../../search-the-web/tool-search.js";
 import { buildSubagentProcessArgs } from "../../subagent/launch.js";
 import { discoverAgents } from "../../subagent/agents.ts";
 
@@ -106,14 +109,37 @@ test("empty tool lists survive discovery and launch, omitted lists keep defaults
 	}
 });
 
-test("bundled research agents can carry out project and parallel slice research", (t) => {
-	const root = makeProjectRoot(t);
-	cpSync("src/resources/agents", join(root, ".gsd", "agents"), { recursive: true });
-	const { agents } = discoverAgents(root, "project");
-	const lists = Object.fromEntries(agents.filter(a => a.tools).map(a => [a.name, a.tools?.sort()]));
-	assert.deepEqual(lists, {
-		scout: ["read", "grep", "find", "ls", "bash", "write", "search-the-web", "fetch_page",
-			"resolve_library", "get_library_docs", "gsd_summary_save", "memory_query"].sort(),
-		researcher: ["search-the-web", "fetch_page", "bash", "capture_thought", "memory_query", "gsd_graph"].sort(),
+for (const name of ["scout", "researcher"]) {
+	test(`bundled ${name} has the tools named in its research prompts`, async (t) => {
+		const root = makeProjectRoot(t);
+		cpSync("src/resources/agents", join(root, ".gsd", "agents"), { recursive: true });
+		const agent = discoverAgents(root, "project").agents.find(a => a.name === name);
+		assert.ok(agent?.tools);
+		const prompts = [agent.systemPrompt];
+		const required = new Set<string>();
+		if (name === "scout") {
+			const project = await buildResearchProjectPrompt(root);
+			const slices = await buildParallelResearchSlicesPrompt("M001", "Demo", [{ id: "S01", title: "Demo" }], root);
+			// Only the quoted project tasks and the nested slice prompt go to the child.
+			prompts.push(...project.split("\n").filter(line => line.startsWith(">")), slices.split("## Subagent Prompts")[1]);
+			assert.match(prompts.join("\n"), /Context Mode \(research lane\)/);
+			assert.match(project, /Each task writes one file/);
+			required.add("write");
+		}
+		const prompt = prompts.join("\n");
+		assert.match(prompt, /web search/i);
+		for (const [, word] of prompt.matchAll(/`([\w-]+)`/g)) {
+			if (word.includes("_") || allTools.some(tool => tool === word)) required.add(word);
+		}
+		// The web search tool supplies the page-reading instructions for both agents.
+		registerSearchTool({
+			registerTool(tool) {
+				required.add(tool.name);
+				const guidelines = tool.promptGuidelines?.join("\n") ?? "";
+				for (const [, target] of guidelines.matchAll(/Use the ([\w-]+) tool/g)) required.add(target);
+			},
+		} as Parameters<typeof registerSearchTool>[0]);
+		const listed = new Set(agent.tools);
+		assert.deepEqual([...required].filter(tool => !listed.has(tool)), []);
 	});
-});
+}

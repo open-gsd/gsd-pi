@@ -63,15 +63,19 @@ Optional fields:
 
 ## Child Tools And Session Evidence
 
-The launcher passes an explicit `--tools` list to the child process only when its agent definition configures one; otherwise the child starts with the default toolset. A tool available in the parent session — for example the native `gsd_graph` memory graph tool — is not automatically available to a child. Check the agent definition to know which tools a child can use; do not infer child access from the parent session.
+Print children now use the agent's `tools` list to select GSD tools. The launcher passes this list as `--tools`. If your custom agent relied on an unlisted tool, add it to the list. Omit the field or use `tools: "*"` for the default set. Use `tools: []` to offer no GSD tools.
 
-Print children now enforce the agent's `tools` list. If a custom agent relied on an unlisted tool, add it to the list. Use `tools: []` to offer no tools, or omit the field for defaults. Built-ins accept names such as `Read` and `Bash`. Claude names such as `Glob`, `WebSearch`, and `WebFetch` select `find`, `search-the-web`, and `fetch_page`. Use exact extension and MCP tool names. A requested tool that has not registered by session startup produces a warning on stderr. For example, web search requires a configured provider.
+Built-ins accept names such as `Read` and `Bash`. Claude names such as `Glob`, `WebSearch`, and `WebFetch` select `find`, `search-the-web`, and `fetch_page`. Use exact extension tool names. For MCP servers, list the GSD tools `mcp_servers`, `mcp_discover`, and `mcp_call` to list servers, find tools, and call them. A server's individual tools do not automatically register under names like `mcp__docs__lookup`.
+
+The child warns on stderr about names that have not registered by session startup. If none of the requested names are available, the parent also sees a warning with the child's answer.
+
+The list only covers GSD tools. Provider-native web search, such as Anthropic's `web_search`, can still appear even with an empty list. External CLI providers such as Claude Code manage their own tools.
 
 To verify what a child actually received, read local records only:
 
 - **Fresh context (default):** the child runs with `--no-session`, so no child session file exists. That is expected, not a failure. The run record's per-child status, output, and stderr are the evidence (see [Run State](#run-state)).
 - **Forked context:** the run record lists the child session file. Inspect it — or `resume` it — to see the conversation the child actually had.
-- **Tool access:** when the agent definition sets an explicit `tools` list, the child process can use only registered tools on that list. Without one, the child starts from the default toolset plus loaded extension tools, so a tool missing from the frontmatter is not proof it is unavailable. In the child's output, a `Tool <name> not found` error means the child lacked the tool; any other error means the tool ran and failed. These are different facts.
+- **Tool access** — A tool in the parent session may be missing from the child. Check the child's list and registration warnings. A `Tool <name> not found` error means the requested tool was unavailable.
 
 ## Context Modes
 

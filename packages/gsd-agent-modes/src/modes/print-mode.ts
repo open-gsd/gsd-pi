@@ -55,6 +55,9 @@ export async function runPrintMode(session: AgentSession, options: PrintModeOpti
 		}
 	}
 
+	const toolWarning = process.env.GSD_SUBAGENT_CHILD === "1" && options.tools?.length && !session.getActiveToolNames().length
+		? `Warning: No GSD tools available from the requested list (${options.tools.join(", ")}).`
+		: undefined;
 	let exitCode = 0;
 	// Always subscribe to enable session persistence via _handleAgentEvent
 	const unsubscribe = session.subscribe((event) => {
@@ -63,7 +66,7 @@ export async function runPrintMode(session: AgentSession, options: PrintModeOpti
 		}
 		// In JSON mode, output all events
 		if (mode === "json") {
-			console.log(JSON.stringify(event));
+			console.log(JSON.stringify(toolWarning && event.type === "message_end" ? { ...event, toolWarning } : event));
 		}
 	});
 
