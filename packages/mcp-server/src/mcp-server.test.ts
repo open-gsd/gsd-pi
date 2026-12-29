@@ -1598,8 +1598,8 @@ describe('createMcpServer tool registration', () => {
     assert.equal(session.status, 'cancelled');
   });
 
-  for (const variant of ['standalone', 'legacy', 'current', 'different identity', 'different scope', 'null identity']) {
-    it(`cancelSessionByDir applies the shared process check for ${variant} locks`, { timeout: 15_000 }, async (t) => {
+  for (const variant of ['standalone', 'legacy', 'current', 'different identity', 'different scope', 'null identity', 'check error']) {
+    it(`cancelSessionByDir applies the shared process check (${variant})`, { timeout: 15_000 }, async (t) => {
       const dir = mkdtempSync(join(tmpdir(), 'mcp-cancel-'));
       const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { cwd: dir, stdio: 'ignore' });
       const exited = once(child, 'exit');
@@ -1640,7 +1640,29 @@ describe('createMcpServer tool registration', () => {
         await sm.cancelSessionByDir(dir);
         await exited;
       } else {
+        let check: { checked: boolean } | undefined;
+        if (variant === 'check error') {
+          const source = `
+            export let checked = false;
+            export function readProcessStart() { return null; }
+            export function checkStoredProcess() { checked = true; throw new Error('Check failed'); }
+          `;
+          const url = `data:text/javascript,${encodeURIComponent(source)}`;
+          const hooks = registerHooks({
+            resolve(specifier, context, next) {
+              if (/\/process-start-identity\.[jt]s$/.test(specifier)) return { url, shortCircuit: true };
+              return next(specifier, context);
+            },
+          });
+          t.after(() => hooks.deregister());
+          check = await import(url);
+        }
+        const signals = check && t.mock.method(process, 'kill', () => true);
         await assert.rejects(sm.cancelSessionByDir(dir), /Session not found for projectDir/);
+        if (variant === 'check error') {
+          assert.ok(check?.checked);
+          assert.deepEqual(signals?.mock.calls.map((call) => call.arguments), [[child.pid, 0]]);
+        }
         assert.equal(child.exitCode, null);
         assert.equal(child.signalCode, null);
       }
