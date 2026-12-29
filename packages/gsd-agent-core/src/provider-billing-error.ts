@@ -34,8 +34,12 @@ export function isHardBillingError(errorMessage: string): boolean {
 		// OpenAI's SDK exposes the inner error object, while other adapters may
 		// preserve the full response envelope. Never inspect arbitrary text or
 		// nested diagnostic fields for billing codes.
-		const error = parsed && ("error" in parsed ? asRecord(parsed.error) : parsed);
-		return error !== undefined && (isHardBillingCode(error.code) || isHardBillingCode(error.type));
+		// Only own fields in the parsed JSON are explicit provider evidence.
+		const error = parsed && (Object.hasOwn(parsed, "error") ? asRecord(parsed.error) : parsed);
+		return error !== undefined && (
+			(Object.hasOwn(error, "code") && isHardBillingCode(error.code)) ||
+			(Object.hasOwn(error, "type") && isHardBillingCode(error.type))
+		);
 	} catch {
 		return false;
 	}
