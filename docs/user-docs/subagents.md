@@ -63,11 +63,11 @@ Optional fields:
 
 ## Child Tools And Session Evidence
 
-Print children now use the agent's `tools` list to select GSD tools. The launcher passes this list as `--tools`. If your custom agent relied on an unlisted tool, add it to the list. Omit the field or use `tools: "*"` for the default set. Use `tools: []` to offer no GSD tools.
+Print children now use the agent's `tools` list to select GSD tools. The launcher passes this list as `--tools`. If your custom agent relied on an unlisted tool, add it to the list. Omit the field or include `*` anywhere in the list for the default set. Use `tools: []` to offer no GSD tools.
 
 Built-ins accept names such as `Read` and `Bash`. Claude names such as `Glob`, `WebSearch`, and `WebFetch` select `find`, `search-the-web`, and `fetch_page`. Use exact extension tool names. For MCP servers, list the GSD tools `mcp_servers`, `mcp_discover`, and `mcp_call` to list servers, find tools, and call them. A server's individual tools do not automatically register under names like `mcp__docs__lookup`.
 
-The child warns on stderr about names that have not registered by session startup. If none of the requested names are available, the parent also sees a warning with the child's answer.
+The child warns on stderr about names that have not registered by session startup. If none of the requested names are available, the parent also sees a warning with the child's answer. For a chain, the parent receives only the last step's answer and any warning from that step.
 
 The list only covers GSD tools. Provider-native web search, such as Anthropic's `web_search`, can still appear even with an empty list. External CLI providers such as Claude Code manage their own tools.
 

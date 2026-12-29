@@ -27,6 +27,15 @@ export interface PrintModeOptions {
 	initialImages?: ImageContent[];
 }
 
+function formatToolNames(names: string[]): string {
+	const valid = names.filter((name) => /^[A-Za-z0-9_.:-]{1,64}$/.test(name));
+	const invalid = names.length - valid.length;
+	const parts = valid.slice(0, 10);
+	if (invalid) parts.push(invalid === 1 ? "1 name that is not valid" : `${invalid} names that are not valid`);
+	if (valid.length > 10) parts.push(`and ${valid.length - 10} more`);
+	return parts.join(", ");
+}
+
 /**
  * Run in print (single-shot) mode.
  * Sends prompts to the agent and outputs the result.
@@ -48,16 +57,17 @@ export async function runPrintMode(session: AgentSession, options: PrintModeOpti
 		},
 	});
 
+	let toolWarning: string | undefined;
 	if (options.tools?.length) {
+		const requested = [...new Set(options.tools)];
 		const registered = new Set(session.getAllTools().map((tool) => tool.name));
-		for (const name of new Set(options.tools)) {
-			if (!registered.has(name)) console.error(`Warning: --tools requested unregistered tool "${name}"`);
+		const missing = requested.filter((name) => !registered.has(name));
+		if (missing.length) console.error(`Warning: --tools requested unregistered tools: ${formatToolNames(missing)}`);
+		if (process.env.GSD_SUBAGENT_CHILD === "1" && !session.getActiveToolNames().length) {
+			toolWarning = `Warning: No GSD tools available from the requested list (${formatToolNames(requested)}).`;
 		}
 	}
 
-	const toolWarning = process.env.GSD_SUBAGENT_CHILD === "1" && options.tools?.length && !session.getActiveToolNames().length
-		? `Warning: No GSD tools available from the requested list (${options.tools.join(", ")}).`
-		: undefined;
 	let exitCode = 0;
 	// Always subscribe to enable session persistence via _handleAgentEvent
 	const unsubscribe = session.subscribe((event) => {

@@ -814,7 +814,7 @@ if (isPrintMode) {
 
   const mode = cliFlags.mode || 'text'
   let tools: string[] | undefined
-  if (cliFlags.tools && cliFlags.tools.join(',') !== '*' && (mode === 'text' || mode === 'json')) {
+  if (cliFlags.tools && !cliFlags.tools.includes('*') && (mode === 'text' || mode === 'json')) {
     const { allTools } = await import('@gsd/pi-coding-agent/core/tools/index.js')
     const { CLAUDE_CODE_TOOL_ALIASES, resolveAgentToolName } = await import('@gsd/pi-ai/utils/tool-shims')
     tools = cliFlags.tools.map(name => {

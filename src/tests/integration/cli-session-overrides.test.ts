@@ -179,13 +179,14 @@ test("print children offer only listed tools, including late extension and MCP r
 test("print children keep the default toolset for a wildcard", async (t) => {
   const fixture = await setup(t);
   const child = buildSubagentProcessEnv(fixture.childEnv);
-  for (const args of [[], ["--tools", "*"]]) {
+  for (const args of [[], ["--tools", "*"], ["--tools", "Read, *, missing_tool"]]) {
     const result = await fixture.run(["--no-session", "-p", ...args, prompt], child);
     assert.equal(result.code, 0, result.stderr);
     assert.doesNotMatch(result.stderr, /unregistered tool/);
   }
   assert.ok(fixture.toolLists[0].includes("read"));
   assert.deepEqual(fixture.toolLists[1], fixture.toolLists[0]);
+  assert.deepEqual(fixture.toolLists[2], fixture.toolLists[0]);
 });
 
 test("the parent reports an unmatched list alongside the child answer", async (t) => {
@@ -196,8 +197,33 @@ test("the parent reports an unmatched list alongside the child answer", async (t
   const result = await fixture.run(["--no-session", "-p", prompt]);
   assert.equal(result.code, 0, result.stderr);
   assert.deepEqual(fixture.toolLists[1], []);
-  assert.match(fixture.toolResults[0], /Bash\(git:\*\).*missing_tool/);
+  assert.match(fixture.toolResults[0], /missing_tool, 1 name that is not valid/);
+  assert.doesNotMatch(fixture.toolResults[0], /Bash/);
   assert.match(fixture.toolResults[0], /OK/);
+});
+
+test("tool warnings bound names and omit controls on stderr and in the parent result", async (t) => {
+  const shown = ["A_0.:-".padEnd(64, "x"), ...Array.from({ length: 9 }, (_, i) => `missing_${i}`)];
+  const list = [
+    "bad\u001b[31mRED", "bad\u202eTOOL", "bad\nline", "x".repeat(65),
+    ...shown, "extra1", "extra2", "",
+  ].join(",").padEnd(10_000, "x");
+  const summary = `${shown.join(", ")}, 5 names that are not valid, and 2 more`;
+
+  const child = await setup(t);
+  const direct = await child.run(["--no-session", "-p", "--tools", list, prompt], buildSubagentProcessEnv(child.childEnv));
+  assert.equal(direct.code, 0);
+  const parent = await setup(t, "limited");
+  const dir = join(parent.cwd, ".gsd", "agents");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "limited.md"), `---\nname: limited\ndescription: test\ntools: ${JSON.stringify(list)}\n---\n`);
+  const result = await parent.run(["--no-session", "-p", prompt]);
+  assert.equal(result.code, 0);
+  assert.deepEqual(parent.toolLists[1], []);
+  for (const text of [direct.stderr, parent.toolResults[0]]) {
+    assert.ok(text.includes(summary));
+    assert.ok(!/[\u001b\u202e]|bad|extra[12]|x{65}/.test(text));
+  }
 });
 
 for (const list of ["", "missing_tool"]) {
