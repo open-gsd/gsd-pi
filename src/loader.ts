@@ -29,6 +29,15 @@ if (firstArg === '--help' || firstArg === '-h') {
   process.exit(0)
 }
 
+// Reserved private route exits while build-gated off, before resource sync,
+// provider setup, migrations or the normal CLI are loaded.
+if (firstArg === 'siwc-preview') {
+  const { isPrivateSiwcReleaseEnabled, runPrivateSiwcCli } = await import('./siwc-preview-cli.js')
+  if (!isPrivateSiwcReleaseEnabled()) process.exit((await runPrivateSiwcCli(args)) ?? 2)
+  // A future approved build still needs normal loader environment setup; CLI
+  // intercepts the reserved command before creating any generic session.
+}
+
 // ---------------------------------------------------------------------------
 // Runtime dependency checks — fail fast with clear diagnostics before any
 // heavy imports. Reads minimum Node version from the engines field in

@@ -1,4 +1,4 @@
-import type { OAuthAuth } from "../types.js";
+import type { ChatGPTPlanOAuth, OAuthAuth } from "../types.js";
 import type { GoogleAiUltraClient } from "./google-ai-ultra.js";
 
 /**
@@ -18,7 +18,7 @@ const importOAuthModule = (specifier: string): Promise<unknown> => {
 type OAuthFlowLoaders = {
 	anthropic: () => OAuthAuth | Promise<OAuthAuth>;
 	openaiCodex: () => OAuthAuth | Promise<OAuthAuth>;
-	openaiChatGPT: () => OAuthAuth | Promise<OAuthAuth>;
+	openaiChatGPT: () => ChatGPTPlanOAuth | Promise<ChatGPTPlanOAuth>;
 	githubCopilot: () => OAuthAuth | Promise<OAuthAuth>;
 	googleAiUltra: (client: GoogleAiUltraClient) => OAuthAuth | Promise<OAuthAuth>;
 	openrouter: () => OAuthAuth | Promise<OAuthAuth>;
@@ -45,9 +45,9 @@ export const loadOpenAICodexOAuth = async (): Promise<OAuthAuth> => {
 	return ((await importOAuthModule("./openai-codex.ts")) as { openaiCodexOAuth: OAuthAuth }).openaiCodexOAuth;
 };
 
-export const loadOpenAIChatGPTOAuth = async (): Promise<OAuthAuth> => {
+export const loadOpenAIChatGPTOAuth = async (): Promise<ChatGPTPlanOAuth> => {
 	if (bundledLoaders) return bundledLoaders.openaiChatGPT();
-	return ((await importOAuthModule("./openai-chatgpt.ts")) as { openaiChatGPTOAuth: OAuthAuth }).openaiChatGPTOAuth;
+	return ((await importOAuthModule("./openai-chatgpt.ts")) as { openaiChatGPTOAuth: ChatGPTPlanOAuth }).openaiChatGPTOAuth;
 };
 
 export const loadGitHubCopilotOAuth = async (): Promise<OAuthAuth> => {

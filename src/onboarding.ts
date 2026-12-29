@@ -13,7 +13,7 @@
 import { execFile } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { loginWithBrowser, OAuthLoginError } from '@gsd/agent-core/oauth-login.js'
+import { createOpenAIHostLoginOptions, loginWithBrowser, OAuthLoginError } from '@gsd/agent-core/oauth-login.js'
 import type { AuthStorage, ModelRuntime } from '@gsd/pi-coding-agent'
 import { renderGsdPiLogo, GSD_PI_BRAND, GSD_WEBSITE } from './logo.js'
 import { agentDir } from './app-paths.js'
@@ -599,6 +599,10 @@ async function runOAuthFlow(
       const { ModelRuntime } = await import('@gsd/pi-coding-agent/core/model-runtime.js')
       runtime = await ModelRuntime.create({ credentials: authStorage, modelsPath: null, allowModelNetwork: false })
     }
+    const loginOptions = await createOpenAIHostLoginOptions(providerId, async () => {
+      const { SettingsManager } = await import('@gsd/pi-coding-agent/core/settings-manager.js')
+      return SettingsManager.create(process.cwd(), agentDir, { projectTrusted: false })
+    })
     const result = await loginWithBrowser(runtime, providerId, {
       signal: controller.signal,
       onAuth: ({ url, instructions }) => {
@@ -630,7 +634,7 @@ async function runOAuthFlow(
           signal,
         }), signal)
       },
-    })
+    }, loginOptions)
     stopSpinner()
     persistDefaultProvider(providerId)
     p.log.success(result.status === 'saved_needs_restart' ? 'Signed in. Restart GSD to see the models.' : 'Signed in.')

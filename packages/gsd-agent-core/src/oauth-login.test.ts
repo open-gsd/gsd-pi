@@ -148,3 +148,63 @@ for (const type of ["auth_url", "device_code"] as const) {
 		assert.deepEqual(shown, allowed);
 	});
 }
+
+test("browser login forwards app-owned host identity to the OpenAI ChatGPT OAuth provider", async () => {
+	const { loginWithBrowser } = await import("./oauth-login.js");
+	const options = {
+		getDeviceId: () => "e61bbe28-07ef-466d-8e5d-a344f94ab305",
+		agentName: "GSD Pi",
+	};
+	const modelRuntime = {
+		async login(provider: string, method: string, interaction: AuthInteraction, loginOptions?: typeof options) {
+			assert.equal(provider, "openai");
+			assert.equal(method, "oauth");
+			assert.ok(interaction.signal);
+			assert.strictEqual(loginOptions, options);
+			assert.equal(loginOptions?.getDeviceId(), options.getDeviceId());
+			assert.equal(loginOptions?.agentName, "GSD Pi");
+		},
+	} as unknown as ModelRuntime;
+	assert.deepEqual(await loginWithBrowser(modelRuntime, "openai", {}, options), { status: "ok" });
+});
+
+test("host context is OpenAI-only, persisted before browser login and stable across calls", async () => {
+	const { createOpenAIHostLoginOptions, loginWithBrowser } = await import("./oauth-login.js");
+	const calls: string[] = [];
+	const deviceId = "e61bbe28-07ef-466d-8e5d-a344f94ab305";
+	const factory = async () => ({
+		getOrCreateDeviceId() { calls.push("device-id"); return deviceId; },
+		async flush() { calls.push("flush"); },
+		drainErrors() { calls.push("read-errors"); return []; },
+	});
+	for (const provider of ["openai-codex", "github-copilot", "anthropic"]) {
+		assert.equal(await createOpenAIHostLoginOptions(provider, async () => { throw new Error("must not create settings"); }), undefined);
+	}
+	assert.deepEqual(calls, []);
+	const options = await createOpenAIHostLoginOptions("openai", factory);
+	assert.deepEqual(calls, ["device-id", "flush", "read-errors"]);
+	const modelRuntime = {
+		async login(provider: string, method: string, _interaction: AuthInteraction, loginOptions?: typeof options) {
+			assert.equal(provider, "openai");
+			assert.equal(method, "oauth");
+			assert.deepEqual(calls, ["device-id", "flush", "read-errors"]);
+			assert.equal(loginOptions?.getDeviceId?.(), deviceId);
+			assert.equal(loginOptions?.agentName, "GSD Pi");
+		},
+	} as unknown as ModelRuntime;
+	assert.deepEqual(await loginWithBrowser(modelRuntime, "openai", {}, options), { status: "ok" });
+	const later = await createOpenAIHostLoginOptions("openai", factory);
+	assert.equal(later?.getDeviceId?.(), deviceId);
+});
+
+test("OpenAI host login fails closed on malformed or unsaved installation identity", async () => {
+	const { createOpenAIHostLoginOptions } = await import("./oauth-login.js");
+	const uuid = "e61bbe28-07ef-466d-8e5d-a344f94ab305";
+	for (const [deviceId, scope] of [["not-a-uuid", undefined], [uuid, "global"]] as const) {
+		await assert.rejects(createOpenAIHostLoginOptions("openai", async () => ({
+			getOrCreateDeviceId: () => deviceId,
+			flush: async () => {},
+			drainErrors: () => scope ? [{ scope }] : [],
+		})), { kind: "store" });
+	}
+});

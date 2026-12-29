@@ -85,6 +85,7 @@
     "https-proxy-agent": "9.1.0",
     "openai": "7.59.0",
     "partial-json": "0.1.7",
+    "jose": "6.2.13",
     "@gsd/pi-schema": "workspace:*",
     "@gsd/pi-telemetry": "workspace:*",
     "@sinclair/typebox": "^0.34.41"

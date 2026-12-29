@@ -3,6 +3,7 @@ import { openAIResponsesApi } from "../api/openai-responses.lazy.js";
 import { envApiKeyAuth, lazyOAuth } from "../auth/helpers.js";
 import { loadOpenAIChatGPTOAuth } from "../auth/oauth/load.js";
 import { createProvider, isModelType, type Provider } from "../models.js";
+import type { ChatGPTRegisterPlan, ChatGPTReauthorize, ChatGPTReauthorizePlan } from "../auth/types.js";
 import type { ClassifierModel } from "../types.js";
 import { OPENAI_CLASSIFIER_MODELS, OPENAI_MODELS } from "./openai.models.js";
 
@@ -33,3 +34,12 @@ export function openaiProvider(): Provider<"openai-responses"> {
 		},
 	});
 }
+
+/** Dedicated private returning-account flow, not a generic auth-menu event. */
+export const reauthorizeChatGPT: ChatGPTReauthorize = async (registration, interaction) =>
+	(await loadOpenAIChatGPTOAuth()).reauthorize(registration, interaction);
+
+export const registerChatGPTPlan: ChatGPTRegisterPlan = async (interaction, options) =>
+	(await loadOpenAIChatGPTOAuth()).registerPlan(interaction, options);
+export const reauthorizeChatGPTPlan: ChatGPTReauthorizePlan = async (registration, interaction, requestPlanConsent) =>
+	(await loadOpenAIChatGPTOAuth()).reauthorizePlan(registration, interaction, requestPlanConsent);

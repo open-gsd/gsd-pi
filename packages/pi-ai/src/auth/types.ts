@@ -217,6 +217,49 @@ export interface LoginOptions {
 	agentName?: string;
 }
 
+/** OpenAI's issued registration identity, retained independently of session tokens. */
+export interface ChatGPTRegistration {
+	issuer: string;
+	subject: string;
+	clientId: string;
+	hostId: string;
+	email?: string;
+	idTokenHint?: string;
+}
+
+/**
+ * Trusted local browser handoff only. The URL can contain a retained ID token.
+ * The implementation must not log, render, relay, copy or persist it.
+ */
+export interface ChatGPTReturningInteraction {
+	signal: AbortSignal;
+	openProtectedBrowser(url: URL, signal: AbortSignal): Promise<void>;
+	notifyProgress?(message: string): void;
+}
+
+export type ChatGPTReauthorize = (
+	registration: ChatGPTRegistration,
+	interaction: ChatGPTReturningInteraction,
+) => Promise<OAuthCredential>;
+
+
+/** A verified account may be signed in without permission to use its ChatGPT plan. */
+export type ChatGPTPlanSignIn =
+	| { status: "connected"; credential: OAuthCredential }
+	| { status: "plan_disabled"; registration: Omit<ChatGPTRegistration, "idTokenHint"> };
+
+export type ChatGPTRegisterPlan = (interaction: ProviderAuthInteraction, options?: LoginOptions) => Promise<ChatGPTPlanSignIn>;
+export type ChatGPTReauthorizePlan = (
+	registration: ChatGPTRegistration,
+	interaction: ChatGPTReturningInteraction,
+	requestPlanConsent?: boolean,
+) => Promise<ChatGPTPlanSignIn>;
+export interface ChatGPTPlanOAuth extends OAuthAuth {
+	reauthorize: ChatGPTReauthorize;
+	registerPlan: ChatGPTRegisterPlan;
+	reauthorizePlan: ChatGPTReauthorizePlan;
+}
+
 /**
  * OAuth auth. The `refresh`/`toAuth` split lets `Models` own the locked
  * refresh pattern: `refresh` produces a credential, `toAuth` derives request
