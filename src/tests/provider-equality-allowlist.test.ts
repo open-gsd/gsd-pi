@@ -49,7 +49,6 @@ const KNOWN_TRANSPORTS = [
   "openai",
   "google",
   "claude-code",
-  "anthropic-vertex",
   "amazon-bedrock",
   "azure",
   "copilot",

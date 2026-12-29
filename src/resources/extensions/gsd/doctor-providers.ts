@@ -17,6 +17,7 @@ import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import { AuthStorage } from "@gsd/pi-coding-agent";
 import { getEnvApiKey } from "@gsd/pi-ai";
+import { ANTHROPIC_VERTEX_ID, ANTHROPIC_VERTEX_NOTICE, readVertexProxy, runtimeModelsJsonPath } from "./anthropic-vertex.js";
 import { isCursorAgentReady, settleCursorAgentReadiness } from "../cursor-cli/readiness.js";
 import { loadEffectiveGSDPreferences } from "./preferences.js";
 import { getAuthPath, PROVIDER_REGISTRY, supportsBrowserOAuth, type ProviderCategory } from "./key-manager.js";
@@ -79,7 +80,6 @@ function modelToProviderId(model: string): string | null {
     const prefix = rawPrefix.toLowerCase();
     // Map known prefixes to registry IDs
     const prefixMap: Record<string, string> = {
-      "anthropic-vertex": "anthropic-vertex",
       openrouter: "openrouter",
       groq: "groq",
       mistral: "mistral",
@@ -295,11 +295,12 @@ function hasModelsJsonApiKey(providerId: string): boolean {
   return false;
 }
 
-async function loadModelsJsonApiKeyCache(): Promise<Set<string>> {
+/** `runtimeText` is the text of `runtimePath`, so that one check does not read that file twice. */
+async function loadModelsJsonApiKeyCache(runtimePath: string, runtimeText: Promise<string>): Promise<Set<string>> {
   const providersWithKeys = new Set<string>();
   for (const path of modelsJsonPaths()) {
     try {
-      const parsed = JSON.parse(await readFile(path, "utf-8")) as {
+      const parsed = JSON.parse(await (path === runtimePath ? runtimeText : readFile(path, "utf-8"))) as {
         providers?: Record<string, { apiKey?: unknown }>;
       };
       for (const [providerId, provider] of Object.entries(parsed.providers ?? {})) {
@@ -317,10 +318,6 @@ async function loadModelsJsonApiKeyCache(): Promise<Set<string>> {
 
 function resolveKeyFromAuthOrEnv(providerId: string): KeyLookup | null {
   const info = PROVIDER_REGISTRY.find(p => p.id === providerId);
-
-  if (providerId === "anthropic-vertex" && process.env.ANTHROPIC_VERTEX_PROJECT_ID) {
-    return { found: true, source: "env", backedOff: false };
-  }
 
   // Check auth.json
   const authPath = getAuthPath();
@@ -393,7 +390,7 @@ function resolveKey(providerId: string): KeyLookup {
 
 // ── Individual check groups ────────────────────────────────────────────────────
 
-function checkLlmProviders(): ProviderCheckResult[] {
+function checkLlmProviders(modelsJson?: string): ProviderCheckResult[] {
   const required = collectConfiguredModelProviders();
   const results: ProviderCheckResult[] = [];
 
@@ -433,11 +430,24 @@ function checkLlmProviders(): ProviderCheckResult[] {
       });
       continue;
     }
+    const vertex = providerId === ANTHROPIC_VERTEX_ID ? readVertexProxy(modelsJson) : null;
+    // Without a model, no sign-in or key helps.
+    if (vertex && !vertex.hasModels) {
+      results.push({
+        name: providerId,
+        label: "Anthropic Vertex",
+        category: "llm",
+        status: "error",
+        message: ANTHROPIC_VERTEX_NOTICE,
+        required: true,
+      });
+      continue;
+    }
     const info = PROVIDER_REGISTRY.find(p => p.id === providerId);
-    const label = providerId === "anthropic-vertex"
-      ? "Anthropic Vertex"
-      : info?.label ?? providerId;
-    const lookup = resolveKey(providerId);
+    const label = vertex ? "Anthropic Vertex" : info?.label ?? providerId;
+    const lookup = vertex
+      ? resolveKeyFromAuthOrEnv(providerId) ?? { found: vertex.hasKey, source: "models.json", backedOff: false }
+      : resolveKey(providerId);
 
     if (!lookup.found) {
       // Check if a cross-provider can serve this provider's models
@@ -457,17 +467,15 @@ function checkLlmProviders(): ProviderCheckResult[] {
         continue;
       }
 
-      const envVar = providerId === "anthropic-vertex"
-        ? "ANTHROPIC_VERTEX_PROJECT_ID"
-        : info?.envVar ?? `${providerId.toUpperCase()}_API_KEY`;
+      const envVar = info?.envVar ?? `${providerId.toUpperCase()}_API_KEY`;
       results.push({
         name: providerId,
         label,
         category: "llm",
         status: "error",
         message: `${label} — not configured`,
-        detail: providerId === "anthropic-vertex"
-          ? "Set ANTHROPIC_VERTEX_PROJECT_ID and authenticate with Google ADC"
+        detail: vertex
+          ? "Its entry in models.json needs an apiKey, and a variable named there must be set"
           : info && supportsBrowserOAuth(info)
           ? `Run /gsd keys to authenticate`
           : `Set ${envVar} or run /gsd keys`,
@@ -589,10 +597,10 @@ function checkOptionalProviders(): ProviderCheckResult[] {
  * Run all provider checks: required LLM keys, remote questions channel, optional tools.
  * Fast (sub-10ms) — reads auth.json and env vars only, no network I/O.
  */
-export function runProviderChecks(): ProviderCheckResult[] {
+export function runProviderChecks(modelsJson?: string): ProviderCheckResult[] {
   const results: ProviderCheckResult[] = [];
 
-  results.push(...checkLlmProviders());
+  results.push(...checkLlmProviders(modelsJson));
 
   const remoteCheck = checkRemoteQuestionsProvider();
   if (remoteCheck) results.push(remoteCheck);
@@ -608,9 +616,12 @@ export function runProviderChecks(): ProviderCheckResult[] {
  * filesystem APIs so periodic widget refreshes do not stall the input loop.
  */
 export async function runProviderChecksAsync(): Promise<ProviderCheckResult[]> {
-  const [cliCache, modelsJsonCache] = await Promise.all([
+  const runtimePath = runtimeModelsJsonPath();
+  const runtimeText = readFile(runtimePath, "utf-8").catch(() => "");
+  const [cliCache, modelsJsonCache, modelsJson] = await Promise.all([
     loadCliBinaryPathCache(),
-    loadModelsJsonApiKeyCache(),
+    loadModelsJsonApiKeyCache(runtimePath, runtimeText),
+    runtimeText,
   ]);
   // Cursor Agent readiness needs the CLI's own `status` output. Only ask when
   // the binary is on PATH; the probe is asynchronous and cached for 30 s.
@@ -624,7 +635,7 @@ export async function runProviderChecksAsync(): Promise<ProviderCheckResult[]> {
   asyncModelsJsonApiKeyCache = modelsJsonCache;
   asyncCursorAgentReadyCache = cursorAgentReady;
   try {
-    return runProviderChecks();
+    return runProviderChecks(modelsJson);
   } finally {
     asyncCliBinaryPathCache = previousCliCache;
     asyncModelsJsonApiKeyCache = previousModelsJsonCache;
@@ -680,7 +691,8 @@ export function summariseProviderIssues(results: ProviderCheckResult[]): string 
   if (errors.length === 0 && warnings.length === 0) return null;
 
   const parts: string[] = [];
-  if (errors.length > 0) parts.push(`✗ ${errors[0].label} key missing`);
+  const problem = errors[0]?.message === ANTHROPIC_VERTEX_NOTICE ? "has no models" : "key missing";
+  if (errors.length > 0) parts.push(`✗ ${errors[0].label} ${problem}`);
   if (warnings.length > 0 && errors.length === 0) parts.push(`⚠ ${warnings[0].label} backed off`);
   if (errors.length + warnings.length > 1) parts.push(`(+${errors.length + warnings.length - 1} more)`);
 
