@@ -11,7 +11,7 @@ import type {
 	SessionBeforeTreeResult,
 	TreePreparation,
 } from "@gsd/pi-coding-agent/core/extensions/index.js";
-import { type BranchSummaryEntry, type SessionManager, CURRENT_SESSION_VERSION, getLatestCompactionEntry, type SessionHeader } from "@gsd/pi-coding-agent";
+import { type BranchSummaryEntry, SessionManager, CURRENT_SESSION_VERSION, getLatestCompactionEntry, type SessionHeader } from "@gsd/pi-coding-agent";
 import { theme } from "@gsd/pi-coding-agent/theme/theme.js";
 import {
 	calculateContextTokens,
@@ -138,6 +138,15 @@ export class AgentSessionNavigationModule {
 			if (result?.cancel) {
 				return false;
 			}
+		}
+
+		// setSessionFile changes the active path before validating it. Open the
+		// target on a separate manager before interrupting the current turn.
+		const current = this.host.sessionManager;
+		if (current.isPersisted()) {
+			SessionManager.open(sessionPath, current.getSessionDir(), current.getCwd());
+		} else {
+			SessionManager.inMemory(current.getCwd()).setSessionFile(sessionPath);
 		}
 
 		let disconnected = false;
