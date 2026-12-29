@@ -53,6 +53,17 @@ describe('sortExtensionPaths', () => {
     assert.deepEqual(result.sortedPaths, [pathA, pathB])
   })
 
+  test('keeps all entries of one manifest together in dependency order, including cycles', t => {
+    const dir = makeTempDir()
+    t.after(() => rmSync(dir, { recursive: true, force: true }))
+    const first = makeExtension(dir, 'z')
+    const second = join(dir, 'z', 'other.js')
+    const dependent = makeExtension(dir, 'a', ['z'])
+    assert.deepEqual(sortExtensionPaths([dependent, first, second]).sortedPaths, [first, second, dependent])
+    makeExtension(dir, 'z', ['a'])
+    assert.deepEqual(sortExtensionPaths([first, dependent, second]).sortedPaths, [dependent, first, second])
+  })
+
   test('Test 1: no deps — returns alphabetically sorted by ID, zero warnings', (t) => {
     const dir = makeTempDir()
     t.after(() => rmSync(dir, { recursive: true, force: true }))

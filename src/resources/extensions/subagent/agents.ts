@@ -31,7 +31,7 @@ export interface AgentDiscoveryResult {
 interface AgentFrontmatter extends Record<string, unknown> {
 	name?: string;
 	description?: string;
-	tools?: string | string[];
+	tools?: string | string[] | null;
 	model?: string;
 	thinking?: string;
 	conflicts_with?: string;
@@ -43,24 +43,12 @@ export function parseConflictsWith(value: string | undefined): string[] | undefi
 	return conflicts.length > 0 ? conflicts : undefined;
 }
 
-function parseAgentTools(value: string | string[] | undefined): string[] | undefined {
-	if (typeof value === "string") {
-		const tools = value
-			.split(",")
-			.map((tool) => tool.trim())
-			.filter(Boolean);
-		return tools.length > 0 ? tools : undefined;
-	}
-
-	if (Array.isArray(value)) {
-		const tools = value
-			.flatMap((tool) => typeof tool === "string" ? tool.split(",") : [])
-			.map((tool) => tool.trim())
-			.filter(Boolean);
-		return tools.length > 0 ? tools : undefined;
-	}
-
-	return undefined;
+function parseAgentTools(value: AgentFrontmatter["tools"]): string[] | undefined {
+	if (value === undefined) return undefined;
+	return (Array.isArray(value) ? value : [value])
+		.flatMap((tool) => typeof tool === "string" ? tool.split(",") : [])
+		.map((tool) => tool.trim())
+		.filter(Boolean);
 }
 
 function loadAgentsFromDir(dir: string, source: "user" | "project"): AgentConfig[] {
@@ -101,7 +89,7 @@ function loadAgentsFromDir(dir: string, source: "user" | "project"): AgentConfig
 		agents.push({
 			name: frontmatter.name,
 			description: frontmatter.description,
-			tools: tools && tools.length > 0 ? tools : undefined,
+			tools,
 			model: frontmatter.model,
 			thinking: typeof frontmatter.thinking === "string" ? frontmatter.thinking : undefined,
 			conflictsWith,

@@ -150,3 +150,16 @@ test("discuss-slice resolves to the slice context artifact path", () => {
     rmSync(base, { recursive: true, force: true });
   }
 });
+
+test("default session model keeps a gateway prefix exactly once", (t) => {
+  const base = mkdtempSync(join(tmpdir(), "gsd-model-map-project-"));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  mkdirSync(join(base, ".gsd"));
+  writeFileSync(join(base, ".gsd", "PREFERENCES.md"), [
+    "---",
+    "models:",
+    "  execution: { provider: openrouter, model: openrouter/openai/x }",
+    "---",
+  ].join("\n"));
+  assert.deepEqual(resolveDefaultSessionModel("anthropic", base), { provider: "openrouter", id: "openai/x" });
+});

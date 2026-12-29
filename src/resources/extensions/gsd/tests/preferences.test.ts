@@ -1291,6 +1291,14 @@ test("handles model config with explicit provider field", () => {
   assert.equal(execution.provider, "bedrock");
 });
 
+test("model settings preserve the gateway exactly once for slash-containing IDs", () => {
+  for (const model of ["openai/x", "openrouter/openai/x"]) {
+    const config = { provider: "openrouter", model };
+    assert.equal(normalizeModelFieldConfig(config)?.primary, "openrouter/openai/x");
+    assert.equal(formatConfiguredModel(config), "openrouter/openai/x");
+  }
+});
+
 test("formatConfiguredModel renders provider-qualified object config", () => {
   assert.equal(
     formatConfiguredModel({ model: "claude-opus-4-6", provider: "bedrock" }),

@@ -1,11 +1,17 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { applyModelOverride } from '../cli-model-override.js'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { AuthStorage } from '@gsd/pi-coding-agent/core/auth-storage.js'
+import { ModelRegistry } from '@gsd/pi-coding-agent/core/model-registry.js'
+import { applyModelOverride, findModelOverride } from '../cli-model-override.js'
 
 function createModelRegistry(available: Array<{ provider: string; id: string }>) {
   return {
     getAvailable: () => available,
+    getModelRuntime: () => ({ getProviders: () => available.map(m => ({ id: m.provider })) }),
   } as any
 }
 
@@ -97,4 +103,56 @@ test('applyModelOverride does not await a setModel promise', () => {
 
   assert.equal(setModelCalled, true)
   assert.equal(result, undefined)
+})
+
+test('--model prefers the named provider even when a gateway lists the full name first', () => {
+  const gateway = { provider: 'openrouter', id: 'openai/x' }
+  const direct = { provider: 'openai', id: 'x' }
+  assert.equal(findModelOverride([gateway, direct], 'openai/x'), direct)
+  assert.equal(findModelOverride([gateway, direct], 'openrouter/openai/x'), gateway)
+  const copilot = { provider: 'github-copilot', id: 'x' }
+  assert.equal(findModelOverride([{ ...gateway, id: 'copilot/x' }, copilot], 'copilot/x'), copilot)
+})
+
+test('--model keeps the default and suggests the explicit gateway route', (t) => {
+  let warning = ''
+  t.mock.method(process.stderr, 'write', (text: string) => { warning += text; return true })
+  const registry = createModelRegistry([{ provider: 'openrouter', id: 'openai/x' }])
+  applyModelOverride({ setModel: () => assert.fail('unexpected route') }, registry, 'openai/x')
+  assert.match(warning, /Using configured default.*openrouter\/openai\/x/)
+})
+
+test('--model supports organization IDs and IDs that repeat their own provider', () => {
+  const auto = { provider: 'openrouter', id: 'openrouter/auto' }
+  assert.equal(findModelOverride([{ provider: 'other', id: auto.id }, auto], auto.id), auto)
+  const org = { provider: 'openrouter', id: 'x-ai/x' }
+  assert.equal(findModelOverride([org], org.id), org)
+})
+
+test('--model respects unavailable custom providers in the registry', () => {
+  const gateway = { provider: 'openrouter', id: 'qwen/x' }
+  const registry = createModelRegistry([gateway])
+  registry.getModelRuntime = () => ({ getProviders: () => [{ id: 'qwen' }] })
+  applyModelOverride({ setModel: () => assert.fail('unexpected route') }, registry, 'qwen/x')
+})
+
+test('--model recognizes mixed-case providers in models.json in any case', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'gsd-model-override-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const path = join(home, 'models.json')
+  writeFileSync(path, JSON.stringify({
+    providers: { Qwen: { baseUrl: 'https://example.invalid', api: 'openai-completions', models: [{ id: 'x' }] } },
+  }))
+  const registry = await ModelRegistry.create(AuthStorage.inMemory(), path)
+  assert.ok(registry.getProvider('Qwen'))
+  const names = ['qwen/x', 'Qwen/x', 'QWEN/x']
+  const gateway = { provider: 'openrouter', id: '' }
+  t.mock.method(registry, 'getAvailable', () => [gateway])
+  let warning = ''
+  t.mock.method(process.stderr, 'write', (text: string) => { warning += text; return true })
+  for (const name of names) {
+    gateway.id = name
+    applyModelOverride({ setModel: () => assert.fail('unexpected route for ' + name) }, registry, name)
+    assert.ok(warning.includes('openrouter/' + name))
+  }
 })

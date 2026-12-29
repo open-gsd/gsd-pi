@@ -364,6 +364,32 @@ test("detail-only tail beyond the title limit is reachable with real page-down i
 	assert.equal(bodies.size, 70, `all 70 body tokens reached, saw ${bodies.size}`);
 });
 
+test("long requested action is readable through the details scroll body without dispatch", async () => {
+	const tokens = Array.from({ length: 60 }, (_, i) => `action${i}`);
+	const tail = "ACTION-TAIL-END";
+	const requestedAction = `${tokens.join(" ")} ${tail}`;
+	assert.ok(requestedAction.length > 240);
+	const { r, sent } = reader([{ namespace: "workflow", status: "available", completeness: "complete", rows: [{ ...workflowRow, requestedAction }] as never }]);
+	const controller = new AttentionOverlayController(r, { sendCommand: (command) => { sent.push(command); } });
+	const pageKb = { matches: (data: string, action: string) => action === "tui.select.confirm" ? data === KEY.ENTER : action === "tui.select.pageDown" && data === "\u001b[6~" };
+	const component = new AttentionOverlayComponent(controller, pageKb, () => {}, () => 14);
+	await controller.open();
+	component.handleInput(KEY.ENTER);
+	const seen = new Set<string>();
+	let sawTail = false;
+	for (let step = 0; step < 80; step++) {
+		const lines = component.render(60);
+		assert.ok(lines.length <= 14, `height bound at step ${step}`);
+		const text = lines.join("\n");
+		for (const token of text.split(/\s+/)) if (/^action\d+$/.test(token)) seen.add(token);
+		if (text.includes(tail)) sawTail = true;
+		component.handleInput("\u001b[6~");
+	}
+	assert.ok(sawTail, "requested action tail is reachable");
+	assert.deepEqual(seen, new Set(tokens), "every requested-action token is reachable");
+	assert.deepEqual(sent, [], "viewing/scrolling dispatches no command");
+});
+
 test("project switch clears the view to an honest empty state until a refresh", async () => {
 	const { r } = reader([{ namespace: "workflow", status: "available", completeness: "complete", rows: [workflowRow] as never }]);
 	const controller = new AttentionOverlayController(r);

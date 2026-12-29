@@ -3,7 +3,7 @@ import ignore from "ignore";
 import { basename, dirname, join, relative, resolve, sep } from "path";
 import { CONFIG_DIR_NAME, getAgentDir } from "../config.js";
 import { parseFrontmatter } from "../utils/frontmatter.js";
-import { isPathWithin, resolvePath } from "../utils/paths.js";
+import { canonicalizePath, isPathWithin, resolvePath } from "../utils/paths.js";
 import type { ResourceDiagnostic } from "./diagnostics.js";
 import { createSyntheticSourceInfo, getResourcePathKey, type SourceInfo } from "./source-info.js";
 
@@ -19,6 +19,46 @@ type IgnoreMatcher = ReturnType<typeof ignore>;
 
 function toPosixPath(p: string): string {
 	return p.split(sep).join("/");
+}
+
+const GSD_CORE_PACKAGE_NAME = "@opengsd/gsd-core";
+const GSD_CORE_MANIFEST_NAME = "gsd-file-manifest.json";
+
+/** Mirrors #1395: `"package"` for a gsd-core package checkout, or the set of
+ * installer-manifest file paths, or `null` when the root is unrelated. */
+type GsdCoreRoot = "package" | Set<string> | null;
+
+function readGsdCoreRoot(root: string): GsdCoreRoot {
+	try {
+		const packageJson = JSON.parse(readFileSync(join(root, "package.json"), "utf-8")) as { name?: string };
+		if (packageJson.name === GSD_CORE_PACKAGE_NAME) return "package";
+	} catch {}
+	try {
+		const manifest = JSON.parse(readFileSync(join(root, GSD_CORE_MANIFEST_NAME), "utf-8")) as {
+			files?: Record<string, unknown>;
+		};
+		return new Set(Object.keys(manifest.files ?? {}).map(toPosixPath));
+	} catch {}
+	return null;
+}
+
+/**
+ * #1395 ownership criterion: a skill file belongs to legacy gsd-core when its
+ * owning root (`<root>/skills/<name>/SKILL.md` → `<root>`) is an
+ * `@opengsd/gsd-core` package checkout or lists the file in
+ * `gsd-file-manifest.json`. Symlinked installs resolve through realpath.
+ */
+export function isLegacyGsdCoreSkillFile(skillFilePath: string, roots = new Map<string, GsdCoreRoot>()): boolean {
+	for (const filePath of new Set([resolve(skillFilePath), canonicalizePath(skillFilePath)])) {
+		const skillsDir = dirname(dirname(filePath));
+		if (basename(skillsDir) !== "skills") continue;
+		const root = dirname(skillsDir);
+		if (!roots.has(root)) roots.set(root, readGsdCoreRoot(root));
+		const gsdCoreRoot = roots.get(root);
+		if (gsdCoreRoot === "package") return true;
+		if (gsdCoreRoot instanceof Set && gsdCoreRoot.has(toPosixPath(relative(root, filePath)))) return true;
+	}
+	return false;
 }
 
 function prefixIgnorePattern(line: string, prefix: string): string | null {
@@ -437,10 +477,12 @@ export function loadSkills(options: LoadSkillsOptions): LoadSkillsResult {
 	const realPathSet = new Set<string>();
 	const allDiagnostics: ResourceDiagnostic[] = [];
 	const collisionDiagnostics: ResourceDiagnostic[] = [];
+	const gsdCoreRoots = new Map<string, GsdCoreRoot>();
 
 	function addSkills(result: LoadSkillsResult) {
 		allDiagnostics.push(...result.diagnostics);
 		for (const skill of result.skills) {
+			if (skill.name.startsWith("gsd-") && isLegacyGsdCoreSkillFile(skill.filePath, gsdCoreRoots)) continue;
 			// Resolve symlinks to detect duplicate files
 			const realPath = getResourcePathKey(skill.filePath);
 

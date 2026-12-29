@@ -471,6 +471,30 @@ test("clipboard failure surfaces as an error notification", async (t) => {
   assert.ok(ctx.notifications[0].msg.includes("no clipboard available"));
 });
 
+test("clipboard failure still shows the complete original path for manual copying", async (t) => {
+  const dir = createTestDir();
+  const ctx = createMockCtx();
+  const origCwd = process.cwd();
+  process.chdir(dir);
+  writeExecRun(dir, "run-copy-fail");
+  const metaPath = join(dir, ".gsd", "exec", "run-copy-fail.meta.json");
+  const originalPath = "/original-host/project/.gsd/exec/run-copy-fail.stdout";
+  const meta = JSON.parse(readFileSync(metaPath, "utf-8"));
+  meta.stdout_path = originalPath;
+  writeFileSync(metaPath, JSON.stringify(meta));
+  const clipboard = stubClipboard(t);
+  clipboard.fail(new Error("no clipboard available"));
+  t.after(() => {
+    process.chdir(origCwd);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  await handleLogs("exec run-copy-fail copy stdout", ctx as any);
+  assert.equal(ctx.notifications[0].level, "error");
+  assert.ok(ctx.notifications[0].msg.includes("no clipboard available"));
+  assert.ok(ctx.notifications[0].msg.includes(originalPath));
+});
+
 test("untrusted purpose text is sanitized for display but paths and clipboard stay exact", async (t) => {
   const dir = createTestDir();
   const ctx = createMockCtx();
@@ -598,6 +622,27 @@ test("legacy meta without stored paths falls back to the derived sibling path", 
   await handleLogs("exec run-legacy copy stdout", ctx as any);
   assert.deepEqual(clipboard.captured, [derivedPath]);
   assert.ok(!ctx.notifications[0].msg.includes("local sibling:"), "no sibling line when stored equals derived (or absent)");
+});
+
+test("blank stored output paths fall back to the derived sibling path", async (t) => {
+  const dir = createTestDir();
+  const ctx = createMockCtx();
+  const origCwd = process.cwd();
+  process.chdir(dir);
+  writeExecRun(dir, "run-blank");
+  const metaPath = join(dir, ".gsd", "exec", "run-blank.meta.json");
+  const meta = JSON.parse(readFileSync(metaPath, "utf-8"));
+  meta.stdout_path = " \t ";
+  writeFileSync(metaPath, JSON.stringify(meta));
+  const clipboard = stubClipboard(t);
+  const derivedPath = join(process.cwd(), ".gsd", "exec", "run-blank.stdout");
+  t.after(() => {
+    process.chdir(origCwd);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  await handleLogs("exec run-blank copy stdout", ctx as any);
+  assert.deepEqual(clipboard.captured, [derivedPath]);
 });
 
 test("control-character stored path displays reversibly escaped but copies raw", async (t) => {

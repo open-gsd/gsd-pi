@@ -20,7 +20,7 @@ import type {
 	ExtensionWidgetOptions,
 	GsdProgressState,
 } from "@gsd/pi-coding-agent/core/extensions/index.js";
-import { parseWorkflowOutcomeCustomMessage } from "@opengsd/contracts";
+import { parseWorkflowOutcomeCustomMessage, REFUSED_CALL_STOP } from "@opengsd/contracts";
 import { InteractiveMode } from "../interactive/interactive-mode.js";
 import { type Theme, theme } from "@gsd/pi-coding-agent/theme/theme.js";
 import { createDefaultCommandContextActions } from "../shared/command-context-actions.js";
@@ -666,10 +666,12 @@ export async function runRpcMode(session: AgentSession): Promise<never> {
 			// execution_complete on agent_end
 			if (event.type === "agent_end" && currentRunId) {
 				const stats = session.getSessionStats();
+				const last = event.messages.findLast(message => message.role === "assistant");
+				const refused = last && REFUSED_CALL_STOP in last;
 				const completionEvent = {
 					type: "execution_complete" as const,
 					runId: currentRunId,
-					status: "completed" as const,
+					...(refused ? { status: "error" as const, reason: last.errorMessage } : { status: "completed" as const }),
 					stats,
 				};
 				if (!eventFilter || eventFilter.has("execution_complete")) {

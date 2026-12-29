@@ -4,24 +4,21 @@
 //   Gate API-shape-dependent behavior (tool schemas, request payload shape,
 //   streaming format) on `model.api`, never on `model.provider`.
 //   `provider` is a credential/transport identifier that varies by vendor
-//   routing (e.g. `anthropic`, `claude-code`, `anthropic-vertex`,
-//   `amazon-bedrock`, `vercel-ai-gateway`) even when the wire protocol is
-//   identical.
+//   routing (e.g. `anthropic`, `claude-code`, `amazon-bedrock`,
+//   `vercel-ai-gateway`) even when the wire protocol is identical.
 
 /** Minimal shape — any object with an optional `api` string works. */
 type HasApi = { api?: string } | null | undefined;
 
 /**
  * True for any transport that speaks the Anthropic Messages wire protocol:
- * direct Anthropic, Claude Code OAuth, Anthropic-on-Vertex, Vercel AI Gateway
- * Anthropic routes, etc.
+ * direct Anthropic, Claude Code OAuth, Vercel AI Gateway Anthropic routes, etc.
  *
  * Excludes Bedrock-hosted Claude — Bedrock Converse uses a different tool
  * schema and is matched by `isBedrockApi` instead.
  */
 export function isAnthropicApi(model: HasApi): boolean {
-  const api = model?.api;
-  return api === "anthropic-messages" || api === "anthropic-vertex";
+  return model?.api === "anthropic-messages";
 }
 
 /**

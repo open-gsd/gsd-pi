@@ -1,3 +1,4 @@
+import type { ReadableStreamReadResult } from "node:stream/web";
 import type * as NodeZlib from "node:zlib";
 import type {
 	Tool as OpenAITool,
@@ -322,6 +323,8 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 			);
 			const bodyJson = JSON.stringify(body);
 			const httpTimeoutMs = normalizeTimeoutMs(options?.timeoutMs);
+			// Preserve an explicit provider timeout (including 0), otherwise use the stream-idle default.
+			const transportIdleTimeoutMs = httpTimeoutMs ?? getCodexStreamIdleTimeoutMs(options);
 			const websocketConnectTimeoutMs = normalizeTimeoutMs(options?.websocketConnectTimeoutMs);
 			const transport = options?.transport || "auto";
 			let startEmitted = false;
@@ -351,7 +354,7 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 									stream.push({ type: "start", partial: output });
 								}
 							},
-							httpTimeoutMs,
+							transportIdleTimeoutMs,
 							websocketConnectTimeoutMs,
 							cacheSessionId,
 							accountId,
@@ -452,7 +455,7 @@ export const stream: StreamFunction<"openai-codex-responses", OpenAICodexRespons
 						break;
 					}
 
-					const errorText = await response.text();
+					const errorText = await readErrorBody(response, options?.signal, transportIdleTimeoutMs);
 					if (attempt < maxRetries && isRetryableError(response.status, errorText)) {
 						const retryAfterDelayMs = getRetryAfterDelayMs(response.headers);
 						const delayMs =
@@ -851,19 +854,25 @@ function normalizeCodexStatus(status: unknown): CodexResponseStatus | undefined 
 // SSE Parsing
 // ============================================================================
 
-async function* parseSSE(
-	response: Response,
-	options?: OpenAICodexResponsesOptions,
-): AsyncGenerator<Record<string, unknown>> {
-	if (!response.body) return;
-
-	const signal = options?.signal;
+function getCodexStreamIdleTimeoutMs(options?: OpenAICodexResponsesOptions): number {
 	const rawIdle = getProviderEnvValue("GSD_STREAM_IDLE_TIMEOUT_MS", options?.env)?.trim();
 	const parsedIdle = rawIdle ? Number(rawIdle) : NaN;
-	const idleMs =
-		Number.isInteger(parsedIdle) && parsedIdle >= 0 && parsedIdle <= 2_147_483_647 ? parsedIdle : 600_000;
+	return Number.isInteger(parsedIdle) && parsedIdle >= 0 && parsedIdle <= 2_147_483_647 ? parsedIdle : 600_000;
+}
+
+/** Limit pending body reads, not downstream processing or transport cleanup. */
+async function* readCodexBody(
+	response: Response,
+	signal: AbortSignal | undefined,
+	idleMs: number,
+	timeoutMessage: string,
+): AsyncGenerator<ReadableStreamReadResult<Uint8Array>> {
+	if (!response.body) {
+		if (signal?.aborted) throw new Error("Request was aborted");
+		return;
+	}
+
 	const reader = response.body.getReader();
-	const sse = new SseDecoder();
 	const cancelRead = () => {
 		void reader.cancel().catch(() => {});
 	};
@@ -883,30 +892,15 @@ async function* parseSSE(
 					cancelRead();
 				}, idleMs);
 			}
-			const { done, value } = await reader.read().finally(() => clearTimeout(timer));
+			const result = await reader.read().finally(() => clearTimeout(timer));
 			if (expired) {
-				throw new Error(`Codex SSE: no stream data for ${idleMs}ms (GSD_STREAM_IDLE_TIMEOUT_MS)`);
+				throw new Error(timeoutMessage);
 			}
 			if (signal?.aborted) {
 				throw new Error("Request was aborted");
 			}
-			const events = done ? sse.end() : sse.push(value);
-
-			for (const event of events) {
-				const data = event.data.trim();
-				if (data && data !== "[DONE]") {
-					try {
-						yield JSON.parse(data) as Record<string, unknown>;
-					} catch (cause) {
-						throw new CodexProtocolError(`Invalid Codex SSE JSON: ${formatThrownValue(cause)}`, {
-							cause,
-							payload: data,
-						});
-					}
-				}
-			}
-
-			if (done) break;
+			yield result;
+			if (result.done) break;
 		}
 	} finally {
 		signal?.removeEventListener("abort", cancelRead);
@@ -916,6 +910,53 @@ async function* parseSSE(
 		try {
 			reader.releaseLock();
 		} catch {}
+	}
+}
+
+async function readErrorBody(response: Response, signal: AbortSignal | undefined, idleMs: number): Promise<string> {
+	const decoder = new TextDecoder();
+	let text = "";
+	for await (const { done, value } of readCodexBody(
+		response,
+		signal,
+		idleMs,
+		`Codex HTTP error body: no stream data for ${idleMs}ms`,
+	)) {
+		if (done) break;
+		text += decoder.decode(value, { stream: true });
+	}
+	return text + decoder.decode();
+}
+
+async function* parseSSE(
+	response: Response,
+	options?: OpenAICodexResponsesOptions,
+): AsyncGenerator<Record<string, unknown>> {
+	const idleMs = getCodexStreamIdleTimeoutMs(options);
+	const sse = new SseDecoder();
+	for await (const { done, value } of readCodexBody(
+		response,
+		options?.signal,
+		idleMs,
+		`Codex SSE: no stream data for ${idleMs}ms (GSD_STREAM_IDLE_TIMEOUT_MS)`,
+	)) {
+		const events = done ? sse.end() : sse.push(value);
+
+		for (const event of events) {
+			const data = event.data.trim();
+			if (data && data !== "[DONE]") {
+				try {
+					yield JSON.parse(data) as Record<string, unknown>;
+				} catch (cause) {
+					throw new CodexProtocolError(`Invalid Codex SSE JSON: ${formatThrownValue(cause)}`, {
+						cause,
+						payload: data,
+					});
+				}
+			}
+		}
+
+		if (done) break;
 	}
 }
 

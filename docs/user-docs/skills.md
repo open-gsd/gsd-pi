@@ -6,19 +6,18 @@ Skills follow the open [Agent Skills standard](https://agentskills.io/) and are 
 
 ## Skill Directories
 
-GSD reads skills from these locations:
+GSD checks these directories in order. If two skills have the same name, the first one wins.
 
-| Location                          | Scope   | Description                                              |
-|-----------------------------------|---------|----------------------------------------------------------|
-| `~/.gsd/agent/skills/`           | Bundled | GSD-managed bundled skills synced during install/update  |
-| `~/.agents/skills/`              | Global  | User-global skills shared across compatible agents       |
-| `.agents/skills/` (project root) | Project | Project-specific skills, committable to version control  |
-| `~/.claude/skills/`              | Compat  | Claude Code compatibility source, lower priority         |
-| `.claude/skills/` (project root) | Compat  | Project-local Claude Code compatibility source           |
+| Location | Scope | Description |
+| --- | --- | --- |
+| `.gsd/skills/` | Project | GSD skills in the working directory |
+| `.agents/skills/` | Project | Shared project skills, nearest directory first |
+| `~/.gsd/agent/skills/` | Bundled | GSD-managed skills synced during install and updates |
+| `.claude/skills/` | Project | Claude Code skills in the working directory |
+| `~/.agents/skills/` | User | Skills shared across compatible agents |
+| `~/.claude/skills/` | User | Personal Claude Code skills |
 
-On name collisions project skills (`.gsd/skills/`, `.agents/skills/`) win over bundled GSD skills, and bundled GSD skills win over user-global (`~/.agents/skills/`) and Claude compatibility directories.
-
-Project directories resolve against the session's current working directory. Only `.agents/skills/` is discovered from ancestor directories (nearest first, up to the nearest enclosing directory containing a `.git` entry — or the filesystem root when there is none); `.gsd/skills/` and `.claude/skills/` are read from the working directory itself. Subagent children scan from the child's own working directory — see [Skills In Child Sessions](./subagents.md#skills-in-child-sessions).
+Only `.agents/skills/` is discovered in ancestor directories. GSD searches from the working directory up to the nearest directory containing a `.git` entry, or the filesystem root if there is none. Home directories in the table use user settings even when the session starts at home. Subagents search from their own working directory. See [Skills in child sessions](./subagents.md#skills-in-child-sessions).
 
 > **Bundled vs user skills:** GSD bundled skills are managed in `~/.gsd/agent/skills/`. Install your own shared skills into `~/.agents/skills/`, or commit project-specific skills under `.agents/skills/`.
 

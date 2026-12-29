@@ -1,6 +1,7 @@
 // gsd-pi + src/resources/extensions/gsd/bootstrap/agent-end-recovery.ts - Handles provider and agent-end recovery for GSD auto-mode.
 
 import type { ExtensionAPI, ExtensionContext } from "@gsd/pi-coding-agent";
+import { REFUSED_CALL_STOP } from "@opengsd/contracts";
 import { replaceControlCharacters } from "@gsd/pi-tui";
 import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -46,6 +47,7 @@ import { resumeAutoAfterProviderDelay } from "./provider-error-resume.js";
 import {
   classifyError,
   isAuthRejection,
+  isHardBillingError,
   signInRenewalMessage,
   createRetryState,
   resetRetryState,
@@ -152,6 +154,7 @@ type ProviderModelFallbackParams = {
   unitType?: string;
   switchedNotify: (label: string) => void;
   refusedProvider?: string;
+  billingRejected?: boolean;
   requestRejected?: boolean;
 };
 
@@ -159,6 +162,7 @@ type ProviderModelFallbackParams = {
 type UnitRun = NonNullable<typeof autoSession.currentUnit>;
 const refusedProviders = new WeakMap<UnitRun, Set<string>>();
 const requestRejections = new WeakMap<UnitRun, { models: Set<string>; reopened: boolean }>();
+const billingAttempts = new WeakMap<UnitRun, { models: Set<string>; failed: Set<string>; providers: Set<string> }>();
 const nextRepeatedEntry = new WeakMap<UnitRun, number>();
 
 /** Try configured fallbacks, then the start model unless the hook has its own list. Returns true if switched. */
@@ -184,7 +188,8 @@ async function tryProviderModelFallback(params: ProviderModelFallbackParams): Pr
   }
 
   // Keep the same restrictions if a later turn fails for a different reason.
-  const strict = Boolean(refused);
+  let billing = unit && billingAttempts.get(unit);
+  const strict = Boolean(refused || billing || params.billingRejected);
   const modelConfig = resolveModelWithFallbacksForUnit(unitType, basePath, undefined, undefined, strict);
   const availableModels = ctx.modelRegistry.getAvailable();
 
@@ -198,12 +203,37 @@ async function tryProviderModelFallback(params: ProviderModelFallbackParams): Pr
     const failed = params.refusedProvider ? -1 : entries.findIndex(({ id, model }) => model
       ? model.provider === rejectedProvider && model.id === rejectedId
       : id === rejectedId || id === `${rejectedProvider}/${rejectedId}`);
-    for (let index = resumeAt ?? failed + 1; index < entries.length; index++) {
+    const start = resumeAt ?? failed + 1;
+    if (params.billingRejected) {
+      if (!unit || !rejectedProvider || !rejectedId) return false;
+      // Earlier entries may only have been cooling down. A selected fallback
+      // can still report its first billing failure after a manual switch.
+      billing ??= { models: new Set<string>(), failed: new Set<string>(), providers: new Set<string>() };
+      const route = `${rejectedProvider}/${rejectedId}`;
+      billing.models.add(route);
+      billing.failed.add(route);
+      billing.providers.add(rejectedProvider);
+      billingAttempts.set(unit, billing);
+    }
+
+    // A different provider may have a separate budget. Keep list order within
+    // each group and leave same-provider alternatives available on later turns.
+    const order = entries.map((_, i) => i).slice(billing ? 0 : start);
+    if (billing) {
+      const { providers } = billing;
+      const priority = (i: number) => Number(providers.has(entries[i]!.model?.provider ?? ""));
+      order.sort((a, b) => priority(a) - priority(b));
+    }
+    for (const index of order) {
       const next = entries[index]!;
-      if (repeated && unit) nextRepeatedEntry.set(unit, index + 1);
-      if (!repeated && rejected?.models.has(routes[index]!)) continue;
+      if (repeated && unit && !billing) nextRepeatedEntry.set(unit, index + 1);
+      const route = routes[index]!;
+      if (billing?.models.has(route)) continue;
+      if ((!repeated || billing) && rejected?.models.has(route)) continue;
       const candidate = next.model;
       if (!candidate || refused?.has(candidate.provider.toLowerCase())) continue;
+      // A transient failure elsewhere should keep its normal recovery path.
+      if (billing && !params.billingRejected && billing.providers.has(candidate.provider)) continue;
       if (strict) {
         // Normal resolution accepts provider aliases and OpenRouter-style ids.
         // Here require the exact route or a bare id with one available provider.
@@ -219,6 +249,7 @@ async function tryProviderModelFallback(params: ProviderModelFallbackParams): Pr
         !(candidate.provider === rejectedProvider && candidate.id === rejectedId) &&
         !isModelUnavailable(basePath, candidate.provider, candidate.id)
       ) {
+        billing?.models.add(route);
         let ok: boolean;
         try {
           ok = await pi.setModel(candidate, { persist: false });
@@ -488,6 +519,7 @@ function modelLabel(ctx: ExtensionContext): string {
 
 function isFatalManualGuidedTerminalFailure(lastMsg: unknown): boolean {
   if (!isObjectRecord(lastMsg) || !("stopReason" in lastMsg)) return false;
+  if (REFUSED_CALL_STOP in lastMsg) return false;
   if (lastMsg.stopReason === "error") {
     const rawErrorMsg = ("errorMessage" in lastMsg && lastMsg.errorMessage) ? String(lastMsg.errorMessage) : "";
     if (isUserInitiatedAbortMessage(rawErrorMsg)) return false;
@@ -806,12 +838,16 @@ export async function handleAgentEnd(
     // ── 1. Classify, preserving non-empty errorMessage precedence ──────
     const cls = classifyError(rawErrorMsg || displayMsg, explicitRetryAfterMs);
 
+    // Assistant prose alone must never authorize a paid fallback.
+    const providerError = rawErrorMsg || (/^\s*provider error\b/i.test(displayMsg) ? displayMsg : "");
+    const billingRejected = cls.kind === "permanent" && isHardBillingError(providerError);
+
     // The provider can fail after gsd_task_complete has durably moved the
     // canonical Attempt to `verify`. Resolve the in-flight unit without
     // pausing so unit-phase can finish host verification and publication.
     const currentUnit = getAutoDashboardData().currentUnit;
     if (
-      isTransient(cls) &&
+      (isTransient(cls) || (billingRejected && event.willRetry !== true)) &&
       currentUnit &&
       isTaskExecutionReadyForHostVerification(currentUnit.type, currentUnit.id)
     ) {
@@ -903,14 +939,14 @@ export async function handleAgentEnd(
       return;
     }
 
-    // ── 1b. Defer to Core RetryHandler for most transient errors ────────
+    // ── 1b. Let the session finish retries before switching or pausing ──
     // Core retries transient failures in-session after this handler. Its
     // explicit willRetry=false signal hands exhausted retries off to model
     // fallback; legacy events still use the rendered-prefix compatibility check.
     // Keep rate limits on model fallback logic below (#4373).
     if (
-      event.willRetry !== false
-      && shouldDeferTransientErrorToCoreRetry(cls, rawErrorMsg, rawErrorMsg || displayMsg)
+      (billingRejected && event.willRetry === true)
+      || (event.willRetry !== false && shouldDeferTransientErrorToCoreRetry(cls, rawErrorMsg, rawErrorMsg || displayMsg))
     ) {
       if (event.willRetry === true && (!event.abortOrigin || event.abortOrigin === "error")
         && typeof lastMsg.provider === "string" && lastMsg.provider.trim() && ctx.model?.provider === lastMsg.provider
@@ -1051,12 +1087,28 @@ export async function handleAgentEnd(
       return;
     }
 
-    // Assistant prose alone must never authorize a paid fallback.
-    const signInError = rawErrorMsg || (/^\s*provider error\b/i.test(displayMsg) ? displayMsg : "");
+    if (billingRejected && rejectedProvider && rejectedId) {
+      // A late copy of an old failure must not displace the new model.
+      const unit = autoSession.currentUnit;
+      if (unit && (ctx.model?.provider !== rejectedProvider || ctx.model.id !== rejectedId)
+        && billingAttempts.get(unit)?.failed.has(`${rejectedProvider}/${rejectedId}`)) return;
+      const switched = await tryProviderModelFallback({
+        ctx, pi, onFallback, rejectedProvider, rejectedId,
+        basePath: autoSession.basePath,
+        unitType: currentUnit?.type,
+        billingRejected: true,
+        switchedNotify: label => ctx.ui.notify(
+          `${displayProviderLabel(rejectedProvider)} reported a billing limit. Switched to your listed fallback ${displayProviderLabel(label, 160)}.`,
+          "warning",
+        ),
+      });
+      if (switched) return;
+    }
+
     const currentProvider = ctx.model?.provider?.trim();
     const provider = messageProvider || currentProvider;
-    const renewal = provider && signInError === signInRenewalMessage(provider);
-    if (event.willRetry !== true && isAuthRejection(signInError, cls, provider)) {
+    const renewal = provider && providerError === signInRenewalMessage(provider);
+    if (event.willRetry !== true && isAuthRejection(providerError, cls, provider)) {
       // Ignore late copies after a switch, but handle a new refusal if the user switched back.
       const providerKey = provider?.toLowerCase();
       const unit = autoSession.currentUnit;
