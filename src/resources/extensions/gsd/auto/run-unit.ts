@@ -31,6 +31,7 @@ import { getUnitProgressAt } from "../auto-tool-tracking.js";
 import { readUnitRuntimeRecord, type AutoUnitRuntimeRecord } from "../unit-runtime.js";
 import { clearAutoWakeup, consumeAutoWakeup, peekAutoWakeup } from "./schedule-wakeup.js";
 import { emitJournalEvent } from "../journal.js";
+import { restoreGsdWorkflowTools, scopeGsdWorkflowToolsForDispatch } from "../bootstrap/register-hooks.js";
 import { applyUnitSkillVisibility } from "../skill-scope.js";
 
 const UNIT_FAILSAFE_BUFFER_MS = 30_000;
@@ -278,6 +279,10 @@ export async function runUnit(
   );
   let unitTimeoutHandle: ReturnType<typeof setTimeout> | undefined;
   let result: UnitResult = { status: "cancelled" };
+  // newSession reactivates extension tools. Reapply only closed policies for this turn and its wakeups.
+  const savedTools = unitType === "run-uat" || unitType === "replan-task" || unitType === "validate-milestone"
+    ? scopeGsdWorkflowToolsForDispatch(pi, unitType, s.basePath)
+    : null;
   try {
     const awaitAgentEndWithTimeout = (agentEndPromise: Promise<UnitResult>): Promise<UnitResult> => {
       const timeoutResult = new Promise<UnitResult>((resolve) => {
@@ -390,6 +395,7 @@ export async function runUnit(
       }
     }
   } finally {
+    restoreGsdWorkflowTools(pi, savedTools);
     if (unitTimeoutHandle) clearTimeout(unitTimeoutHandle);
     if (result.status !== "completed") {
       // #2366: the deletion below is deliberate (#1148 — cancelled or

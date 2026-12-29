@@ -17,12 +17,23 @@ import { createDefaultCommandContextActions } from "./shared/command-context-act
 export interface PrintModeOptions {
 	/** Output mode: "text" for final response only, "json" for all events */
 	mode: "text" | "json";
+	/** Explicit allowlist to check once session_start has registered extension tools. */
+	tools?: string[];
 	/** Array of additional prompts to send after initialMessage */
 	messages?: string[];
 	/** First message to send (may contain @file content) */
 	initialMessage?: string;
 	/** Images to attach to the initial message */
 	initialImages?: ImageContent[];
+}
+
+function formatToolNames(names: string[]): string {
+	const valid = names.filter((name) => /^[A-Za-z0-9_.:-]{1,64}$/.test(name));
+	const invalid = names.length - valid.length;
+	const parts = valid.slice(0, 10);
+	if (invalid) parts.push(invalid === 1 ? "1 name that is not valid" : `${invalid} names that are not valid`);
+	if (valid.length > 10) parts.push(`and ${valid.length - 10} more`);
+	return parts.join(", ");
 }
 
 /**
@@ -46,6 +57,17 @@ export async function runPrintMode(session: AgentSession, options: PrintModeOpti
 		},
 	});
 
+	let toolWarning: string | undefined;
+	if (options.tools?.length) {
+		const requested = [...new Set(options.tools)];
+		const registered = new Set(session.getAllTools().map((tool) => tool.name));
+		const missing = requested.filter((name) => !registered.has(name));
+		if (missing.length) console.error(`Warning: --tools requested unregistered tools: ${formatToolNames(missing)}`);
+		if (process.env.GSD_SUBAGENT_CHILD === "1" && !session.getActiveToolNames().length) {
+			toolWarning = `Warning: No GSD tools available from the requested list (${formatToolNames(requested)}).`;
+		}
+	}
+
 	let exitCode = 0;
 	// Always subscribe to enable session persistence via _handleAgentEvent
 	const unsubscribe = session.subscribe((event) => {
@@ -54,7 +76,7 @@ export async function runPrintMode(session: AgentSession, options: PrintModeOpti
 		}
 		// In JSON mode, output all events
 		if (mode === "json") {
-			console.log(JSON.stringify(event));
+			console.log(JSON.stringify(toolWarning && event.type === "message_end" ? { ...event, toolWarning } : event));
 		}
 	});
 

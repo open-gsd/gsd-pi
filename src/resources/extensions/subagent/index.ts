@@ -411,6 +411,10 @@ function processSubagentEventLine(
 		currentResult.messages.push(msg);
 
 		if (msg.role === "assistant") {
+			if (event.toolWarning) {
+				const answer = msg.content.find(part => part.type === "text");
+				if (answer?.text.trim()) answer.text = `${event.toolWarning}\n${answer.text}`;
+			}
 			currentResult.usage.turns++;
 			const usage = msg.usage;
 			if (usage) {
