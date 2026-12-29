@@ -44,6 +44,7 @@ async function autoFixture(t: TestContext, unit: string, registered: string[], s
   const authStorage = AuthStorage.inMemory();
   const registry = await ModelRegistry.inMemory(authStorage);
   const answers: string[][] = [];
+  let cuts = 0;
   const offers: string[][] = [];
   registry.registerProvider("fixture", {
     authMode: "externalCli", api: "auto-fixture", baseUrl: "local://fixture", isReady: () => true,
@@ -55,7 +56,8 @@ async function autoFixture(t: TestContext, unit: string, registered: string[], s
       offers.push(getCurrentTools(context.messages).map(tool => tool.name));
       const calls = answers.shift()?.map(name => fauxToolCall(name, name === "read" ? { path: "notes.md", limit: offers.length } : {}));
       const stream = createAssistantMessageEventStream();
-      const reason = calls ? "toolUse" : "stop";
+      const reason = calls ? "toolUse" : cuts > 0 ? "length" : "stop";
+      if (reason === "length") cuts--;
       stream.push({ type: "done", reason, message: fauxAssistantMessage(calls ?? "Done", { stopReason: reason }) });
       return stream;
     },
@@ -86,7 +88,8 @@ async function autoFixture(t: TestContext, unit: string, registered: string[], s
       results.push(event.isError ? event.result.content[0].text : event.toolName);
     }
   });
-  return async (script: string[][]) => {
+  return async (script: string[][], cutReplies = 0) => {
+    cuts = cutReplies;
     if (autoSession.paused) {
       // Exercise the /gsd next and /gsd auto resume path. The fixture has
       // no queued units, so the next unit is supplied below.
@@ -163,4 +166,9 @@ test("an unregistered workflow name gets registration advice", async t => {
   assert.match(reason ?? "", /recovery:tool-unavailable\/retry/);
   assert.match(reason ?? "", /check .*registration/i);
   assert.doesNotMatch(reason ?? "", /change .*instructions/i);
+});
+
+test("auto mode pauses on the output limit without a recorded Task result", async t => {
+  const run = await autoFixture(t, "execute-task", []);
+  assert.match(await run([], 4) ?? "", /length-halt/);
 });

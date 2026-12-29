@@ -8,6 +8,7 @@ import type {
 	ThinkingLevel,
 } from "@gsd/pi-agent-core";
 import type { AssistantMessage, ImageContent, Model, TextContent } from "@gsd/pi-ai";
+import type { LengthContinuation } from "./length-continuation.js";
 import type { BashResult } from "../bash-executor.js";
 import type { CompactionResult } from "../compaction/index.js";
 import type {
@@ -67,6 +68,7 @@ export interface AgentSessionHost {
 	_pendingNextTurnMessages: CustomMessage[];
 	_compactionAbortController: AbortController | undefined;
 	_autoCompactionAbortController: AbortController | undefined;
+	readonly _lengthContinuation?: LengthContinuation;
 	_overflowRecoveryAttempted: boolean;
 	_branchSummaryAbortController: AbortController | undefined;
 	_retryAbortController: AbortController | undefined;

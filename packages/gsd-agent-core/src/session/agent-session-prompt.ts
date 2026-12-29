@@ -37,6 +37,7 @@ export class AgentSessionPromptModule {
 			}
 		};
 		try {
+			this.host._lengthContinuation?.reset();
 			await this.host.agent.prompt(messages);
 			await this.continuePendingRuns();
 		} finally {

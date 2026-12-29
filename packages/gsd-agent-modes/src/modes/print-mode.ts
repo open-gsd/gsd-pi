@@ -6,9 +6,9 @@
  * - `pi --mode json "prompt"` - JSON event stream
  */
 
-import { REFUSED_CALL_STOP } from "@opengsd/contracts";
-import type { AssistantMessage, ImageContent } from "@gsd/pi-ai";
-import type { AgentSession } from "@gsd/agent-core";
+import { executionResult } from "./shared/execution-result.js";
+import type { ImageContent } from "@gsd/pi-ai";
+import { type AgentSession, FinalAnswer } from "@gsd/agent-core";
 import { createDefaultCommandContextActions } from "./shared/command-context-actions.js";
 
 /**
@@ -69,10 +69,14 @@ export async function runPrintMode(session: AgentSession, options: PrintModeOpti
 	}
 
 	let exitCode = 0;
+	const answer = mode === "text" ? new FinalAnswer() : undefined;
 	// Always subscribe to enable session persistence via _handleAgentEvent
 	const unsubscribe = session.subscribe((event) => {
-		if (event.type === "message_end" && REFUSED_CALL_STOP in event.message) {
+		if (event.type === "message_end") answer?.add(event.message);
+		const result = executionResult(event, session.hasCutAnswer);
+		if (result?.status === "error") {
 			exitCode = 1;
+			if (answer) answer.error = result.reason;
 		}
 		// In JSON mode, output all events
 		if (mode === "json") {
@@ -88,35 +92,15 @@ export async function runPrintMode(session: AgentSession, options: PrintModeOpti
 
 		// Send remaining messages
 		for (const message of messages) {
+			if (exitCode && session.hasCutAnswer) break;
 			await session.prompt(message);
 		}
 
-		// In text mode, output final response
-		if (mode === "text") {
-			const state = session.state;
-			// Tool results can follow the answer when the provider ran the tools itself.
-			const lastMessage = state.messages.findLast((message) => message.role !== "toolResult");
-
-			if (lastMessage?.role === "assistant") {
-				const assistantMsg = lastMessage as AssistantMessage;
-
-				// Check for error/aborted
-				if (assistantMsg.stopReason === "error" || assistantMsg.stopReason === "aborted") {
-					console.error(assistantMsg.errorMessage || `Request ${assistantMsg.stopReason}`);
-					exitCode = 1;
-				} else if (
-					assistantMsg === state.messages.at(-1) ||
-					// Text before a local tool call is progress, not the answer.
-					assistantMsg.content.every((content) => content.type !== "toolCall" || content.externalResult)
-				) {
-					// Output text content
-					for (const content of assistantMsg.content) {
-						if (content.type === "text") {
-							console.log(content.text);
-						}
-					}
-				}
-			}
+		if (answer?.error) {
+			console.error(answer.error);
+			exitCode = 1;
+		} else if (answer) {
+			for (const part of answer.parts) console.log(part);
 		}
 
 		// Ensure stdout is fully flushed before returning

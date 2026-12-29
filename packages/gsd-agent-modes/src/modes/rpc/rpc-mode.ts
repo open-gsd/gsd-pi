@@ -12,6 +12,7 @@
  */
 
 import * as crypto from "node:crypto";
+import { isContextOverflow } from "@gsd/pi-ai";
 import type { AgentSession } from "@gsd/agent-core";
 import { extensionUiSnapshotFromRpcMaps } from "@gsd/agent-core";
 import type {
@@ -20,7 +21,8 @@ import type {
 	ExtensionWidgetOptions,
 	GsdProgressState,
 } from "@gsd/pi-coding-agent/core/extensions/index.js";
-import { parseWorkflowOutcomeCustomMessage, REFUSED_CALL_STOP } from "@opengsd/contracts";
+import { executionResult } from "../shared/execution-result.js";
+import { parseWorkflowOutcomeCustomMessage } from "@opengsd/contracts";
 import { InteractiveMode } from "../interactive/interactive-mode.js";
 import { type Theme, theme } from "@gsd/pi-coding-agent/theme/theme.js";
 import { createDefaultCommandContextActions } from "../shared/command-context-actions.js";
@@ -240,6 +242,7 @@ export async function runRpcMode(session: AgentSession): Promise<never> {
 
 	// v2 runId threading: tracks the current execution run
 	let currentRunId: string | null = null;
+	let activePrompt: Promise<void> | undefined;
 
 	// v2 event filtering: null = no filter (all events); Set = only listed event types
 	let eventFilter: Set<string> | null = null;
@@ -663,21 +666,23 @@ export async function runRpcMode(session: AgentSession): Promise<never> {
 				}
 			}
 
-			// execution_complete on agent_end
-			if (event.type === "agent_end" && currentRunId) {
-				const stats = session.getSessionStats();
-				const last = event.messages.findLast(message => message.role === "assistant");
-				const refused = last && REFUSED_CALL_STOP in last;
-				const completionEvent = {
-					type: "execution_complete" as const,
-					runId: currentRunId,
-					...(refused ? { status: "error" as const, reason: last.errorMessage } : { status: "completed" as const }),
-					stats,
+			const result = executionResult(event, session.hasCutAnswer);
+			if (currentRunId && result) {
+				const runId = currentRunId;
+				const complete = () => {
+					if (currentRunId !== runId) return;
+					if (!eventFilter || eventFilter.has("execution_complete")) {
+						output({ type: "execution_complete", runId, ...result, stats: session.getSessionStats() });
+					}
+					currentRunId = null;
 				};
-				if (!eventFilter || eventFilter.has("execution_complete")) {
-					output(completionEvent);
-				}
-				currentRunId = null;
+				// Recovery may produce the first cut after an earlier agent_end. Publish that
+				// earlier result only if the prompt settles without another terminal event.
+				const last = event.type === "agent_end" && event.messages.findLast(m => m.role === "assistant");
+				const recovering = (event.type === "agent_end" && event.willRetry) ||
+					(last && isContextOverflow(last, session.model?.contextWindow));
+				if (recovering && activePrompt) void activePrompt.then(complete);
+				else complete();
 			}
 
 			// workflow_outcome: the GSD extension reports the run's typed
@@ -719,7 +724,7 @@ export async function runRpcMode(session: AgentSession): Promise<never> {
 				// Don't await - events will stream
 				// Extension commands are executed immediately, file prompt templates are expanded
 				// If streaming and streamingBehavior specified, queues via steer/followUp
-				session
+				activePrompt = session
 					.prompt(command.message, {
 						images: command.images,
 						streamingBehavior: command.streamingBehavior,
