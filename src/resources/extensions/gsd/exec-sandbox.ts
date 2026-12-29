@@ -433,10 +433,13 @@ export function runExecSandbox(
       // it signals the process group (SIGTERM -> grace -> SIGKILL); on Windows it
       // force-kills the tree via taskkill /F /T. Using child.kill("SIGTERM") here
       // would only terminate the direct child on Windows, orphaning grandchildren.
-      if (child.pid != null) {
-        killProcessTree(child.pid, { graceMs: effectiveGraceMs });
-      } else {
+      if (child.pid == null) {
         child.kill("SIGTERM");
+      } else if (process.platform !== "win32" || (child.exitCode === null && child.signalCode === null)) {
+        // Not for an ended child on Windows: its number can already belong to another
+        // process, and taskkill finds nothing through it anyway. On Unix the process
+        // group still reaches what the child left running.
+        killProcessTree(child.pid, { graceMs: effectiveGraceMs });
       }
       // Arm hard-deadline force-resolve in case child never closes (D-state).
       // The "SIGKILL" here is a synthetic marker (the process may not have actually
