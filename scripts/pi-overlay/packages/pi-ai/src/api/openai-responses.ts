@@ -251,7 +251,8 @@ export const stream: StreamFunction<"openai-responses", OpenAIResponsesOptions> 
 			// Named SSE error events can be turned into SDK APIErrors before the
 			// iterator yields them. Preserve their machine-readable fields for the
 			// existing event observer without forwarding the SDK's raw error text.
-			if (error instanceof OpenAI.APIError && error.status === undefined && error.error && typeof error.error === "object" && options?.onProviderStreamEvent) {
+			if (options?.onProviderStreamEvent && typeof OpenAI.APIError === "function" &&
+				error instanceof OpenAI.APIError && error.status === undefined && error.error && typeof error.error === "object") {
 				try {
 					await options.onProviderStreamEvent({ type: "error", code: error.code, param: error.param }, model);
 				} catch { /* an observer cannot replace the original provider failure */ }

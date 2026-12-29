@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import http, { request, type Server } from "node:http";
 import { syncBuiltinESMExports } from "node:module";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -20,6 +21,24 @@ let activeNonce: string | undefined;
 let pair: Awaited<ReturnType<typeof generateKeyPair>>;
 let otherPair: Awaited<ReturnType<typeof generateKeyPair>>;
 let fixtureJwk: JWK;
+
+it("loads the terminal refresh error through native strip-only TypeScript and retains its exact code", () => {
+	const typesUrl = new URL("../src/auth/types.ts", import.meta.url).href;
+	const script = `
+		const { ChatGPTTerminalRefreshError } = await import(${JSON.stringify(typesUrl)});
+		const error = new ChatGPTTerminalRefreshError("invalid_grant");
+		console.log(JSON.stringify({ name: error.name, code: error.code, message: error.message, isError: error instanceof Error }));
+	`;
+	const result = spawnSync(process.execPath, ["--experimental-strip-types", "--input-type=module", "--eval", script], {
+		encoding: "utf8", timeout: 10000,
+	});
+	expect(result.error).toBeUndefined();
+	expect(result.status, result.stderr).toBe(0);
+	expect(JSON.parse(result.stdout)).toEqual({
+		name: "ChatGPTTerminalRefreshError", code: "invalid_grant",
+		message: "ChatGPT session must be reconnected", isError: true,
+	});
+});
 
 beforeAll(async () => {
 	pair = await generateKeyPair("RS256", { extractable: true });

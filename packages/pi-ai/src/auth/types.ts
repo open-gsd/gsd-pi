@@ -49,9 +49,11 @@ export const CHATGPT_TERMINAL_REFRESH_CODES = [
 ] as const;
 export type ChatGPTTerminalRefreshCode = typeof CHATGPT_TERMINAL_REFRESH_CODES[number];
 export class ChatGPTTerminalRefreshError extends Error {
-	constructor(readonly code: ChatGPTTerminalRefreshCode) {
+	readonly code: ChatGPTTerminalRefreshCode;
+	constructor(code: ChatGPTTerminalRefreshCode) {
 		super("ChatGPT session must be reconnected");
 		this.name = "ChatGPTTerminalRefreshError";
+		this.code = code;
 	}
 }
 
