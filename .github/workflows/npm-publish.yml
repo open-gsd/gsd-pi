@@ -415,7 +415,7 @@ jobs:
             sleep $((attempt * 10))
           done
           if [ -n "$RESUME" ]; then
-            echo "$DIGEST  $package" | sha512sum --check
+            echo "$DIGEST  $package" | sha512sum --check -
           fi
           npm install --prefix candidate --ignore-scripts "./$package" @anthropic-ai/claude-code@latest
 
