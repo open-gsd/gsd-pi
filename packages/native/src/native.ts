@@ -260,6 +260,10 @@ export const native = loadNative() as {
   grep: (options: unknown) => unknown;
   killTree: (pid: number, signal: number) => number;
   listDescendants: (pid: number) => number[];
+  // Windows only, and missing from engine packages older than this source.
+  listDescendantProcesses?: (pid: number, startTime?: string) => { pid: number; startTime: string }[];
+  processStartTime?: (pid: number) => string | null;
+  terminateProcess?: (pid: number, startTime: string) => boolean;
   processGroupId: (pid: number) => number | null;
   killProcessGroup: (pgid: number, signal: number) => boolean;
   glob: (

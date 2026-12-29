@@ -1,5 +1,10 @@
 import { ChildProcess } from "node:child_process";
-import { listDescendants as nativeListDescendants } from "@gsd/native";
+import {
+	type DescendantProcess,
+	endDescendantProcess,
+	listDescendantProcesses,
+	processStartTime,
+} from "@gsd/native";
 
 /** The part of a child-process handle that {@link terminateProcessTree} uses. */
 export interface TerminableChild {
@@ -12,10 +17,13 @@ export interface TerminableChild {
 export interface TerminateProcessTreeOptions {
 	/** Defaults to `process.platform`. */
 	platform?: NodeJS.Platform;
-	/** Descendant PIDs of `pid`, parents before children. Defaults to the native engine. */
-	listDescendants?: (pid: number) => number[];
-	/** Ends one descendant. Defaults to `process.kill(pid, "SIGKILL")`. */
-	killDescendant?: (pid: number) => void;
+	/**
+	 * Descendants of `pid`, parents before children, or none if `pid` no longer
+	 * has the given start time. Defaults to the native engine.
+	 */
+	listDescendants?: (pid: number, startTime?: string) => DescendantProcess[];
+	/** Ends one descendant if it is still the listed process. Defaults to the native engine. */
+	killDescendant?: (descendant: DescendantProcess) => void;
 	/**
 	 * Treat a handle target as a real child process even when it is not a
 	 * `ChildProcess` instance. Only for tests that drive the Windows path with
@@ -41,6 +49,10 @@ const DESCENDANT_SWEEPS = 2;
  * listed before the target is killed, the same kill call is made, and then
  * each descendant is ended.
  *
+ * Windows gives the number of an ended process to a new one. Descendants are
+ * therefore listed and ended by number and start time. If that is not possible,
+ * for example with an older engine package, only the target is ended.
+ *
  * The target kill is the same call as before on every platform, so its return
  * value and any error it throws (for a PID target) reach the caller unchanged.
  *
@@ -65,30 +77,34 @@ export function terminateProcessTree(
 	const rootPid = windowsTreeRoot(target, options.trustHandle === true);
 	if (rootPid === undefined) return killTarget();
 
-	const list = options.listDescendants ?? nativeListDescendants;
-	const killDescendant = options.killDescendant ?? ((pid: number) => {
-		process.kill(pid, "SIGKILL");
+	const list = options.listDescendants ?? listDescendantProcesses;
+	const killDescendant = options.killDescendant ?? ((descendant: DescendantProcess) => {
+		endDescendantProcess(descendant, "SIGKILL");
 	});
-	const ended = new Set<number>([rootPid, process.pid]);
-	const endDescendants = (pids: number[]): void => {
-		for (const pid of pids) {
-			if (ended.has(pid)) continue;
-			ended.add(pid);
+	const ended = new Set<string>();
+	const endDescendants = (descendants: DescendantProcess[]): void => {
+		for (const descendant of descendants) {
+			if (descendant.pid === rootPid || descendant.pid === process.pid) continue;
+			const key = `${descendant.pid} ${descendant.startTime}`;
+			if (ended.has(key)) continue;
+			ended.add(key);
 			try {
-				killDescendant(pid);
+				killDescendant(descendant);
 			} catch {
 				// Already gone, or not ours to end.
 			}
 		}
 	};
 
-	const before = safeList(list, rootPid);
+	const rootStartTime = safeStartTime(rootPid);
+	const before = safeList(list, rootPid, rootStartTime);
 	const result = killTarget();
 	endDescendants(before);
+	// Nothing keeps the number of a PID target once it is ended. Without its
+	// start time a later list could belong to another process.
+	if (typeof target === "number" && rootStartTime === undefined) return result;
 	for (let sweep = 1; sweep < DESCENDANT_SWEEPS; sweep++) {
-		const late = safeList(list, rootPid).filter((pid) => !ended.has(pid));
-		if (late.length === 0) break;
-		endDescendants(late);
+		endDescendants(safeList(list, rootPid, rootStartTime));
 	}
 	return result;
 }
@@ -103,9 +119,21 @@ function windowsTreeRoot(target: TerminableChild | number, trustHandle: boolean)
 	return typeof pid === "number" && pid > 0 && pid !== process.pid ? pid : undefined;
 }
 
-function safeList(list: (pid: number) => number[], pid: number): number[] {
+function safeStartTime(pid: number): string | undefined {
 	try {
-		return list(pid);
+		return processStartTime(pid);
+	} catch {
+		return undefined;
+	}
+}
+
+function safeList(
+	list: (pid: number, startTime?: string) => DescendantProcess[],
+	pid: number,
+	startTime: string | undefined,
+): DescendantProcess[] {
+	try {
+		return list(pid, startTime);
 	} catch {
 		// Native engine unavailable on this platform build: fall back to the
 		// target-only kill rather than failing the stop.

@@ -247,7 +247,8 @@ test("shutdown force-exits when an extension session_shutdown handler hangs", as
 
 	const pending = shutdown(host, {
 		hardExitMs: 50,
-		listDescendants: () => [orphanPid],
+		listDescendants: () => [{ pid: orphanPid }],
+		endDescendant: ({ pid }, signal) => recorder.events.push({ kind: "kill", pid, signal }),
 	});
 	pending.catch(() => {});
 	await new Promise((resolve) => setTimeout(resolve, 500));
@@ -275,6 +276,20 @@ test("exit_process shutdown completes and exits exactly once", async (t) => {
 	// graceful completion must have cancelled the timer.
 	await new Promise((resolve) => setTimeout(resolve, 300));
 	assert.deepEqual(recorder.events, [{ kind: "exit", code: 0 }]);
+});
+
+test("shutdown ends exactly the captured processes in both sweeps", async (t) => {
+	const recorder = recordProcessTeardown(t);
+	const captured = [{ pid: process.pid + 987_654, startTime: "1" }];
+	const ended: unknown[] = [];
+	await shutdown(makeHost({ stop() {} }), {
+		listDescendants: () => captured,
+		endDescendant: (descendant, signal) => ended.push([descendant, signal]),
+	});
+	// The start time must reach both sweeps: 500 ms later the number can belong
+	// to another program.
+	assert.deepEqual(ended, [[captured[0], "SIGTERM"], [captured[0], "SIGKILL"]]);
+	assert.deepEqual(recorder.events, [{ kind: "exit", code: 0 }], "nothing is ended by number alone");
 });
 
 test("stop_ui shutdown rethrows teardown errors without exiting", async (t) => {
@@ -333,7 +348,11 @@ test("shutdown still exits when a teardown step throws", async (t) => {
 		recorder.events.push({ kind: "terminal-stop" });
 	};
 
-	const pending = shutdown(host, { hardExitMs: 5_000, listDescendants: () => [orphanPid] });
+	const pending = shutdown(host, {
+		hardExitMs: 5_000,
+		listDescendants: () => [{ pid: orphanPid }],
+		endDescendant: ({ pid }, signal) => recorder.events.push({ kind: "kill", pid, signal }),
+	});
 	pending.catch(() => {});
 	await new Promise((resolve) => setTimeout(resolve, 100));
 	assert.equal(stopCalled, true, "the throwing teardown step must have been reached");
