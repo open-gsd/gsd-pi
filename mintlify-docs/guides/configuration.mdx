@@ -60,12 +60,12 @@ Tool API keys are stored globally in `~/.gsd/agent/auth.json`. Set them once wit
 
 | Tool | Environment variable | Purpose |
 |------|---------------------|---------|
-| Tavily Search | `TAVILY_API_KEY` | Web search for non-Anthropic models |
-| Brave Search | `BRAVE_API_KEY` | Web search for non-Anthropic models |
+| Tavily Search | `TAVILY_API_KEY` | Web search |
+| Brave Search | `BRAVE_API_KEY` | Web search |
 | SpecStream | `SPECSTREAM_API_KEY` | Web search, only if you choose it, for example with `/search-provider specstream`. `auto` never picks it |
 | Context7 Docs | `CONTEXT7_API_KEY` | Library documentation lookup |
 
-Anthropic models have built-in web search — no extra keys needed.
+Claude models on the Anthropic provider have built-in web search that needs no Brave or Tavily key. By default, GSD turns it on when you switch to one of them in the session, for example with `/model`. Selecting the model already in use does not count. To search before you switch, set a Brave or Tavily key. By default, built-in search then replaces your Brave or Tavily search. To keep that, set its key and `search_provider: brave` or `tavily` in `PREFERENCES.md`.
 
 ## MCP servers
 
