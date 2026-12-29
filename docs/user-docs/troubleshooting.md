@@ -20,6 +20,18 @@ It checks:
 - Disk-only orphan milestone stub directories
 - Preference parse and validation diagnostics (malformed `PREFERENCES.md` frontmatter or invalid settings)
 
+## Terminal setup status
+
+Run this read-only diagnostic in your normal terminal before changing keyboard settings:
+
+```bash
+gsd setup terminals --status
+```
+
+It reports terminal environment hints, conventional config-file locations (by recognisable label, not absolute path), selected declarations in local Ghostty or VS Code config, and optional manual checks. It does not negotiate keyboard protocols, identify the active terminal profile, execute config scripts, follow includes, print arbitrary config values, or change any settings. Where terminal identity is ambiguous, multiplexed, redirected or WSL, it inspects file metadata only; it skips config inspection on SSH. Linked paths and non-regular files are not inspected, and text reads are limited to 128 KiB per candidate.
+
+The command is opt-in; GSD does not interrupt first run or change its normal startup. Use the exact command above (or `gsd setup terminals --help`); there is no apply mode. For modified-key symptoms, review the [terminal setup guide](../../packages/pi-coding-agent/docs/terminal-setup.md) and test your current shortcuts before making manual changes. A declaration in a user config does not prove that the active profile uses it.
+
 ## Common Issues
 
 ### Upgrading from 1.23.0 to 1.24.0
