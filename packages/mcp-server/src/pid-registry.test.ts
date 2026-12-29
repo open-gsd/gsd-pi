@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import childProcess, { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import {
   chmodSync,
   existsSync,
@@ -920,6 +921,35 @@ describe('signalAutoLockPid', () => {
     assert.equal(signalAutoLockPid(lock(1, new Date().toISOString()), '/tmp/project', opts), 'already-dead');
   });
 
+  test('compares the Windows process start time with UTC lock times', { skip: process.platform !== 'win32' }, () => {
+    const startMs = Date.now() - process.uptime() * 1_000;
+    const options = { kill: () => {}, getProcessCwd: () => tmp };
+    // Check both sides of the one-minute tolerance to catch offsets east and west of UTC.
+    const current = lock(process.pid, new Date(startMs).toISOString());
+    const stale = lock(process.pid, new Date(startMs - 120_000).toISOString());
+    assert.equal(signalAutoLockPid(current, tmp, options), 'signaled');
+    assert.equal(signalAutoLockPid(stale, tmp, options), 'stale-lock');
+  });
+
+  test('checks the Windows child working directory independently of the caller', {
+    skip: process.platform !== 'win32',
+  }, async (t) => {
+    const childDir = mkdtempSync(join(tmpdir(), 'mcp-cwd-'));
+    const child = spawn(process.execPath, ['-e', 'process.stdin.resume()'], { cwd: childDir });
+    const closed = once(child, 'close');
+    t.after(async () => {
+      child.stdin.end();
+      await closed;
+      rmSync(childDir, { recursive: true, force: true });
+    });
+    await once(child, 'spawn');
+    assert.ok(child.pid);
+    const current = lock(child.pid, new Date().toISOString());
+    const options = { kill: () => {}, getProcessStartTime: () => Date.now() };
+    assert.equal(signalAutoLockPid(current, childDir, options), 'signaled');
+    assert.equal(signalAutoLockPid(current, process.cwd(), options), 'foreign-cwd');
+  });
+
   test('refuses to signal a recycled pid whose start time is after the lock', () => {
     const recorded = Date.now() - 1_000;
     const { opts, signals } = probes({ startMs: recorded + 120_000 });
@@ -928,6 +958,16 @@ describe('signalAutoLockPid', () => {
     // only the liveness probe (signal 0) may have been sent, never SIGTERM
     assert.ok(signals.every((s) => s.signal === 0));
   });
+
+  for (const cwd of ['/tmp/project', null]) {
+    test(`uses the shared process check with ${cwd ? 'known' : 'unknown'} cwd`, () => {
+      const recorded = Date.now();
+      const { opts, signals } = probes({ startMs: recorded, cwd });
+      const options = { ...opts, matchesProcess: () => false };
+      assert.equal(signalAutoLockPid(lock(7, new Date(recorded).toISOString()), '/tmp/project', options), 'unverified');
+      assert.deepEqual(signals, [{ pid: 7, signal: 0 }]);
+    });
+  }
 
   test('accepts a pid whose start time is within the skew window', () => {
     const recorded = Date.now() - 1_000;

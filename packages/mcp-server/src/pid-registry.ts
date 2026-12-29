@@ -291,7 +291,7 @@ function defaultGetProcessStartTime(pid: number): number | null {
           '-NoProfile',
           '-NonInteractive',
           '-Command',
-          `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}"; if ($p) { [int64](($p.CreationDate.ToUniversalTime() - [datetime]'1970-01-01T00:00:00Z').TotalMilliseconds) }`,
+          `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}"; if ($p) { [DateTimeOffset]::new($p.CreationDate.ToUniversalTime()).ToUnixTimeMilliseconds() }`,
         ],
         { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], ...PROCESS_QUERY_EXEC_OPTIONS },
       ).trim();
@@ -327,7 +327,7 @@ function defaultGetProcessCwd(pid: number): string | null {
           '-NoProfile',
           '-NonInteractive',
           '-Command',
-          `$pid=${pid};$t=@'
+          `$t=@'
 using System;using System.Runtime.InteropServices;using System.Text;
 public static class GsdProcCwd{
  [DllImport("kernel32.dll")] public static extern IntPtr OpenProcess(int a,bool b,int p);
@@ -350,12 +350,13 @@ public static class GsdProcCwd{
   if(!ReadProcessMemory(h,buf,ch,ch.Length,out rd))return null;
   return Encoding.Unicode.GetString(ch,0,len);}finally{CloseHandle(h);}}
 }
-'@;Add-Type -TypeDefinition $t -ErrorAction Stop;[GsdProcCwd]::G($pid)`,
+'@;Add-Type -TypeDefinition $t -ErrorAction Stop;[GsdProcCwd]::G(${pid})`,
         ],
         { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], ...PROCESS_QUERY_EXEC_OPTIONS },
       ).trim();
-      if (!out) return null;
-      return normalizeProcessCwd(out);
+      // Windows supplies a trailing separator. Only normalize a fully qualified target path.
+      const cwd = normalizeProcessCwd(out);
+      return /^(?:[a-z]:\\|\\\\)/i.test(cwd) ? resolve(cwd) : null;
     } catch {
       return null;
     }
@@ -649,6 +650,7 @@ function killPid(
 }
 
 export type SignalAutoLockPidOptions = {
+  matchesProcess?: (pid: number) => boolean;
   kill?: (pid: number, signal?: NodeJS.Signals | 0) => void;
   getProcessCwd?: (pid: number) => string | null;
   getProcessStartTime?: (pid: number) => number | null;
@@ -666,8 +668,7 @@ export type SignalAutoLockPidResult =
 /**
  * Verify and signal the PID recorded in a project's `.gsd/auto.lock`.
  *
- * The lock only records `pid` + `startedAt`; between write and read that PID
- * can be recycled by an unrelated process. Mirrors the killPid() policy above:
+ * Apply the shared process check when supplied. Mirrors the killPid() policy above:
  * refuse to signal unless the live process's start time is finite, positive,
  * and no later than the recorded one (within STALE_PID_START_SKEW_MS), and its
  * known cwd is rooted in the project directory. An unknown or invalid live
@@ -721,6 +722,7 @@ export function signalAutoLockPid(
   }
 
   try {
+    if (options.matchesProcess && !options.matchesProcess(pid)) return 'unverified';
     sendSignal(pid, 'SIGTERM');
   } catch (error) {
     return { error: error instanceof Error ? error.message : String(error) };

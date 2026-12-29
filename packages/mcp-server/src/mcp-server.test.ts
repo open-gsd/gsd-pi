@@ -15,7 +15,9 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join, resolve } from 'node:path';
-import { EventEmitter } from 'node:events';
+import { spawn } from 'node:child_process';
+import { EventEmitter, once } from 'node:events';
+import { registerHooks } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
 import { SessionManager } from './session-manager.js';
@@ -1653,6 +1655,77 @@ describe('createMcpServer tool registration', () => {
     await sm.cancelSessionByDir(projectDir);
     assert.equal(session.status, 'cancelled');
   });
+
+  for (const variant of ['standalone', 'legacy', 'current', 'different identity', 'different scope', 'null identity', 'check error']) {
+    it(`cancelSessionByDir applies the shared process check (${variant})`, { timeout: 15_000 }, async (t) => {
+      const dir = mkdtempSync(join(tmpdir(), 'mcp-cancel-'));
+      const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { cwd: dir, stdio: 'ignore' });
+      const exited = once(child, 'exit');
+      t.after(async () => {
+        if (child.exitCode === null && child.signalCode === null) child.kill();
+        await exited;
+        rmSync(dir, { recursive: true, force: true });
+      });
+      await once(child, 'spawn');
+      assert.ok(child.pid);
+      const lock: Record<string, unknown> = { pid: child.pid, startedAt: new Date().toISOString() };
+      if (variant === 'standalone') {
+        const hooks = registerHooks({
+          resolve(specifier, context, next) {
+            if (/\/process-start-identity\.[jt]s$/.test(specifier)) throw new Error('Extension unavailable');
+            return next(specifier, context);
+          },
+        });
+        t.after(() => hooks.deregister());
+        lock.processStartIdentity = null;
+      } else if (variant !== 'legacy') {
+        const { processStartIdentity, processScope } = await importNativeFixtureModule<{
+          processStartIdentity(pid: number): string | null;
+          processScope(): string | null;
+        }>('process-start-identity');
+        const identity = processStartIdentity(child.pid);
+        if (process.platform !== 'freebsd') assert.ok(identity);
+        lock.processStartIdentity = identity;
+        lock.processScope = processScope();
+        if (variant === 'different identity') lock.processStartIdentity = 'sha256:' + '0'.repeat(64);
+        if (variant === 'different scope') lock.processScope = 'other:pid:[0]';
+        if (variant === 'null identity') lock.processStartIdentity = null;
+      }
+      mkdirSync(join(dir, '.gsd'));
+      writeFileSync(join(dir, '.gsd', 'auto.lock'), JSON.stringify(lock));
+
+      if (variant === 'standalone' || variant === 'legacy' || (variant === 'current' && process.platform !== 'freebsd')) {
+        await sm.cancelSessionByDir(dir);
+        await exited;
+      } else {
+        let check: { checked: boolean } | undefined;
+        if (variant === 'check error') {
+          const source = `
+            export let checked = false;
+            export function readProcessStart() { return null; }
+            export function checkStoredProcess() { checked = true; throw new Error('Check failed'); }
+          `;
+          const url = `data:text/javascript,${encodeURIComponent(source)}`;
+          const hooks = registerHooks({
+            resolve(specifier, context, next) {
+              if (/\/process-start-identity\.[jt]s$/.test(specifier)) return { url, shortCircuit: true };
+              return next(specifier, context);
+            },
+          });
+          t.after(() => hooks.deregister());
+          check = await import(url);
+        }
+        const signals = check && t.mock.method(process, 'kill', () => true);
+        await assert.rejects(sm.cancelSessionByDir(dir), /Session not found for projectDir/);
+        if (variant === 'check error') {
+          assert.ok(check?.checked);
+          assert.deepEqual(signals?.mock.calls.map((call) => call.arguments), [[child.pid, 0]]);
+        }
+        assert.equal(child.exitCode, null);
+        assert.equal(child.signalCode, null);
+      }
+    });
+  }
 
   it('cancelSessionByDir supports Hermes gsd_cancel_by_project flow', async () => {
     const projectDir = resolve('/tmp/hermes-cancel-by-project');
