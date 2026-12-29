@@ -5,6 +5,7 @@ import { formatNoApiKeyFoundMessage, formatNoModelSelectedMessage } from "@gsd/p
 import { expandPromptTemplate } from "@gsd/pi-coding-agent/core/prompt-templates.js";
 import type { CustomMessage } from "@gsd/pi-coding-agent/core/messages.js";
 import { readFileSync } from "node:fs";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { stripFrontmatter } from "@gsd/pi-coding-agent/utils/frontmatter.js";
 import { sleep } from "@gsd/pi-coding-agent/utils/sleep.js";
 import type { PromptOptions } from "./agent-session-types.js";
@@ -16,6 +17,7 @@ import { setAgentSystemPrompt } from "../agent-system-prompt.js";
 import type { AgentSessionHost } from "./agent-session-host.js";
 
 type LogicalRun = {
+	context: symbol;
 	started: boolean;
 	settling: boolean;
 	cancelled: boolean;
@@ -36,9 +38,11 @@ type NoProgressTerminalRetryFingerprint = {
 export class AgentSessionPromptModule {
 	private lastNoProgressTerminalRetry: NoProgressTerminalRetryFingerprint | undefined;
 	private activeLogicalRun: LogicalRun | undefined;
+	private readonly logicalRunContext = new AsyncLocalStorage<symbol>();
 	private ownerTransitions = 0;
 	private ownerGeneration = 0;
 	private abortGeneration = 0;
+	private admissionGeneration = 0;
 
 	constructor(readonly host: AgentSessionHost) {}
 
@@ -62,8 +66,9 @@ export class AgentSessionPromptModule {
 		if (this.activeLogicalRun || this.host.isStreaming) throw new Error("Agent is already settling a run. Wait for completion.");
 		let resolve!: () => void;
 		const done = new Promise<void>(r => { resolve = r; });
-		const run: LogicalRun = { started: false, settling: false, cancelled: false, cancelRequested: false, done, resolve, unsubscribe: () => {} };
+		const run: LogicalRun = { context: this.logicalRunContext.getStore()!, started: false, settling: false, cancelled: false, cancelRequested: false, done, resolve, unsubscribe: () => {} };
 		this.activeLogicalRun = run;
+		this.admissionGeneration++;
 		this.host._lastAssistantMessage = undefined;
 		// The low-level lifecycle establishes that an actual run started and
 		// records its outcome; it does NOT decide session-level settlement.
@@ -109,24 +114,28 @@ export class AgentSessionPromptModule {
 		await emission;
 	}
 
-	async runAgentPrompt(messages: AgentMessage | AgentMessage[]): Promise<void> {
-		const run = this.beginLogicalRun();
-		try {
-			await this.executeAgentPrompt(messages, run);
-		} finally {
-			await this.finishLogicalRun(run);
-		}
+	runAgentPrompt(messages: AgentMessage | AgentMessage[]): Promise<void> {
+		return this.logicalRunContext.run(Symbol(), async () => {
+			const run = this.beginLogicalRun();
+			try {
+				await this.executeAgentPrompt(messages, run);
+			} finally {
+				await this.finishLogicalRun(run);
+			}
+		});
 	}
 
-	async continueAgentRun(): Promise<void> {
-		const run = this.beginLogicalRun();
-		try {
-			await this.host.agent.continue();
-			await this.continuePendingRuns(run);
-		} finally {
-			try { this.host.flushPendingBashMessages(); }
-			finally { await this.finishLogicalRun(run); }
-		}
+	continueAgentRun(): Promise<void> {
+		return this.logicalRunContext.run(Symbol(), async () => {
+			const run = this.beginLogicalRun();
+			try {
+				await this.host.agent.continue();
+				await this.continuePendingRuns(run);
+			} finally {
+				try { this.host.flushPendingBashMessages(); }
+				finally { await this.finishLogicalRun(run); }
+			}
+		});
 	}
 
 	private async executeAgentPrompt(messages: AgentMessage | AgentMessage[], run: LogicalRun): Promise<void> {
@@ -198,14 +207,44 @@ export class AgentSessionPromptModule {
 		return run?.cancelRequested ? false : await this.host.checkCompaction(msg);
 	}
 
-	async prompt(text: string, options?: PromptOptions): Promise<void> {
+	prompt(text: string, options?: PromptOptions): Promise<void> {
+		const callerContext = this.logicalRunContext.getStore();
+		// Preserve an active caller identity through nested handled commands,
+		// so a subsequent awaited ordinary prompt cannot wait on that owner.
+		const context = callerContext !== undefined && callerContext === this.activeLogicalRun?.context ? callerContext : Symbol();
+		return this.logicalRunContext.run(context, () => this.promptInternal(text, options, callerContext));
+	}
+
+	private async promptInternal(text: string, options: PromptOptions | undefined, callerContext: symbol | undefined): Promise<void> {
 		const generation = this.ownerGeneration;
 		const abortGeneration = this.abortGeneration;
+		let waitedAdmission: number | undefined;
 		const assertPromptCurrent = () => {
 			this.assertCurrentOwner(generation);
 			if (abortGeneration !== this.abortGeneration) throw new Error("Prompt cancelled before admission.");
+			if (waitedAdmission !== undefined && waitedAdmission !== this.admissionGeneration) {
+				throw new Error("Agent is already settling a run. Another prompt won admission.");
+			}
 		};
 		assertPromptCurrent();
+		// The low-level waitForIdle() is a supported consumer boundary, but
+		// automatic session work may still be draining. An independently
+		// requested ordinary prompt may wait once for that started owner.
+		// Do not defer extension commands, streaming requests, preflight
+		// overlaps, or an awaited call from that owner's own callback.
+		const priorOwner = this.activeLogicalRun;
+		if (priorOwner?.started && !this.host.isStreaming) {
+			const commandName = text.startsWith("/") ? text.slice(1).split(" ", 1)[0] : undefined;
+			const extensionCommand = commandName !== undefined && options?.expandPromptTemplates !== false &&
+				this.host._extensionRunner.getCommand(commandName);
+			if (!extensionCommand) {
+				if (callerContext === priorOwner.context) throw new Error("Agent is already settling a run. Wait for completion.");
+				waitedAdmission = this.admissionGeneration;
+				await priorOwner.done;
+				assertPromptCurrent();
+				if (this.activeLogicalRun || this.host.isStreaming) throw new Error("Agent is already settling a run. Wait for completion.");
+			}
+		}
 		// Lazy repair for the unknown/unknown placeholder (#2782): in
 		// interactive mode session_start providers register asynchronously, so
 		// the post-bindExtensions repair can still race the probe. Re-resolve

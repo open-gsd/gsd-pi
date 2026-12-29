@@ -388,3 +388,155 @@ test("whole-owner abort during async preflight prevents a same-generation late a
   assert.equal(h.provider.state.callCount, 0);
   assert.deepEqual(h.settled(), []);
 });
+
+function enableOrdinaryPrompt(h: ReturnType<typeof harness>) {
+  h.host.repairPlaceholderModel = async () => {};
+  h.host.beginTurnLatency = () => undefined;
+  h.host.finishTurnLatency = () => {};
+  h.host.findLastAssistantMessage = () => undefined;
+  Object.assign(h.host, {
+    modelRegistry: { hasConfiguredAuth: () => true },
+    _baseSystemPromptOptions: { customPrompt: "Fixture" },
+    _extensionRunner: {
+      ...h.host._extensionRunner,
+      hasHandlers: () => false,
+      emitBeforeAgentStart: async () => ({ systemPromptOptions: { customPrompt: "Fixture", cwd: process.cwd() } }),
+    },
+  });
+  return (text: string) => h.prompt.prompt(text, { expandPromptTemplates: false });
+}
+
+for (const streamingBehavior of [undefined, "followUp", "steer"] as const) {
+  test(`explicit prompt after low-level idle waits for prior settlement without overlapping (${streamingBehavior ?? "default"})`, async t => {
+    const h = harness();
+    enableOrdinaryPrompt(h);
+    h.provider.setResponses([success(), success()]);
+    let release!: () => void;
+    let reached!: () => void;
+    const inRecovery = new Promise<void>(resolve => { reached = resolve; });
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    t.after(release);
+    let checks = 0;
+    h.host.checkCompaction = async () => { if (checks++ === 0) { reached(); await blocked; } return false; };
+    const first = h.run();
+    await inRecovery;
+    await h.agent.waitForIdle();
+    const second = h.prompt.prompt("Next after idle", { expandPromptTemplates: false, streamingBehavior });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(h.provider.state.callCount, 1);
+    assert.equal(h.settled().length, 0);
+    release();
+    await Promise.all([first, second]);
+    assert.equal(h.provider.state.callCount, 2);
+    assert.deepEqual(h.observed.filter(e => ["agent_start", "agent_settled"].includes(e.type)).map(e => e.type),
+      ["agent_start", "agent_settled", "agent_start", "agent_settled"]);
+  });
+}
+
+test("an awaited same-owner ordinary prompt refuses reentry instead of deadlocking recovery", async () => {
+  const h = harness();
+  const prompt = enableOrdinaryPrompt(h);
+  h.provider.setResponses([success()]);
+  h.host.checkCompaction = async () => {
+    await assert.rejects(prompt("Reentrant"), /already settling/);
+    return false;
+  };
+  await h.run();
+  assert.equal(h.provider.state.callCount, 1);
+  assert.deepEqual(h.settled(), [{ type: "agent_settled", aborted: false }]);
+});
+
+for (const invalidation of ["abort", "transition"] as const) {
+  test(`idle explicit prompt waiting on prior settlement cannot outlive ${invalidation}`, async t => {
+    const h = harness();
+    const prompt = enableOrdinaryPrompt(h);
+    h.provider.setResponses([success(), success()]);
+    let release!: () => void;
+    let reached!: () => void;
+    const inRecovery = new Promise<void>(resolve => { reached = resolve; });
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    t.after(release);
+    h.host.checkCompaction = async () => { reached(); await blocked; return false; };
+    const first = h.run();
+    await inRecovery;
+    const second = assert.rejects(prompt("Stale prompt"), invalidation === "abort" ? /cancelled before admission/ : /owner is changing or changed/);
+    const abort = invalidation === "abort" ? h.prompt.abort("user") : undefined;
+    if (invalidation === "transition") h.prompt.noteOwnerTransition("starting");
+    release();
+    await Promise.all([first, second, abort]);
+    if (invalidation === "transition") h.prompt.noteOwnerTransition("settled");
+    assert.equal(h.provider.state.callCount, 1);
+    assert.equal(h.settled().length, 1);
+  });
+}
+
+test("concurrent explicit idle waiters cannot both take over the same settled owner", async t => {
+  const h = harness();
+  const prompt = enableOrdinaryPrompt(h);
+  h.provider.setResponses([success(), success(), success()]);
+  let release!: () => void;
+  let reached!: () => void;
+  const inRecovery = new Promise<void>(resolve => { reached = resolve; });
+  const blocked = new Promise<void>(resolve => { release = resolve; });
+  t.after(release);
+  let checks = 0;
+  h.host.checkCompaction = async () => { if (checks++ === 0) { reached(); await blocked; } return false; };
+  const first = h.run();
+  await inRecovery;
+  const next = prompt("Next");
+  const duplicate = assert.rejects(prompt("Concurrent contender"), /already processing|already settling/);
+  release();
+  await Promise.all([first, next, duplicate]);
+  assert.equal(h.provider.state.callCount, 2);
+  assert.equal(h.settled().length, 2);
+});
+
+test("handled command remains immediate during logical idle and preserves same-owner reentry rejection", async () => {
+  const h = harness();
+  const prompt = enableOrdinaryPrompt(h);
+  h.provider.setResponses([success()]);
+  let handled = false;
+  Object.assign(h.host._extensionRunner, {
+    getCommand(name: string) {
+      if (name !== "handled") return undefined;
+      return { async handler() { await assert.rejects(prompt("Nested ordinary prompt"), /already settling/); handled = true; } };
+    },
+    createCommandContext: () => ({}),
+  });
+  h.host.checkCompaction = async () => {
+    await h.prompt.prompt("/handled");
+    assert.equal(handled, true);
+    return false;
+  };
+  await h.run();
+  assert.equal(h.provider.state.callCount, 1);
+  assert.equal(h.settled().length, 1);
+});
+
+test("a delayed idle waiter cannot start after another contender already completed", async t => {
+  const h = harness();
+  const prompt = enableOrdinaryPrompt(h);
+  h.provider.setResponses([success(), success(), success()]);
+  let release!: () => void;
+  let reached!: () => void;
+  const inRecovery = new Promise<void>(resolve => { reached = resolve; });
+  const blocked = new Promise<void>(resolve => { release = resolve; });
+  t.after(release);
+  let resumeRepair!: () => void;
+  const delayedRepair = new Promise<void>(resolve => { resumeRepair = resolve; });
+  t.after(resumeRepair);
+  let repairs = 0;
+  h.host.repairPlaceholderModel = async () => { if (++repairs === 2) await delayedRepair; };
+  let checks = 0;
+  h.host.checkCompaction = async () => { if (checks++ === 0) { reached(); await blocked; } return false; };
+  const first = h.run();
+  await inRecovery;
+  const winner = prompt("Winner");
+  const contender = assert.rejects(prompt("Delayed contender"), /Another prompt won admission/);
+  release();
+  await Promise.all([first, winner]);
+  resumeRepair();
+  await contender;
+  assert.equal(h.provider.state.callCount, 2);
+  assert.equal(h.settled().length, 2);
+});
