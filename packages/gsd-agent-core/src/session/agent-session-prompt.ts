@@ -15,6 +15,18 @@ import {
 import { setAgentSystemPrompt } from "../agent-system-prompt.js";
 import type { AgentSessionHost } from "./agent-session-host.js";
 
+type LogicalRun = {
+	started: boolean;
+	settling: boolean;
+	cancelled: boolean;
+	cancelRequested: boolean;
+	lastSignal?: AbortSignal;
+	lastStopReason?: AssistantMessage["stopReason"];
+	unsubscribe: () => void;
+	done: Promise<void>;
+	resolve: () => void;
+};
+
 type NoProgressTerminalRetryFingerprint = {
 	errorKind: "terminated" | "timeout";
 	contextMessageCount: number;
@@ -23,10 +35,101 @@ type NoProgressTerminalRetryFingerprint = {
 
 export class AgentSessionPromptModule {
 	private lastNoProgressTerminalRetry: NoProgressTerminalRetryFingerprint | undefined;
+	private activeLogicalRun: LogicalRun | undefined;
+	private ownerTransitions = 0;
+	private ownerGeneration = 0;
+	private abortGeneration = 0;
 
 	constructor(readonly host: AgentSessionHost) {}
 
+	get isRunningLogicalTurn(): boolean {
+		return this.activeLogicalRun !== undefined && !this.activeLogicalRun.settling;
+	}
+
+	noteOwnerTransition(phase: "starting" | "settled"): void {
+		if (phase === "starting") this.ownerGeneration++;
+		this.ownerTransitions = phase === "starting" ? this.ownerTransitions + 1 : Math.max(0, this.ownerTransitions - 1);
+	}
+
+	private assertCurrentOwner(generation = this.ownerGeneration): void {
+		if (generation !== this.ownerGeneration || this.ownerTransitions > 0) {
+			throw new Error("Session owner is changing or changed. Retry after the transition finishes.");
+		}
+	}
+
+	private beginLogicalRun(generation = this.ownerGeneration): LogicalRun {
+		this.assertCurrentOwner(generation);
+		if (this.activeLogicalRun || this.host.isStreaming) throw new Error("Agent is already settling a run. Wait for completion.");
+		let resolve!: () => void;
+		const done = new Promise<void>(r => { resolve = r; });
+		const run: LogicalRun = { started: false, settling: false, cancelled: false, cancelRequested: false, done, resolve, unsubscribe: () => {} };
+		this.activeLogicalRun = run;
+		this.host._lastAssistantMessage = undefined;
+		// The low-level lifecycle establishes that an actual run started and
+		// records its outcome; it does NOT decide session-level settlement.
+		run.unsubscribe = this.host.agent.subscribe((event, signal) => {
+			if (this.activeLogicalRun !== run) return;
+			if (event.type === "agent_start") {
+				run.started = true;
+				run.lastSignal = signal;
+				run.lastStopReason = undefined;
+				// Retry-only cancellation is not a full owner abort. If legacy
+				// recovery starts an independent next attempt, its outcome wins.
+				run.cancelled = false;
+			} else if (event.type === "agent_end") {
+				run.started = true;
+				run.lastSignal = signal;
+				run.lastStopReason = event.messages.findLast((message): message is AssistantMessage => message.role === "assistant")?.stopReason;
+			}
+		});
+		return run;
+	}
+
+	private isLogicalRunCancelled(run: LogicalRun): boolean {
+		return run.cancelled || run.cancelRequested || Boolean(run.lastSignal?.aborted) || run.lastStopReason === "aborted";
+	}
+
+	private async finishLogicalRun(run: LogicalRun): Promise<void> {
+		if (this.activeLogicalRun !== run) return;
+		run.unsubscribe();
+		this.host._lastAssistantMessage = undefined;
+		// All provider calls and automatic post-run processing are now drained.
+		// Keep admission through synchronous notification dispatch to every
+		// listener. Once the event is visible, RPC clients may immediately
+		// admit a fresh run; async notification backpressure is no longer
+		// owner work and cannot strand a deferred explicit extension trigger.
+		run.settling = true;
+		let emission: void | Promise<void> = undefined;
+		try {
+			if (run.started) emission = this.host.emit({ type: "agent_settled", aborted: this.isLogicalRunCancelled(run) });
+		} finally {
+			this.activeLogicalRun = undefined;
+			run.resolve();
+		}
+		await emission;
+	}
+
 	async runAgentPrompt(messages: AgentMessage | AgentMessage[]): Promise<void> {
+		const run = this.beginLogicalRun();
+		try {
+			await this.executeAgentPrompt(messages, run);
+		} finally {
+			await this.finishLogicalRun(run);
+		}
+	}
+
+	async continueAgentRun(): Promise<void> {
+		const run = this.beginLogicalRun();
+		try {
+			await this.host.agent.continue();
+			await this.continuePendingRuns(run);
+		} finally {
+			try { this.host.flushPendingBashMessages(); }
+			finally { await this.finishLogicalRun(run); }
+		}
+	}
+
+	private async executeAgentPrompt(messages: AgentMessage | AgentMessage[], run: LogicalRun): Promise<void> {
 		const previousLatencyMark = this.host.agent.latencyMark;
 		this.host.agent.latencyMark = (phase, data) => {
 			previousLatencyMark?.(phase, data);
@@ -38,7 +141,7 @@ export class AgentSessionPromptModule {
 		};
 		try {
 			await this.host.agent.prompt(messages);
-			await this.continuePendingRuns();
+			await this.continuePendingRuns(run);
 		} finally {
 			this.host.agent.latencyMark = previousLatencyMark;
 			this.host.flushPendingBashMessages();
@@ -49,8 +152,17 @@ export class AgentSessionPromptModule {
 		return Boolean(await this.nextRun());
 	}
 
-	private async continuePendingRuns(): Promise<void> {
-		for (let next = await this.nextRun(); next; next = await this.nextRun()) {
+	private async continuePendingRuns(run: LogicalRun): Promise<void> {
+		while (!run.cancelRequested) {
+			const next = await this.nextRun(run);
+			if (run.cancelRequested) return;
+			// A queued message can arrive after the low-level end notification but
+			// before the attempt promise settles (e.g. behind a slow listener).
+			// Drain explicitly queued work only after a successful, non-aborted run.
+			const lateQueued = !next && !this.isLogicalRunCancelled(run) &&
+				run.lastStopReason !== undefined && run.lastStopReason !== "error" &&
+				this.host.agent.hasQueuedMessages();
+			if (!next && !lateQueued) return;
 			this.host._inAutoRetry = next === "retry";
 			try {
 				await this.host.agent.continue();
@@ -60,14 +172,14 @@ export class AgentSessionPromptModule {
 		}
 	}
 
-	private async nextRun(): Promise<boolean | "retry"> {
+	private async nextRun(run?: LogicalRun): Promise<boolean | "retry"> {
 		const msg = this.host._lastAssistantMessage;
 		this.host._lastAssistantMessage = undefined;
 		if (!msg) {
 			return false;
 		}
 
-		if (this.canPrepareRetry(msg) && (await this.prepareRetry(msg))) {
+		if (!run?.cancelRequested && this.canPrepareRetry(msg) && (await this.prepareRetry(msg))) {
 			return "retry";
 		}
 
@@ -81,22 +193,34 @@ export class AgentSessionPromptModule {
 			this.host._retryAttempt = 0;
 		}
 
-		return await this.host.checkCompaction(msg);
+		// Retry-only cancellation preserves the existing independent compaction
+		// recovery path. A full owner abort must prevent all automatic work.
+		return run?.cancelRequested ? false : await this.host.checkCompaction(msg);
 	}
 
 	async prompt(text: string, options?: PromptOptions): Promise<void> {
+		const generation = this.ownerGeneration;
+		const abortGeneration = this.abortGeneration;
+		const assertPromptCurrent = () => {
+			this.assertCurrentOwner(generation);
+			if (abortGeneration !== this.abortGeneration) throw new Error("Prompt cancelled before admission.");
+		};
+		assertPromptCurrent();
 		// Lazy repair for the unknown/unknown placeholder (#2782): in
 		// interactive mode session_start providers register asynchronously, so
 		// the post-bindExtensions repair can still race the probe. Re-resolve
 		// before the first turn that would otherwise stream against a
 		// provider-less placeholder. No-op once a real model is set.
 		await this.host.repairPlaceholderModel();
+		assertPromptCurrent();
 		const source = options?.source ?? "interactive";
 		const latency = this.host.beginTurnLatency({ source, trigger: "session.prompt" });
 		let latencyStatus: "completed" | "queued" | "handled" | "error" = "completed";
 		const expandPromptTemplates = options?.expandPromptTemplates ?? true;
 		const preflightResult = options?.preflightResult;
 		let messages: AgentMessage[] | undefined;
+		let logicalRun: LogicalRun | undefined;
+		let pendingNextTurnMessages: CustomMessage[] = [];
 
 		try {
 			this.host.markTurnLatency("session.prompt.enter", {
@@ -116,6 +240,7 @@ export class AgentSessionPromptModule {
 					preflightResult?.(true);
 					return;
 				}
+				assertPromptCurrent();
 				this.host.markTurnLatency("session.extension_command.miss");
 			}
 
@@ -135,6 +260,7 @@ export class AgentSessionPromptModule {
 					preflightResult?.(true);
 					return;
 				}
+				assertPromptCurrent();
 				if (inputResult.action === "transform") {
 					currentText = inputResult.text;
 					currentImages = inputResult.images ?? currentImages;
@@ -153,6 +279,7 @@ export class AgentSessionPromptModule {
 				});
 			}
 
+			assertPromptCurrent();
 			// If streaming, queue via steer() or followUp() based on option
 			if (this.host.isStreaming) {
 				if (!options?.streamingBehavior) {
@@ -197,20 +324,30 @@ export class AgentSessionPromptModule {
 				model: this.host.model.id,
 			});
 
+			// Own the whole session-level run before pre-prompt overflow recovery.
+			// Another prompt must not take over while the low-level agent is idle.
+			logicalRun = this.beginLogicalRun(generation);
+
 			// Check if we need to compact before sending (catches aborted responses)
 			const lastAssistant = this.host.findLastAssistantMessage();
 			this.host.markTurnLatency("session.compaction_check.start", { hasLastAssistant: !!lastAssistant });
-			if (lastAssistant && (await this.host.checkCompaction(lastAssistant, false))) {
+			if (lastAssistant && (await this.host.checkCompaction(lastAssistant, false)) && !logicalRun.cancelRequested) {
 				try {
 					this.host.markTurnLatency("session.compaction_continue.start");
 					await this.host.agent.continue();
-					await this.continuePendingRuns();
+					await this.continuePendingRuns(logicalRun);
 					this.host.markTurnLatency("session.compaction_continue.end");
 				} finally {
 					this.host.flushPendingBashMessages();
 				}
 			}
 			this.host.markTurnLatency("session.compaction_check.end");
+
+			if (logicalRun.cancelRequested) {
+				latencyStatus = "handled";
+				preflightResult?.(false);
+				return;
+			}
 
 			// Build messages array (custom message if any, then user message)
 			messages = [];
@@ -227,10 +364,8 @@ export class AgentSessionPromptModule {
 			});
 
 			// Inject any pending "nextTurn" messages as context alongside the user message
-			for (const msg of this.host._pendingNextTurnMessages) {
-				messages.push(msg);
-			}
-			this.host._pendingNextTurnMessages = [];
+			pendingNextTurnMessages = [...this.host._pendingNextTurnMessages];
+			for (const msg of pendingNextTurnMessages) messages.push(msg);
 
 			// Emit before_agent_start extension event
 			this.host.markTurnLatency("session.before_agent_start.start");
@@ -242,6 +377,12 @@ export class AgentSessionPromptModule {
 				{ messageType: "user", prompt: expandedText, images: currentImages },
 				systemPromptOptions,
 			);
+			if (logicalRun.cancelRequested) {
+				latencyStatus = "handled";
+				preflightResult?.(false);
+				return;
+			}
+			this.assertCurrentOwner(generation);
 			// Add all custom messages from extensions
 			if (result?.messages) {
 				for (const msg of result.messages) {
@@ -268,17 +409,24 @@ export class AgentSessionPromptModule {
 		} finally {
 			if (latencyStatus !== "completed" || !messages) {
 				this.host.finishTurnLatency(latencyStatus);
+				if (logicalRun) await this.finishLogicalRun(logicalRun);
 			}
 		}
 
-		if (!messages) {
+		if (!messages || !logicalRun) {
 			return;
 		}
 
-		preflightResult?.(true);
 		try {
+			preflightResult?.(true);
 			this.host.markTurnLatency("session.agent_run.start", { messages: messages.length });
-			await this.runAgentPrompt(messages);
+			if (!logicalRun.cancelRequested) {
+				// Consume only the captured messages at actual dispatch. A rejected
+				// or cancelled preflight must not lose pending next-turn context.
+				const consumed = new Set(pendingNextTurnMessages);
+				this.host._pendingNextTurnMessages = this.host._pendingNextTurnMessages.filter(message => !consumed.has(message));
+				await this.executeAgentPrompt(messages, logicalRun);
+			}
 			this.host.markTurnLatency("session.agent_run.end");
 		} catch (error) {
 			latencyStatus = "error";
@@ -288,6 +436,7 @@ export class AgentSessionPromptModule {
 			throw error;
 		} finally {
 			this.host.finishTurnLatency(latencyStatus);
+			await this.finishLogicalRun(logicalRun);
 		}
 	}
 
@@ -370,6 +519,7 @@ export class AgentSessionPromptModule {
 	}
 
 	async queueSteer(text: string, images?: ImageContent[]): Promise<void> {
+		this.assertCurrentOwner();
 		this.host._steeringMessages.push(text);
 		this.host.emitQueueUpdate();
 		const content: (TextContent | ImageContent)[] = [{ type: "text", text }];
@@ -384,6 +534,7 @@ export class AgentSessionPromptModule {
 	}
 
 	async queueFollowUp(text: string, images?: ImageContent[]): Promise<void> {
+		this.assertCurrentOwner();
 		this.host._followUpMessages.push(text);
 		this.host.emitQueueUpdate();
 		const content: (TextContent | ImageContent)[] = [{ type: "text", text }];
@@ -412,6 +563,7 @@ export class AgentSessionPromptModule {
 	async sendCustomMessage<T = unknown>(
 		message: Pick<CustomMessage<T>, "customType" | "content" | "display" | "details">,
 		options?: { triggerTurn?: boolean; deliverAs?: "steer" | "followUp" | "nextTurn" },
+		allowDeferredTrigger = false,
 	): Promise<void> {
 		const appMessage = {
 			role: "custom" as const,
@@ -430,6 +582,22 @@ export class AgentSessionPromptModule {
 				this.host.agent.steer(appMessage);
 			}
 		} else if (options?.triggerTurn) {
+			// A deferred extension recovery can intentionally request a fresh
+			// turn during the low-level idle gap. Do not lose that explicit
+			// trigger or let it overlap the logical owner. A full abort or
+			// owner replacement invalidates the deferred request.
+			const owner = this.activeLogicalRun;
+			const generation = this.ownerGeneration;
+			const abortGeneration = this.abortGeneration;
+			if (owner) {
+				// Only the non-awaitable pi.sendMessage runtime can defer. An
+				// awaited context.sendMessage inside the owner's own hook must
+				// not wait on itself and deadlock finalization.
+				if (!allowDeferredTrigger) throw new Error("Agent is already settling a run. Retry the extension turn after completion.");
+				await owner.done;
+				this.assertCurrentOwner(generation);
+				if (owner.cancelRequested || abortGeneration !== this.abortGeneration) throw new Error("Deferred extension turn cancelled with its prior owner.");
+			}
 			await this.runAgentPrompt(appMessage);
 		} else {
 			this.host.agent.state.messages.push(appMessage);
@@ -496,9 +664,25 @@ export class AgentSessionPromptModule {
 	}
 
 	async abort(origin?: AgentAbortOrigin): Promise<void> {
+		// Also invalidate explicitly deferred new turns which have not yet
+		// acquired an owner, including during asynchronous settlement delivery.
+		this.abortGeneration++;
+		const run = this.activeLogicalRun;
+		// The notification is already final. Waiting for the owner from one
+		// of its own settlement listeners would deadlock and cannot cancel work.
+		if (run?.settling) return;
+		if (run) {
+			run.cancelRequested = true;
+			this.host._autoCompactionAbortController?.abort();
+		}
 		this.abortRetry();
 		this.host.agent.abort(origin);
 		await this.host.agent.waitForIdle();
+		await run?.done;
+	}
+
+	noteAutoCompactionAbort(): void {
+		if (this.activeLogicalRun && this.host._autoCompactionAbortController) this.activeLogicalRun.cancelled = true;
 	}
 
 	isRetryableError(message: AssistantMessage): boolean {
@@ -544,26 +728,29 @@ export class AgentSessionPromptModule {
 
 		const delayMs = settings.baseDelayMs * 2 ** (this.host._retryAttempt - 1);
 
-		this.host.emit({
-			type: "auto_retry_start",
-			attempt: this.host._retryAttempt,
-			maxAttempts: settings.maxRetries,
-			delayMs,
-			errorMessage: message.errorMessage || "Unknown error",
-		});
-
-		// Remove error message from agent state (keep in session for history)
-		const messages = this.host.agent.state.messages;
-		if (messages.length > 0 && messages[messages.length - 1].role === "assistant") {
-			this.host.agent.state.messages = messages.slice(0, -1);
-		}
-
-		// Wait with exponential backoff (abortable)
-		this.host._retryAbortController = new AbortController();
+		// Install the controller before publishing the retry start so a listener
+		// can cancel synchronously, including in the low-level idle gap.
+		const controller = new AbortController();
+		this.host._retryAbortController = controller;
 		try {
-			await sleep(delayMs, this.host._retryAbortController.signal);
-		} catch {
-			// Aborted during sleep - emit end event so UI can clean up
+			this.host.emit({
+				type: "auto_retry_start",
+				attempt: this.host._retryAttempt,
+				maxAttempts: settings.maxRetries,
+				delayMs,
+				errorMessage: message.errorMessage || "Unknown error",
+			});
+
+			// Remove error message from agent state (keep in session for history).
+			const messages = this.host.agent.state.messages;
+			if (messages.length > 0 && messages[messages.length - 1].role === "assistant") {
+				this.host.agent.state.messages = messages.slice(0, -1);
+			}
+			await sleep(delayMs, controller.signal);
+		} catch (error) {
+			if (!controller.signal.aborted) throw error;
+			// Aborted during sleep - emit end event so UI can clean up.
+			if (this.activeLogicalRun) this.activeLogicalRun.cancelled = true;
 			const attempt = this.host._retryAttempt;
 			this.host._retryAttempt = 0;
 			this.host.emit({
@@ -634,6 +821,7 @@ export class AgentSessionPromptModule {
 	}
 
 	abortRetry(): void {
+		if (this.activeLogicalRun && this.host._retryAbortController) this.activeLogicalRun.cancelled = true;
 		this.host._retryAbortController?.abort();
 	}
 

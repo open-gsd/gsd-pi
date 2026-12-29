@@ -22,10 +22,9 @@ export class AgentSessionEventsModule {
 
 	emit(event: AgentSessionEvent): void | Promise<void> {
 		let pending: Promise<void>[] | undefined;
-		// Owner-transition events are lifecycle pairs (starting/settled). A listener that
-		// throws must not stop delivery to the others, or a later settled never reaches
-		// the footer and its counter stays open. Isolate each listener.
-		const lifecycle = event.type === "owner_generation_transition";
+		// Owner-transition pairs and final run settlement must reach every listener.
+		// Isolate a failing listener so a completion cannot be lost to other consumers.
+		const lifecycle = event.type === "owner_generation_transition" || event.type === "agent_settled";
 		for (const l of this.host._eventListeners) {
 			try {
 				const result = l(event);

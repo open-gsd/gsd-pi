@@ -268,7 +268,7 @@ export class AgentSessionExtensionsModule {
 		runner.bindCore(
 			{
 				sendMessage: (message, options) =>
-					this.host.sendCustomMessage(message, options).catch((err) => {
+					this.host.sendCustomMessage(message, options, true).catch((err) => {
 						runner.emitError({
 							extensionPath: "<runtime>",
 							event: "send_message",
@@ -314,7 +314,10 @@ export class AgentSessionExtensionsModule {
 				getThinkingLevel: () => this.host.thinkingLevel,
 				setThinkingLevel: (level, options) => this.host.setThinkingLevel(level, options),
 				retryLastTurn: () => {
-					void this.host.agent.continue();
+					void this.host.continueAgentRun().catch(error => runner.emitError({
+						extensionPath: "<runtime>", event: "retry_last_turn",
+						error: error instanceof Error ? error.message : String(error),
+					}));
 				},
 				getVisibleSkills: () => this.host._visibleSkillNames,
 				setVisibleSkills: (skillNames) => {
@@ -627,6 +630,7 @@ export class AgentSessionExtensionsModule {
 	async reload(): Promise<void> {
 		this.host.emit({ type: "owner_generation_transition", reason: "reload", phase: "starting" });
 		try {
+			if (this.host.isRunningLogicalTurn) await this.host.abort("programmatic");
 			const previousFlagValues = this.host._extensionRunner.getFlagValues();
 			await emitSessionShutdownEvent(this.host._extensionRunner, { type: "session_shutdown", reason: "reload" });
 			await this.host.settingsManager.reload();

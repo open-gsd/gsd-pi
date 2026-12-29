@@ -202,6 +202,10 @@ export class AgentSession implements AgentSessionHost {
 		return this.agent.state.isStreaming;
 	}
 
+	get isRunningLogicalTurn(): boolean {
+		return this._prompt.isRunningLogicalTurn;
+	}
+
 	get systemPrompt(): string {
 		return this.agent.state.systemPrompt;
 	}
@@ -300,8 +304,9 @@ export class AgentSession implements AgentSessionHost {
 	}
 
 	// AgentSessionHost cross-module surface
-	emit(event: AgentSessionEvent): void {
-		this._events.emit(event);
+	emit(event: AgentSessionEvent): void | Promise<void> {
+		if (event.type === "owner_generation_transition") this._prompt.noteOwnerTransition(event.phase);
+		return this._events.emit(event);
 	}
 
 	emitQueueUpdate(): void {
@@ -326,6 +331,10 @@ export class AgentSession implements AgentSessionHost {
 
 	runAgentPrompt(messages: AgentMessage | AgentMessage[]): Promise<void> {
 		return this._prompt.runAgentPrompt(messages);
+	}
+
+	continueAgentRun(): Promise<void> {
+		return this._prompt.continueAgentRun();
 	}
 
 	handlePostAgentRun(): Promise<boolean> {
@@ -448,8 +457,9 @@ export class AgentSession implements AgentSessionHost {
 	sendCustomMessage<T = unknown>(
 		message: Pick<CustomMessage<T>, "customType" | "content" | "display" | "details">,
 		options?: { triggerTurn?: boolean; deliverAs?: "steer" | "followUp" | "nextTurn" },
+		allowDeferredTrigger = false,
 	): Promise<void> {
-		return this._prompt.sendCustomMessage(message, options);
+		return this._prompt.sendCustomMessage(message, options, allowDeferredTrigger);
 	}
 
 	sendUserMessage(
@@ -514,6 +524,7 @@ export class AgentSession implements AgentSessionHost {
 	}
 
 	abortCompaction(): void {
+		this._prompt.noteAutoCompactionAbort();
 		this._compaction.abortCompaction();
 	}
 

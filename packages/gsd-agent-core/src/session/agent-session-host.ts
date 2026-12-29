@@ -105,6 +105,7 @@ export interface AgentSessionHost {
 	readonly model: Model<any> | undefined;
 	readonly thinkingLevel: ThinkingLevel;
 	readonly isStreaming: boolean;
+	readonly isRunningLogicalTurn: boolean;
 	readonly systemPrompt: string;
 	readonly state: AgentState;
 	readonly messages: AgentMessage[];
@@ -118,7 +119,7 @@ export interface AgentSessionHost {
 	readonly pendingMessageCount: number;
 
 	// Cross-module internal API
-	emit(event: AgentSessionEvent): void;
+	emit(event: AgentSessionEvent): void | Promise<void>;
 	emitQueueUpdate(): void;
 	beginTurnLatency(options?: BeginTurnLatencyOptions): TurnLatencyRecord | undefined;
 	markTurnLatency(phase: string, data?: Record<string, unknown>): void;
@@ -130,6 +131,7 @@ export interface AgentSessionHost {
 	isRetryableError(message: AssistantMessage): boolean;
 	canPrepareRetry(message: AssistantMessage): boolean;
 	runAgentPrompt(messages: AgentMessage | AgentMessage[]): Promise<void>;
+	continueAgentRun(): Promise<void>;
 	handlePostAgentRun(): Promise<boolean>;
 	flushPendingBashMessages(): void;
 	checkCompaction(assistantMessage: AssistantMessage, skipAbortedCheck?: boolean): Promise<boolean>;
@@ -162,6 +164,7 @@ export interface AgentSessionHost {
 	sendCustomMessage<T = unknown>(
 		message: Pick<CustomMessage<T>, "customType" | "content" | "display" | "details">,
 		options?: { triggerTurn?: boolean; deliverAs?: "steer" | "followUp" | "nextTurn" },
+		allowDeferredTrigger?: boolean,
 	): Promise<void>;
 	sendUserMessage(
 		content: string | (TextContent | ImageContent)[],

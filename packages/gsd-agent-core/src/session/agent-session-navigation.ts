@@ -33,7 +33,7 @@ export class AgentSessionNavigationModule {
 	}
 
 	async settleCurrentTurnForSessionTransition(): Promise<void> {
-		if (!this.host.agent.state.isStreaming) {
+		if (!this.host.agent.state.isStreaming && !this.host.isRunningLogicalTurn) {
 			this.host.abortRetry();
 			await this.host.agent.waitForIdle();
 			return;
@@ -221,6 +221,7 @@ export class AgentSessionNavigationModule {
 
 		this.host.emit({ type: "owner_generation_transition", reason: "fork", phase: "starting" });
 		try {
+			if (this.host.isRunningLogicalTurn) await this.settleCurrentTurnForSessionTransition();
 			this.host._pendingNextTurnMessages = [];
 
 			if (!selectedEntry.parentId) {
