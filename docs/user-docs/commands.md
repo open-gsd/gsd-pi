@@ -811,7 +811,7 @@ There is no separate `autonomous` alias: `/gsd auto` is the autonomous entry poi
 | `gsd --no-session` | Disable session persistence |
 | `gsd --extension <path>` | Load an additional extension (can be repeated) |
 | `gsd --append-system-prompt <text>` | Append text to the system prompt |
-| `gsd --tools <list>` | Comma-separated GSD tool names for print, JSON, RPC and MCP modes. An empty list selects no GSD tools. Omit the flag or include `*` for defaults. |
+| `gsd --tools <list>` | Comma-separated GSD tool names for the terminal interface and print, JSON, RPC and MCP modes. An empty list selects no GSD tools. Omit the flag or include `*` for defaults. |
 | `gsd --version` (`-v`) | Print version and exit |
 | `gsd --help` (`-h`) | Print help and exit |
 | `gsd sessions` | Interactive session picker — list all saved sessions for the current directory and choose one to resume |

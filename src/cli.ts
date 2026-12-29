@@ -180,6 +180,18 @@ async function reapplyValidatedModelOnFallback(
   }
 }
 
+async function resolveCliTools(names: string[] | undefined): Promise<string[] | undefined> {
+  if (!names || names.includes('*')) return undefined
+  const { allTools } = await import('@gsd/pi-coding-agent/core/tools/index.js')
+  const { CLAUDE_CODE_TOOL_ALIASES, resolveAgentToolName } = await import('@gsd/pi-ai/utils/tool-shims')
+  return names.map(name => {
+    const lower = name.toLowerCase()
+    // Only resolve known aliases. Other names may be case-sensitive or MCP-qualified.
+    if (Object.hasOwn(CLAUDE_CODE_TOOL_ALIASES, lower)) return resolveAgentToolName(name)
+    return allTools.find(tool => tool === lower) ?? name
+  })
+}
+
 let cliFlags: ReturnType<typeof parseCliArgs>
 try {
   cliFlags = parseCliArgs(process.argv)
@@ -813,17 +825,7 @@ if (isPrintMode) {
   })
 
   const mode = cliFlags.mode || 'text'
-  let tools: string[] | undefined
-  if (cliFlags.tools && !cliFlags.tools.includes('*')) {
-    const { allTools } = await import('@gsd/pi-coding-agent/core/tools/index.js')
-    const { CLAUDE_CODE_TOOL_ALIASES, resolveAgentToolName } = await import('@gsd/pi-ai/utils/tool-shims')
-    tools = cliFlags.tools.map(name => {
-      const lower = name.toLowerCase()
-      // Only resolve known aliases. Other names may be case-sensitive or MCP-qualified.
-      if (Object.hasOwn(CLAUDE_CODE_TOOL_ALIASES, lower)) return resolveAgentToolName(name)
-      return allTools.find(tool => tool === lower) ?? name
-    })
-  }
+  const tools = await resolveCliTools(cliFlags.tools)
   const { session, extensionsResult, modelFallbackMessage } = await createAgentSession({
     authStorage,
     modelRegistry,
@@ -1000,6 +1002,7 @@ const { session, extensionsResult, modelFallbackMessage: interactiveFallbackMsg 
   settingsManager,
   sessionManager,
   resourceLoader,
+  tools: await resolveCliTools(cliFlags.tools),
 })
 markStartup('createAgentSession')
 
