@@ -327,7 +327,7 @@ function defaultGetProcessCwd(pid: number): string | null {
           '-NoProfile',
           '-NonInteractive',
           '-Command',
-          `$pid=${pid};$t=@'
+          `$t=@'
 using System;using System.Runtime.InteropServices;using System.Text;
 public static class GsdProcCwd{
  [DllImport("kernel32.dll")] public static extern IntPtr OpenProcess(int a,bool b,int p);
@@ -350,12 +350,13 @@ public static class GsdProcCwd{
   if(!ReadProcessMemory(h,buf,ch,ch.Length,out rd))return null;
   return Encoding.Unicode.GetString(ch,0,len);}finally{CloseHandle(h);}}
 }
-'@;Add-Type -TypeDefinition $t -ErrorAction Stop;[GsdProcCwd]::G($pid)`,
+'@;Add-Type -TypeDefinition $t -ErrorAction Stop;[GsdProcCwd]::G(${pid})`,
         ],
         { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], ...PROCESS_QUERY_EXEC_OPTIONS },
       ).trim();
-      if (!out) return null;
-      return normalizeProcessCwd(out);
+      // Windows supplies a trailing separator. Only normalize a fully qualified target path.
+      const cwd = normalizeProcessCwd(out);
+      return /^(?:[a-z]:\\|\\\\)/i.test(cwd) ? resolve(cwd) : null;
     } catch {
       return null;
     }

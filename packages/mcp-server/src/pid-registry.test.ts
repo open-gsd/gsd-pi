@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import childProcess, { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import {
   chmodSync,
   existsSync,
@@ -928,6 +929,25 @@ describe('signalAutoLockPid', () => {
     const stale = lock(process.pid, new Date(startMs - 120_000).toISOString());
     assert.equal(signalAutoLockPid(current, tmp, options), 'signaled');
     assert.equal(signalAutoLockPid(stale, tmp, options), 'stale-lock');
+  });
+
+  test('checks the Windows child working directory independently of the caller', {
+    skip: process.platform !== 'win32',
+  }, async (t) => {
+    const childDir = mkdtempSync(join(tmpdir(), 'mcp-cwd-'));
+    const child = spawn(process.execPath, ['-e', 'process.stdin.resume()'], { cwd: childDir });
+    const closed = once(child, 'close');
+    t.after(async () => {
+      child.stdin.end();
+      await closed;
+      rmSync(childDir, { recursive: true, force: true });
+    });
+    await once(child, 'spawn');
+    assert.ok(child.pid);
+    const current = lock(child.pid, new Date().toISOString());
+    const options = { kill: () => {}, getProcessStartTime: () => Date.now() };
+    assert.equal(signalAutoLockPid(current, childDir, options), 'signaled');
+    assert.equal(signalAutoLockPid(current, process.cwd(), options), 'foreign-cwd');
   });
 
   test('refuses to signal a recycled pid whose start time is after the lock', () => {
