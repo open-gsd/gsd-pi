@@ -321,6 +321,9 @@ jobs:
           export GSD_SMOKE_BINARY
           pnpm run test:live-regression
 
+      - name: Check external CLI providers against the installed package
+        run: GSD_SMOKE_BINARY="$(which gsd)" pnpm run test:e2e:external-cli
+
       - name: Build auto-mode acceptance bed helpers
         run: pnpm run build:core
 
@@ -640,6 +643,9 @@ jobs:
           GSD_SMOKE_BINARY="$(pwd)/dist/loader.js"
           export GSD_SMOKE_BINARY
           pnpm run test:live-regression
+
+      - name: Check external CLI providers against the release build
+        run: GSD_SMOKE_BINARY="$(pwd)/dist/loader.js" pnpm run test:e2e:external-cli
 
       - name: Download native artifacts
         uses: actions/download-artifact@v8.0.2
