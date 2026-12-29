@@ -38,11 +38,11 @@ export class AgentSessionCompactionModule {
 
 	async compact(customInstructions?: string): Promise<CompactionResult> {
 		this.host.disconnectFromAgent();
-		await this.host.abort();
-		this.host._compactionAbortController = new AbortController();
-		this.host.emit({ type: "compaction_start", reason: "manual" });
-
 		try {
+			await this.host.abort();
+			this.host._compactionAbortController = new AbortController();
+			this.host.emit({ type: "compaction_start", reason: "manual" });
+
 			if (!this.host.model) {
 				throw new Error(formatNoModelSelectedMessage());
 			}
@@ -179,7 +179,10 @@ export class AgentSessionCompactionModule {
 
 	abortCompaction(): void {
 		this.host._compactionAbortController?.abort();
-		this.host._autoCompactionAbortController?.abort();
+		if (this.host._autoCompactionAbortController) {
+			this.host._promptRun?.stop();
+			this.host._autoCompactionAbortController.abort();
+		}
 	}
 
 	abortBranchSummary(): void {
@@ -266,10 +269,12 @@ export class AgentSessionCompactionModule {
 	async runAutoCompaction(reason: "overflow" | "threshold", willRetry: boolean): Promise<boolean> {
 		const settings = this.host.settingsManager.getCompactionSettings();
 
-		this.host.emit({ type: "compaction_start", reason });
+		// A start listener can cancel synchronously. Preserve start listener errors.
 		this.host._autoCompactionAbortController = new AbortController();
-
+		let started = false;
 		try {
+			this.host.emit({ type: "compaction_start", reason });
+			started = true;
 			if (!this.host.model) {
 				this.host.emit({
 					type: "compaction_end",
@@ -432,6 +437,7 @@ export class AgentSessionCompactionModule {
 			// Continue once so queued messages are delivered.
 			return this.host.agent.hasQueuedMessages();
 		} catch (error) {
+			if (!started) throw error;
 			const errorMessage = error instanceof Error ? error.message : "compaction failed";
 			this.host.emit({
 				type: "compaction_end",
