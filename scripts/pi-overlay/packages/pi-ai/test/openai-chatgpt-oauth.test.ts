@@ -1,8 +1,9 @@
-import { request } from "node:http";
+import http, { request, type Server } from "node:http";
+import { syncBuiltinESMExports } from "node:module";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { generateKeyPair, exportJWK, SignJWT, type JWK, type JWTPayload } from "jose";
 import { openaiChatGPTOAuth } from "../src/auth/oauth/openai-chatgpt.js";
-import type { OAuthCredential, ProviderAuthInteraction } from "../src/auth/types.js";
+import { ChatGPTTerminalRefreshError, type OAuthCredential, type ProviderAuthInteraction } from "../src/auth/types.js";
 import { InMemoryCredentialStore } from "../src/auth/credential-store.js";
 import { createModels } from "../src/models.js";
 import { openaiProvider } from "../src/providers/openai.js";
@@ -115,6 +116,50 @@ describe("OpenAI ChatGPT OAuth", () => {
 	afterEach(() => {
 		vi.unstubAllGlobals();
 		activeNonce = undefined;
+	});
+
+	function captureCallbackListener() {
+		const original = http.createServer;
+		let server: Server | undefined;
+		const spy = vi.spyOn(http, "createServer").mockImplementation(((...args: Parameters<typeof original>) => {
+			server = original(...args);
+			return server;
+		}) as typeof original);
+		syncBuiltinESMExports();
+		return { get server() { return server; }, close() { server?.close(); server?.closeAllConnections(); spy.mockRestore(); syncBuiltinESMExports(); } };
+	}
+
+	it("closes initial callback listener if notifying the host throws synchronously", async () => {
+		const capture = captureCallbackListener();
+		const fetchMock = stubTokenEndpoint(tokenResponse());
+		try {
+			await expect(openaiChatGPTOAuth.login({ signal: neverAbortedSignal,
+				notify() { throw new Error("fixture notification failed"); },
+				prompt: async () => { throw new Error("unexpected prompt"); },
+			}, { getDeviceId: () => DEVICE_ID })).rejects.toThrow("fixture notification failed");
+			expect(capture.server).toBeDefined();
+			expect(capture.server!.listening).toBe(false);
+			expect(fetchMock).not.toHaveBeenCalled();
+		} finally { capture.close(); }
+	});
+
+	it("initial cancel closes listener even when the prompt ignores its abort signal", async () => {
+		const capture = captureCallbackListener();
+		const fetchMock = stubTokenEndpoint(tokenResponse());
+		const controller = new AbortController();
+		let timeout: ReturnType<typeof setTimeout> | undefined;
+		try {
+			const login = openaiChatGPTOAuth.login({ signal: controller.signal,
+				notify() {}, prompt: async () => { controller.abort(); return new Promise<string>(() => {}); },
+			}, { getDeviceId: () => DEVICE_ID });
+			const fallback = new Promise((resolve) => { timeout = setTimeout(() => resolve("timeout"), 500); });
+			const result = await Promise.race([login.catch((error) => error), fallback]);
+			expect(result).toBeInstanceOf(Error);
+			expect((result as Error).message).toContain("Login cancelled");
+			expect(capture.server).toBeDefined();
+			expect(capture.server!.listening).toBe(false);
+			expect(fetchMock).not.toHaveBeenCalled();
+		} finally { clearTimeout(timeout); capture.close(); }
 	});
 
 	it("registers a user-owned client and stores its issued ID and granted scopes", async () => {
@@ -350,15 +395,43 @@ describe("OpenAI ChatGPT OAuth", () => {
 		expect(credential.subject).toBe(SUBJECT);
 	});
 
-	it("rejects direct credentials lacking a verified registration without contacting the provider", async () => {
+	it("strict preview refuses legacy generic credentials, while the existing generic route remains usable", async () => {
 		const fetchMock = stubTokenEndpoint(tokenResponse());
 		const legacy: OAuthCredential = { type: "oauth", access: "old-access", refresh: "old-refresh", expires: 0, clientId: "oaiapp_existing", scopes: REQUIRED_SCOPE.split(" ") };
-		await expect(openaiChatGPTOAuth.refresh(legacy, neverAbortedSignal)).rejects.toThrow("registration is not verified");
-		await expect(openaiChatGPTOAuth.toAuth(legacy)).rejects.toThrow("registration is not verified");
+		await expect(openaiChatGPTOAuth.strictAuth.refresh(legacy, neverAbortedSignal)).rejects.toThrow("registration is not verified");
+		await expect(openaiChatGPTOAuth.strictAuth.toAuth(legacy)).rejects.toThrow("registration is not verified");
 		expect(fetchMock).not.toHaveBeenCalled();
+		const generic = openaiProvider().auth.oauth!;
+		await expect(generic.toAuth(legacy)).resolves.toEqual({ apiKey: "old-access" });
+		const refreshed = await generic.refresh(legacy, neverAbortedSignal);
+		expect(refreshed).toMatchObject({ access: "access-token", refresh: "refresh-token", clientId: "oaiapp_existing" });
+		expect(refreshed).not.toHaveProperty("subject");
+		await expect(openaiChatGPTOAuth.strictAuth.toAuth(refreshed)).rejects.toThrow("registration is not verified");
+		expect(fetchMock).toHaveBeenCalledTimes(1);
+		const damaged = { ...legacy, subject: "fixture-subject" };
+		await expect(generic.toAuth(damaged)).rejects.toThrow("registration is not verified");
+		await expect(generic.refresh(damaged, neverAbortedSignal)).rejects.toThrow("registration is not verified");
+		expect(fetchMock).toHaveBeenCalledTimes(1);
 	});
 
-	it("validates a replacement refresh ID token without a required nonce and cannot switch accounts", async () => {
+	it.each(["invalid_grant", "invalid_refresh_token", "token_expired", "refresh_token_expired", "refresh_token_invalidated", "refresh_token_reused"])("classifies documented terminal refresh %s without exposing description", async (code) => {
+	const original = await connectedCredential();
+	vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({ error: code, error_description: "dummy-secret-description" }, 400)));
+	const error = await openaiChatGPTOAuth.refresh(original, neverAbortedSignal).catch((err) => err);
+	expect(error).toBeInstanceOf(ChatGPTTerminalRefreshError);
+	expect(error.code).toBe(code);
+	expect(error.message).not.toContain("dummy-secret-description");
+});
+
+it.each([["invalid_client", 400], ["unknown", 400], ["invalid_grant", 503], ["invalid_grant", 200]])("does not infer terminal refresh from %s HTTP %s", async (code, status) => {
+	const original = await connectedCredential();
+	vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({ error: code }, Number(status))));
+	const error = await openaiChatGPTOAuth.refresh(original, neverAbortedSignal).catch((err) => err);
+	expect(error).toBeInstanceOf(Error);
+	expect(error).not.toBeInstanceOf(ChatGPTTerminalRefreshError);
+});
+
+it("validates a replacement refresh ID token without a required nonce and cannot switch accounts", async () => {
 		const original = await connectedCredential();
 		const response = { ...tokenResponse(), id_token: await signedIdentity("oaiapp_existing", undefined) };
 		stubTokenEndpoint(response);

@@ -42,6 +42,19 @@ export interface CredentialInfo {
 	type: Credential["type"];
 }
 
+/** Only documented unusable ChatGPT refresh grants trigger local disconnection. */
+export const CHATGPT_TERMINAL_REFRESH_CODES = [
+	"invalid_grant", "invalid_refresh_token", "token_expired", "refresh_token_expired",
+	"refresh_token_invalidated", "refresh_token_reused",
+] as const;
+export type ChatGPTTerminalRefreshCode = typeof CHATGPT_TERMINAL_REFRESH_CODES[number];
+export class ChatGPTTerminalRefreshError extends Error {
+	constructor(readonly code: ChatGPTTerminalRefreshCode) {
+		super("ChatGPT session must be reconnected");
+		this.name = "ChatGPTTerminalRefreshError";
+	}
+}
+
 /** Optional cancellation for public auth and credential operations. */
 export interface AuthOperationOptions {
 	signal?: AbortSignal;
@@ -255,6 +268,8 @@ export type ChatGPTReauthorizePlan = (
 	requestPlanConsent?: boolean,
 ) => Promise<ChatGPTPlanSignIn>;
 export interface ChatGPTPlanOAuth extends OAuthAuth {
+	/** Dedicated preview auth never accepts pre-verification generic credentials. */
+	strictAuth: OAuthAuth;
 	reauthorize: ChatGPTReauthorize;
 	registerPlan: ChatGPTRegisterPlan;
 	reauthorizePlan: ChatGPTReauthorizePlan;

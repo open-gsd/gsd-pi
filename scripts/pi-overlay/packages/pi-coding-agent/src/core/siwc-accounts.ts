@@ -5,10 +5,10 @@
  * The future host must opt into this mode and consume only account-bound data.
  */
 import {
-	createAssistantMessageEventStream, normalizeContext, type AssistantMessageEventStream,
+	ChatGPTTerminalRefreshError, createAssistantMessageEventStream, normalizeContext, type AssistantMessageEventStream,
 	type AssistantMessage, type Model, type ChatGPTRegistration, type ChatGPTReturningInteraction, type ChatGPTReauthorize, type ChatGPTPlanSignIn, type ChatGPTRegisterPlan, type ChatGPTReauthorizePlan, type Context, type LoginOptions, type OAuthAuth, type OAuthCredential, type ProviderAuthInteraction,
 } from "@gsd/pi-ai";
-import { openaiProvider, registerChatGPTPlan, reauthorizeChatGPTPlan } from "@gsd/pi-ai/providers/openai";
+import { openaiProvider, registerChatGPTPlan, reauthorizeChatGPTPlan, strictChatGPTPlanAuth } from "@gsd/pi-ai/providers/openai";
 import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { getAgentDir } from "../config.js";
@@ -189,15 +189,62 @@ const SAFE_ERROR_CODES = new Set([
 	"subscription_sharing_usage_unavailable", "subscription_sharing_unsupported_capability",
 	"subscription_sharing_route_not_supported", "subscription_sharing_invalid_user",
 	"chatpass_v2_scope_not_authorized", "chatpass_v2_invalid_authorization_context",
-	"subscription_sharing_user_unavailable",
+	"subscription_sharing_user_unavailable", "subscription_sharing_workplace_individual_usage_limit_exceeded",
 ]);
+const CATALOG_INVALIDATING_CODES = new Set([
+	"subscription_sharing_user_not_eligible", "subscription_sharing_usage_limit_exceeded",
+	"subscription_sharing_invalid_user", "chatpass_v2_scope_not_authorized",
+	"chatpass_v2_invalid_authorization_context", "subscription_sharing_workplace_individual_usage_limit_exceeded",
+]);
+const SAFE_RESPONSE_FIELDS = /^(input|model|tools|tool_choice|service_tier|reasoning|store|stream|instructions|background|conversation|max_output_tokens|max_tool_calls|metadata|moderation|multi_agent|prompt|prompt_cache_retention|safety_identifier|temperature|top_logprobs|top_p|truncation|user|previous_response_id)(?:[.][a-z_]{1,24}|\[\d{1,4}\]){0,6}$/;
 
-async function safeAdmissionDiagnostic(response: Response): Promise<string> {
-	const fields = [`HTTP ${response.status}`];
+/** Only bounded, documented machine-readable fields may leave the provider boundary. */
+export interface ChatGPTFailureDiagnostic {
+	status?: number;
+	requestId?: string;
+	shape?: "responses_error" | "direct_admission_detail" | "stream_error";
+	terminal?: "response.failed" | "response.incomplete" | "error";
+	code?: string;
+	param?: string;
+	incompleteReason?: "max_output_tokens" | "content_filter";
+}
+function record(value: unknown): Record<string, unknown> | undefined {
+	return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+}
+function safeErrorFields(value: unknown): Pick<ChatGPTFailureDiagnostic, "code" | "param"> {
+	const error = record(value);
+	return {
+		...(typeof error?.code === "string" && SAFE_ERROR_CODES.has(error.code) ? { code: error.code } : {}),
+		...(typeof error?.param === "string" && SAFE_RESPONSE_FIELDS.test(error.param) ? { param: error.param } : {}),
+	};
+}
+function responseDiagnostic(response: Response): ChatGPTFailureDiagnostic {
 	const id = response.headers.get("x-request-id");
-	if (id && /^req_[a-zA-Z0-9_-]{1,128}$/.test(id)) fields.push(`request ${id}`);
+	return { status: response.status, ...(id && /^req_[a-zA-Z0-9_-]{1,128}$/.test(id) ? { requestId: id } : {}) };
+}
+/** Format only known bounded diagnostic data, including at the UI boundary. */
+export function formatChatGPTDiagnostic(value: unknown): string | undefined {
+	const diagnostic = record(value);
+	if (!diagnostic) return undefined;
+	const fields: string[] = [];
+	if (typeof diagnostic.status === "number" && Number.isInteger(diagnostic.status) && diagnostic.status >= 100 && diagnostic.status <= 599) fields.push(`HTTP ${diagnostic.status}`);
+	if (typeof diagnostic.requestId === "string" && /^req_[a-zA-Z0-9_-]{1,128}$/.test(diagnostic.requestId)) fields.push(`request ${diagnostic.requestId}`);
+	if (diagnostic.shape === "responses_error") fields.push("Responses error");
+	else if (diagnostic.shape === "direct_admission_detail") fields.push("direct admission detail");
+	else if (diagnostic.shape === "stream_error") fields.push("Responses stream error");
+	if (diagnostic.terminal === "response.failed" || diagnostic.terminal === "response.incomplete" || diagnostic.terminal === "error") fields.push(diagnostic.terminal);
+	const { code, param } = safeErrorFields(diagnostic);
+	if (code) fields.push(code);
+	if (code === "subscription_sharing_usage_limit_exceeded" || code === "subscription_sharing_workplace_individual_usage_limit_exceeded") fields.push("Review ChatGPT usage at https://chatgpt.com/settings/usage");
+	if (param) fields.push(`field ${param}`);
+	if (diagnostic.incompleteReason === "max_output_tokens" || diagnostic.incompleteReason === "content_filter") fields.push(diagnostic.incompleteReason);
+	return fields.length ? fields.join("; ") : undefined;
+}
+
+async function safeAdmissionDiagnostic(response: Response): Promise<ChatGPTFailureDiagnostic> {
+	const diagnostic = responseDiagnostic(response);
 	const reader = response.body?.getReader();
-	if (!reader) return fields.join("; ");
+	if (!reader) return diagnostic;
 	try {
 		const chunks: Uint8Array[] = [];
 		let size = 0;
@@ -205,27 +252,48 @@ async function safeAdmissionDiagnostic(response: Response): Promise<string> {
 			const { value, done } = await reader.read();
 			if (done) break;
 			size += value.byteLength;
-			if (size > 64 * 1024) { await reader.cancel(); return fields.join("; "); }
+			if (size > 64 * 1024) { await reader.cancel(); return diagnostic; }
 			chunks.push(value);
 		}
-		const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-		if (body && typeof body === "object" && body.error && typeof body.error === "object") {
-			fields.push("Responses error");
-			const code = body.error.code;
-			if (SAFE_ERROR_CODES.has(code)) {
-				fields.push(code);
-				if (code === "subscription_sharing_usage_limit_exceeded") fields.push("Review ChatGPT usage at https://chatgpt.com/settings/usage");
-			}
-			// Only known field identifiers, no arbitrary provider text or credentials.
-			if (typeof body.error.param === "string" && /^(input|model|tools|service_tier|reasoning|store|stream)([.][a-z_]{1,24})?$/.test(body.error.param)) {
-				fields.push(`field ${body.error.param}`);
-			}
-		} else if (body && typeof body === "object" && "detail" in body) {
-			fields.push("direct admission detail");
-		}
+		const body = record(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+		if (record(body?.error)) return { ...diagnostic, shape: "responses_error", ...safeErrorFields(body?.error) };
+		if (body && "detail" in body) return { ...diagnostic, shape: "direct_admission_detail" };
 	} catch { /* untrusted diagnostic remains suppressed */ }
 	finally { reader.releaseLock(); }
-	return fields.join("; ");
+	return diagnostic;
+}
+
+const UNSUPPORTED_PLAN_FIELDS = [
+	"previous_response_id", "background", "conversation", "max_output_tokens", "max_tool_calls", "metadata", "moderation",
+	"multi_agent", "prompt", "prompt_cache_retention", "prompt_cache_options", "safety_identifier", "temperature",
+	"top_logprobs", "top_p", "truncation", "user", "service_tier",
+];
+const UNSUPPORTED_PLAN_INPUT = new Set(["tool_search_call", "tool_search_output", "configuration_update", "programmatic_tool_calling"]);
+function supportedPlanTools(tools: unknown): boolean {
+	return Array.isArray(tools) && tools.every((value) => {
+		const tool = record(value);
+		return tool && (tool.type === "function" || tool.type === "custom" ||
+			(tool.type === "namespace" && supportedPlanTools(tool.tools)));
+	});
+}
+/** SIWC-only wire normalization and final capability admission; never alters generic provider serialization. */
+function preparePlanPayload(body: string, slug: string): string {
+	const payload = record(JSON.parse(body));
+	if (!payload || payload.model !== slug || payload.stream !== true || payload.store !== false ||
+		!Array.isArray(payload.input) || UNSUPPORTED_PLAN_FIELDS.some((key) => key in payload)) {
+		throw new Error("ChatGPT subscription transport rejected unexpected payload");
+	}
+	const input = payload.input.map((value) => {
+		const item = record(value);
+		if (!item || (typeof item.type === "string" && UNSUPPORTED_PLAN_INPUT.has(item.type)) ||
+			(item.type === "additional_tools" && !supportedPlanTools(item.tools))) {
+			throw new Error("ChatGPT subscription transport rejected unsupported input capability");
+		}
+		// The direct token-sharing endpoint accepts developer instructions, not system input items.
+		return item.role === "system" ? { ...item, role: "developer" } : item;
+	});
+	if (payload.tools !== undefined && !supportedPlanTools(payload.tools)) throw new Error("ChatGPT subscription transport rejected unsupported tool capability");
+	return JSON.stringify({ ...payload, input });
 }
 
 export class ChatGPTAccounts {
@@ -243,8 +311,10 @@ export class ChatGPTAccounts {
 		reauthorize?: ChatGPTReauthorize,
 		registerOutcome?: ChatGPTRegisterPlan,
 		reauthorizeOutcome?: ChatGPTReauthorizePlan,
+		/** Trusted persisted runtime identity. Never infer identity from the account file. */
+		private readonly runtimeDeviceId?: () => string | Promise<string>,
 	) {
-		this.oauth = oauth ?? openaiProvider().auth.oauth!;
+		this.oauth = oauth ?? strictChatGPTPlanAuth();
 		this.registerOutcome = registerOutcome ?? (oauth ? async (interaction, options) => ({
 			status: "connected", credential: await oauth.login(interaction, options),
 		}) : registerChatGPTPlan);
@@ -253,29 +323,49 @@ export class ChatGPTAccounts {
 		}) : reauthorizeChatGPTPlan);
 	}
 
+	private async runtimeHostId(): Promise<string> {
+		const id = await this.runtimeDeviceId?.();
+		if (typeof id !== "string" || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id)) {
+			throw new Error("ChatGPT preview requires a trusted persisted installation identity");
+		}
+		return `urn:uuid:${id.toLowerCase()}`;
+	}
+	private assertHost(account: Account, hostId: string): void {
+		if (registrationFor(account).hostId !== hostId) throw new Error("ChatGPT registration belongs to another installation");
+	}
+
 	async snapshot(signal?: AbortSignal): Promise<{ active: string | null; accounts: ChatGPTAccountInfo[] }> {
 		return this.backend.withLockAsync(async (content) => {
 			const state = parse(content);
-			return { result: { active: state.active, accounts: state.accounts.map(accountInfo) } };
+			const hostId = await this.runtimeHostId();
+			const accounts = state.accounts.map((account) => {
+				const info = accountInfo(account);
+				return registrationFor(account).hostId === hostId ? info : { ...info, connected: false };
+			});
+			const active = accounts.some((account) => account.id === state.active && account.connected) ? state.active : null;
+			return { result: { active, accounts } };
 		}, { signal });
 	}
 
 	/** New registration only. Reauthentication with an issued ID is a separate lifecycle operation. */
 	async connect(interaction: ProviderAuthInteraction, options: LoginOptions): Promise<ChatGPTAccountInfo> {
 		const signal = interaction.signal;
+		const hostId = await this.runtimeHostId();
+		const deviceId = options.getDeviceId?.();
+		if (hostId !== `urn:uuid:${deviceId?.toLowerCase()}`) throw new Error("ChatGPT sign-in installation identity mismatch");
 		const initialEpoch = await this.backend.withLockAsync(async (content) => {
 			const state = parse(content);
 			// Initialize the epoch durably even on first use; detect logout/account changes during flow.
 			return { result: state.epoch, next: JSON.stringify(state) };
 		}, { signal });
-		const deviceId = options.getDeviceId?.();
 		const account = accountFromOutcome(await this.registerOutcome(interaction, { ...options, getDeviceId: () => deviceId ?? "" }));
 		signal.throwIfAborted();
 		const id = account.id;
-		if (account.registration?.hostId !== `urn:uuid:${deviceId?.toLowerCase()}`) throw new Error("ChatGPT registration belongs to another installation");
+		this.assertHost(account, hostId);
 		return this.backend.withLockAsync(async (content) => {
 			const state = parse(content);
 			if (state.epoch !== initialEpoch) throw new Error("ChatGPT account selection changed; connect again");
+			this.assertHost(account, await this.runtimeHostId());
 			if (state.accounts.some((entry) => entry.id === id)) throw new Error("Registration already exists; use reconnect");
 			state.accounts.push(account);
 			// Explicit selection of subscription mode is independent of connecting an account.
@@ -287,7 +377,11 @@ export class ChatGPTAccounts {
 	async select(accountId: string | null, signal?: AbortSignal): Promise<void> {
 		await this.backend.withLockAsync(async (content) => {
 			const state = parse(content);
-			if (accountId !== null && !state.accounts.some(({ id, credential }) => id === accountId && credential)) throw new Error("ChatGPT account is not connected");
+			if (accountId !== null) {
+				const account = state.accounts.find(({ id, credential }) => id === accountId && credential);
+				if (!account) throw new Error("ChatGPT account is not connected");
+				this.assertHost(account, await this.runtimeHostId());
+			}
 			state.active = accountId;
 			state.epoch = randomUUID();
 			return { result: undefined, next: JSON.stringify(state) };
@@ -312,6 +406,7 @@ export class ChatGPTAccounts {
 			if (!account || revocationPending(account)) throw new Error("ChatGPT registration unavailable for reconnect");
 			if (requestPlanConsent && account.planUsage !== "disabled") throw new Error("ChatGPT plan usage is not awaiting explicit consent");
 			const registration = registrationFor(account);
+			this.assertHost(account, await this.runtimeHostId());
 			if (registration.hostId !== `urn:uuid:${options.getDeviceId?.()?.toLowerCase()}`) throw new Error("ChatGPT registration belongs to another installation");
 			return { result: { epoch: state.epoch, registration: {
 				...registration, ...(nonempty(account.credential?.idToken) ? { idTokenHint: account.credential.idToken } : {}),
@@ -326,6 +421,8 @@ export class ChatGPTAccounts {
 			if (!account || state.epoch !== session.epoch || revocationPending(account)) {
 				throw new Error("ChatGPT account selection changed; connect again");
 			}
+			this.assertHost(account, await this.runtimeHostId());
+			this.assertHost(returned, await this.runtimeHostId());
 			account.registration = returned.registration;
 			if (returned.credential) {
 				account.credential = returned.credential;
@@ -353,6 +450,7 @@ export class ChatGPTAccounts {
 			const state = parse(content);
 			const account = state.accounts.find(({ id }) => id === accountId);
 			if (!account) throw new Error("Unknown ChatGPT account");
+			this.assertHost(account, await this.runtimeHostId());
 			if (!account.credential) {
 				if (revocationPending(account)) throw new Error("ChatGPT sign-out already pending");
 				return { result: { token: undefined, clientId: registrationFor(account).clientId,
@@ -439,24 +537,45 @@ export class ChatGPTAccounts {
 		signal.throwIfAborted();
 		// Once token refresh begins, persist rotation even if the caller cancels.
 		// Refresh and commit under the existing cross-process auth lock.
-		return this.backend.withLockAsync(async (content) => {
+		const resolved = await this.backend.withLockAsync<
+			{ status: "reconnect" } | { status: "connected"; id: string; epoch: string; credential: OAuthCredential }
+		>(async (content) => {
 			signal.throwIfAborted();
 			const state = parse(content);
 			const account = activeAccount(state);
+			this.assertHost(account, await this.runtimeHostId());
 			if (expected && (expected.accountId !== account.id || expected.epoch !== state.epoch)) {
 				throw new Error("ChatGPT account selection changed; refresh catalog");
 			}
 			let next: string | undefined;
 			if (account.credential.expires <= Date.now() + 5 * 60_000) {
-				const credential = await this.oauth.refresh(account.credential, AbortSignal.timeout(15_000));
+				let credential: OAuthCredential;
+				try {
+					credential = await this.oauth.refresh(account.credential, AbortSignal.timeout(15_000));
+				} catch (error) {
+					if (!(error instanceof ChatGPTTerminalRefreshError)) throw error;
+					// Preserve the issued registration for returning sign-in. Commit
+					// disconnection before throwing, even if the caller cancelled.
+					account.registration = registrationFor(account);
+					delete (account as Account).credential;
+					state.active = null;
+					state.epoch = randomUUID();
+					return { result: { status: "reconnect" as const }, next: JSON.stringify(state) };
+				}
 				if (registrationId(credential) !== account.id || credential.expires <= Date.now()) {
 					throw new Error("ChatGPT refresh did not preserve the selected account");
 				}
 				account.credential = credential;
 				next = JSON.stringify(state);
 			}
-			return { result: { id: account.id, epoch: state.epoch, credential: account.credential }, next };
+			return { result: { status: "connected" as const, id: account.id, epoch: state.epoch, credential: account.credential }, next };
 		});
+		if (resolved.status === "reconnect") {
+			this.issuedCatalogs = new WeakMap();
+			this.catalogGeneration++;
+			throw new Error("ChatGPT session must be reconnected");
+		}
+		return resolved;
 	}
 
 	async catalog(signal: AbortSignal): Promise<ChatGPTCatalog> {
@@ -492,6 +611,7 @@ export class ChatGPTAccounts {
 			model.provider === "openai" && model.baseUrl === "https://api.openai.com/v1");
 		if (!known) throw new Error("ChatGPT model capabilities are not known; update model metadata");
 		return { ...known, name: catalog.models.find((entry) => entry.slug === slug)!.displayName,
+			compat: { ...known.compat, supportsToolSearch: false },
 			headers: undefined, providerOptions: undefined, samplingParams: undefined, samplingParamsByThinkingLevel: undefined,
 			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
 	}
@@ -525,7 +645,12 @@ export class ChatGPTAccounts {
 		const sessionAbort = new AbortController();
 		const effectiveSignal = AbortSignal.any([signal, sessionAbort.signal]);
 		let dispatched = false;
-		let admissionDiagnostic: string | undefined;
+		let diagnostic: ChatGPTFailureDiagnostic | undefined;
+		let sawCompleted = false;
+		const invalidateIssuedCatalogs = () => {
+			this.issuedCatalogs = new WeakMap();
+			this.catalogGeneration++;
+		};
 		const guardedFetch: typeof fetch = async (input, init) => {
 			effectiveSignal.throwIfAborted();
 			const request = new Request(input, init);
@@ -533,15 +658,9 @@ export class ChatGPTAccounts {
 				request.headers.get("authorization") !== `Bearer ${token}`) {
 				throw new Error("ChatGPT subscription transport rejected unexpected request");
 			}
-			const body = await request.text();
+			const body = preparePlanPayload(await request.text(), slug);
 			const requestSignal = AbortSignal.any([effectiveSignal, request.signal, AbortSignal.timeout(10 * 60_000)]);
 			requestSignal.throwIfAborted();
-			const payload = JSON.parse(body);
-			if (!payload || payload.model !== slug || payload.stream !== true || payload.store !== false ||
-				["previous_response_id", "background", "service_tier", "max_output_tokens", "temperature",
-					"prompt_cache_retention", "prompt_cache_options"].some((key) => key in payload)) {
-				throw new Error("ChatGPT subscription transport rejected unexpected payload");
-			}
 			// Start transport while the cross-process lock still validates the
 			// epoch. A concurrent selection can abort an already-started request,
 			// but cannot initiate an additional request using a stale selection.
@@ -549,6 +668,7 @@ export class ChatGPTAccounts {
 				requestSignal.throwIfAborted();
 				const state = parse(content);
 				const account = activeAccount(state);
+				this.assertHost(account, await this.runtimeHostId());
 				if (state.active !== catalog.accountId || state.epoch !== catalog.epoch ||
 					account.credential.access !== token || dispatched || !this.issuedCatalogs.get(catalog)?.slugs.has(slug)) {
 					throw new Error("ChatGPT request no longer authorized");
@@ -564,12 +684,10 @@ export class ChatGPTAccounts {
 			}, { signal: requestSignal });
 			const response = await started.response;
 			requestSignal.throwIfAborted();
+			diagnostic = responseDiagnostic(response);
 			if (!response.ok) {
-				if ([401, 403, 429].includes(response.status)) {
-					this.issuedCatalogs = new WeakMap();
-					this.catalogGeneration++;
-				}
-				admissionDiagnostic = await safeAdmissionDiagnostic(response);
+				if ([401, 403, 429].includes(response.status)) invalidateIssuedCatalogs();
+				diagnostic = await safeAdmissionDiagnostic(response);
 				throw new Error("ChatGPT subscription request was rejected");
 			}
 			return response;
@@ -589,23 +707,40 @@ export class ChatGPTAccounts {
 			}, 250);
 		};
 		checkSelection();
-		const failure = (reason: "error" | "aborted"): AssistantMessage => ({
+		const failure = (reason: "error" | "aborted"): AssistantMessage & { siwcDiagnostic?: ChatGPTFailureDiagnostic } => ({
 			role: "assistant", content: [], api: model.api, provider: model.provider, model: slug,
 			usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
 				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
 			stopReason: reason, errorMessage: reason === "aborted" ? "ChatGPT account selection changed or request cancelled" :
-				`ChatGPT subscription request failed; no alternate provider was used${admissionDiagnostic ? ` (${admissionDiagnostic})` : ""}`, timestamp: Date.now(),
+				`ChatGPT subscription request failed; no alternate provider was used${formatChatGPTDiagnostic(diagnostic) ? ` (${formatChatGPTDiagnostic(diagnostic)})` : ""}`,
+			...(reason === "error" && diagnostic ? { siwcDiagnostic: diagnostic } : {}), timestamp: Date.now(),
 		});
 		void (async () => {
 			try {
 				const source = provider.streamSimple(model, normalizeContext(context), {
 					apiKey: token, fetch: guardedFetch, signal: effectiveSignal, cacheRetention: "none", maxRetries: 0,
+					onProviderStreamEvent: (value) => {
+						const event = record(value);
+						const response = record(event?.response);
+						if (event?.type === "response.completed" && response?.status === "completed") sawCompleted = true;
+						else if (event?.type === "response.failed" || event?.type === "response.incomplete" || event?.type === "error") {
+							const fields = safeErrorFields(event.type === "error" ? event : response?.error);
+							const incompleteReason = record(response?.incomplete_details)?.reason;
+							diagnostic = { ...diagnostic, shape: "stream_error", terminal: event.type, ...fields,
+								...(incompleteReason === "max_output_tokens" || incompleteReason === "content_filter" ? { incompleteReason } : {}) };
+							if (fields.code && CATALOG_INVALIDATING_CODES.has(fields.code)) invalidateIssuedCatalogs();
+							// Never forward a terminal incomplete as a generic length stop: the agent loop
+							// could synthesize tool errors and automatically send another inference request.
+							throw new Error("ChatGPT subscription stream terminated unsuccessfully");
+						}
+					},
 				});
 				for await (const event of source) {
 					effectiveSignal.throwIfAborted();
 					await this.assertCurrentCatalog(catalog, effectiveSignal);
 					// Never forward arbitrary provider error text that might contain credentials.
-					if (event.type === "error") throw new Error("ChatGPT subscription request failed");
+					if (event.type === "error" || (event.type === "done" && (!sawCompleted ||
+						(event.reason !== "stop" && event.reason !== "toolUse")))) throw new Error("ChatGPT subscription request failed");
 					// The provider mutates shared partial messages while streaming.
 					// Snapshot each event so an already-forwarded object cannot
 					// acquire stale content after account change.
@@ -631,6 +766,7 @@ export class ChatGPTAccounts {
 		await this.backend.withLockAsync(async (content) => {
 			const state = parse(content);
 			if (state.active !== catalog.accountId || state.epoch !== catalog.epoch) throw new Error("ChatGPT account selection changed; refresh catalog");
+			this.assertHost(activeAccount(state), await this.runtimeHostId());
 			return { result: undefined };
 		}, { signal });
 	}

@@ -114,7 +114,16 @@ const invokedDirectly = (() => {
   }
 })();
 
-if (invokedDirectly && process.argv.slice(2).some(arg =>
+const bootstrapArgs = process.argv.slice(2);
+const siwcRoute = invokedDirectly && bootstrapArgs.includes("siwc-preview")
+  ? await import("./siwc-preview-cli.js") : undefined;
+const reservedSiwcArgs = siwcRoute?.reservedPrivateSiwcArgs(bootstrapArgs);
+
+if (siwcRoute && reservedSiwcArgs && (!siwcRoute.isPrivateSiwcReleaseEnabled() || reservedSiwcArgs.length !== 1)) {
+  // Disabled or malformed reserved routes must not repair package links, load
+  // resources, access credentials, or fall back into the ordinary CLI.
+  process.exitCode = (await siwcRoute.runPrivateSiwcCli(reservedSiwcArgs)) ?? 2;
+} else if (invokedDirectly && process.argv.slice(2).some(arg =>
   arg === "coordination-maintenance" || arg.startsWith("coordination-maintenance=") ||
   arg === "--coordination-maintenance" || arg.startsWith("--coordination-maintenance="),
 )) {

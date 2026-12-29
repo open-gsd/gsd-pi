@@ -43,3 +43,9 @@ export const registerChatGPTPlan: ChatGPTRegisterPlan = async (interaction, opti
 	(await loadOpenAIChatGPTOAuth()).registerPlan(interaction, options);
 export const reauthorizeChatGPTPlan: ChatGPTReauthorizePlan = async (registration, interaction, requestPlanConsent) =>
 	(await loadOpenAIChatGPTOAuth()).reauthorizePlan(registration, interaction, requestPlanConsent);
+
+/** Separate lazy auth dependency for the account-verified preview. */
+export const strictChatGPTPlanAuth = () => lazyOAuth({
+	name: "OpenAI (ChatGPT subscription)", isSubscription: true, loginLabel: "Sign in with ChatGPT",
+	load: async () => (await loadOpenAIChatGPTOAuth()).strictAuth,
+});

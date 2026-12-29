@@ -1,8 +1,10 @@
 import { generateKeyPairSync, sign } from "node:crypto";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { OAuthAuth, OAuthCredential, ProviderAuthInteraction } from "@gsd/pi-ai";
+import { ChatGPTTerminalRefreshError, type OAuthAuth, type OAuthCredential, type ProviderAuthInteraction } from "@gsd/pi-ai";
 import { EventEmitter } from "node:events";
 import { Writable } from "node:stream";
 import type { ChildProcess } from "node:child_process";
@@ -61,7 +63,7 @@ describe("explicit ChatGPT account mode", () => {
 		path = join(directory, "chatgpt-accounts.json");
 		oauth = oauthFixture();
 		transport = vi.fn(async () => catalogResponse());
-		accounts = new ChatGPTAccounts(new AtomicChatGPTStorage(path), oauth, transport);
+		accounts = new ChatGPTAccounts(new AtomicChatGPTStorage(path), oauth, transport, undefined, undefined, undefined, () => DEVICE);
 		vi.stubEnv("OPENAI_API_KEY", "fixture-ambient-paid-key");
 		// Any accidental global transport call is a test failure, never live.
 		vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("global transport forbidden"); }));
@@ -70,6 +72,42 @@ describe("explicit ChatGPT account mode", () => {
 		vi.unstubAllGlobals();
 		vi.unstubAllEnvs();
 		rmSync(directory, { recursive: true, force: true });
+	});
+
+	it("copied account records cannot authorize catalog, refresh, reselect, or revoke on another installation", async () => {
+		const saved = await accounts.connect(interaction, options);
+		await accounts.select(saved.id);
+		const copiedHost = new ChatGPTAccounts(new AtomicChatGPTStorage(path), oauth, transport,
+			undefined, undefined, undefined, () => "f71bbe28-07ef-466d-8e5d-a344f94ab305");
+		const original = readFileSync(path, "utf8");
+		expect(await copiedHost.snapshot()).toEqual({ active: null, accounts: [{ ...saved, connected: false }] });
+		await expect(copiedHost.select(saved.id)).rejects.toThrow("another installation");
+		await expect(copiedHost.catalog(signal)).rejects.toThrow("another installation");
+		await expect(copiedHost.signOut(saved.id, signal)).rejects.toThrow("another installation");
+		expect(oauth.refresh).not.toHaveBeenCalled();
+		expect(transport).not.toHaveBeenCalled();
+		expect(readFileSync(path, "utf8")).toBe(original);
+	});
+
+	it("a catalog cannot authorize an inference after runtime host identity changes", async () => {
+		let host = DEVICE;
+		accounts = new ChatGPTAccounts(new AtomicChatGPTStorage(path), oauth, transport,
+			undefined, undefined, undefined, () => host);
+		const { catalog } = await selectedCatalog();
+		expect(transport).toHaveBeenCalledTimes(1);
+		host = "f71bbe28-07ef-466d-8e5d-a344f94ab305";
+		await expect(accounts.streamSelected(catalog, "gpt-5.4", promptContext, signal)).rejects.toThrow("another installation");
+		expect(transport).toHaveBeenCalledTimes(1);
+	});
+
+	it.each([undefined, () => "not-a-uuid"])("missing or malformed runtime identity fails closed", async (supplier) => {
+		const saved = await accounts.connect(interaction, options);
+		await accounts.select(saved.id);
+		const unknown = new ChatGPTAccounts(new AtomicChatGPTStorage(path), oauth, transport,
+			undefined, undefined, undefined, supplier);
+		await expect(unknown.snapshot()).rejects.toThrow("trusted persisted installation identity");
+		await expect(unknown.catalog(signal)).rejects.toThrow("trusted persisted installation identity");
+		expect(transport).not.toHaveBeenCalled();
 	});
 
 	it("persists registrations separately, same email distinct IDs, explicit selection survives restart", async () => {
@@ -84,7 +122,7 @@ describe("explicit ChatGPT account mode", () => {
 		await expect(accounts.catalog(signal)).rejects.toThrow("No ChatGPT subscription");
 		expect(transport).not.toHaveBeenCalled();
 		await accounts.select(b.id);
-		const restarted = new ChatGPTAccounts(new AtomicChatGPTStorage(path), oauth, transport);
+		const restarted = new ChatGPTAccounts(new AtomicChatGPTStorage(path), oauth, transport, undefined, undefined, undefined, () => DEVICE);
 		expect(await restarted.snapshot()).toEqual({ active: b.id, accounts: [a, b] });
 		expect(await generic.read("openai")).toEqual({ type: "api_key", key: "fixture-paid" });
 		if (process.platform !== "win32") expect(statSync(path).mode & 0o777).toBe(0o600);
@@ -123,7 +161,7 @@ describe("explicit ChatGPT account mode", () => {
 		vi.mocked(oauth.login).mockResolvedValueOnce(credential("a", "fixture-client", 0));
 		const a = await accounts.connect(interaction, options);
 		await accounts.select(a.id);
-		const other = new ChatGPTAccounts(new AtomicChatGPTStorage(path), oauth, transport);
+		const other = new ChatGPTAccounts(new AtomicChatGPTStorage(path), oauth, transport, undefined, undefined, undefined, () => DEVICE);
 		transport.mockResolvedValueOnce(new Response("secret error body", { status: 401 }));
 		const results = await Promise.allSettled([accounts.catalog(signal), other.catalog(signal)]);
 		expect(results.filter((x) => x.status === "rejected")).toHaveLength(1);
@@ -132,7 +170,37 @@ describe("explicit ChatGPT account mode", () => {
 		expect(transport.mock.calls.every(([, init]) => new Headers(init?.headers).get("Authorization") === "Bearer rotated")).toBe(true);
 	});
 
-	it("rejects account-changing refresh, without using API key, previous auth or catalog", async () => {
+	it("commits terminal refresh disconnection, retains issued registration and other accounts", async () => {
+	vi.mocked(oauth.login).mockResolvedValueOnce(credential("a", "fixture-client", 0));
+	const a = await accounts.connect(interaction, options);
+	vi.mocked(oauth.login).mockResolvedValueOnce(credential("b"));
+	const b = await accounts.connect(interaction, options);
+	await accounts.select(a.id);
+	vi.mocked(oauth.refresh).mockRejectedValueOnce(new ChatGPTTerminalRefreshError("invalid_grant"));
+	await expect(accounts.catalog(signal)).rejects.toThrow("must be reconnected");
+	await expect(accounts.catalog(signal)).rejects.toThrow("No ChatGPT subscription account selected");
+	expect(oauth.refresh).toHaveBeenCalledTimes(1);
+	expect(transport).not.toHaveBeenCalled();
+	expect(await accounts.snapshot()).toEqual({ active: null, accounts: [{ ...a, connected: false }, b] });
+	const persisted = JSON.parse(readFileSync(path, "utf8"));
+	expect(persisted.accounts[0].registration).toMatchObject({ subject: "a", clientId: "fixture-client" });
+	expect(persisted.accounts[0]).not.toHaveProperty("credential");
+	expect(persisted.accounts[1].credential.access).toBe("fixture-access-b");
+});
+
+it("preserves refresh credentials and selection on a temporary failure", async () => {
+	vi.mocked(oauth.login).mockResolvedValueOnce(credential("a", "fixture-client", 0));
+	const a = await accounts.connect(interaction, options);
+	await accounts.select(a.id);
+	const before = readFileSync(path, "utf8");
+	vi.mocked(oauth.refresh).mockRejectedValueOnce(new Error("temporary transport failure"));
+	await expect(accounts.catalog(signal)).rejects.toThrow("temporary transport failure");
+	expect(readFileSync(path, "utf8")).toBe(before);
+	expect((await accounts.snapshot()).active).toBe(a.id);
+	await expect(accounts.catalog(signal)).resolves.toMatchObject({ accountId: a.id });
+});
+
+it("rejects account-changing refresh, without using API key, previous auth or catalog", async () => {
 		vi.mocked(oauth.login).mockResolvedValueOnce(credential("a", "fixture-client", 0));
 		const a = await accounts.connect(interaction, options);
 		await accounts.select(a.id);
@@ -232,7 +300,7 @@ describe("explicit ChatGPT account mode", () => {
 		});
 		vi.stubGlobal("fetch", mockFetch);
 		// No network: token, JWKS and catalog endpoints are controlled by the local fixture.
-		const host = new ChatGPTAccounts(new AtomicChatGPTStorage(path));
+		const host = new ChatGPTAccounts(new AtomicChatGPTStorage(path), undefined, undefined, undefined, undefined, undefined, () => DEVICE);
 		const a = await host.connect({
 			signal,
 			notify: (event) => {
@@ -282,6 +350,162 @@ describe("explicit ChatGPT account mode", () => {
 		return { a, catalog: await accounts.catalog(signal) };
 	}
 
+	async function selectedPlanModel(slug: string) {
+		const a = await accounts.connect(interaction, options);
+		await accounts.select(a.id);
+		transport.mockResolvedValueOnce(new Response(JSON.stringify({ models: [{ slug, display_name: "Fixture", visibility: "list" }] })));
+		return { a, catalog: await accounts.catalog(signal) };
+	}
+
+	it("maps direct subscription system instructions to developer without changing generic paid Responses", async () => {
+		const { catalog } = await selectedPlanModel("gpt-4.1");
+		transport.mockResolvedValueOnce(successfulResponse());
+		await (await accounts.streamSelected(catalog, "gpt-4.1", { ...promptContext, systemPrompt: "fixture system instruction" }, signal)).result();
+		const payload = JSON.parse(String(transport.mock.calls[1][1]?.body));
+		expect(payload.input).toContainEqual(expect.objectContaining({ role: "developer", content: "fixture system instruction" }));
+		expect(payload.input).not.toContainEqual(expect.objectContaining({ role: "system" }));
+		const { openaiProvider } = await import("@gsd/pi-ai/providers/openai");
+		const { normalizeContext } = await import("@gsd/pi-ai");
+		const provider = openaiProvider();
+		const generic = provider.getModels().find((model) => model.id === "gpt-4.1" && model.api === "openai-responses")!;
+		const genericFetch = vi.fn<typeof fetch>(async () => successfulResponse());
+		const result = await provider.streamSimple(generic, normalizeContext({ ...promptContext, systemPrompt: "fixture system instruction" }), {
+			apiKey: "sk-fixture-only", fetch: genericFetch, signal, maxRetries: 0,
+		}).result();
+		expect(result.stopReason).toBe("stop");
+		const request = new Request(genericFetch.mock.calls[0][0], genericFetch.mock.calls[0][1]);
+		expect(JSON.parse(await request.text()).input).toContainEqual(expect.objectContaining({ role: "system" }));
+	});
+
+	it("clamps the native tool_search capability for GPT-6 while keeping additional_tools and generic capabilities", async () => {
+		const { catalog } = await selectedPlanModel("gpt-6.2-sol");
+		const model = await accounts.modelForSelection(catalog, "gpt-6.2-sol", signal);
+		expect(model.compat?.supportsToolSearch).toBe(false);
+		const { openaiProvider } = await import("@gsd/pi-ai/providers/openai");
+		const generic = openaiProvider().getModels().find((candidate) => candidate.id === "gpt-6.2-sol" && candidate.api === "openai-responses");
+		expect(generic?.compat?.supportsToolSearch).toBe(true);
+		transport.mockResolvedValueOnce(successfulResponse());
+		await (await accounts.streamSelected(catalog, "gpt-6.2-sol", {
+			...promptContext, tools: [{ name: "echo_fixture", description: "synthetic", parameters: Type.Object({ value: Type.String() }) }],
+		}, signal)).result();
+		const payload = JSON.parse(String(transport.mock.calls[1][1]?.body));
+		expect(payload.input).toContainEqual(expect.objectContaining({ type: "additional_tools" }));
+		expect(JSON.stringify(payload)).not.toContain("tool_search_call");
+		expect(JSON.stringify(payload)).not.toContain("tool_search_output");
+	});
+
+	it("keeps safe structured streamed errors, invalidates the plan catalog, and never forwards raw text", async () => {
+		const { catalog } = await selectedCatalog();
+		const event = { type: "response.failed", response: { status: "failed", error: {
+			code: "subscription_sharing_usage_limit_exceeded", message: "fixture-access-a must remain private", param: "input[0].role",
+		} } };
+		transport.mockResolvedValueOnce(new Response(`data: ${JSON.stringify(event)}\n\ndata: [DONE]\n\n`, {
+			headers: { "content-type": "text/event-stream", "x-request-id": "req_audit_fixture" },
+		}));
+		const result = await (await accounts.streamSelected(catalog, "gpt-5.4", promptContext, signal)).result();
+		expect(result.stopReason).toBe("error");
+		expect(result.errorMessage).toContain("subscription_sharing_usage_limit_exceeded");
+		expect(result.errorMessage).toContain("req_audit_fixture");
+		expect(result.errorMessage).toContain("https://chatgpt.com/settings/usage");
+		expect(result.errorMessage).toContain("field input[0].role");
+		expect(result).toMatchObject({ siwcDiagnostic: { status: 200, requestId: "req_audit_fixture", terminal: "response.failed" } });
+		expect(JSON.stringify(result)).not.toContain("fixture-access-a");
+		await expect(accounts.streamSelected(catalog, "gpt-5.4", promptContext, signal)).rejects.toThrow("not in this");
+		expect(transport).toHaveBeenCalledTimes(2);
+	});
+
+	it("preserves safe named SSE errors consumed internally by the OpenAI SDK", async () => {
+		const { catalog } = await selectedCatalog();
+		const body = { type: "error", code: "subscription_sharing_unsupported_capability", param: "tools[0].type", message: "fixture-access-a must remain private" };
+		transport.mockResolvedValueOnce(new Response(`event: error\ndata: ${JSON.stringify(body)}\n\n`, {
+			headers: { "content-type": "text/event-stream", "x-request-id": "req_named_fixture" },
+		}));
+		const result = await (await accounts.streamSelected(catalog, "gpt-5.4", promptContext, signal)).result();
+		expect(result.stopReason).toBe("error");
+		expect(result.errorMessage).toContain("subscription_sharing_unsupported_capability");
+		expect(result.errorMessage).toContain("field tools[0].type");
+		expect(result.errorMessage).toContain("req_named_fixture");
+		expect(JSON.stringify(result)).not.toContain("fixture-access-a");
+		expect(transport).toHaveBeenCalledTimes(2);
+		// The generic paid provider with no observer retains its existing SDK error path.
+		const { openaiProvider } = await import("@gsd/pi-ai/providers/openai");
+		const { normalizeContext } = await import("@gsd/pi-ai");
+		const provider = openaiProvider();
+		const generic = provider.getModels().find((model) => model.id === "gpt-5.4" && model.api === "openai-responses")!;
+		const genericFetch = vi.fn<typeof fetch>(async () => new Response(`event: error\ndata: ${JSON.stringify({ ...body, message: "generic fixture provider error" })}\n\n`, {
+			headers: { "content-type": "text/event-stream", "x-request-id": "req_named_fixture" },
+		}));
+		const genericResult = await provider.streamSimple(generic, normalizeContext(promptContext), {
+			apiKey: "sk-fixture-only", fetch: genericFetch, signal, maxRetries: 0,
+		}).result();
+		expect(genericResult.stopReason).toBe("error");
+		expect(genericResult.errorMessage).toBe("generic fixture provider error");
+		expect(genericFetch).toHaveBeenCalledTimes(1);
+	});
+
+	it("stops an incomplete streamed tool call without executing a tool or requesting another inference", async () => {
+		const { a, catalog } = await selectedCatalog();
+		const execute = vi.fn(async () => ({ content: [{ type: "text" as const, text: "fixture" }], details: undefined }));
+		const session = await createExplicitChatGPTAgentSession({ accounts, accountId: a.id, modelSlug: "gpt-5.4", signal, catalog,
+			tools: [{ name: "echo_fixture", label: "Echo", description: "synthetic only", parameters: Type.Object({ value: Type.String() }), execute }] });
+		const item = { type: "function_call", id: "fc_fixture", call_id: "call_fixture", name: "echo_fixture", arguments: "", status: "in_progress" };
+		const events = [{ type: "response.output_item.added", output_index: 0, item },
+			{ type: "response.function_call_arguments.delta", output_index: 0, delta: '{"value":"te' },
+			{ type: "response.incomplete", response: { status: "incomplete", incomplete_details: { reason: "max_output_tokens" } } }];
+		transport.mockResolvedValueOnce(new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join("") + "data: [DONE]\n\n", {
+			headers: { "content-type": "text/event-stream" },
+		}));
+		transport.mockResolvedValueOnce(successfulResponse());
+		try {
+			await session.prompt("fixture");
+			expect(execute).not.toHaveBeenCalled();
+			expect(transport).toHaveBeenCalledTimes(2);
+			expect(session.snapshot().messages.at(-1)).toMatchObject({ role: "assistant", stopReason: "error", siwcDiagnostic: { terminal: "response.incomplete", incompleteReason: "max_output_tokens" } });
+		} finally { session.close(); }
+	});
+
+	it("renders only safe HTTP admission diagnostics in the actual preview console", async () => {
+		const a = await accounts.connect(interaction, options);
+		await accounts.select(a.id);
+		transport.mockResolvedValueOnce(inferenceCatalog());
+		transport.mockResolvedValueOnce(new Response(JSON.stringify({ error: { code: "subscription_sharing_usage_limit_exceeded", message: "fixture-access-a is private", param: null } }), {
+			status: 429, headers: { "x-request-id": "req_audit_fixture" },
+		}));
+		const messages: string[] = [];
+		const code = await runPrivateSiwcPreview(["siwc-preview"], { enabled: true, localInteractiveDesktop: true }, {
+			signal, io: { question: async () => "fixture prompt", write: (message) => messages.push(message) },
+			selectSession: (runSignal) => createExplicitChatGPTAgentSession({ accounts, accountId: a.id, modelSlug: "gpt-5.4", signal: runSignal }),
+		});
+		expect(code).toBe(1);
+		const rendered = messages.join("");
+		expect(rendered).toContain("req_audit_fixture");
+		expect(rendered).toContain("https://chatgpt.com/settings/usage");
+		expect(rendered).not.toContain("fixture-access-a");
+	});
+
+	it("strips terminal control sequences from preview output while preserving visible lines and tabs", async () => {
+		const a = await accounts.connect(interaction, options);
+		await accounts.select(a.id);
+		transport.mockResolvedValueOnce(inferenceCatalog());
+		const text = "Hello\x1b[31mworld\x1b[0m\nline\tok\u0007";
+		const item = { type: "message", id: "fixture-msg", role: "assistant", status: "completed", content: [{ type: "output_text", text }] };
+		const events = [{ type: "response.output_item.added", output_index: 0, item: { ...item, content: [] } },
+			{ type: "response.output_item.done", output_index: 0, item }, { type: "response.completed", response: { status: "completed" } }];
+		transport.mockResolvedValueOnce(new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join("") + "data: [DONE]\n\n", {
+			headers: { "content-type": "text/event-stream" },
+		}));
+		const messages: string[] = [];
+		const question = vi.fn(async () => "/exit").mockResolvedValueOnce("fixture prompt");
+		const code = await runPrivateSiwcPreview(["siwc-preview"], { enabled: true, localInteractiveDesktop: true }, {
+			signal, io: { question, write: (message) => messages.push(message) },
+			selectSession: (runSignal) => createExplicitChatGPTAgentSession({ accounts, accountId: a.id, modelSlug: "gpt-5.4", signal: runSignal }),
+		});
+		expect(code).toBe(0);
+		const rendered = messages.join("");
+		expect(rendered).toContain("Helloworld\nline\tok");
+		expect(rendered).not.toMatch(/[\x00-\x08\x0e-\x1f\x7f-\x9f]/);
+	});
+
 	it("streams actual Responses with selected account only, explicit model and restricted direct request", async () => {
 		const { catalog } = await selectedCatalog();
 		vi.stubEnv("OPENAI_ORG_ID", "unrelated-org");
@@ -312,7 +536,7 @@ describe("explicit ChatGPT account mode", () => {
 		await expect(accounts.streamSelected(forged, "gpt-5.5", promptContext, signal)).rejects.toThrow("not in this");
 		await expect(accounts.streamSelected(catalog, "gpt-5.5", promptContext, signal)).rejects.toThrow("not in this");
 		await expect(accounts.streamSelected(catalog, "unknown-model", promptContext, signal)).rejects.toThrow("capabilities");
-		const other = new ChatGPTAccounts(new AtomicChatGPTStorage(path), oauth, transport);
+		const other = new ChatGPTAccounts(new AtomicChatGPTStorage(path), oauth, transport, undefined, undefined, undefined, () => DEVICE);
 		await expect(other.streamSelected(catalog, "gpt-5.4", promptContext, signal)).rejects.toThrow("not in this");
 		expect(transport).toHaveBeenCalledTimes(1);
 	});
@@ -383,7 +607,7 @@ describe("explicit ChatGPT account mode", () => {
 		});
 		const stream = await accounts.streamSelected(catalog, "gpt-5.4", promptContext, signal);
 		await entered.promise;
-		const other = new ChatGPTAccounts(new AtomicChatGPTStorage(path), oauth, transport);
+		const other = new ChatGPTAccounts(new AtomicChatGPTStorage(path), oauth, transport, undefined, undefined, undefined, () => DEVICE);
 		await other.select(b.id);
 		await abortSeen.promise;
 		expect((await stream.result()).stopReason).toBe("aborted");
@@ -465,7 +689,7 @@ describe("explicit ChatGPT account mode", () => {
 	it("reconnect reuses issued registration; retained hint only while connected, no hint after signout", async () => {
 		const a = await accounts.connect(interaction, options);
 		const reauthorize = vi.fn<import("@gsd/pi-ai").ChatGPTReauthorize>(async () => credential("a"));
-		const host = new ChatGPTAccounts(new AtomicChatGPTStorage(path), oauth, transport, reauthorize);
+		const host = new ChatGPTAccounts(new AtomicChatGPTStorage(path), oauth, transport, reauthorize, undefined, undefined, () => DEVICE);
 		expect(await host.reconnect(a.id, returning, options)).toMatchObject({ connected: true, id: a.id });
 		expect(reauthorize).toHaveBeenCalledWith(expect.objectContaining({
 			clientId: "fixture-client", subject: "a", hostId: `urn:uuid:${DEVICE}`, idTokenHint: "fixture-verified-id",
@@ -481,7 +705,7 @@ describe("explicit ChatGPT account mode", () => {
 	it("rejects different returning identity and late completion after selection change", async () => {
 		const a = await accounts.connect(interaction, options);
 		const reauthorize = vi.fn<import("@gsd/pi-ai").ChatGPTReauthorize>(async () => credential("b"));
-		const host = new ChatGPTAccounts(new AtomicChatGPTStorage(path), oauth, transport, reauthorize);
+		const host = new ChatGPTAccounts(new AtomicChatGPTStorage(path), oauth, transport, reauthorize, undefined, undefined, () => DEVICE);
 		await expect(host.reconnect(a.id, returning, options)).rejects.toThrow("identity mismatch");
 		const entered = deferred<void>(); const gate = deferred<OAuthCredential>();
 		reauthorize.mockImplementationOnce(async () => { entered.resolve(); return gate.promise; });
@@ -509,9 +733,82 @@ describe("explicit ChatGPT account mode", () => {
 			chmodSync(path, 0o600);
 			const other = join(directory, "symlink.json");
 			symlinkSync(path, other);
-			const viaLink = new ChatGPTAccounts(new AtomicChatGPTStorage(other), oauth, transport);
+			const viaLink = new ChatGPTAccounts(new AtomicChatGPTStorage(other), oauth, transport, undefined, undefined, undefined, () => DEVICE);
 			await expect(viaLink.snapshot()).rejects.toThrow("permissions");
 		}
+	});
+
+	it("rejects oversize account reads and writes without replacing the existing record", async () => {
+		const storage = new AtomicChatGPTStorage(path);
+		const original = "{}";
+		await storage.withLockAsync(async () => ({ result: undefined, next: original }));
+		const oversized = "x".repeat(4 * 1024 * 1024 + 1);
+		await expect(storage.withLockAsync(async () => ({ result: undefined, next: oversized }))).rejects.toThrow("size limit");
+		expect(readFileSync(path, "utf8")).toBe(original);
+		writeFileSync(path, oversized, { mode: 0o600 });
+		const operation = vi.fn(async () => ({ result: undefined }));
+		await expect(storage.withLockAsync(operation)).rejects.toThrow("size limit");
+		expect(operation).not.toHaveBeenCalled();
+	});
+
+	it.skipIf(process.platform === "win32")("rejects an unsafe directory or symlinked lock anchor before running any operation", async () => {
+		const external = join(directory, "sentinel");
+		writeFileSync(external, "unchanged", { mode: 0o600 });
+		const anchor = path + ".anchor";
+		symlinkSync(external, anchor);
+		const storage = new AtomicChatGPTStorage(path);
+		const operation = vi.fn(async () => ({ result: undefined }));
+		await expect(storage.withLockAsync(operation)).rejects.toThrow("permissions");
+		expect(operation).not.toHaveBeenCalled();
+		expect(readFileSync(external, "utf8")).toBe("unchanged");
+		rmSync(anchor);
+		chmodSync(directory, 0o777);
+		try {
+			await expect(storage.withLockAsync(operation)).rejects.toThrow("permissions");
+			expect(operation).not.toHaveBeenCalled();
+			expect(readdirSync(directory)).not.toContain("chatgpt-accounts.json.anchor");
+		} finally { chmodSync(directory, 0o700); }
+	});
+
+	it.skipIf(process.platform === "win32")("rejects a symlink swapped in after lstat but before descriptor open", () => {
+		class InspectableStorage extends AtomicChatGPTStorage { read() { return this.readCurrent(); } }
+		const storage = new InspectableStorage(path);
+		const external = join(directory, "replacement");
+		writeFileSync(path, "original", { mode: 0o600 });
+		writeFileSync(external, "unrelated fixture", { mode: 0o600 });
+		const original = fs.lstatSync;
+		let swapped = false;
+		const spy = vi.spyOn(fs, "lstatSync").mockImplementation(((name: Parameters<typeof original>[0], opts?: unknown) => {
+			const stat = original(name, opts as never);
+			if (name === path && !swapped) {
+				swapped = true;
+				rmSync(path); symlinkSync(external, path);
+			}
+			return stat;
+		}) as typeof original);
+		syncBuiltinESMExports();
+		try {
+			expect(() => storage.read()).toThrow("permissions");
+			expect(swapped).toBe(true);
+		} finally { spy.mockRestore(); syncBuiltinESMExports(); }
+	});
+
+	it.skipIf(process.platform === "win32")("rejects account pathname replaced by a symlink during another lock holder", async () => {
+		const storage = new AtomicChatGPTStorage(path);
+		await storage.withLockAsync(async () => ({ result: undefined, next: "{}" }));
+		const external = join(directory, "replacement");
+		writeFileSync(external, "unrelated fixture", { mode: 0o600 });
+		const entered = deferred<void>(); const release = deferred<void>();
+		const first = storage.withLockAsync(async () => { entered.resolve(); await release.promise; return { result: undefined }; });
+		await entered.promise;
+		const operation = vi.fn(async () => ({ result: undefined }));
+		const second = new AtomicChatGPTStorage(path).withLockAsync(operation);
+		try {
+			rmSync(path); symlinkSync(external, path);
+		} finally { release.resolve(); await first; }
+		await expect(second).rejects.toThrow("permissions");
+		expect(operation).not.toHaveBeenCalled();
+		expect(readFileSync(external, "utf8")).toBe("unrelated fixture");
 	});
 
 	function toolCallResponse() {
@@ -596,7 +893,7 @@ describe("explicit ChatGPT account mode", () => {
 	it("persists identity-only account without tokens, blocks selection/catalog until explicit verified plan consent", async () => {
 		const register = vi.fn<import("@gsd/pi-ai").ChatGPTRegisterPlan>(async () => ({ status: "plan_disabled", registration: disabledRegistration }));
 		const reauthorize = vi.fn<import("@gsd/pi-ai").ChatGPTReauthorizePlan>(async () => ({ status: "connected", credential: credential("a") }));
-		const host = new ChatGPTAccounts(new AtomicChatGPTStorage(path), oauth, transport, undefined, register, reauthorize);
+		const host = new ChatGPTAccounts(new AtomicChatGPTStorage(path), oauth, transport, undefined, register, reauthorize, () => DEVICE);
 		const identity = await host.connect(interaction, options);
 		expect(identity).toMatchObject({ connected: false, planUsage: "disabled" });
 		expect(JSON.stringify(readFileSync(path, "utf8"))).not.toContain("fixture-refresh");
@@ -617,7 +914,7 @@ describe("explicit ChatGPT account mode", () => {
 
 	it("clears active credential when ordinary reauthorization returns verified identity without direct grant", async () => {
 		const reauthorize = vi.fn<import("@gsd/pi-ai").ChatGPTReauthorizePlan>(async () => ({ status: "plan_disabled", registration: disabledRegistration }));
-		const host = new ChatGPTAccounts(new AtomicChatGPTStorage(path), oauth, transport, undefined, undefined, reauthorize);
+		const host = new ChatGPTAccounts(new AtomicChatGPTStorage(path), oauth, transport, undefined, undefined, reauthorize, () => DEVICE);
 		const connected = await host.connect(interaction, options);
 		await host.select(connected.id);
 		expect(await host.reconnect(connected.id, returning, options)).toMatchObject({ connected: false, planUsage: "disabled" });
@@ -647,7 +944,7 @@ describe("explicit ChatGPT account mode", () => {
 	it("private UI refuses disabled account and requires user consent action without auto-selecting", async () => {
 		const register = vi.fn<import("@gsd/pi-ai").ChatGPTRegisterPlan>(async () => ({ status: "plan_disabled", registration: disabledRegistration }));
 		const reauthorize = vi.fn<import("@gsd/pi-ai").ChatGPTReauthorizePlan>(async () => ({ status: "connected", credential: credential("a") }));
-		const host = new ChatGPTAccounts(new AtomicChatGPTStorage(path), oauth, transport, undefined, register, reauthorize);
+		const host = new ChatGPTAccounts(new AtomicChatGPTStorage(path), oauth, transport, undefined, register, reauthorize, () => DEVICE);
 		const a = await host.connect(interaction, options);
 		const ui = { select: vi.fn(async (_title: string, choices: string[]) => choices[0]), confirm: vi.fn(async () => false), notify: vi.fn() };
 		expect(await selectExplicitChatGPTSession({ ui, accounts: host, signal, isLocalInteractiveDesktop: true })).toBeUndefined();
@@ -749,7 +1046,7 @@ describe("explicit ChatGPT account mode", () => {
 	});
 
 	it("supports isolated test backend with account labels not token disclosure", async () => {
-		const isolated = new ChatGPTAccounts(new InMemoryAuthStorageBackend(), oauth, transport);
+		const isolated = new ChatGPTAccounts(new InMemoryAuthStorageBackend(), oauth, transport, undefined, undefined, undefined, () => DEVICE);
 		const account = await isolated.connect(interaction, options);
 		expect(Object.keys(account).sort()).toEqual(["connected", "id", "label"]);
 		expect(JSON.stringify(await isolated.snapshot())).not.toContain("fixture-access");

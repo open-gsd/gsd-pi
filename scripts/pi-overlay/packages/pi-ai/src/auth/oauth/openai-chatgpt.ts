@@ -9,7 +9,8 @@ import { randomBytes } from "node:crypto";
 import { createServer, type Server, type ServerResponse } from "node:http";
 import { createLocalJWKSet, decodeProtectedHeader, jwtVerify, type JSONWebKeySet } from "jose";
 import { oauthErrorHtml, oauthSuccessHtml } from "../../utils/oauth-page.js";
-import type { ChatGPTPlanOAuth, ChatGPTPlanSignIn, ChatGPTReauthorize, ChatGPTReauthorizePlan, LoginOptions, OAuthCredential, ProviderAuthInteraction } from "../types.js";
+import { CHATGPT_TERMINAL_REFRESH_CODES, ChatGPTTerminalRefreshError, type ChatGPTTerminalRefreshCode } from "../types.js";
+import type { ChatGPTPlanOAuth, ChatGPTPlanSignIn, ChatGPTReauthorize, ChatGPTReauthorizePlan, LoginOptions, OAuthAuth, OAuthCredential, ProviderAuthInteraction } from "../types.js";
 import { generatePKCE } from "./pkce.js";
 
 // every login registers a new client with this ID; OpenAI returns the issued client ID in the callback
@@ -174,8 +175,19 @@ async function requestToken(body: URLSearchParams, signal: AbortSignal): Promise
 		signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
 	});
 	if (!response.ok) {
-		void response.body?.cancel().catch(() => undefined);
-		// OAuth error bodies can contain sensitive data. Never forward them.
+		// Only a documented unusable refresh grant from the token endpoint is
+		// terminal. Never log or forward response bodies, unknown codes, or
+		// descriptions; infrastructure and malformed errors preserve credentials.
+		if (body.get("grant_type") === "refresh_token" && response.status >= 400 && response.status < 500) {
+			let data: unknown;
+			try { data = await readBoundedJson(response); } catch { /* not a proven terminal grant */ }
+			const code = data && typeof data === "object" && "error" in data ? data.error : undefined;
+			if (CHATGPT_TERMINAL_REFRESH_CODES.some((known) => known === code)) {
+				throw new ChatGPTTerminalRefreshError(code as ChatGPTTerminalRefreshCode);
+			}
+		} else {
+			void response.body?.cancel().catch(() => undefined);
+		}
 		throw new Error(`OpenAI OAuth token request failed (${response.status})`);
 	}
 	const data = await readBoundedJson(response);
@@ -272,7 +284,7 @@ function requireTokenString(value: unknown, field: "access_token" | "refresh_tok
 	return value;
 }
 
-function credentialFromTokenResponse(token: TokenResponse, clientId: string): OAuthCredential {
+function credentialFromTokenResponse(token: TokenResponse, clientId: string, strict = true): OAuthCredential {
 	const access = requireTokenString(token.access_token, "access_token");
 	const refresh = requireTokenString(token.refresh_token, "refresh_token");
 	const scope = requireTokenString(token.scope, "scope");
@@ -282,8 +294,8 @@ function credentialFromTokenResponse(token: TokenResponse, clientId: string): OA
 	const expires = Date.now() + token.expires_in * 1000 - EXPIRY_MARGIN_MS;
 	if (!Number.isSafeInteger(Math.floor(expires))) throw new Error("OpenAI OAuth token response has invalid expires_in");
 	const scopes = scope.trim().split(/\s+/).filter(Boolean);
-	if (!scopes.includes(DIRECT_TOKEN_SCOPE) || !scopes.includes("resource.invoke")) {
-		throw new Error(`OpenAI OAuth grant did not include ${DIRECT_TOKEN_SCOPE} and resource.invoke`);
+	if (!scopes.includes(DIRECT_TOKEN_SCOPE) || (strict && !scopes.includes("resource.invoke"))) {
+		throw new Error(`OpenAI OAuth grant did not include ${DIRECT_TOKEN_SCOPE}${strict ? " and resource.invoke" : ""}`);
 	}
 	return {
 		type: "oauth",
@@ -348,6 +360,27 @@ async function refreshAccessToken(credential: OAuthCredential, signal: AbortSign
 	return { ...refreshed, ...identity };
 }
 
+/** Legacy generic OpenAI auth storage predates verified ID-token metadata. */
+function isLegacyGenericCredential(credential: OAuthCredential): boolean {
+	return ["issuer", "subject", "idToken", "idTokenNonce", "hostId", "email"].every((field) => credential[field] === undefined);
+}
+function legacyClientId(credential: OAuthCredential): string {
+	const id = credential.clientId;
+	if (typeof id !== "string" || !id.trim() || id === DYNAMIC_CLIENT_ID || !Array.isArray(credential.scopes) ||
+		!credential.scopes.includes(DIRECT_TOKEN_SCOPE)) {
+		throw new Error("Stored OpenAI OAuth credential does not contain an issued client ID and scope; reconnect ChatGPT");
+	}
+	return id;
+}
+async function refreshLegacyGenericCredential(credential: OAuthCredential, signal: AbortSignal): Promise<OAuthCredential> {
+	const clientId = legacyClientId(credential);
+	const token = await requestToken(new URLSearchParams({ grant_type: "refresh_token", client_id: clientId,
+		refresh_token: credential.refresh, resource: RESOURCE }), signal);
+	// Preserve the base generic credential format; it is not an account-verified
+	// preview registration and must never be promoted without a fresh sign-in.
+	return credentialFromTokenResponse(token, clientId, false);
+}
+
 /** OpenAI identifies each installation ("agent host") by a stable URI such as `urn:uuid:<uuid>`. */
 function agentHostId(deviceId: string | undefined): string {
 	if (!deviceId || !UUID_PATTERN.test(deviceId)) {
@@ -374,52 +407,60 @@ async function registerOpenAIChatGPT(
 		);
 	});
 
-	const authorizationUrl = new URL(AUTHORIZE_URL);
-	authorizationUrl.search = new URLSearchParams({
-		client_id: DYNAMIC_CLIENT_ID,
-		agent_name_hint: options?.agentName ?? AGENT_NAME_HINT,
-		ext_agent_host_id: hostId,
-		response_type: "code",
-		redirect_uri: REDIRECT_URI,
-		resource: RESOURCE,
-		scope: SCOPE,
-		state,
-		code_challenge: challenge,
-		code_challenge_method: "S256",
-		nonce,
-	}).toString();
-	interaction.notify({
-		type: "auth_url",
-		url: authorizationUrl.toString(),
-		instructions:
-			"Complete sign-in in your browser. If the callback does not complete, paste the final redirect URL here.",
-	});
-
+	const signal = AbortSignal.any([interaction.signal, AbortSignal.timeout(5 * 60_000)]);
 	const manualAbort = new AbortController();
-	const manualCode = interaction
-		.prompt({
+	// Host notification/prompt can throw or ignore cancellation. Own the
+	// callback listener and bound its lifetime independently of the host UI.
+	void callback.result.catch(() => {});
+	let rejectAbort!: () => void;
+	const aborted = new Promise<never>((_resolve, reject) => {
+		rejectAbort = () => reject(new Error("Login cancelled or timed out"));
+		signal.addEventListener("abort", rejectAbort, { once: true });
+		if (signal.aborted) rejectAbort();
+	});
+	void aborted.catch(() => {});
+	try {
+		signal.throwIfAborted();
+		const authorizationUrl = new URL(AUTHORIZE_URL);
+		authorizationUrl.search = new URLSearchParams({
+			client_id: DYNAMIC_CLIENT_ID,
+			agent_name_hint: options?.agentName ?? AGENT_NAME_HINT,
+			ext_agent_host_id: hostId,
+			response_type: "code",
+			redirect_uri: REDIRECT_URI,
+			resource: RESOURCE,
+			scope: SCOPE,
+			state,
+			code_challenge: challenge,
+			code_challenge_method: "S256",
+			nonce,
+		}).toString();
+		interaction.notify({
+			type: "auth_url",
+			url: authorizationUrl.toString(),
+			instructions:
+				"Complete sign-in in your browser. If the callback does not complete, paste the final redirect URL here.",
+		});
+		signal.throwIfAborted();
+		const manualCode = Promise.resolve().then(() => interaction.prompt({
 			type: "manual_code",
 			message: "Complete login in your browser, or paste the final redirect URL here:",
 			placeholder: REDIRECT_URI,
-			signal: AbortSignal.any([manualAbort.signal, interaction.signal]),
-		})
-		.then((input) => authorizationResultFromManualInput(input, state));
-
-	try {
-		const result = await Promise.race([callback.result, manualCode]);
-		interaction.signal.throwIfAborted();
+			signal: AbortSignal.any([manualAbort.signal, signal]),
+		})).then((input) => authorizationResultFromManualInput(input, state));
+		const result = await Promise.race([callback.result, manualCode, aborted]);
+		signal.throwIfAborted();
 		interaction.notify({ type: "progress", message: "Exchanging authorization code for tokens..." });
-		return await exchangeAuthorizationCode(result.code, verifier, result.clientId, nonce, hostId, interaction.signal);
+		return await exchangeAuthorizationCode(result.code, verifier, result.clientId, nonce, hostId, signal);
 	} catch (error) {
-		if (interaction.signal.aborted) throw new Error("Login cancelled");
+		if (signal.aborted) throw new Error("Login cancelled or timed out");
 		throw error;
 	} finally {
+		signal.removeEventListener("abort", rejectAbort);
 		manualAbort.abort();
 		callback.server.close();
-		// close() only stops accepting new connections. A browser may keep a connection open that has not
-		// sent a request (a preconnect or a spare keep-alive socket), and Node does not count it as idle.
-		// It stays attached to this server, so the callback of a later login on the same port can arrive
-		// here and fail with "OAuth state mismatch". The callback page has been sent by now, so drop them all.
+		// Close idle browser preconnects as well as the listener, so later
+		// authorizations cannot reach a stale callback on the same port.
 		callback.server.closeAllConnections();
 	}
 }
@@ -488,17 +529,31 @@ function requireConnected(outcome: ChatGPTPlanSignIn): OAuthCredential {
 const reauthorizeOpenAIChatGPT: ChatGPTReauthorize = async (registration, interaction) =>
 	requireConnected(await reauthorizeOpenAIChatGPTPlan(registration, interaction));
 
-export const openaiChatGPTOAuth: ChatGPTPlanOAuth = {
+const strictChatGPTPlanAuth: OAuthAuth = {
 	name: "OpenAI (ChatGPT subscription)",
 	isSubscription: true,
 	loginLabel: "Sign in with ChatGPT",
 	login: async (interaction, options) => requireConnected(await registerOpenAIChatGPT(interaction, options)),
-	reauthorize: reauthorizeOpenAIChatGPT,
-	registerPlan: registerOpenAIChatGPT,
-	reauthorizePlan: reauthorizeOpenAIChatGPTPlan,
 	refresh: refreshAccessToken,
 	async toAuth(credential) {
 		storedRegistration(credential);
 		return { apiKey: credential.access };
+	},
+};
+
+export const openaiChatGPTOAuth: ChatGPTPlanOAuth = {
+	...strictChatGPTPlanAuth,
+	strictAuth: strictChatGPTPlanAuth,
+	reauthorize: reauthorizeOpenAIChatGPT,
+	registerPlan: registerOpenAIChatGPT,
+	reauthorizePlan: reauthorizeOpenAIChatGPTPlan,
+	refresh: (credential, signal) => isLegacyGenericCredential(credential)
+		? refreshLegacyGenericCredential(credential, signal) : strictChatGPTPlanAuth.refresh(credential, signal),
+	async toAuth(credential) {
+		if (isLegacyGenericCredential(credential)) {
+			legacyClientId(credential);
+			return { apiKey: credential.access };
+		}
+		return strictChatGPTPlanAuth.toAuth(credential);
 	},
 };

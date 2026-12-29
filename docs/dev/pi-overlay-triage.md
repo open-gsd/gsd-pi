@@ -19,7 +19,7 @@ Overlay inventory for Pi v1.10.0. The v1.6.1 labels identify the migration that 
 | `packages/pi-ai/src/api/google-shared.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
 | `packages/pi-ai/src/api/mistral-conversations.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
 | `packages/pi-ai/src/api/azure-openai-responses.ts` | keep-overlay | Apply the decoded event idle deadline to Azure Responses | no |
-| `packages/pi-ai/src/api/openai-responses.ts` | keep-overlay | Apply the decoded event idle deadline to OpenAI Responses | no |
+| `packages/pi-ai/src/api/openai-responses.ts` | keep-overlay | Apply the decoded event idle deadline and restore machine-readable SDK-consumed SSE errors to the event observer | no |
 | `packages/pi-ai/src/api/openai-codex-responses.ts` | keep-overlay | Codex stream error formatting for GSD diagnostics | no |
 | `packages/pi-ai/src/api/openai-completions.ts` | keep-overlay | Restore the GSD stream idle deadline for OpenAI-compatible responses (#2644) | no |
 | `packages/pi-ai/src/auth/oauth/github-copilot.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
