@@ -12,7 +12,7 @@
 
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join, resolve } from 'node:path';
 import { EventEmitter } from 'node:events';
@@ -1412,6 +1412,64 @@ describe('createMcpServer tool registration', () => {
       else process.env.GSD_MCP_ADVERTISE_ALIASES = previousAdvertise;
       if (previousHide === undefined) delete process.env.GSD_MCP_HIDE_ALIASES;
       else process.env.GSD_MCP_HIDE_ALIASES = previousHide;
+    }
+  });
+
+  it('gsd_execute uses the shared project check and keeps status lookups stable', async (t) => {
+    const base = mkdtempSync(join(tmpdir(), 'mcp-execute-'));
+    const previousRoot = process.env.GSD_WORKFLOW_PROJECT_ROOT;
+    t.after(() => {
+      restoreEnvironmentValue('GSD_WORKFLOW_PROJECT_ROOT', previousRoot);
+      rmSync(base, { recursive: true, force: true });
+    });
+    const project = join(base, 'project');
+    const nested = join(project, 'nested');
+    const sibling = join(base, 'sibling');
+    const alias = join(project, 'alias');
+    const linkedSibling = join(project, 'link');
+    mkdirSync(nested, { recursive: true });
+    mkdirSync(sibling);
+    symlinkSync(nested, alias, 'junction');
+    symlinkSync(sibling, linkedSibling, 'junction');
+    process.env.GSD_WORKFLOW_PROJECT_ROOT = project;
+
+    const cases: [string, string, boolean][] = [
+      ['project', project, true],
+      ['nested', nested, true],
+      ['alias', alias, true],
+      ['sibling', sibling, false],
+      ['parent', project + '/..', false],
+      ['linked sibling', linkedSibling, false],
+    ];
+    if (process.platform === 'win32' && /^[a-z]:/i.test(project)) {
+      const drive = project[0].toUpperCase();
+      const alternateCase = project[0] === drive ? drive.toLowerCase() : drive;
+      cases.push(['drive case', alternateCase + project.slice(1), true]);
+      cases.push(['different drive', (drive === 'C' ? 'D' : 'C') + project.slice(1), false]);
+    }
+    cases.push(['relative without a root', '.', true]);
+    const start = t.mock.method(sm, 'startSession');
+    const { server } = await createMcpServer(sm, { includeWorkflowTools: false });
+    const tools = (server as any)._registeredTools;
+    for (const [name, projectDir, allowed] of cases) {
+      await t.test(name, async () => {
+        if (projectDir === '.') delete process.env.GSD_WORKFLOW_PROJECT_ROOT;
+        const before = start.mock.callCount();
+        const result = await tools.gsd_execute.handler({ projectDir });
+        if (!allowed) {
+          assert.equal(result.isError, true);
+          assert.match(result.content[0].text, /configured workflow project root/);
+          assert.equal(start.mock.callCount(), before);
+          return;
+        }
+        assert.equal(result.isError, undefined);
+        assert.equal(start.mock.callCount(), before + 1);
+        const status = await tools.gsd_status.handler({ projectDir });
+        assert.equal(status.isError, undefined);
+        const started = JSON.parse(result.content[0].text);
+        assert.equal(started.status, 'started');
+        assert.equal(JSON.parse(status.content[0].text).sessionId, started.sessionId);
+      });
     }
   });
 

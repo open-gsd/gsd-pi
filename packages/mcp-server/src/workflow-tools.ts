@@ -852,6 +852,7 @@ function parseWorkflowArgs<T extends { projectDir?: string }>(
   const worktreeBasePath = resolveActiveWorktreeBasePath(projectRoot, milestoneId)
     ?? (milestoneId ? null : resolveSoleActiveWorktree(projectRoot));
   const effectiveBasePath = worktreeBasePath ?? projectRoot;
+  validateProjectDir(effectiveBasePath);
 
   return {
     ...parsed,
