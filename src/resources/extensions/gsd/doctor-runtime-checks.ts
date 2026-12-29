@@ -427,14 +427,15 @@ export async function checkRuntimeHealth(
           clearStaleWorkerLock(basePath, foreign?.id);
           fixesApplied.push("cleared stale auto-mode worker state");
         } else {
+          const recordedPid = Number.isSafeInteger(lock.pid) && lock.pid > 0 ? ` (recorded PID ${lock.pid})` : "";
           issues.push({
             severity: "error",
             code: "stale_crash_lock",
             scope: "project",
             unitId: "project",
             message: recovery === "locked"
-              ? "A lock matches the worker from another host or could not be read. If no GSD session is running in this project on any host or container, delete .gsd/auto.lock and the .gsd/auto-*.lock files, then run /gsd doctor --fix again."
-              : foreign ? "An expired worker from another host has no matching lock. Check for running sessions before using /gsd doctor --fix."
+              ? `A lock matches the worker from another host${recordedPid} or could not be read. If no GSD session is running in this project on any host or container, delete .gsd/auto.lock and the .gsd/auto-*.lock files, then run /gsd doctor --fix again.`
+              : foreign ? `An expired worker from another host${recordedPid} has no matching lock. Check for running sessions before using /gsd doctor --fix.`
               : `Stale auto-mode worker (PID ${lock.pid}, started ${lock.startedAt}, was executing ${lock.unitType} ${lock.unitId}) — process is no longer running`,
             file: "<workers table>",
             fixable: stale,
