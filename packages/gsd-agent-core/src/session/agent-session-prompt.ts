@@ -29,7 +29,14 @@ export class PromptRun {
 	aborted: boolean | undefined;
 
 	stop(): void {
-		if (this.aborted === false) this.aborted = true;
+		// An accepted prompt can be cancelled before its first agent_start.
+		this.aborted = true;
+	}
+
+	close(host: AgentSessionHost): void {
+		if (--this.open > 0) return;
+		host._promptRun = undefined;
+		if (this.aborted !== undefined) host.emit({ type: "agent_settled", aborted: this.aborted });
 	}
 }
 
@@ -48,16 +55,9 @@ export class AgentSessionPromptModule {
 		run.open++;
 	}
 
-	private closeRun(): void {
-		const run = this.host._promptRun;
-		if (!run || --run.open > 0) return;
-		this.host._promptRun = undefined;
-		if (run.aborted !== undefined) this.host.emit({ type: "agent_settled", aborted: run.aborted });
-	}
-
 	async runAgentPrompt(messages: AgentMessage | AgentMessage[]): Promise<void> {
 		this.openRun();
-		return this.runWithLatency(messages, this.stopVersion).finally(() => this.closeRun());
+		return this.runWithLatency(messages, this.stopVersion).finally(() => this.host._promptRun?.close(this.host));
 	}
 
 	private async runWithLatency(messages: AgentMessage | AgentMessage[], version: number): Promise<void> {
@@ -313,7 +313,7 @@ export class AgentSessionPromptModule {
 			if (latencyStatus !== "completed" || !messages) {
 				if (version !== undefined) {
 					this.preparing--;
-					this.closeRun();
+					this.host._promptRun?.close(this.host);
 				}
 				this.host.finishTurnLatency(latencyStatus);
 			}
@@ -340,7 +340,7 @@ export class AgentSessionPromptModule {
 			});
 			throw error;
 		} finally {
-			this.closeRun();
+			this.host._promptRun?.close(this.host);
 			this.host.finishTurnLatency(latencyStatus);
 		}
 	}

@@ -261,7 +261,7 @@ for (const outcome of [
 				if (event.type === "compaction_start") void session.abort();
 			});
 			await session.prompt("new");
-			check(0, "compaction_start", "compaction_end");
+			check(0, "compaction_start", "compaction_end", stopped);
 			return;
 		}
 		provider.setResponses([() => {
@@ -343,17 +343,81 @@ test("a failing end listener cannot lose a streaming stop", async t => {
 	check(1, "end", "end", stopped);
 });
 
-test("manual compaction disconnects the stream before stopping it", async t => {
-	const { session, provider, check } = await open(t);
+test("a stop before the first request settles the accepted prompt", async t => {
+	const { session, check } = await open(t);
+	await session.prompt("go", { preflightResult: () => void session.abort() });
+	check(0, stopped);
+});
+
+test("manual compaction settles after reconnecting the interrupted stream", async t => {
+	const release = Promise.withResolvers<void>();
+	const { session, provider, check } = await open(t, release.promise);
 	let compaction!: Promise<unknown>;
 	provider.setResponses([() => {
 		compaction = session.compact();
 		return done;
-	}]);
+	}, done]);
+	let next: Promise<void> | undefined;
+	session.subscribe(event => {
+		if (event.type === "agent_settled" && event.aborted) next = session.prompt("next");
+	});
 	await session.prompt("go");
+	check(1, "compaction_start");
+	release.resolve();
 	await compaction;
-	check(1, "compaction_start", stopped, "compaction_end");
+	await next;
+	check(2, "compaction_start", "compaction_end", stopped, "end", settled);
 });
+
+test("a failed manual compaction start reconnects before settlement", async t => {
+	const { session, provider, check } = await open(t);
+	let failure!: Promise<void>;
+	provider.setResponses([() => {
+		failure = assert.rejects(session.compact(), /start failed/);
+		return done;
+	}, done]);
+	session.subscribe(event => {
+		if (event.type === "compaction_start") throw new Error("start failed");
+	});
+	await session.prompt("go");
+	await failure;
+	assert.equal(session.isCompacting, false);
+	await session.prompt("next");
+	check(2, "compaction_start", "compaction_end", stopped, "end", settled);
+});
+
+for (const [change, fails] of [
+	["newSession", false], ["newSession", true], ["switchSession", false], ["switchSession", true],
+] as const) {
+	test(`${change} holds settlement until reconnection on ${fails ? "failure" : "success"}`, { timeout: 5000 }, async t => {
+		const { session, provider, check } = await open(t);
+		const started = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		async function pause() {
+			started.resolve();
+			await release.promise;
+			if (fails) throw new Error("setup failed");
+		}
+		let changing!: Promise<boolean>;
+		if (change === "switchSession") {
+			t.mock.method(session.sessionManager, "setSessionFile", () => {});
+			t.mock.method(session, "emitSessionStartWithLegacySwitch", pause);
+		}
+		provider.setResponses([() => {
+			changing = change === "newSession" ? session.newSession({ setup: pause }) : session.switchSession("other");
+			return done;
+		}, done]);
+		await session.prompt("go");
+		await started.promise;
+		check(1, "end");
+		release.resolve();
+		if (fails) await assert.rejects(changing, /setup failed/);
+		else await changing;
+		check(1, "end", stopped);
+		await session.prompt("next");
+		check(2, "end", stopped, "end", settled);
+	});
+}
 
 test("a newer completed prompt supersedes a stop during overflow recovery", { timeout: 5000 }, async t => {
 	const release = Promise.withResolvers<void>();

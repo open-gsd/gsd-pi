@@ -344,23 +344,36 @@ export class AgentSessionEventsModule {
 		};
 	}
 
+	// A host may prompt immediately on settlement. Hold the open run until
+	// every interrupting operation has reconnected its event stream.
+	private pendingReconnects = 0;
+
 	disconnectFromAgent(): void {
-		if (this.host._unsubscribeAgent) {
-			this.host._unsubscribeAgent();
-			this.host._unsubscribeAgent = undefined;
+		if (this.host._promptRun) {
+			this.host._promptRun.open++;
+			this.pendingReconnects++;
 		}
+		this.unsubscribeAgent();
+	}
+
+	private unsubscribeAgent(): void {
+		this.host._unsubscribeAgent?.();
+		this.host._unsubscribeAgent = undefined;
 	}
 
 	reconnectToAgent(): void {
-		if (this.host._unsubscribeAgent) return; // Already connected
-		this.host._unsubscribeAgent = this.host.agent.subscribe(this.handleAgentEvent);
+		this.host._unsubscribeAgent ??= this.host.agent.subscribe(this.handleAgentEvent);
+		if (this.pendingReconnects > 0) {
+			this.pendingReconnects--;
+			this.host._promptRun?.close(this.host);
+		}
 	}
 
 	dispose(): void {
 		this.host._extensionRunner.invalidate(
 			"This extension ctx is stale after session replacement or reload. Do not use a captured pi or command ctx after ctx.newSession(), ctx.fork(), ctx.switchSession(), or ctx.reload(). For newSession, fork, and switchSession, move post-replacement work into withSession and use the ctx passed to withSession. For reload, do not use the old ctx after await ctx.reload().",
 		);
-		this.disconnectFromAgent();
+		this.unsubscribeAgent();
 		this.host._eventListeners = [];
 		cleanupSessionResources(this.host.sessionId);
 	}

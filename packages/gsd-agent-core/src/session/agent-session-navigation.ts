@@ -62,6 +62,7 @@ export class AgentSessionNavigationModule {
 			}
 		}
 
+		let disconnected = false;
 		this.host.emit({ type: "owner_generation_transition", reason: "new_session", phase: "starting" });
 		try {
 			await this.settleCurrentTurnForSessionTransition();
@@ -71,6 +72,7 @@ export class AgentSessionNavigationModule {
 			}
 
 			this.host.disconnectFromAgent();
+			disconnected = true;
 			this.host.agent.reset();
 
 			const previousCwd = this.host._cwd;
@@ -106,6 +108,7 @@ export class AgentSessionNavigationModule {
 			}
 
 			this.host.reconnectToAgent();
+			disconnected = false;
 
 			if (this.host._extensionRunner) {
 				await this.host.emitSessionStartWithLegacySwitch({
@@ -117,6 +120,7 @@ export class AgentSessionNavigationModule {
 
 			return true;
 		} finally {
+			if (disconnected) this.host.reconnectToAgent();
 			this.host.emit({ type: "owner_generation_transition", reason: "new_session", phase: "settled" });
 		}
 	}
@@ -136,10 +140,12 @@ export class AgentSessionNavigationModule {
 			}
 		}
 
+		let disconnected = false;
 		this.host.emit({ type: "owner_generation_transition", reason: "switch_session", phase: "starting" });
 		try {
 			await this.settleCurrentTurnForSessionTransition();
 			this.host.disconnectFromAgent();
+			disconnected = true;
 
 			this.host._steeringMessages = [];
 			this.host._followUpMessages = [];
@@ -187,9 +193,9 @@ export class AgentSessionNavigationModule {
 				});
 			}
 
-			this.host.reconnectToAgent();
 			return true;
 		} finally {
+			if (disconnected) this.host.reconnectToAgent();
 			this.host.emit({ type: "owner_generation_transition", reason: "switch_session", phase: "settled" });
 		}
 	}

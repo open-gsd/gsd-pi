@@ -38,11 +38,11 @@ export class AgentSessionCompactionModule {
 
 	async compact(customInstructions?: string): Promise<CompactionResult> {
 		this.host.disconnectFromAgent();
-		await this.host.abort();
-		this.host._compactionAbortController = new AbortController();
-		this.host.emit({ type: "compaction_start", reason: "manual" });
-
 		try {
+			await this.host.abort();
+			this.host._compactionAbortController = new AbortController();
+			this.host.emit({ type: "compaction_start", reason: "manual" });
+
 			if (!this.host.model) {
 				throw new Error(formatNoModelSelectedMessage());
 			}
