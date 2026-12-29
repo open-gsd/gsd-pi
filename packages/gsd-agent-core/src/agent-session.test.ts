@@ -1,7 +1,13 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { AuthStorage } from "@gsd/pi-coding-agent/core/auth-storage.js";
+import { ModelRegistry } from "@gsd/pi-coding-agent/core/model-registry.js";
 import { SessionManager } from "@gsd/pi-coding-agent/core/session-manager.js";
 import { resolvePath } from "@gsd/pi-coding-agent/utils/paths.js";
+import { createAgentSession } from "./sdk.ts";
 import { parseSkillBlock } from "./agent-session.ts";
 import { AgentSessionExtensionsModule } from "./session/agent-session-extensions.ts";
 import { AgentSessionEventsModule } from "./session/agent-session-events.ts";
@@ -475,6 +481,31 @@ describe("AgentSessionModelModule — repairPlaceholderModel (#2782)", () => {
   });
 });
 describe("AgentSessionNavigationModule", () => {
+  test("a refused switch keeps queued work and writes the next rename to the saved session", async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "session-switch-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const authStorage = AuthStorage.inMemory();
+    const { session } = await createAgentSession({
+      cwd: dir, agentDir: dir, authStorage, modelRegistry: await ModelRegistry.inMemory(authStorage),
+    });
+    t.after(() => session.dispose());
+    session.sessionManager.appendMessage({ role: "user", content: "saved", timestamp: Date.now() });
+    const { sessionFile, sessionId } = session;
+    assert.ok(sessionFile);
+    await session.followUp("later");
+    const notes = join(dir, "notes.txt");
+    writeFileSync(notes, "plain text");
+
+    await assert.rejects(session.switchSession(notes), /Session file is not a valid gsd session/);
+    session.setSessionName("renamed");
+
+    assert.equal(readFileSync(notes, "utf8"), "plain text");
+    assert.equal(session.sessionFile, sessionFile);
+    assert.equal(session.sessionId, sessionId);
+    assert.equal(SessionManager.open(sessionFile).getSessionName(), "renamed");
+    assert.deepEqual(session.getFollowUpMessages(), ["later"]);
+  });
+
   test("session-transition teardown aborts with the programmatic origin", async () => {
     // #2218: the origin lets downstream classification tell an internal
     // transition teardown apart from a user cancellation.
