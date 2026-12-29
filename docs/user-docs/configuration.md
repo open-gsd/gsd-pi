@@ -95,9 +95,9 @@ This opens an interactive wizard showing which keys are configured and which are
 
 | Tool | Environment Variable | Purpose | Get a key |
 |------|---------------------|---------|-----------|
-| Tavily Search | `TAVILY_API_KEY` | Web search for non-Anthropic models | [tavily.com/app/api-keys](https://tavily.com/app/api-keys) |
-| Brave Search | `BRAVE_API_KEY` | Web search for non-Anthropic models | [brave.com/search/api](https://brave.com/search/api) |
-| Firecrawl Search | `FIRECRAWL_API_KEY` | Web search and page extraction for non-Anthropic models | [firecrawl.dev](https://firecrawl.dev) |
+| Tavily Search | `TAVILY_API_KEY` | Web search | [tavily.com/app/api-keys](https://tavily.com/app/api-keys) |
+| Brave Search | `BRAVE_API_KEY` | Web search | [brave.com/search/api](https://brave.com/search/api) |
+| Firecrawl Search | `FIRECRAWL_API_KEY` | Web search and page extraction | [firecrawl.dev](https://firecrawl.dev) |
 | Context7 Docs | `CONTEXT7_API_KEY` | Library documentation lookup | [context7.com/dashboard](https://context7.com/dashboard) |
 
 To use SpecStream, set `SPECSTREAM_API_KEY` and run `/search-provider specstream`. Automatic selection skips it. If you select it without a key, search is unavailable. If your network restricts outbound requests, allow `api.specstream.ai`.
@@ -108,7 +108,7 @@ To use SpecStream, set `SPECSTREAM_API_KEY` and run `/search-provider specstream
 2. On every session start, `loadToolApiKeys()` reads the file and sets environment variables
 3. Keys apply to all projects — no per-project setup required
 4. Environment variables (`export BRAVE_API_KEY=...`) take precedence over saved keys
-5. Anthropic models don't need Brave/Tavily — they have built-in web search
+5. Claude models on the Anthropic provider have built-in web search that needs no Brave or Tavily key. By default, GSD turns it on when you switch to one of them in the session, for example with `/model`. Selecting the model already in use does not count. To search before you switch, set a Brave or Tavily key. By default, built-in search then replaces your own search. Any of these keeps your own search, if its key is set: `search_provider: brave` or `tavily` in `PREFERENCES.md`, a `/search-provider specstream` choice, or `PREFER_BRAVE_SEARCH=1`. `search_provider: native` overrides the last two
 
 ## MCP Servers
 

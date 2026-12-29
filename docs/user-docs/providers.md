@@ -54,7 +54,7 @@ Built-in providers have models pre-registered in GSD. You only need to supply cr
 
 ### Anthropic (Claude)
 
-**Recommended.** Anthropic models have the deepest integration: built-in web search, extended thinking, and prompt caching.
+**Recommended.** Anthropic models have the deepest integration: built-in web search, extended thinking, and prompt caching. Built-in web search needs no Brave or Tavily key. By default, GSD turns it on when you switch to a Claude model on this provider in the session, for example with `/model`. Selecting the model already in use does not count. To search before you switch, set a Brave or Tavily key. By default, built-in search then replaces your Brave or Tavily search. To keep that, set its key and `search_provider: brave` or `tavily` in `PREFERENCES.md`.
 
 **Option A — API key (recommended):**
 
