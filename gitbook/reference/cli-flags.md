@@ -13,7 +13,7 @@
 | `gsd --no-session` | Disable session persistence |
 | `gsd --extension <path>` | Load an additional extension (repeatable) |
 | `gsd --append-system-prompt <text>` | Append text to the system prompt |
-| `gsd --tools <list>` | In print, JSON, RPC and MCP modes, this comma-separated list limits the GSD tools offered to the model. It does not apply to RPC host commands, search built into a provider or external CLI providers. Any GSD process or subagent started by a listed tool uses its own settings. |
+| `gsd --tools <list>` | This comma-separated list limits the GSD tools offered to the model in the terminal interface and in print, JSON, RPC and MCP modes. It does not apply to RPC host commands, search built into a provider or external CLI providers. Any GSD process or subagent started by a listed tool uses its own settings. |
 | `gsd --version` (`-v`) | Print version and exit |
 | `gsd --help` (`-h`) | Print help and exit |
 | `gsd --debug` | Enable diagnostic logging |

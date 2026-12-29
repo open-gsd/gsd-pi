@@ -172,6 +172,32 @@ function writeLateToolsExtension(cwd: string) {
   return extension;
 }
 
+test("terminal startup applies --tools and keeps defaults for a wildcard", async (t) => {
+  const fixture = await setup(t);
+  // Enter the interactive branch with pipes and inspect the session before the UI starts.
+  const tty = "process.stdin.isTTY = process.stdout.isTTY = true";
+  const env = { ...fixture.childEnv, NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(tty)}` };
+  const extension = join(fixture.cwd, "inspect-tools.js");
+  writeFileSync(extension, `import { writeFileSync } from "node:fs";
+    export default function (pi) {
+      pi.on("session_start", () => {
+        writeFileSync("tools.json", JSON.stringify(pi.getActiveTools().sort()));
+        process.exit(0);
+      });
+    }`);
+  const tools = async (...args: string[]): Promise<string[]> => {
+    const path = join(fixture.cwd, "tools.json");
+    rmSync(path, { force: true });
+    const result = await fixture.run(["--extension", extension, ...args], env);
+    assert.equal(result.code, 0, result.stderr);
+    return JSON.parse(readFileSync(path, "utf8"));
+  };
+  const defaults = await tools();
+  assert.ok(defaults.includes("read") && defaults.includes("bash"));
+  assert.deepEqual(await tools("--tools", "read,*"), defaults);
+  assert.deepEqual(await tools("--tools", "Read, Glob"), ["find", "read"]);
+});
+
 for (const [list, expected] of [
   ["read", ["read"]],
   ["", []],

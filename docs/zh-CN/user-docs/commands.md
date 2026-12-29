@@ -289,7 +289,7 @@ Mac 桌面工具需要本机交互式终端。无头模式、RPC、打印模式�
 | `gsd --no-session` | 禁用会话持久化 |
 | `gsd --extension <path>` | 加载一个额外扩展（可重复） |
 | `gsd --append-system-prompt <text>` | 向 system prompt 末尾追加文本 |
-| `gsd --tools <list>` | 用逗号分隔的 GSD 工具名称，适用于打印、JSON、RPC 和 MCP 模式。空列表表示不选择任何 GSD 工具。省略此参数或在列表中加入 `*` 即可使用默认工具。 |
+| `gsd --tools <list>` | 用逗号分隔的 GSD 工具名称，适用于终端界面以及打印、JSON、RPC 和 MCP 模式。空列表表示不选择任何 GSD 工具。省略此参数或在列表中加入 `*` 即可使用默认工具。 |
 | `gsd --version`（`-v`） | 输出版本并退出 |
 | `gsd --help`（`-h`） | 输出帮助并退出 |
 | `gsd sessions` | 交互式会话选择器：列出当前目录所有保存的会话并选择一个恢复 |
