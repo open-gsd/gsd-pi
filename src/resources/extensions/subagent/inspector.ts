@@ -34,14 +34,19 @@ function safeText(value: string, limit: number): string {
 	return sanitizeExecDisplayText(clipped).replace(/\t/g, "    ") + (value.length > limit ? "\n… [preview truncated]" : "");
 }
 
+/** Metadata is rendered as one header row, unlike the multiline task/body. */
+function safeLabel(value: string, limit: number): string {
+	return sanitizeExecDisplayText(value.slice(0, limit)).replace(/\s+/g, " ").trim() + (value.length > limit ? "…" : "");
+}
+
 function boundedChild(child: InspectorChild): InspectorChild {
 	return {
 		index: child.index,
-		agent: safeText(child.agent, 128),
-		trackingName: child.trackingName === undefined ? undefined : safeText(child.trackingName, 128),
+		agent: safeLabel(child.agent, 128),
+		trackingName: child.trackingName === undefined ? undefined : safeLabel(child.trackingName, 128),
 		task: safeText(child.task, 8192),
 		status: child.status,
-		model: child.model === undefined ? undefined : safeText(child.model, 128),
+		model: child.model === undefined ? undefined : safeLabel(child.model, 128),
 		cost: typeof child.cost === "number" && Number.isFinite(child.cost) && child.cost >= 0 ? child.cost : undefined,
 		activity: child.activity.slice(-MAX_ACTIVITY).map((text) => safeText(text, MAX_ACTIVITY_CHARS)),
 		diagnostic: child.diagnostic === undefined ? undefined : safeText(child.diagnostic, 2048),
@@ -174,8 +179,12 @@ export class SubagentInspectorOverlay {
 		width = Math.max(1, width);
 		const { runs, run, child } = this.selection();
 		const heading = this.theme.fg("accent", "Subagent inspector · current session");
+		// Match the enclosing 80%-height overlay rather than relying on its
+		// clipping to hide surplus component rows (including the close footer).
+		const maxRows = Math.max(1, Math.floor((this.tui.terminal?.rows ?? 24) * 0.8));
 		if (!run || !child) {
-			return [heading, "No current-session run observations available.", "Esc close"].map((line) => truncateToWidth(line, width));
+			return [...[heading, "No current-session run observations available."].slice(0, maxRows - 1), "Esc close"]
+				.map((line) => truncateToWidth(line, width));
 		}
 		const runIndex = runs.findIndex((item) => item.id === run.id) + 1;
 		const childIndex = run.children.findIndex((item) => item.index === child.index) + 1;
@@ -195,16 +204,20 @@ export class SubagentInspectorOverlay {
 			...(child.diagnostic ? ["", "Diagnostic", child.diagnostic] : []),
 		].flatMap((line) => wrapTextWithAnsi(line, width));
 		this.totalRows = body.length;
-		const terminalRows = this.tui.terminal?.rows ?? 24;
-		this.visibleRows = Math.max(1, Math.floor(terminalRows * 0.75) - header.length - 5);
+		if (maxRows === 1) return [truncateToWidth("Esc close", width)];
+		const compact = maxRows < header.length + 7;
+		const visibleHeader = compact ? header.slice(0, Math.max(0, maxRows - 3)) : header;
+		const footerRows = compact ? Math.min(2, maxRows - visibleHeader.length - 1) : 3;
+		const separators = compact ? [] : [""];
+		this.visibleRows = Math.max(1, maxRows - visibleHeader.length - footerRows - separators.length * 2);
 		this.scroll = Math.max(0, Math.min(this.scroll, Math.max(0, this.totalRows - this.visibleRows)));
 		const visible = body.slice(this.scroll, this.scroll + this.visibleRows);
-		const footer = [
-			`Rows ${this.scroll + 1}–${Math.min(this.totalRows, this.scroll + visible.length)}/${this.totalRows}`,
-			"←/→ run · ↑/↓ child",
-			"PgUp/PgDn scroll · Esc close",
-		];
-		return [...header, "", ...visible, "", ...footer.map((line) => this.theme.fg("muted", line))].map((line) => truncateToWidth(line, width));
+		const rowLabel = `Rows ${this.scroll + 1}–${Math.min(this.totalRows, this.scroll + visible.length)}/${this.totalRows}`;
+		const footer = compact
+			? [...(footerRows > 1 ? ["←/→ run · ↑/↓ child · PgUp/PgDn scroll"] : []), `Esc close · ${rowLabel}`]
+			: [rowLabel, "←/→ run · ↑/↓ child", "PgUp/PgDn scroll · Esc close"];
+		return [...visibleHeader, ...separators, ...visible, ...separators, ...footer.map((line) => this.theme.fg("muted", line))]
+			.map((line) => truncateToWidth(line, width));
 	}
 
 	invalidate(): void { /* render reads the current immutable snapshot */ }

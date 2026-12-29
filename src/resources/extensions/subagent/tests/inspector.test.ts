@@ -69,6 +69,48 @@ test("inspector selects one child and scrolls a bounded safe activity preview", 
 	assert.equal(closed, 1);
 });
 
+test("inspector flattens metadata labels and stays within the overlay row budget when resized", t => {
+	const store = new SubagentInspectorStore();
+	store.remember("A", "run-a", "single", [{
+		...child(0, "first task line\nsecond task line"),
+		agent: "fixture\nextra-agent-line",
+		trackingName: "name\nextra-name-line",
+		model: "x".repeat(130) + "\nextra-model-line",
+		activity: Array.from({ length: 10 }, (_, i) => `event-${i}`),
+	}]);
+	const terminal = { rows: 24 };
+	const overlay = new SubagentInspectorOverlay({ requestRender() {}, terminal }, theme as never, () => store.list("A"), () => {});
+	t.after(() => overlay.dispose());
+	const wide = overlay.render(160);
+	assert.ok(wide.every(row => !row.includes("\n")), "each component string is one terminal row");
+	assert.match(wide.join("\n"), /name extra-name-line/);
+	assert.match(wide.join("\n"), /first task line/);
+	for (const rows of [10, 5, 24]) {
+		terminal.rows = rows;
+		const rendered = overlay.render(80);
+		assert.ok(rendered.length <= Math.floor(rows * 0.8), `fits 80% overlay row budget at ${rows} terminal rows`);
+		assert.ok(rendered.every(row => !row.includes("\n")));
+		assert.match(rendered.join("\n"), /Esc close/);
+		overlay.handleInput("\x1b[6~");
+		assert.ok(overlay.render(80).length <= Math.floor(rows * 0.8));
+	}
+});
+
+test("inspector retains scroll and close controls within a short terminal", t => {
+	const store = new SubagentInspectorStore();
+	store.remember("A", "run-a", "single", [{ ...child(0, "task"), model: "model", activity: Array.from({ length: 10 }, (_, i) => `event-${i}`) }]);
+	const overlay = new SubagentInspectorOverlay({ requestRender() {}, terminal: { rows: 10 } }, theme as never, () => store.list("A"), () => {});
+	t.after(() => overlay.dispose());
+	const first = overlay.render(80);
+	assert.ok(first.length <= 8, "the component cannot be clipped by the 80% overlay");
+	assert.match(first.join("\n"), /Esc close/);
+	overlay.handleInput("\x1b[6~");
+	const second = overlay.render(80);
+	assert.notDeepEqual(first, second);
+	assert.ok(second.length <= 8);
+	assert.match(second.join("\n"), /Esc close/);
+});
+
 test("extension /subagent inspect reads only current owner's actual synthetic child observations", async t => {
 	const cwd = mkdtempSync(join(tmpdir(), "gsd-inspector-"));
 	const envKeys = ["GSD_CODING_AGENT_DIR", "GSD_BIN_PATH"] as const;
