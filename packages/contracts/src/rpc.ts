@@ -417,6 +417,12 @@ export interface RpcInitResult {
 	};
 }
 
+// The extension and run modes share the marker in process. Symbols stay off
+// the wire and out of session files. Only the completion reason crosses RPC.
+export const REFUSED_CALL_STOP = Symbol.for("gsd.refusedCallStop");
+export const REFUSED_CALL_REASON =
+	"GSD ended this turn after refusing the same tool call in at least three responses.";
+
 export interface RpcExecutionCompleteEvent {
 	type: "execution_complete";
 	runId: string;

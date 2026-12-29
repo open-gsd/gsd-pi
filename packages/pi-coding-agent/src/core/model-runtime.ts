@@ -184,6 +184,7 @@ export class ModelRuntime implements Models {
 	private readonly modelsPath: string | undefined;
 	private readonly modelNetworkEnabled: boolean;
 	private config: ModelConfig;
+	private configError: string | undefined;
 	private snapshot: ModelRuntimeSnapshot = {
 		all: [],
 		available: [],
@@ -207,6 +208,7 @@ export class ModelRuntime implements Models {
 	) {
 		this.credentials = credentials;
 		this.config = config;
+		this.configError = config.getError();
 		this.modelsPath = modelsPath;
 		this.modelNetworkEnabled = modelNetworkEnabled;
 		this.defaultBuiltins = new Map(providers.map((provider) => [provider.id, provider]));
@@ -511,8 +513,7 @@ export class ModelRuntime implements Models {
 
 	getError(): string | undefined {
 		const errors: string[] = [];
-		const configError = this.config.getError();
-		if (configError) errors.push(configError);
+		if (this.configError) errors.push(this.configError);
 		for (const [providerId, error] of this.compositionErrors) {
 			errors.push(`Provider "${providerId}": ${error}`);
 		}
@@ -888,7 +889,10 @@ export class ModelRuntime implements Models {
 	}
 
 	async refresh(options: ModelsRefreshOptions = {}): Promise<ModelsRefreshResult> {
-		this.config = await ModelConfig.load(this.modelsPath);
+		const config = await ModelConfig.load(this.modelsPath);
+		this.configError = config.getError();
+		// GSD: a file that cannot be read must not remove the custom models of the last good read.
+		if (!this.configError) this.config = config;
 		this.configureRadiusProviders();
 		if (options.providers) {
 			for (const providerId of new Set(options.providers)) this.recomposeProvider(providerId);

@@ -44,10 +44,9 @@ export function registerBgShellLifecycle(pi: ExtensionAPI, state: BgShellSharedS
 		cleanupAll();
 		// Also kill bash-tool spawned children that bg-shell doesn't track
 		try {
-			const { listDescendants } = require("@gsd/native") as typeof import("@gsd/native");
-			const descendants = listDescendants(process.pid);
-			for (const childPid of descendants) {
-				try { process.kill(childPid, "SIGKILL"); } catch {}
+			const { endDescendantProcess, listDescendantProcesses } = require("@gsd/native") as typeof import("@gsd/native");
+			for (const descendant of listDescendantProcesses(process.pid)) {
+				try { endDescendantProcess(descendant, "SIGKILL"); } catch {}
 			}
 		} catch {}
 	};

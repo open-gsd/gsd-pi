@@ -48,6 +48,8 @@ export function resetRetryState(state: RetryState): void {
 // ── Classification ──────────────────────────────────────────────────────────
 
 const PERMANENT_RE = /auth|unauthorized|forbidden|invalid.*key|invalid.*api|billing|quota exceeded|account/i;
+// Preserve the extension export used by auto-mode provider recovery.
+export { isHardBillingError };
 // Include provider-specific quota-window phrasing like:
 // - "You've hit your limit"
 // - "You've reached your limit"

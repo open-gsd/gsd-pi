@@ -3,11 +3,15 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import childProcess from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
+import { PassThrough } from 'node:stream';
 
-import { getShellConfig } from '@gsd/pi-coding-agent';
+import { getShellConfig, HARD_DEADLINE_MS } from '@gsd/pi-coding-agent';
 import { closeDatabase, openDatabase } from '../gsd-db.ts';
 import { readExecRun } from '../db/writers/exec-runs.ts';
 import { EXEC_DEFAULTS, runExecSandbox, type ExecSandboxOptions } from '../exec-sandbox.ts';
@@ -876,3 +880,74 @@ test('runExecSandbox: zero digest budget disables the excerpt along with the pre
   assert.equal(result.exit_code, 1);
   assert.equal(result.stderr_excerpt, undefined, 'excerpt disabled with the digest budget');
 });
+
+const CHILD_PID = 424_242;
+const taskkill = [`taskkill.exe /F /T /PID ${CHILD_PID}`];
+const groupKill = [`kill ${-CHILD_PID} SIGTERM`, `kill ${-CHILD_PID} SIGKILL`];
+
+// Stand-ins for the child and for every stop call: nothing real is started or ended.
+for (const { platform, state, expected } of [
+  { platform: 'win32', state: 'running', expected: taskkill },
+  { platform: 'win32', state: 'ended', expected: [] },
+  { platform: 'linux', state: 'ended', expected: groupKill },
+  { platform: 'darwin', state: 'ended', expected: groupKill },
+] as const) {
+  for (const stop of ['abort', 'timeout'] as const) {
+    test(`runExecSandbox: ${stop} on ${platform} with the child ${state} and its output still open`, async (t) => {
+      const base = freshBase();
+      const stops: string[] = [];
+      const child = Object.assign(new EventEmitter(), {
+        pid: CHILD_PID,
+        exitCode: null as number | null,
+        signalCode: null,
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+      });
+      let started = false;
+      t.mock.method(childProcess, 'spawn', (command: string, args: string[]) => {
+        if (!started) {
+          started = true;
+          return child;
+        }
+        stops.push([basename(command.replaceAll('\\', '/')), ...args].join(' '));
+        return new EventEmitter();
+      });
+      syncBuiltinESMExports();
+      const realPlatform = process.platform;
+      t.after(() => {
+        Object.defineProperty(process, 'platform', { value: realPlatform });
+        t.mock.restoreAll();
+        syncBuiltinESMExports();
+        cleanup(base);
+      });
+      t.mock.method(process, 'kill', (pid: number, signal: string) => {
+        stops.push(`kill ${pid} ${signal}`);
+        return true;
+      });
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+
+      const controller = new AbortController();
+      const run = runExecSandbox(
+        { runtime: 'node', script: '0', timeout_ms: 60_000 },
+        baseOpts(base, { signal: controller.signal, kill_grace_ms: 5_000 }),
+      );
+      assert.ok(started, 'the child was started');
+
+      // A program that the child left running holds the output: no "close" follows.
+      if (state === 'ended') {
+        child.exitCode = 0;
+        child.emit('exit', 0, null);
+      }
+      Object.defineProperty(process, 'platform', { value: platform });
+      if (stop === 'abort') controller.abort();
+      else t.mock.timers.tick(60_000);
+      t.mock.timers.tick(5_000 + HARD_DEADLINE_MS);
+
+      const result = await run;
+      assert.deepEqual(stops, expected);
+      assert.equal(result.force_resolved, true);
+      assert.equal(result.timed_out, stop === 'timeout');
+      assert.equal(result.aborted === true, stop === 'abort');
+    });
+  }
+}

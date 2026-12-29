@@ -7,7 +7,7 @@ import type {
 import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { agentDir, appRoot, sessionsDir, authFilePath } from './app-paths.js'
-import { initResources, buildResourceLoader, bareResourceLoaderOptions, getNewerManagedResourceVersion } from './resource-loader.js'
+import { initResources, buildResourceLoader, getNewerManagedResourceVersion } from './resource-loader.js'
 import { ensureManagedTools } from './tool-bootstrap.js'
 import { loadStoredEnvKeys } from './wizard.js'
 import { migratePiCredentials } from './pi-migration.js'
@@ -26,6 +26,7 @@ import { savedBedrockProfile } from '@gsd/agent-core/bedrock-profile.js'
 import {
   buildHeadlessCommandArgs,
   parseCliArgs,
+  openExactResumeSession,
   runWebCliBranch,
   migrateLegacyFlatSessions,
 } from './cli-web-branch.js'
@@ -454,10 +455,10 @@ if (packageCommandNames.has(cliFlags.messages[0] as PackageCommand)) {
 
 // `gsd config` — replay the setup wizard and exit
 if (cliFlags.messages[0] === 'config') {
-  const { AuthStorage } = await loadPiCodingAgentModule()
+  const { AuthStorage, SettingsManager } = await loadPiCodingAgentModule()
   const authStorage = AuthStorage.create(authFilePath)
   loadStoredEnvKeys(authStorage)
-  await runOnboarding(authStorage)
+  await runOnboarding(authStorage, { defaultProvider: SettingsManager.create(process.cwd(), agentDir).getDefaultProvider() })
   process.exit(0)
 }
 
@@ -659,7 +660,6 @@ if (
 
 const {
   AuthStorage,
-  DefaultResourceLoader,
   ModelRegistry,
   SettingsManager,
   SessionManager,
@@ -682,18 +682,19 @@ migratePiCredentials(authStorage)
 const { resolveModelsJsonPath } = await import('./models-resolver.js')
 const modelsJsonPath = resolveModelsJsonPath()
 
-const modelRegistry = await ModelRegistry.create(authStorage, modelsJsonPath)
-markStartup('ModelRegistry')
 const settingsManager = SettingsManager.create(process.cwd(), agentDir)
 applySecurityOverrides(settingsManager)
 markStartup('SettingsManager.create')
+const modelRegistry = await ModelRegistry.create(authStorage, modelsJsonPath)
+markStartup('ModelRegistry')
 const { configureHttpDispatcher } = await import('@gsd/pi-coding-agent/core/http-dispatcher.js')
 configureHttpDispatcher(settingsManager.getHttpIdleTimeoutMs())
 markStartup('configureHttpDispatcher')
 
 // Run onboarding wizard on first launch (no LLM provider configured)
-if (!isPrintMode && shouldRunOnboarding(authStorage, settingsManager.getDefaultProvider())) {
-  await runOnboarding(authStorage, { runtime: modelRegistry.getModelRuntime() })
+const defaultProvider = settingsManager.getDefaultProvider()
+if (!isPrintMode && shouldRunOnboarding(authStorage, defaultProvider, modelRegistry.getModelRuntime())) {
+  await runOnboarding(authStorage, { runtime: modelRegistry.getModelRuntime(), defaultProvider })
 
   // Clean up stdin state left by @clack/prompts.
   // readline.emitKeypressEvents() adds a permanent data listener and
@@ -764,11 +765,7 @@ markStartup('startupSettings')
 if (isPrintMode) {
   await ensureRtkBootstrap()
   const sessionManager = cliFlags.resumeExact
-    ? SessionManager.open(
-      cliFlags.resumeExact.sessionFile,
-      cliFlags.sessionDir,
-      process.cwd(),
-    )
+    ? openExactResumeSession(SessionManager, cliFlags, process.cwd())
     : cliFlags.noSession
       ? SessionManager.inMemory()
       : cliFlags.session
@@ -789,13 +786,10 @@ if (isPrintMode) {
   exitIfManagedResourcesAreNewer(agentDir)
   initResources(agentDir)
   markStartup('initResources')
-  const resourceLoader = new DefaultResourceLoader({
-    agentDir,
-    cwd: process.cwd(),
-    additionalExtensionPaths: cliFlags.extensions.length > 0 ? cliFlags.extensions : undefined,
+  const resourceLoader = await buildResourceLoader(agentDir, {
+    additionalExtensionPaths: cliFlags.extensions,
     appendSystemPrompt: appendSystemPrompt ? [appendSystemPrompt] : undefined,
-    // --bare (forwarded by headless/MCP to this RPC child): minimal context.
-    ...bareResourceLoaderOptions(cliFlags.bare),
+    bare: cliFlags.bare,
   })
   await resourceLoader.reload()
   markStartup('resourceLoader.reload')
@@ -818,12 +812,25 @@ if (isPrintMode) {
     modelRegistry,
   })
 
+  const mode = cliFlags.mode || 'text'
+  let tools: string[] | undefined
+  if (cliFlags.tools && !cliFlags.tools.includes('*') && (mode === 'text' || mode === 'json')) {
+    const { allTools } = await import('@gsd/pi-coding-agent/core/tools/index.js')
+    const { CLAUDE_CODE_TOOL_ALIASES, resolveAgentToolName } = await import('@gsd/pi-ai/utils/tool-shims')
+    tools = cliFlags.tools.map(name => {
+      const lower = name.toLowerCase()
+      // Only resolve known aliases. Other names may be case-sensitive or MCP-qualified.
+      if (Object.hasOwn(CLAUDE_CODE_TOOL_ALIASES, lower)) return resolveAgentToolName(name)
+      return allTools.find(tool => tool === lower) ?? name
+    })
+  }
   const { session, extensionsResult, modelFallbackMessage } = await createAgentSession({
     authStorage,
     modelRegistry,
     settingsManager,
     sessionManager,
     resourceLoader,
+    tools,
   })
   markStartup('createAgentSession')
 
@@ -839,8 +846,6 @@ if (isPrintMode) {
 
   applyModelOverride(session, modelRegistry, cliFlags.model)
   if (cliFlags.thinking) session.setThinkingLevel(cliFlags.thinking, { persist: false })
-
-  const mode = cliFlags.mode || 'text'
 
   if (mode === 'rpc') {
     const { runRpcMode } = await loadRpcModeModule()
@@ -878,6 +883,7 @@ if (isPrintMode) {
   await runPrintMode(session, {
     mode: mode as 'text' | 'json',
     messages: cliFlags.messages,
+    tools,
   })
   // Honor any exit code a slash command or extension handler set during the
   // turn (e.g. a machine-readable verdict for headless orchestrators); default
@@ -924,11 +930,7 @@ const projectSessionsDir = cliFlags.resumeExact
 if (!cliFlags.resumeExact) migrateLegacyFlatSessions(sessionsDir, projectSessionsDir)
 
 const sessionManager = cliFlags.resumeExact
-  ? SessionManager.open(
-    cliFlags.resumeExact.sessionFile,
-    cliFlags.sessionDir,
-    cwd,
-  )
+  ? openExactResumeSession(SessionManager, cliFlags, cwd)
   : cliFlags._selectedSessionPath
     ? SessionManager.open(cliFlags._selectedSessionPath, projectSessionsDir)
     : cliFlags.session

@@ -136,7 +136,7 @@ export function buildSubagentProcessArgs(
 	// validates `--thinking` and clamps to the resolved model at dispatch.
 	const effectiveThinking = thinkingOverride ?? agent.thinking;
 	if (effectiveThinking) args.push("--thinking", effectiveThinking);
-	if (agent.tools && agent.tools.length > 0) args.push("--tools", agent.tools.join(","));
+	if (agent.tools) args.push("--tools", agent.tools.join(","));
 	if (tmpPromptPath) args.push("--append-system-prompt", tmpPromptPath);
 	args.push(`Task: ${task}`);
 	return args;

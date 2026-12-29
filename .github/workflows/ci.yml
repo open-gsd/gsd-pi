@@ -427,6 +427,57 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  external-cli-provider:
+    needs: [fast-gates, build]
+    if: needs.fast-gates.outputs.heavy-code-changed == 'true'
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [blacksmith-4vcpu-windows-2025, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository without GITHUB_TOKEN
+        shell: bash
+        env:
+          FETCH_DEPTH: '1'
+        run: |
+          set -euo pipefail
+          git init "$GITHUB_WORKSPACE"
+          cd "$GITHUB_WORKSPACE"
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git config --global core.autocrlf false
+
+          git -c protocol.version=2 fetch --no-tags --prune --depth="$FETCH_DEPTH" origin \
+            "+${GITHUB_SHA}:refs/checkout-ref"
+          git checkout --force --detach "$GITHUB_SHA"
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5.0.0
+        with:
+          version: 10.12.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+          GSD_SKIP_RTK_INSTALL: '1'
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
+      - uses: ./.github/actions/restore-ci-build-artifacts
+
+      - name: Check Claude Code text and JSON print
+        env:
+          GSD_SMOKE_BINARY: ${{ github.workspace }}/dist/loader.js
+        run: pnpm run test:e2e:external-cli
+
   windows-portability:
     name: windows-portability
     # Raised from 25: this job now compiles the native engine addon from source
@@ -684,7 +735,7 @@ jobs:
   ci-gate:
     name: ci-gate
     if: always()
-    needs: [fast-gates, build, unit, integration, package-e2e, windows-portability, node22-smoke, workflow-lint, native-attended]
+    needs: [fast-gates, build, unit, integration, package-e2e, external-cli-provider, windows-portability, node22-smoke, workflow-lint, native-attended]
     runs-on: ubuntu-latest
     steps:
       - name: Assert no upstream job failed or was cancelled
@@ -697,6 +748,7 @@ jobs:
           PART3: ${{ needs.unit.outputs.part3 }}
           INTEGRATION: ${{ needs.integration.result }}
           PACKAGE_E2E: ${{ needs.package-e2e.result }}
+          EXTERNAL_CLI_PROVIDER: ${{ needs.external-cli-provider.result }}
           WINDOWS: ${{ needs.windows-portability.result }}
           NODE22: ${{ needs.node22-smoke.result }}
           WORKFLOW_LINT: ${{ needs.workflow-lint.result }}
@@ -743,6 +795,7 @@ jobs:
           check_job unit "$UNIT" "$HEAVY"
           check_job integration "$INTEGRATION" "$HEAVY"
           check_job package-e2e "$PACKAGE_E2E" "$HEAVY"
+          check_job external-cli-provider "$EXTERNAL_CLI_PROVIDER" "$HEAVY"
           check_job node22-smoke "$NODE22" "$HEAVY"
           check_job windows-portability "$WINDOWS" "$windows_required"
           check_job native-attended "$NATIVE_ATTENDED" "$NATIVE_RELEVANT"

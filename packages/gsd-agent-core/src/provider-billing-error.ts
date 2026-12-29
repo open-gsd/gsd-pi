@@ -18,13 +18,16 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
 }
 
 export function isHardBillingError(errorMessage: string): boolean {
-	const streamCode = STREAM_CODE_RE.exec(errorMessage);
+	// Auto-mode can recover the same provider error from rendered assistant text.
+	// Strip only the exact leading provider wrapper, not arbitrary prose.
+	const message = errorMessage.replace(/^\s*Provider error:\s*/i, "");
+	const streamCode = STREAM_CODE_RE.exec(message);
 	if (streamCode) {
 		// An explicit leading stream code wins over anything quoted in its prose.
 		return isHardBillingCode(streamCode[1]);
 	}
 
-	const body = errorMessage.replace(HTTP_BODY_PREFIX_RE, "");
+	const body = message.replace(HTTP_BODY_PREFIX_RE, "");
 	if (!body.startsWith("{")) return false;
 	try {
 		const parsed = asRecord(JSON.parse(body));

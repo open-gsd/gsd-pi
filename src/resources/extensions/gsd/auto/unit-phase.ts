@@ -1,6 +1,7 @@
 // Project/App: gsd-pi
 // File Purpose: Auto-loop unit execution phase.
 
+import { otherRoutesHint } from "@gsd/agent-core/named-provider.js";
 import { importExtensionModule, setBeforeAgentStartContext } from "@gsd/pi-coding-agent";
 import type { SidecarItem, AutoSession } from "./session.js";
 import { resetEvidence, loadEvidenceFromDisk } from "../safety/evidence-collector.js";
@@ -437,7 +438,7 @@ export async function runUnitPhase(
     } else {
       ctx.ui.notify(
         `Hook model "${hookModelOverride}" not found in available models. Falling back to current session model. ` +
-        `Ensure the model is defined in models.json and has auth configured.`,
+        `Ensure the model is defined in models.json and has auth configured.${otherRoutesHint(hookModelOverride, availableModels)}`,
         "warning",
       );
     }

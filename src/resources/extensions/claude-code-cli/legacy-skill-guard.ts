@@ -14,12 +14,10 @@
  * disallow the Skill tool entirely (gsdPhase set) and never register the hook.
  */
 
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { isLegacyGsdCoreSkillFile } from "@gsd/pi-coding-agent/core/skills.js";
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, relative, resolve, sep } from "node:path";
-
-const GSD_CORE_PACKAGE_NAME = "@opengsd/gsd-core";
-const GSD_CORE_MANIFEST_NAME = "gsd-file-manifest.json";
+import { join } from "node:path";
 
 /**
  * Setting this env var to "0"/"false"/"off" disables the guard. It is a safety
@@ -35,54 +33,6 @@ function isDisabledEnvValue(value: string | undefined): boolean {
 
 export function isLegacySkillGuardDisabled(env: NodeJS.ProcessEnv = process.env): boolean {
 	return isDisabledEnvValue(env[CLAUDE_CODE_LEGACY_SKILL_FILTER_ENV]);
-}
-
-function toPosixPath(p: string): string {
-	return p.split(sep).join("/");
-}
-
-function realpathSafe(p: string): string {
-	try {
-		return realpathSync(p);
-	} catch {
-		return p;
-	}
-}
-
-/** Mirrors #1395: `"package"` for a gsd-core package checkout, or the set of
- * installer-manifest file paths, or `null` when the root is unrelated. */
-type GsdCoreRoot = "package" | Set<string> | null;
-
-function readGsdCoreRoot(root: string): GsdCoreRoot {
-	try {
-		const packageJson = JSON.parse(readFileSync(join(root, "package.json"), "utf-8")) as { name?: string };
-		if (packageJson.name === GSD_CORE_PACKAGE_NAME) return "package";
-	} catch {}
-	try {
-		const manifest = JSON.parse(readFileSync(join(root, GSD_CORE_MANIFEST_NAME), "utf-8")) as {
-			files?: Record<string, unknown>;
-		};
-		return new Set(Object.keys(manifest.files ?? {}).map(toPosixPath));
-	} catch {}
-	return null;
-}
-
-/**
- * #1395 ownership criterion: a skill file belongs to legacy gsd-core when its
- * owning root (`<root>/skills/<name>/SKILL.md` → `<root>`) is an
- * `@opengsd/gsd-core` package checkout or lists the file in
- * `gsd-file-manifest.json`. Symlinked installs resolve through realpath.
- */
-function isLegacyGsdCoreSkillFile(skillFilePath: string): boolean {
-	for (const filePath of new Set([resolve(skillFilePath), realpathSafe(skillFilePath)])) {
-		const skillsDir = dirname(dirname(filePath));
-		if (basename(skillsDir) !== "skills") continue;
-		const root = dirname(skillsDir);
-		const gsdCoreRoot = readGsdCoreRoot(root);
-		if (gsdCoreRoot === "package") return true;
-		if (gsdCoreRoot instanceof Set && gsdCoreRoot.has(toPosixPath(relative(root, filePath)))) return true;
-	}
-	return false;
 }
 
 /** Skill directories the Claude CLI discovers for the "user"/"project" setting sources. */

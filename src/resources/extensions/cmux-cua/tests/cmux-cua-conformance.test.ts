@@ -576,16 +576,22 @@ for (const stage of ["inspection", "verification"] as const) {
 		assert.deepEqual(f.calls.map((call) => call.name), stage === "inspection" ? ["get_window_state"] : ["get_window_state", "click", "get_window_state"]);
 	});
 }
-guardTest("source partition cancellation/pre-aborted-inspection sends no native request", async (t) => {
+guardTest("source partition cancellation/pre-aborted-inspection sends no native request or ambiguous operation", async (t) => {
 	const f = await fixture();
 	t.after(() => f.close());
 	const controller = new AbortController();
 	controller.abort();
-	await assert.rejects(inspect(f.session, context, controller.signal));
+	await assert.rejects(inspect(f.session, context, controller.signal), /separate AX-text sharing consent was not granted/);
 	assert.equal(f.calls.length, 0);
+	assert.equal(f.binding.assertions, 0);
 	assert.equal(f.session.grant, null);
 	assert.equal(f.session.hadAction, false);
-	assertQuarantined(f);
+	// Consent rejects before the operation journal begins. The live ownership
+	// lease remains exclusive, but a fresh non-aborted inspection can proceed.
+	assert.throws(() => createDesktopOwnershipManager(path.join(f.root, "guard")).acquire("mac-tools", "operation"), { code: "busy" });
+	const output = await inspect(f.session, context);
+	assert.equal(output.status, "ready");
+	assert.deepEqual(f.calls.map((call) => call.name), ["get_window_state"]);
 });
 for (const stage of ["inspection", "verification"] as const) {
 	guardTest(`source partition protocol-error/${stage} preserves failure boundary`, async (t) => {

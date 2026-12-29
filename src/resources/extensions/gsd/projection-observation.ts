@@ -13,6 +13,7 @@ import {
   writeCompatMarker,
 } from "./compat/compat-marker.js";
 import { withProjectionMutation, withProjectionMutationSync } from "./database-maintenance-fence.js";
+import { finishOpenProjectionMutations } from "./managed-projection-history.js";
 import { detectProjectionDrift } from "./markdown-renderer.js";
 import { observeExternalMarkdownEdits } from "./state-reconciliation/drift/external-markdown-edit.js";
 import { observeExternalPlanningEdits } from "./state-reconciliation/drift/external-planning-edit.js";
@@ -128,10 +129,17 @@ export function quarantineProjectionEvidence(
   basePath: string,
   absPath: string,
 ): PreservedProjectionEvidence | null {
-  const observedBytes = readProjectionBytes(absPath);
-  if (!observedBytes) return null;
-  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-  return preserveOne(basePath, absPath, stamp, observedBytes);
+  return withProjectionMutationSync(join(gsdProjectionRoot(basePath), "gsd.db"), () => {
+    const isRetained = finishOpenProjectionMutations(basePath);
+    // The staged SUMMARY repair clears its database row on success.
+    if (isRetained(absPath)) {
+      throw new Error(`Cannot quarantine ${absPath} with unresolved recovery evidence. Run /gsd doctor.`);
+    }
+    const observedBytes = readProjectionBytes(absPath);
+    if (!observedBytes) return null;
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    return preserveOne(basePath, absPath, stamp, observedBytes);
+  });
 }
 
 /**
@@ -151,6 +159,7 @@ export async function preserveProjectionEvidence(
   holdTracked = false,
 ): Promise<ProjectionObservationResult> {
   const observeAndPreserve = async (): Promise<ProjectionObservationResult> => {
+    const isRetained = dryRun ? undefined : finishOpenProjectionMutations(basePath);
     const planningObservations = await observeExternalPlanningEdits(basePath, dryRun);
     const passthrough = planningObservations.filter((record) => record.passthrough);
     if (!dryRun && passthrough.length > 0) {
@@ -220,6 +229,9 @@ export async function preserveProjectionEvidence(
         held.push(absPath);
         continue;
       }
+      // A record only forbids moving the file. It must not hide the edit, so
+      // the hold above comes first, as in the dry run.
+      if (isRetained?.(absPath)) continue;
       changed.push({ absPath, observedBytes, observation });
     }
     // A held file stops the caller, so no file is moved in that pass: the

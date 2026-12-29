@@ -161,7 +161,9 @@ export function isContextOverflow(message: AssistantMessage, contextWindow?: num
 
 	// Case 2: Silent overflow (z.ai style) - successful but usage exceeds context
 	if (contextWindow && message.stopReason === "stop") {
-		const inputTokens = message.usage.input + message.usage.cacheRead;
+		// A provider can sum usage across many tool rounds in one turn.
+		const { liveContextTokens, input, cacheRead } = message.usage;
+		const inputTokens = liveContextTokens && liveContextTokens > 0 ? liveContextTokens : input + cacheRead;
 		if (inputTokens > contextWindow) {
 			return true;
 		}

@@ -1,6 +1,6 @@
 import type { AgentEvent, AgentMessage } from "@gsd/pi-agent-core";
 import type { AssistantMessage, Message, TextContent, ToolResultMessage } from "@gsd/pi-ai";
-import { cleanupSessionResources } from "@gsd/pi-ai";
+import { cleanupSessionResources, isContextOverflow } from "@gsd/pi-ai";
 import type {
 	AgentActivityOutcome,
 	MessageEndEvent,
@@ -104,7 +104,7 @@ export class AgentSessionEventsModule {
 
 				const assistantMsg = event.message as AssistantMessage;
 				this.host._lastTurnCost = assistantMsg.usage?.cost?.total ?? 0;
-				if (assistantMsg.stopReason !== "error") {
+				if (assistantMsg.stopReason !== "error" && !isContextOverflow(assistantMsg, this.host.model?.contextWindow)) {
 					this.host._overflowRecoveryAttempted = false;
 				}
 

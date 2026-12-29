@@ -118,6 +118,15 @@ function executeBashInBackground(
 			stdio: ["ignore", "pipe", "pipe"],
 		});
 
+		const stopTree = () => {
+			if (!child.pid) return;
+			// Windows can give the number of an ended shell to another process, and
+			// taskkill finds nothing through an ended shell anyway. On macOS and Linux
+			// the process group still reaches what the shell left running.
+			if (process.platform === "win32" && (child.exitCode !== null || child.signalCode !== null)) return;
+			killProcessTree(child.pid);
+		};
+
 		let timedOut = false;
 		let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
 		let hardDeadlineHandle: ReturnType<typeof setTimeout> | undefined;
@@ -127,7 +136,7 @@ function executeBashInBackground(
 				timedOut = true;
 				// killProcessTree owns the SIGTERM -> grace -> SIGKILL escalation, so a
 				// SIGTERM-immune child is actually force-killed rather than left running.
-				if (child.pid) killProcessTree(child.pid);
+				stopTree();
 
 				// Hard deadline: a D-state (uninterruptible-I/O) child never emits 'close'
 				// even after SIGKILL, so force-resolve the promise rather than hang (#2186).
@@ -172,7 +181,7 @@ function executeBashInBackground(
 		if (child.stderr) child.stderr.on("data", onData);
 
 		const onAbort = () => {
-			if (child.pid) killProcessTree(child.pid);
+			stopTree();
 			// Arm the same hard-deadline force-resolve the timeout path uses, so a
 			// cancelled D-state child (never emits 'close' even after SIGKILL) can't
 			// hang the job promise forever. safeResolve is idempotent, so the real

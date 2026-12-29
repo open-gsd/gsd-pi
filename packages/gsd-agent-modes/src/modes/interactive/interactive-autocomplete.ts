@@ -11,6 +11,21 @@ import { getToolPath } from "@gsd/pi-coding-agent/utils/tools-manager.js";
 import { providerDisplayName } from "./components/model-selector.js";
 import type { InteractiveModeDelegateHost } from "./interactive-mode-delegate-host.js";
 
+/** Without the program `fd`, Pi offers no files for `@`. List the folder instead. */
+class FileListAutocompleteProvider extends CombinedAutocompleteProvider {
+	override async getSuggestions(
+		...args: Parameters<CombinedAutocompleteProvider["getSuggestions"]>
+	): ReturnType<CombinedAutocompleteProvider["getSuggestions"]> {
+		const found = await super.getSuggestions(...args);
+		const [lines, cursorLine, cursorCol, { signal }] = args;
+		if (found || this["fdPath"] || signal.aborted) return found;
+		const prefix = this["extractAtPrefix"]((lines[cursorLine] ?? "").slice(0, cursorCol));
+		if (!prefix) return null;
+		const items = this["getFileSuggestions"](prefix).filter(({ label }: AutocompleteItem) => label !== ".git" && label !== ".git/");
+		return items.length > 0 ? { items, prefix } : null;
+	}
+}
+
 export function setupAutocomplete(host: InteractiveModeDelegateHost): void {
 	const slashCommands: SlashCommand[] = BUILTIN_SLASH_COMMANDS.map((command) => ({
 		name: command.name,
@@ -89,7 +104,7 @@ export function setupAutocomplete(host: InteractiveModeDelegateHost): void {
 
 	const fdPath = getToolPath("fd");
 
-	host.autocompleteProvider = new CombinedAutocompleteProvider(
+	host.autocompleteProvider = new FileListAutocompleteProvider(
 		[...slashCommands, ...templateCommands, ...extensionCommands, ...skillCommandList],
 		process.cwd(),
 		fdPath,

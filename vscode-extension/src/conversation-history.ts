@@ -158,13 +158,15 @@ export class GsdConversationHistoryPanel implements vscode.Disposable {
 		.toolbar {
 			display: flex;
 			align-items: center;
+			flex-wrap: wrap;
 			gap: 8px;
 			margin-bottom: 16px;
 		}
 		.search-input {
-			flex: 1;
+			flex: 1 1 12em;
+			min-width: 0;
 			padding: 5px 10px;
-			border: 1px solid var(--vscode-input-border);
+			border: 1px solid var(--vscode-input-border, var(--vscode-panel-border));
 			background: var(--vscode-input-background);
 			color: var(--vscode-input-foreground);
 			border-radius: 2px;
@@ -181,20 +183,24 @@ export class GsdConversationHistoryPanel implements vscode.Disposable {
 			white-space: nowrap;
 		}
 		.btn:hover { background: var(--vscode-button-hoverBackground); }
+		:focus-visible {
+			outline: 2px solid var(--vscode-focusBorder);
+			outline-offset: 2px;
+		}
 		.count {
 			font-size: 12px;
-			opacity: 0.6;
+			color: var(--vscode-descriptionForeground, var(--vscode-foreground));
 			white-space: nowrap;
 		}
 		.error {
 			color: var(--vscode-errorForeground);
 			padding: 10px 12px;
-			background: var(--vscode-inputValidation-errorBackground);
+			border: 1px solid var(--vscode-errorForeground);
 			border-radius: 4px;
 			margin-bottom: 12px;
 		}
 		.empty {
-			opacity: 0.55;
+			color: var(--vscode-descriptionForeground, var(--vscode-foreground));
 			font-style: italic;
 		}
 		.message {
@@ -211,39 +217,25 @@ export class GsdConversationHistoryPanel implements vscode.Disposable {
 			align-items: center;
 			justify-content: space-between;
 			padding: 3px 10px;
-			background: var(--vscode-panel-border);
-		}
-		.message.assistant .role-row {
-			background: var(--vscode-focusBorder);
+			border-bottom: 1px solid var(--vscode-panel-border);
 		}
 		.role {
-			font-size: 10px;
+			font-size: var(--vscode-font-size);
 			font-weight: 700;
 			text-transform: uppercase;
 			letter-spacing: 0.6px;
-			opacity: 0.85;
-		}
-		.message.assistant .role {
-			color: var(--vscode-button-foreground);
-			opacity: 1;
 		}
 		.fork-btn {
-			padding: 1px 6px;
-			font-size: 10px;
-			border: 1px solid var(--vscode-foreground);
-			background: transparent;
-			color: var(--vscode-foreground);
+			padding: 3px 8px;
+			font-size: var(--vscode-font-size);
+			border: 1px solid var(--vscode-contrastBorder, var(--vscode-panel-border));
+			background: var(--vscode-button-secondaryBackground);
+			color: var(--vscode-button-secondaryForeground);
 			border-radius: 3px;
 			cursor: pointer;
-			opacity: 0;
-			transition: opacity 0.15s;
-		}
-		.message:hover .fork-btn {
-			opacity: 0.6;
 		}
 		.fork-btn:hover {
-			opacity: 1 !important;
-			background: var(--vscode-button-secondaryBackground);
+			background: var(--vscode-button-secondaryHoverBackground);
 		}
 		.content {
 			padding: 10px 12px;
@@ -260,19 +252,11 @@ export class GsdConversationHistoryPanel implements vscode.Disposable {
 			font-size: 12px;
 		}
 		.tool-header {
-			display: flex;
-			align-items: center;
-			gap: 6px;
 			cursor: pointer;
 			user-select: none;
 			font-weight: 600;
-			opacity: 0.8;
-		}
-		.tool-header:hover {
-			opacity: 1;
 		}
 		.tool-body {
-			display: none;
 			margin-top: 6px;
 			padding-top: 6px;
 			border-top: 1px solid var(--vscode-panel-border);
@@ -280,19 +264,14 @@ export class GsdConversationHistoryPanel implements vscode.Disposable {
 			word-break: break-all;
 			max-height: 200px;
 			overflow-y: auto;
-			opacity: 0.75;
-		}
-		.tool-block.expanded .tool-body {
-			display: block;
 		}
 		.thinking-block {
 			margin: 8px 0;
 			padding: 6px 10px;
 			background: var(--vscode-editor-background);
-			border-left: 3px solid var(--vscode-focusBorder);
+			border-left: 3px solid var(--vscode-panel-border);
 			border-radius: 2px;
 			font-size: 12px;
-			opacity: 0.65;
 			font-style: italic;
 		}
 		.thinking-header {
@@ -301,14 +280,10 @@ export class GsdConversationHistoryPanel implements vscode.Disposable {
 			font-weight: 600;
 		}
 		.thinking-body {
-			display: none;
 			margin-top: 4px;
 			white-space: pre-wrap;
 			max-height: 300px;
 			overflow-y: auto;
-		}
-		.thinking-block.expanded .thinking-body {
-			display: block;
 		}
 		code {
 			background: var(--vscode-editor-background);
@@ -322,11 +297,11 @@ export class GsdConversationHistoryPanel implements vscode.Disposable {
 <body>
 	<h2>Conversation History</h2>
 	<div class="toolbar">
-		<input type="text" class="search-input" id="search" placeholder="Search messages..." />
+		<input type="text" class="search-input" id="search" aria-label="Search messages" placeholder="Search messages..." />
 		<button class="btn" id="refresh">Refresh</button>
 		${visibleMessages.length > 0 ? `<span class="count">${visibleMessages.length} message${visibleMessages.length === 1 ? "" : "s"}</span>` : ""}
 	</div>
-	${errorMessage ? `<div class="error">${escapeHtml(errorMessage)}</div>` : ""}
+	${errorMessage ? `<div class="error" role="alert">${escapeHtml(errorMessage)}</div>` : ""}
 	<div id="messages">
 		${!errorMessage && renderedMessages === "" ? '<div class="empty">No messages in this session.</div>' : renderedMessages}
 	</div>
@@ -346,13 +321,38 @@ export class GsdConversationHistoryPanel implements vscode.Disposable {
 			});
 		});
 
-		// Toggle tool/thinking blocks
-		document.addEventListener('click', (e) => {
-			const header = e.target.closest('.tool-header, .thinking-header');
-			if (header) {
-				header.parentElement.classList.toggle('expanded');
-				return;
+		// Scroll explicitly within a focused disclosure body. Some webview
+		// hosts do not apply native scrolling keys to overflow regions.
+		// Leave summaries, search, modified shortcuts and boundary navigation
+		// to the host; only consume a key that actually moves this region.
+		document.getElementById('messages').addEventListener('keydown', (event) => {
+			if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+			const region = event.target;
+			if (!(region instanceof HTMLElement) || region !== document.activeElement ||
+				!region.matches('.thinking-body, .tool-body') || region.clientHeight <= 0) return;
+			const max = Math.max(0, region.scrollHeight - region.clientHeight);
+			const current = region.scrollTop;
+			let next;
+			switch (event.key) {
+				case 'ArrowDown': next = current + 40; break;
+				case 'ArrowUp': next = current - 40; break;
+				case 'PageDown': next = current + region.clientHeight; break;
+				case 'PageUp': next = current - region.clientHeight; break;
+				case 'Home': next = 0; break;
+				case 'End': next = max; break;
+				default: return;
 			}
+			next = Math.max(0, Math.min(max, next));
+			// scrollHeight/clientHeight are rounded, while scrollTop may be
+			// fractional. Leave near-boundary navigation to the host, and
+			// verify the browser actually moved before consuming the key.
+			if (Math.abs(next - current) <= 1) return;
+			region.scrollTop = next;
+			if (region.scrollTop !== current) event.preventDefault();
+		});
+
+		// Native details/summary own disclosure state and keyboard handling.
+		document.addEventListener('click', (e) => {
 			const forkBtn = e.target.closest('.fork-btn');
 			if (forkBtn) {
 				vscode.postMessage({ command: 'fork', entryId: forkBtn.dataset.entryId });
@@ -378,16 +378,16 @@ function renderContentBlocks(content: string | ContentBlock[]): string {
 
 				case "thinking":
 					if (!block.text) return "";
-					return `<div class="thinking-block">
-						<div class="thinking-header">Thinking...</div>
-						<div class="thinking-body">${escapeHtml(block.text)}</div>
-					</div>`;
+					return `<details class="thinking-block">
+						<summary class="thinking-header">Thinking</summary>
+						<div class="thinking-body" tabindex="0" role="region" aria-label="Thinking text">${escapeHtml(block.text)}</div>
+					</details>`;
 
 				case "tool_use":
-					return `<div class="tool-block">
-						<div class="tool-header">Tool: ${escapeHtml(block.name ?? "unknown")}</div>
-						<div class="tool-body">${escapeHtml(JSON.stringify(block.input ?? {}, null, 2))}</div>
-					</div>`;
+					return `<details class="tool-block">
+						<summary class="tool-header">Tool: ${escapeHtml(block.name ?? "unknown")}</summary>
+						<div class="tool-body" tabindex="0" role="region" aria-label="Tool input">${escapeHtml(JSON.stringify(block.input ?? {}, null, 2))}</div>
+					</details>`;
 
 				case "tool_result": {
 					const resultText = typeof block.content === "string"
@@ -397,10 +397,10 @@ function renderContentBlocks(content: string | ContentBlock[]): string {
 							: "";
 					if (!resultText) return "";
 					const truncated = resultText.length > 500 ? resultText.slice(0, 500) + "..." : resultText;
-					return `<div class="tool-block">
-						<div class="tool-header">Tool Result</div>
-						<div class="tool-body">${escapeHtml(truncated)}</div>
-					</div>`;
+					return `<details class="tool-block">
+						<summary class="tool-header">Tool Result</summary>
+						<div class="tool-body" tabindex="0" role="region" aria-label="Tool result text">${escapeHtml(truncated)}</div>
+					</details>`;
 				}
 
 				default:

@@ -47,10 +47,13 @@ test("active workflows use approved runners", () => {
     for (const [jobName, job] of Object.entries(jobs)) {
       const runner = job["runs-on"];
       if (runner === "${{ matrix.os }}") {
-        for (const { os, target } of job.strategy.matrix.include) {
+        const matrix = job.strategy.matrix;
+        const runners = [...(matrix.os ?? []), ...(matrix.include ?? []).map((entry) => entry.os)];
+        assert.ok(runners.length, `${workflow.path} job ${jobName} has no matrix runners`);
+        for (const os of runners) {
           assert.ok(
             APPROVED_RUNNERS.has(os),
-            `${workflow.path} job ${jobName} target ${target} uses unapproved runner ${os}`,
+            `${workflow.path} job ${jobName} uses unapproved runner ${os}`,
           );
         }
       }
