@@ -17,7 +17,7 @@
 
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, rmSync, writeFileSync, readFileSync, existsSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync, readFileSync, existsSync, readdirSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createHash, randomUUID } from "node:crypto";
@@ -937,6 +937,35 @@ function assertTaskRecoveryResumeDurability(input: {
 }
 
 describe("Task recovery resume persistent retry parity", () => {
+  it("applies the shared project check to the recovery worktree", async (t) => {
+    const base = makeTmpBase();
+    const previousRoot = process.env.GSD_WORKFLOW_PROJECT_ROOT;
+    t.after(() => {
+      if (previousRoot === undefined) delete process.env.GSD_WORKFLOW_PROJECT_ROOT;
+      else process.env.GSD_WORKFLOW_PROJECT_ROOT = previousRoot;
+      cleanup(base);
+    });
+    const project = join(base, "project");
+    const { recoveryActionId } = seedTaskRecoveryAbort(project);
+    const worktrees = join(project, ".gsd-worktrees");
+    const other = join(base, "other");
+    mkdirSync(other);
+    mkdirSync(join(worktrees, "M002"), { recursive: true });
+    writeFileSync(join(worktrees, "M002", ".git"), "gitdir: fixture\n");
+    writeFileSync(join(other, ".git"), "gitdir: fixture\n");
+    symlinkSync(other, join(worktrees, "M001"), "junction");
+    process.env.GSD_WORKFLOW_PROJECT_ROOT = project;
+
+    const result = await callMcpLifecycleTool(project, "gsd_task_recovery_resume", {
+      recoveryActionId,
+      ...TASK_RECOVERY_RESUME_ARGS,
+    }, "recovery-project-check") as { isError?: boolean; content: { text: string }[] };
+    assert.equal(result.isError, true);
+    assert.match(result.content[0].text, /configured workflow project root/);
+    assert.deepEqual(readdirSync(other), [".git"]);
+    assert.equal(readFileSync(join(other, ".git"), "utf8"), "gitdir: fixture\n");
+  });
+
   it("Pi and MCP authorize one repaired retry and replay after DB restart", async () => {
     let baseNative = "";
     let baseMcp = "";

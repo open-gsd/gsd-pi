@@ -2006,6 +2006,7 @@ async function handleTaskRecoveryResume(
   return adaptExecutorResult(
     await runSerializedWorkflowOperation(async () => {
       const resolvedProjectDir = await resolveRecoveryActionProjectDir(projectDir, args.recoveryActionId);
+      validateProjectDir(resolvedProjectDir);
       await checkWorkflowWriteGate("gsd_task_recovery_resume", resolvedProjectDir);
       const { executeTaskRecoveryResume } = await getWorkflowToolExecutors();
       return executeTaskRecoveryResume(args, resolvedProjectDir, invocation);

@@ -100,9 +100,16 @@ describe("parseWorkflowArgs project check", () => {
       const container = layout === "external state"
         ? join(projectDir, ".gsd", "worktrees")
         : join(projectDir, ".gsd-worktrees");
-      const milestoneId = layout === "separate project" ? "../../other" : "M001";
+      const milestoneId = "M001";
       const worktree = join(container, milestoneId);
-      mkdirSync(worktree, { recursive: true });
+      mkdirSync(container, { recursive: true });
+      if (layout === "separate project") {
+        const other = join(base, "other");
+        mkdirSync(other);
+        symlinkSync(other, worktree, "junction");
+      } else {
+        mkdirSync(worktree);
+      }
       writeFileSync(join(worktree, ".git"), "gitdir: fixture\n");
       const parse = () => _parseWorkflowArgsForTest(minimalSchema, { projectDir, milestoneId });
       if (layout === "separate project") assert.throws(parse, /configured workflow project root/);
