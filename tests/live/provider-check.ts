@@ -1,4 +1,4 @@
-// Linux release gate. Only this process holds live keys. GSD, Claude and their
+// Linux release gate. Read keys from stdin in a clean environment. GSD, Claude and their
 // tools see a loopback server and a fresh local credential on every attempt.
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -36,6 +36,7 @@ export async function checkProvider(provider: Provider, claude: string, send: Se
 	const openai = provider === "openai";
 	const external = provider === "claude-code";
 	let remaining = external ? 6 : 4;
+	let inputBudget = 240_000;
 	for (let attempt = 0; attempt < 2; attempt++) {
 		if (attempt) await delay(retryDelay);
 		const project = createTmpProject();
@@ -78,7 +79,9 @@ export async function checkProvider(provider: Provider, claude: string, send: Se
 				}
 				const cap = openai ? "max_output_tokens" : "max_tokens";
 				body[cap] = Math.min(body[cap] || 4000, 4000);
-				if (Buffer.byteLength(JSON.stringify(body)) > 65_536) return stop("input limit");
+				const bytes = Buffer.byteLength(JSON.stringify(body));
+				if (bytes > 96 * 1024 || bytes > inputBudget) return stop("input limit");
+				inputBudget -= bytes;
 				const response = await send(body, req.headers, controller.signal);
 				const data = await response.text();
 				if (!response.ok) {
@@ -135,10 +138,12 @@ console.log(word);`);
 			const prompt = "Use the bash tool to run exactly `node mark.js` once. Reply with only the word it prints. Do nothing else.";
 			const proc = gsdAsync(["--model", provider + "/" + model, "--mode", "json", "-p", prompt], { cwd }, { env, detached: true });
 			proc.child.stdin?.end();
-			controller.signal.onabort = () => {
+			const stopGroup = () => {
 				if (!proc.child.pid) return;
 				try { process.kill(-proc.child.pid, "SIGKILL"); } catch { /* Group already exited. */ }
 			};
+			controller.signal.onabort = stopGroup;
+			proc.child.once("exit", stopGroup);
 			const [code] = await once(proc.child, "close");
 			if (controller.signal.aborted) return "timeout";
 			if (existsSync(join(home, "restarted"))) return "second start";
@@ -154,9 +159,10 @@ console.log(word);`);
 			if (assistant?.provider !== provider || assistant.model !== model) return "wrong client";
 			const word = readFileSync(marker, "utf8");
 			const tools = toolNames(events);
-			return /^mark[a-f0-9]{16}\n$/.test(word) && tools.length === 1 && tools[0].toLowerCase() === "bash"
-				&& !toolErrors(events).length && lastAssistantStopReason(events) === "stop"
-				&& lastAssistantText(events).trim() === word.trim() ? "passed" : "wrong result";
+			if (!/^mark[a-f0-9]{16}\n$/.test(word) || tools.length !== 1 || tools[0].toLowerCase() !== "bash"
+				|| toolErrors(events).length || lastAssistantStopReason(events) !== "stop") return "wrong result";
+			const markers = lastAssistantText(events).match(/\bmark[a-f0-9]{16}\b/g);
+			return markers?.length === 1 && markers[0] === word.trim() ? "passed" : "wrong word";
 		} finally {
 			clearTimeout(timer);
 			controller.signal.onabort = null;
@@ -170,7 +176,7 @@ console.log(word);`);
 
 export async function main(env: NodeJS.ProcessEnv) {
 	for (const key of ["LIVE_TEST_ANTHROPIC_API_KEY", "LIVE_TEST_OPENAI_API_KEY"]) {
-		if (!env[key]?.trim()) throw new Error(`${key} is missing in live-providers. Add it or rerun with live_provider_check=off and a reason.`);
+		if (!env[key]?.trim()) throw new Error(`${key} is missing in live-providers. Add it or start a new run with resume_prerelease_run=<failed run>, live_provider_check=off and a public reason.`);
 	}
 	for (const provider of Object.keys(models) as Provider[]) {
 		const openai = provider === "openai";
@@ -193,7 +199,8 @@ export async function main(env: NodeJS.ProcessEnv) {
 
 if (import.meta.main) {
 	try {
-		await main(process.env);
+		const [anthropic, openai] = readFileSync(0, "utf8").split("\n");
+		await main({ LIVE_TEST_ANTHROPIC_API_KEY: anthropic, LIVE_TEST_OPENAI_API_KEY: openai, CLAUDE_BINARY: process.env.CLAUDE_BINARY });
 	} catch (error) {
 		// Parser and client errors can contain full responses. Never print those.
 		console.error(error instanceof Error && error.message.startsWith("LIVE_TEST_") ? error.message : "Live provider check failed");

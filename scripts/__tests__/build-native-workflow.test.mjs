@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { mkdtempSync, writeFileSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -118,10 +118,12 @@ test("build-native refuses a full stable release before any upload", (t) => {
   assert.ok(!detect.if && !detect["continue-on-error"]);
   assert.equal(detect.env.PLATFORM_ONLY, "${{ inputs.platform_packages_only }}");
   assert.equal(detect.env.PLATFORM_VERSION, "${{ inputs.platform_version }}");
-  for (const [version, only, accepted] of [
+  for (const [version, only, accepted, root = version] of [
+    ["1.2.3-next.1", "false", false, "1.2.3"],
     ["1.2.3", "false", false], ["1.2.3", "true", true], ["1.2.3-next.1", "false", true],
   ]) {
-    const result = spawnSync("bash", ["-ec", detect.run], {
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ version: root }));
+    const result = spawnSync("bash", ["-ec", detect.run], { cwd: dir,
       encoding: "utf8",
       env: { ...process.env, PLATFORM_VERSION: version, PLATFORM_ONLY: only, GITHUB_OUTPUT: join(dir, version) },
     });
@@ -149,4 +151,11 @@ test("only NPM Publish can publish the main package under latest", () => {
     }
   }
   assert.deepEqual(publishers, [["npm-publish.yml", "prod-release"]]);
+});
+
+test("manual publication and weekly cleanup use protected environments", () => {
+  assert.equal(publishJob.environment, "npm-bootstrap");
+  const cleanup = YAML.parse(readFileSync(".github/workflows/cleanup-dev-versions.yml", "utf8")).jobs.cleanup;
+  assert.equal(cleanup.environment, "npm-cleanup");
+  assert.equal(cleanup.steps.at(-1).env.NODE_AUTH_TOKEN, "${{ secrets.NPM_CLEANUP_TOKEN }}");
 });

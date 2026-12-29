@@ -49,7 +49,7 @@ for (const [label,r,l] of [
   ['moved main',{...run,head_sha:'b'.repeat(40)},logs],
   ['wrong workflow',{...run,path:'other.yml'},logs],
   ['wrong ref',{...run,head_branch:'other'},logs],
-  ['ambiguous attempt',{...run,run_attempt:2},logs],
+  ['invalid attempt',{...run,run_attempt:0},logs],
   ['different checkout',run,logs.replace(source,'b'.repeat(40))],
   ['missing stamp',run,logs.replace('Stamped version:','Other:')],
   ['wrong stamp',run,logs.replace('dev.aaaaaaaa','dev.bbbbbbbb')],
@@ -91,4 +91,29 @@ test("both fresh and recovered releases stop if main moves before verification o
       if (run.status) assert.match(run.stdout, /Re-run NPM Publish/);
     }
   }
+});
+
+test("after a re-run, resume with off reaches planning only for attempt 1 bytes", () => {
+  const evidence = fixture();
+  const gate = wf.jobs["live-provider-check"];
+  const plan = wf.jobs["prod-release-plan"];
+  function resume() {
+    evidence.version = originalPublication({ ...run, run_attempt: 2 }, logs, source);
+    verifyEvidence(evidence);
+    const policy = spawnSync("bash", ["-ec", gate.steps[0].run], { encoding: "utf8",
+      env: { MODE: "off", REASON: "provider outage", GITHUB_STEP_SUMMARY: "/dev/null" } });
+    assert.equal(policy.status, 0);
+    assert.match(policy.stdout, /provider outage/);
+    assert.ok(gate.steps.slice(1).every(step => step.if === "${{ inputs.live_provider_check == 'required' }}"));
+    assert.deepEqual(plan.needs, ["prerelease-verify", "live-provider-check"]);
+    assert.match(plan.if, /needs.live-provider-check.result == 'success'/);
+    const guard = plan.steps.find(step => step.env?.PUBLISHED_SOURCE);
+    const check = spawnSync("bash", ["-ec", 'git() { echo "$HEAD"; }\n' + guard.run], {
+      env: { HEAD: source, PUBLISHED_SOURCE: evidence.source },
+    });
+    assert.equal(check.status, 0);
+  }
+  resume();
+  evidence.bytes = Buffer.from("different");
+  assert.throws(resume, /registry integrity/);
 });

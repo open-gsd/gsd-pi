@@ -131,6 +131,7 @@ jobs:
     # npm trusted publishing + provenance require GitHub-hosted runners (not Blacksmith).
     runs-on: ubuntu-latest
     name: Publish platform packages
+    environment: npm-bootstrap
 
     steps:
       - uses: actions/checkout@v7
@@ -201,20 +202,16 @@ jobs:
           PLATFORM_VERSION: ${{ inputs.platform_version }}
           PLATFORM_ONLY: ${{ inputs.platform_packages_only }}
         run: |
-          VERSION="$PLATFORM_VERSION"
-          if [ -z "$VERSION" ]; then
-            VERSION=$(node -p "require('./package.json').version")
+          ROOT_VERSION=$(node -p "require('./package.json').version")
+          VERSION="${PLATFORM_VERSION:-$ROOT_VERSION}"
+          if [ "$PLATFORM_ONLY" != true ] && [[ "$ROOT_VERSION" != *-next.* || "$VERSION" != *-next.* ]]; then
+            echo "::error::Use NPM Publish with channel=latest for stable releases. For engine bootstrap set platform_packages_only=true."
+            exit 1
           fi
-          if echo "$VERSION" | grep -q -- '-next\.'; then
+          if [[ "$VERSION" == *-next.* ]]; then
             echo "tag_flag=--tag next" >> "$GITHUB_OUTPUT"
-            echo "Prerelease detected: ${VERSION} → publishing with --tag next"
           else
-            if [ "$PLATFORM_ONLY" != "true" ]; then
-              echo "::error::Use NPM Publish with channel=latest for stable releases. For engine bootstrap set platform_packages_only=true."
-              exit 1
-            fi
             echo "tag_flag=--tag latest" >> "$GITHUB_OUTPUT"
-            echo "Stable release: ${VERSION} → publishing with --tag latest"
           fi
 
       - name: Require token auth for packages not on npm yet
@@ -250,8 +247,8 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           if [ -z "${NODE_AUTH_TOKEN}" ]; then
-            echo "::error::publish_auth=token requires the NPM_TOKEN repository secret."
-            echo "::error::Create an npm automation token with publish access to @opengsd, add it as NPM_TOKEN, then re-run."
+            echo "::error::publish_auth=token requires NPM_TOKEN in the protected npm-bootstrap environment."
+            echo "::error::Create an npm automation token with publish access to @opengsd, add it to npm-bootstrap as NPM_TOKEN, then re-run."
             exit 1
           fi
           npm whoami

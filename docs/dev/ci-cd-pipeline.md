@@ -179,11 +179,11 @@ Nothing moves to `@latest` as a side effect of this. A production release is a s
 
 ### Publishing a Production Release (`@latest`)
 
-1. In GitHub Actions, run **NPM Publish** with `channel=latest`. This always uses `main`, ignoring the `ref` input. Leave `production_version` blank for automatic versioning. To choose the version for this run only, enter a stable `X.Y.Z` without a `v` prefix. Production planning rejects versions at or below either the latest stable tag or the package version. If you start a new run to finish a failed release, enter the same version again. The log shows both the automatic and selected versions. Breaking changes still appear first.
+1. Pause merges until the release commit is ready. Start a **new** NPM Publish run on `main` with `channel=latest`. Do not re-run workflows from before the provider check was added. This always uses `main`, ignoring the `ref` input. Leave `production_version` blank for automatic versioning. To choose the version for this run only, enter a stable `X.Y.Z` without a `v` prefix. Production planning rejects versions at or below either the latest stable tag or the package version. If you start a new run to finish a failed release, enter the same version again. The log shows both the automatic and selected versions. Breaking changes still appear first.
 2. By default, `prerelease-publish` publishes `@dev` from `main`. On a [resumed run](#recover-a-dev-artifact-after-registry-validation), `prerelease-resume` recovers the existing package. After `prerelease-verify`, approve `live-providers`. Once that job succeeds, `prod-release-plan` generates the changelog and computes the version. Both paths require the same full source SHA from publication through planning. If `main` moves, start a new run from current `main` with an empty `resume_prerelease_run`.
 3. `prod-native-build` builds all five native binaries. It builds the Apple silicon and Intel binaries on `macos-15` for macOS 11 and later, and the Linux x64 binary on `ubuntu-24.04`.
 4. `prod-native-check` downloads the native artifacts and checks that all five `gsd_engine.node` files are present and nonempty. If any file is missing or empty, the workflow stops before requesting production approval.
-5. `prod-release` targets the `prod` environment and shows "Waiting for review". Click **Review deployments** → select `prod` → **Approve**.
+5. Approve `prod` only after checking that **Check live providers** passed or reading its logged `off` exception. Reject runs missing the job. Click **Review deployments** → select `prod` → **Approve**.
 6. After approval the workflow re-checks that `main` has not moved, bumps and commits the version, publishes the matching `@opengsd/engine-*` packages, verifies they are visible on npm, publishes the `@opengsd` workspace packages, publishes `@opengsd/gsd-pi@latest`, runs `verify-npm-release.mjs`, pushes the release commit and `v<version>` tag, creates the GitHub Release, pushes the Docker images, and opens a back-merge PR from `main` into `next` if needed.
 
 If a step fails after the version is already on npm, the dist-tag may be left behind — trusted publishing cannot move it. Move it by hand:
@@ -210,26 +210,54 @@ For `@dev` or `@next`, roll back the same way (`npm dist-tag add`) or re-run **N
 
 ### Short live provider check
 
-Run **NPM Publish** from `main`. Keep `live_provider_check=required` (default). The Linux job installs the exact verified dev version and checks the SHA-512 of a recovered tarball. It runs GSD through Anthropic and Claude Code with `claude-haiku-5-5`, and OpenAI with `gpt-6-luna`. Each must run `node mark.js` once and return its random word as the final answer. This covers API keys only. Pull requests use loopback stand-ins in `test:e2e`.
+Run **NPM Publish** from `main`. Keep `live_provider_check=required` (default). The Linux job installs the exact verified dev version and checks the SHA-512 of a recovered tarball. It runs GSD through Anthropic and Claude Code with `claude-haiku-5-5`, and OpenAI with `gpt-6-luna`. Each must run `node mark.js` once and include exactly one copy of its random marker word in the final answer. This covers API keys only. Pull requests use loopback stand-ins in `test:e2e`.
 
-Use dedicated keys with low provider spending limits. Only the final step receives them. A local relay supplies credentials to the matching API, offers only Bash and limits each request to 64 KiB and 4,000 output tokens. Each attempt has 120 seconds and three requests. Claude Code also has three turns, a $0.05 budget per start and one start per attempt. A connection loss or HTTP 429, 500, 502, 503, 504 or 529 can trigger one fresh attempt after 30 seconds, only before the command runs. Credit and budget errors stop immediately. The total request limits are four per direct provider and six for Claude Code. Expect about $0.05 per release. Pricing and token counts can vary.
+Keep the keys in `live-providers` only. The final step passes them on standard input to a local relay with a clean environment. The relay supplies each key only to its matching API. The installed programs run as the same runner user, so this does not isolate them from the relay. Review the candidate and use dedicated keys with low spending limits.
 
-Missing keys, failed tasks and skipped jobs stop production planning. For an outage, dispatch again with `live_provider_check=off` and a one-line public `live_provider_reason`. The job records the actor, UTC time and reason in a warning and the run summary. Never enter credentials in the reason. Review the run and the exact source before approving `prod`.
+Only Bash is offered. The relay limits each request to 96 KiB and 4,000 output tokens, with 240,000 input bytes per provider across attempts. Each attempt has 120 seconds and three requests. Claude Code also has three turns, a $0.05 budget per start and one start per attempt. A connection loss or HTTP 429, 500, 502, 503, 504 or 529 can trigger one fresh attempt after 30 seconds, only before the command runs. Credit and budget errors stop immediately. Total request limits are four per direct provider and six for Claude Code. At the measured 44–47 KB request sizes, estimate about $0.01 per check. Prices and token counts vary.
+
+Missing keys, failed tasks and skipped jobs stop planning. **During an outage**, start a new NPM Publish run on unchanged `main` with `channel=latest`, `resume_prerelease_run=<failed run>`, `live_provider_check=off` and a one-line public `live_provider_reason`. Use the numeric ID of the run that first published dev, even if someone retried it. This avoids rebuilding the same version with different bytes. Approve `live-providers` even for `off`. The warning and summary record the actor, UTC time and reason. Never put secrets in the reason.
+
+#### Ten paid trials before rollout
+
+With owner authorization, run this Bash block from the reviewed checkout on a disposable Linux x64 host with Node 24. It tests the current published CLI ten times without starting a release (about $0.10 total). Use temporary trial keys. If two trials fail, stop, investigate and repeat the trials before relying on the gate. The workflow does not track trials. The first `latest` run already requires a passing check or a logged exception.
+
+```bash
+(
+  set +x
+  dir=$(mktemp -d) || exit 1
+  trap 'rm -rf "$dir"' EXIT
+  npm install --prefix "$dir" --ignore-scripts @opengsd/gsd-pi@latest @anthropic-ai/claude-code@latest || exit 1
+  read -rs -p 'Anthropic trial key: ' anthropic
+  read -rs -p 'OpenAI trial key: ' openai
+  failures=0
+  for trial in {1..10}; do
+    echo "Trial $trial"
+    env -i PATH="$PATH" HOME="$dir" GSD_SMOKE_BINARY="$dir/node_modules/.bin/gsd" \
+      CLAUDE_BINARY="$dir/node_modules/@anthropic-ai/claude-code-linux-x64/claude" \
+      node tests/live/provider-check.ts <<< "$anthropic"$'\n'"$openai" || failures=$((failures + 1))
+    if [ "$failures" -gt 1 ]; then echo "Two failures. Stop rollout."; exit 1; fi
+  done
+  echo "$failures of 10 failed"
+)
+```
 
 ### GitHub Configuration Required
 
 | Setting | Value |
 |---------|-------|
 | npm Trusted Publisher workflow filename | `npm-publish.yml` (for every package in the release set) |
-| Environment: `dev` | No protection rules (used by `channel=dev`, and by the `@dev` leg of `channel=latest`) |
-| Environment: `next` | No protection rules (used by `channel=next`) |
-| Environment: `prod` | Required reviewers: maintainers — this is the approval gate for `@latest` |
-| Secret: `NPM_TOKEN` | Not required for trusted publishing; set for token-fallback bootstrap/manual native publishes (`publish_auth=token`) |
+| Environment: `dev` / `next` | Prerelease publishing. The dev leg of latest uses `dev`. |
+| Environment: `prod` | Limit to `main`, require owner review and disable admin bypass. |
+| Secret: `NPM_TOKEN` | Remove the repository secret. Trusted publishing needs none. For token fallback use only the protected environments below. |
+| Environment: `npm-cleanup` | Weekly unpublishing requires a separate `NPM_CLEANUP_TOKEN` scoped to the CLI. Restrict to `main`. Cleanup warns and skips without it. |
 | Secret: `RELEASE_PAT` | Prod release checkout, tag push, and the merge-queue version-bump PR when branch rules reject a direct push to `main`. `GITHUB_TOKEN` cannot create PRs on this repo. |
 | Environment: `live-providers` | Allow only the `main` branch, require owner review and disable admin bypass. Store `LIVE_TEST_ANTHROPIC_API_KEY` and `LIVE_TEST_OPENAI_API_KEY` here only. |
 | Secret: `OPENAI_API_KEY` | Existing key for the optional longer live workflow |
 | Secret: `DISCORD_CHANGELOG_WEBHOOK` | Optional — release announcement; the step tolerates a missing webhook |
 | GHCR | Enabled for the `open-gsd` org |
+
+For `publish_auth=token`, set `NPM_TOKEN` only where needed. Protect each such environment with main-only dispatch, owner review and no admin bypass. Check the selected checkout ref before approving. NPM Publish uses `dev` or `next` for the prerelease CLI and `prod` for stable engines and workspaces. The stable CLI itself uses trusted publishing. Build Native Binaries uses `npm-bootstrap` for engine bootstrap and any full next publish. Full next requires both the root and requested platform versions to be next versions.
 
 ### npm Trusted Publishing (all packages)
 
@@ -242,7 +270,7 @@ Build Native Binaries refuses full stable publishes before uploading any package
 Use this when any `@opengsd/engine-*` package is missing from npm (today: `@opengsd/engine-darwin-x64`, `@opengsd/engine-linux-x64-gnu`).
 
 1. Create an npm [automation token](https://www.npmjs.com/settings/opengsd/tokens) with **Publish** access to the `@opengsd` scope (must be allowed to create new packages under the org).
-2. Add the token as repository secret **`NPM_TOKEN`** (GitHub → repo → Settings → Secrets and variables → Actions).
+2. Add **`NPM_TOKEN`** to the protected **`npm-bootstrap`** environment only. Remove it after bootstrap.
 3. Run [Build Native Binaries](https://github.com/open-gsd/gsd-pi/actions/workflows/build-native.yml):
    - `publish`: **true**
    - `platform_packages_only`: **true**
@@ -299,14 +327,14 @@ package, exactly as `npm-publish.yml` does.
 The prerelease version stamp is produced by `npm run pipeline:version-stamp`;
 platform package versions are synced by `npm run sync-platform-versions`.
 
-Old `-dev.` versions are removed weekly by `cleanup-dev-versions.yml` (30-day retention).
+With the cleanup token configured, old `-dev.` versions are removed weekly by `cleanup-dev-versions.yml` (30-day retention).
 
 The standalone `test:live` command is separate from the release check. Only run paid tests locally with explicit authorization.
 
 ### Recover a dev artifact after registry validation
 
-If a successful upload outlives the verification deadline, do not republish the version. Once npm exposes it, `resume_prerelease_run` selects a separate verification-only path for `channel=latest`. It requires the original completed main workflow attempt, actual checkout and stamped version evidence, and current main at the same full source SHA. GitHub CLI cryptographically verifies the downloaded tarball's npm Sigstore provenance, certificate source/workflow/run identity, subject SHA-512, and signed invocation. Missing, ambiguous, or mismatched evidence fails closed.
+If a successful upload outlives the verification deadline, do not republish the version. Once npm exposes it, `resume_prerelease_run` selects a separate verification-only path for `channel=latest`. The original run must be complete. Later attempts are allowed, but only attempt 1 can supply the publication job, checkout log, stamped version and signed provenance. Current main must still match its full SHA. GitHub CLI cryptographically verifies the downloaded tarball's npm Sigstore provenance, certificate source/workflow/run identity, subject SHA-512, and signed invocation. Missing, ambiguous, or mismatched evidence fails closed.
 
 The recovered tarball and evidence are retained for 14 days. The normal prerelease tests install that exact tarball; production planning must still use the recovered source, and the production approval and source guards remain. No comparison against the lost original runner tarball is claimed. This path never calls the publication helper or changes its exact-byte retry contract.
 
-For a one-time continuation whose workflow code is on a reviewed branch, leave main at the authenticated application source and dispatch `npm-publish.yml` on that branch after its required CI passes. Do not merge the continuation branch before completing the pinned release. The `registry_verification_timeout_ms` input allows a bounded two-hour wait (7200000) for subsequent newly published packages undergoing npm validation; it never triggers another publication attempt. Paid provider tests remain opt-in.
+Dispatch recovery from `main`. The short check still applies, including its [logged exception](#short-live-provider-check). Only the longer workflow remains opt-in. For subsequent newly published packages, `registry_verification_timeout_ms=7200000` allows two hours for npm validation without another publication attempt.

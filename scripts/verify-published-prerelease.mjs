@@ -23,7 +23,9 @@ export function originalPublication(run, logs, source) {
   assert.equal(run.head_branch, 'main');
   assert.equal(run.head_sha, source, 'Original source must still be current main');
   assert.equal(run.status, 'completed');
-  assert.equal(run.run_attempt, 1, 'Recovery requires unambiguous original attempt 1');
+  // run_attempt counts later retries too. Only attempt 1 supplies the job,
+  // checkout log and signed publication identity checked below.
+  assert.ok(Number.isSafeInteger(run.run_attempt) && run.run_attempt >= 1, 'Missing original attempt');
   const checkout = [...logs.matchAll(/git log -1 --format=%H\r?\n[^\n]*?\b([a-f0-9]{40})\b/g)];
   assert.equal(checkout.length, 1, 'Expected one original checkout SHA');
   assert.equal(checkout[0][1], source, 'Actual checkout differs from workflow source');

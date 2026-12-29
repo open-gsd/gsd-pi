@@ -117,8 +117,6 @@ jobs:
           node-version: 24
           registry-url: https://registry.npmjs.org
           cache: pnpm
-        env:
-          NODE_AUTH_TOKEN: ${{ github.event.inputs.publish_auth == 'token' && secrets.NPM_TOKEN || '' }}
 
       - name: Validate production version before publishing @dev
         if: ${{ inputs.channel == 'latest' && inputs.production_version != '' }}
@@ -140,7 +138,7 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           if [ -z "${NODE_AUTH_TOKEN}" ]; then
-            echo "::error::publish_auth=token requires the NPM_TOKEN repository secret."
+            echo "::error::publish_auth=token requires NPM_TOKEN in the selected prerelease environment."
             exit 1
           fi
           npm whoami
@@ -193,6 +191,7 @@ jobs:
 
       - name: Publish @${{ github.event.inputs.channel == 'latest' && 'dev' || github.event.inputs.channel }}
         env:
+          NODE_AUTH_TOKEN: ${{ github.event.inputs.publish_auth == 'token' && secrets.NPM_TOKEN || '' }}
           CHANNEL: ${{ github.event.inputs.channel == 'latest' && 'dev' || github.event.inputs.channel }}
         run: |
           VERSION=$(node -e 'process.stdout.write(require("./package.json").version)')
@@ -410,7 +409,11 @@ jobs:
         run: |
           cd "$RUNNER_TEMP"
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-dev\.[a-f0-9]{7,40}$ ]]
-          package=$(npm pack --ignore-scripts --silent "@opengsd/gsd-pi@$VERSION")
+          for attempt in 1 2 3 4; do
+            if package=$(npm pack --fetch-retries=0 --ignore-scripts --silent "@opengsd/gsd-pi@$VERSION"); then break; fi
+            if [ "$attempt" = 4 ]; then echo "::error::Cannot download the verified dev package."; exit 1; fi
+            sleep $((attempt * 10))
+          done
           if [ -n "$RESUME" ]; then
             echo "$DIGEST  $package" | sha512sum --check
           fi
@@ -422,9 +425,10 @@ jobs:
           LIVE_TEST_ANTHROPIC_API_KEY: ${{ secrets.LIVE_TEST_ANTHROPIC_API_KEY }}
           LIVE_TEST_OPENAI_API_KEY: ${{ secrets.LIVE_TEST_OPENAI_API_KEY }}
         run: |
-          export GSD_SMOKE_BINARY="$RUNNER_TEMP/candidate/node_modules/.bin/gsd"
-          export CLAUDE_BINARY="$RUNNER_TEMP/candidate/node_modules/@anthropic-ai/claude-code-linux-x64/claude"
-          node tests/live/provider-check.ts
+          exec env -i PATH="$PATH" HOME="$HOME" \
+            GSD_SMOKE_BINARY="$RUNNER_TEMP/candidate/node_modules/.bin/gsd" \
+            CLAUDE_BINARY="$RUNNER_TEMP/candidate/node_modules/@anthropic-ai/claude-code-linux-x64/claude" \
+            node tests/live/provider-check.ts <<< "$LIVE_TEST_ANTHROPIC_API_KEY"$'\n'"$LIVE_TEST_OPENAI_API_KEY"
 
   prod-release-plan:
     name: Plan Production Release
@@ -771,7 +775,7 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           if [ -z "${NODE_AUTH_TOKEN}" ]; then
-            echo "::error::publish_auth=token requires the NPM_TOKEN repository secret."
+            echo "::error::publish_auth=token requires NPM_TOKEN in prod."
             exit 1
           fi
           npm whoami
