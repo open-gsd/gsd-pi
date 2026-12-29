@@ -22,6 +22,7 @@ import type {
 	ThinkingLevel,
 } from "@gsd/pi-agent-core";
 import type { AssistantMessage, ImageContent, Model, TextContent } from "@gsd/pi-ai";
+import { LengthContinuation } from "./session/length-continuation.js";
 import type { BashResult } from "./bash-executor.js";
 import type { CompactionResult } from "./compaction/index.js";
 import type {
@@ -108,6 +109,7 @@ export class AgentSession implements AgentSessionHost {
 
 	_compactionAbortController: AbortController | undefined = undefined;
 	_autoCompactionAbortController: AbortController | undefined = undefined;
+	readonly _lengthContinuation: LengthContinuation;
 	_overflowRecoveryAttempted = false;
 	_branchSummaryAbortController: AbortController | undefined = undefined;
 
@@ -161,6 +163,7 @@ export class AgentSession implements AgentSessionHost {
 
 	constructor(config: AgentSessionConfig) {
 		this.agent = config.agent;
+		this._lengthContinuation = new LengthContinuation(this.agent);
 		this.sessionManager = config.sessionManager;
 		this.settingsManager = config.settingsManager;
 		this._scopedModels = config.scopedModels ?? [];
@@ -196,6 +199,10 @@ export class AgentSession implements AgentSessionHost {
 
 	get thinkingLevel(): ThinkingLevel {
 		return this.agent.state.thinkingLevel;
+	}
+
+	get hasCutAnswer(): boolean {
+		return this._lengthContinuation.cuts > 0;
 	}
 
 	get isStreaming(): boolean {

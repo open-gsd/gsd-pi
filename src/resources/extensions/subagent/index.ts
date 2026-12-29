@@ -17,6 +17,7 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { FinalAnswer, isCutText } from "@gsd/agent-core";
 import type { AgentToolResult } from "@gsd/pi-agent-core";
 import type { Message } from "@gsd/pi-ai";
 import { StringEnum, Type } from "@gsd/pi-ai";
@@ -339,13 +340,15 @@ interface SubagentDetails {
 }
 
 function getFinalOutput(messages: Message[]): string {
+	if (messages.some(isCutText)) {
+		const answer = new FinalAnswer();
+		for (const message of messages) answer.add(message);
+		return answer.parts.join("\n");
+	}
 	for (let i = messages.length - 1; i >= 0; i--) {
 		const msg = messages[i];
-		if (msg.role === "assistant") {
-			for (const part of msg.content) {
-				if (part.type === "text") return part.text;
-			}
-		}
+		const text = msg.role === "assistant" && msg.content.find(p => p.type === "text");
+		if (text) return text.text;
 	}
 	return "";
 }
@@ -650,6 +653,10 @@ function resultToChildArtifact(result: SingleResult, index: number, cwd?: string
 // Exported for tests (missing-final-response.test.ts).
 export function markMissingFinalResponse(result: SingleResult): void {
 	if (result.exitCode !== 0) return;
+	if (result.messages.some(isCutText) && (result.stopReason === "error" || result.stopReason === "aborted" || result.stopReason === "length")) {
+		result.exitCode = 1;
+		return;
+	}
 	if (getFinalOutput(result.messages).trim()) return;
 	const originalStopReason = result.stopReason;
 	result.exitCode = 1;
@@ -2376,7 +2383,7 @@ export default function (pi: ExtensionAPI) {
 
 						// Auto-retry failed tasks (likely API rate limit or transient error)
 						const isFailed = result.exitCode !== 0 || (result.messages.length === 0 && !batchSignal?.aborted);
-						if (isFailed && MAX_RETRIES > 0 && !batchSignal?.aborted) {
+						if (isFailed && MAX_RETRIES > 0 && !batchSignal?.aborted && !result.messages.some(isCutText)) {
 							// The superseded attempt's billable usage must not vanish
 							// from the card or run record (#2821): bank it and fold it
 							// into every later view of this slot. The parent-session
@@ -2575,6 +2582,7 @@ export default function (pi: ExtensionAPI) {
 						},
 					],
 					details: makeDetails("parallel")(results),
+					...(results.some(r => r.exitCode !== 0 && r.messages.some(isCutText)) ? { isError: true } : {}),
 				};
 			}
 

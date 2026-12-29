@@ -2691,6 +2691,9 @@ test("a custom workflow step fails loudly when its dispatch cannot be terminaliz
   }
 });
 
+test("autoLoop verifies durable Task completion after an output limit halt", () =>
+  checkDurableCloseout({ errorMessage: "[length-halt] Output limit reached." }));
+
 test("autoLoop resumes canonical closeout when a transient provider error follows durable Task completion (#1907)", () =>
   checkDurableCloseout({ errorMessage: "Provider error: Codex usage_limit_reached: The usage limit has been reached" }));
 

@@ -21,6 +21,7 @@ export class AgentSessionEventsModule {
 	constructor(readonly host: AgentSessionHost) {}
 
 	emit(event: AgentSessionEvent): void | Promise<void> {
+		if (event.type === "compaction_start" && this.host._lengthContinuation) this.host._lengthContinuation.compacted = true;
 		let pending: Promise<void>[] | undefined;
 		// Owner-transition events are lifecycle pairs (starting/settled). A listener that
 		// throws must not stop delivery to the others, or a later settled never reaches
@@ -51,6 +52,7 @@ export class AgentSessionEventsModule {
 		// This ensures the UI sees the updated queue state
 		if (event.type === "message_start" && event.message.role === "user") {
 			this.host._overflowRecoveryAttempted = false;
+			this.host._lengthContinuation?.reset();
 			const messageText = this.getUserMessageText(event.message);
 			if (messageText) {
 				// Check steering queue first
@@ -69,6 +71,9 @@ export class AgentSessionEventsModule {
 			}
 		}
 
+		if (event.type === "message_end" && event.message.role === "assistant") {
+			this.host._lengthContinuation?.normalizeError(event.message);
+		}
 		const agentEndWillRetry = event.type === "agent_end" ? this.willRetryAfterAgentEnd(event) : undefined;
 
 		// Emit to extensions first
@@ -76,6 +81,8 @@ export class AgentSessionEventsModule {
 
 		// Notify all listeners
 		await this.emit(event.type === "agent_end" ? { ...event, willRetry: agentEndWillRetry ?? false } : event);
+
+		if (event.type === "turn_end" && event.message.role === "assistant") this.host._lengthContinuation?.afterTurn(event.message);
 
 		// Handle session persistence
 		if (event.type === "message_end") {
