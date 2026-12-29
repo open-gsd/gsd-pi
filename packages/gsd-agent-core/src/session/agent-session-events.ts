@@ -21,18 +21,16 @@ export class AgentSessionEventsModule {
 	constructor(readonly host: AgentSessionHost) {}
 
 	emit(event: AgentSessionEvent): void | Promise<void> {
+		if (event.type === "compaction_start" && this.host._lengthContinuation) this.host._lengthContinuation.compacted = true;
 		let pending: Promise<void>[] | undefined;
-		// Owner-transition events are lifecycle pairs (starting/settled). A listener that
-		// throws must not stop delivery to the others, or a later settled never reaches
-		// the footer and its counter stays open. Isolate each listener.
-		const lifecycle = event.type === "owner_generation_transition";
+		// One broken listener must not hide a lifecycle event from later subscribers.
+		const lifecycle = event.type === "owner_generation_transition" || event.type === "agent_settled";
 		for (const l of this.host._eventListeners) {
 			try {
 				const result = l(event);
 				if (result) (pending ??= []).push(lifecycle ? result.catch(() => {}) : result);
 			} catch (error) {
 				if (!lifecycle) throw error;
-				// Swallowed on purpose: one broken listener must not break the pair.
 			}
 		}
 		if (pending) return Promise.all(pending).then(() => {});
@@ -47,10 +45,21 @@ export class AgentSessionEventsModule {
 	}
 
 	handleAgentEvent = async (event: AgentEvent): Promise<void> => {
+		const run = this.host._promptRun;
+		if (run && event.type === "agent_start") {
+			run.aborted = false;
+			run.state = "pending";
+		}
+		// The interactive UI can also abort the agent directly.
+		if (event.type === "message_end" && event.message.role === "assistant" && event.message.stopReason === "aborted") {
+			run?.stop();
+		}
+
 		// When a user message starts, check if it's from either queue and remove it BEFORE emitting
 		// This ensures the UI sees the updated queue state
 		if (event.type === "message_start" && event.message.role === "user") {
 			this.host._overflowRecoveryAttempted = false;
+			this.host._lengthContinuation?.reset();
 			const messageText = this.getUserMessageText(event.message);
 			if (messageText) {
 				// Check steering queue first
@@ -69,13 +78,26 @@ export class AgentSessionEventsModule {
 			}
 		}
 
+		if (event.type === "message_end" && event.message.role === "assistant") {
+			this.host._lengthContinuation?.normalizeError(event.message);
+		}
 		const agentEndWillRetry = event.type === "agent_end" ? this.willRetryAfterAgentEnd(event) : undefined;
+
+		// Keep the work pending across the gap between recovery and the next request.
+		if (run && event.type === "agent_end" && !agentEndWillRetry) {
+			const msg = this.host._lastAssistantMessage;
+			if (msg && !isContextOverflow(msg, this.host.model?.contextWindow)) {
+				run.state = this.turnOutcome(msg) === "completed" ? "completed" : "failed";
+			}
+		}
 
 		// Emit to extensions first
 		await this.emitExtensionEvent(event, agentEndWillRetry);
 
 		// Notify all listeners
 		await this.emit(event.type === "agent_end" ? { ...event, willRetry: agentEndWillRetry ?? false } : event);
+
+		if (event.type === "turn_end" && event.message.role === "assistant") this.host._lengthContinuation?.afterTurn(event.message);
 
 		// Handle session persistence
 		if (event.type === "message_end") {
@@ -329,23 +351,36 @@ export class AgentSessionEventsModule {
 		};
 	}
 
+	// A host may prompt immediately on settlement. Hold the open run until
+	// every interrupting operation has reconnected its event stream.
+	private pendingReconnects = 0;
+
 	disconnectFromAgent(): void {
-		if (this.host._unsubscribeAgent) {
-			this.host._unsubscribeAgent();
-			this.host._unsubscribeAgent = undefined;
+		if (this.host._promptRun) {
+			this.host._promptRun.open++;
+			this.pendingReconnects++;
 		}
+		this.unsubscribeAgent();
+	}
+
+	private unsubscribeAgent(): void {
+		this.host._unsubscribeAgent?.();
+		this.host._unsubscribeAgent = undefined;
 	}
 
 	reconnectToAgent(): void {
-		if (this.host._unsubscribeAgent) return; // Already connected
-		this.host._unsubscribeAgent = this.host.agent.subscribe(this.handleAgentEvent);
+		this.host._unsubscribeAgent ??= this.host.agent.subscribe(this.handleAgentEvent);
+		if (this.pendingReconnects > 0) {
+			this.pendingReconnects--;
+			this.host._promptRun?.close(this.host);
+		}
 	}
 
 	dispose(): void {
 		this.host._extensionRunner.invalidate(
 			"This extension ctx is stale after session replacement or reload. Do not use a captured pi or command ctx after ctx.newSession(), ctx.fork(), ctx.switchSession(), or ctx.reload(). For newSession, fork, and switchSession, move post-replacement work into withSession and use the ctx passed to withSession. For reload, do not use the old ctx after await ctx.reload().",
 		);
-		this.disconnectFromAgent();
+		this.unsubscribeAgent();
 		this.host._eventListeners = [];
 		cleanupSessionResources(this.host.sessionId);
 	}

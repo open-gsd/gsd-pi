@@ -65,15 +65,15 @@ For detailed provider setup, see [Provider Setup](../configuration/providers.md)
 
 ## Set Up API Keys for Tools
 
-If you use a non-Anthropic model, you may need a search API key for web search. Run `/gsd config` inside any GSD session to set keys globally — they're saved to `~/.gsd/agent/auth.json` and apply to all projects.
+You may need a search API key for web search (for Claude models, see below the table). Run `/gsd config` inside any GSD session to set keys globally — they're saved to `~/.gsd/agent/auth.json` and apply to all projects.
 
 | Tool | Purpose | Get a Key |
 |------|---------|-----------|
-| Tavily Search | Web search for non-Anthropic models | [tavily.com](https://tavily.com/app/api-keys) |
-| Brave Search | Web search for non-Anthropic models | [brave.com](https://brave.com/search/api) |
+| Tavily Search | Web search | [tavily.com](https://tavily.com/app/api-keys) |
+| Brave Search | Web search | [brave.com](https://brave.com/search/api) |
 | Context7 Docs | Library documentation lookup | [context7.com](https://context7.com/dashboard) |
 
-Anthropic models have built-in web search and don't need these keys.
+Claude models on the Anthropic provider have built-in web search that needs none of these keys. By default, GSD turns it on when you switch to one of them in the session, for example with `/model`. Selecting the model already in use does not count. To search before you switch, set a Brave or Tavily key. By default, built-in search then replaces your Brave or Tavily search. To keep that, set its key and `search_provider: brave` or `tavily` in `PREFERENCES.md`.
 
 ## VS Code Extension
 

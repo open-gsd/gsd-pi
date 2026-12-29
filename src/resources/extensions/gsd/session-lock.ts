@@ -20,6 +20,7 @@ import { createRequire } from "node:module";
 import { existsSync, readFileSync, readdirSync, mkdirSync, unlinkSync, rmSync, rmdirSync, statSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { gsdRoot, normalizeRealPath } from "./paths.js";
+import { processScope, processStartIdentity } from "./process-start-identity.js";
 import { atomicWriteSync } from "./atomic-write.js";
 import { markWorkerStoppingByPid } from "./db/auto-workers.js";
 import { logWarning } from "./workflow-logger.js";
@@ -30,6 +31,8 @@ const _require = createRequire(import.meta.url);
 
 export interface SessionLockData {
   pid: number;
+  processStartIdentity?: string | null;
+  processScope?: string | null;
   startedAt: string;
   unitType: string;
   unitId: string;
@@ -376,6 +379,8 @@ export function acquireSessionLock(basePath: string): SessionLockResult {
   const lockOwner = canonicalLockOwner(basePath);
   const lockData: SessionLockData = {
     pid: process.pid,
+    processStartIdentity: processStartIdentity(process.pid),
+    processScope: processScope(),
     startedAt: new Date().toISOString(),
     unitType: "starting",
     unitId: "bootstrap",
@@ -602,6 +607,8 @@ export function updateSessionLock(
   try {
     const data: SessionLockData = {
       pid: process.pid,
+      processStartIdentity: processStartIdentity(process.pid),
+      processScope: processScope(),
       startedAt: new Date().toISOString(),
       unitType,
       unitId,

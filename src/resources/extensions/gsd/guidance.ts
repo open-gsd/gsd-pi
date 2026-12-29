@@ -63,6 +63,7 @@ const RECOVERY_REMEDIATION: Record<RecoveryGuidanceKey, string> = {
 export function recoveryRemediation(key: RecoveryGuidanceKey, observedError?: string): string {
   const catalog = RECOVERY_REMEDIATION[key];
   if (key !== "runtime-unknown") return catalog;
+  if (observedError?.includes("[length-halt]")) return "Request a shorter answer, then run /gsd auto to resume.";
   const observed = observedError?.trim() || "an unclassified runtime error";
   return (
     `Runtime error: ${observed}. ` +

@@ -938,10 +938,7 @@ export async function runWebSearchStep(
     const trimmed = (key as string).trim()
     authStorage.set(choice, { type: 'api_key', key: trimmed })
     process.env[provider.env] = trimmed
-    // A SpecStream key alone never opts the user into this backend.
-    if (choice === 'specstream' || selectedSpecStream) {
-      authStorage.set('search_provider', { type: 'api_key', key: choice })
-    }
+    authStorage.set('search_provider', { type: 'api_key', key: choice })
     p.log.success(`Web search: ${pc.green(provider.name)} configured`)
     return provider.name
   }

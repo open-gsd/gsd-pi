@@ -24,6 +24,10 @@ export function mergeMcpModeTools(
 export async function buildMcpModeTools(
 	baseTools: readonly McpToolDef[],
 	loadAdapterTools: WorkflowMcpAdapterToolLoader = loadWorkflowMcpAdapterTools,
+	allowedToolNames?: readonly string[],
 ): Promise<McpToolDef[]> {
-	return mergeMcpModeTools(baseTools, await loadAdapterTools());
+	const merged = mergeMcpModeTools(baseTools, await loadAdapterTools());
+	if (!allowedToolNames) return merged;
+	const allowed = new Set(allowedToolNames);
+	return merged.filter((tool) => allowed.has(tool.name));
 }

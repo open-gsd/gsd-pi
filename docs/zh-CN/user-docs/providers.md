@@ -58,7 +58,7 @@
 
 ### Anthropic（Claude）
 
-**推荐。** Anthropic models 集成最深，支持内置 Web 搜索、extended thinking 和 prompt caching。
+**推荐。** Anthropic models 集成最深，支持内置 Web 搜索、extended thinking 和 prompt caching。内置 Web 搜索不需要 Brave 或 Tavily 密钥。默认情况下，在会话中切换到此 provider 下的 Claude 模型后（例如使用 `/model`），GSD 会启用它。重新选择当前模型不会触发切换。若要在切换之前就能搜索（包括首次提问），请设置 Brave 或 Tavily 密钥。默认情况下，启用后内置搜索会替换 Brave 或 Tavily 搜索。若要保留后者，请设置对应密钥，并在 `PREFERENCES.md` 中设置 `search_provider: brave` 或 `tavily`。
 
 **选项 A：API key（推荐）**
 

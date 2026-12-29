@@ -5,13 +5,14 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import {
-  existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync,
+  existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync,
   renameSync, rmSync, symlinkSync, writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
 
+import { processStartIdentity } from "../process-start-identity.ts";
 import { withCommandCwd } from "../commands/context.ts";
 import { handleParallelCommand } from "../commands/handlers/parallel.ts";
 import { checkRuntimeHealth } from "../doctor-runtime-checks.ts";
@@ -160,6 +161,11 @@ function clearSnapshot(base: string): void {
 function initRepo(base: string): void {
   execFileSync("git", ["init", "-b", "main"], { cwd: base, stdio: "ignore" });
   execFileSync("git", ["-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "init"], { cwd: base, stdio: "ignore" });
+}
+
+function verified(pid: number) {
+  return { pid, processStartIdentity: processStartIdentity(pid),
+    processScope: process.platform === "linux" ? `${hostname()}:${readlinkSync("/proc/self/ns/pid")}` : hostname() };
 }
 
 function writeSnapshot(base: string, workers: unknown[]): void {
@@ -363,7 +369,7 @@ test("a saved worker without an id is still shown and stopped", async (t) => {
   const fixture = makeFixture(t);
   const child = sleepChild(t);
   writeSnapshot(fixture.base, [
-    { title: "A", pid: child.pid, worktreePath: "", startedAt: 1, state: "running", cost: 0 },
+    { title: "A", ...verified(child.pid!), worktreePath: "", startedAt: 1, state: "running", cost: 0 },
   ]);
   resetOrchestrator();
   const status = await parallelCommand(fixture.base, "status");
@@ -385,7 +391,7 @@ test("a saved worker without an id is still shown and stopped", async (t) => {
   assert.equal(workers.length, 2);
 });
 
-test("stop by name and an old heartbeat still stop the worker", async (t) => {
+test("stop by name and an old heartbeat cannot verify a status file alone", async (t) => {
   const named = makeFixture(t);
   const namedChild = sleepChild(t);
   mkdirSync(join(named.base, ".gsd", "parallel"), { recursive: true });
@@ -393,8 +399,8 @@ test("stop by name and an old heartbeat still stop the worker", async (t) => {
   resetOrchestrator();
   const status = await parallelCommand(named.base, "status");
   assert.equal(status.some((message) => message.includes("**M002**")), true);
-  await parallelCommand(named.base, "stop M002");
-  assert.equal(pidAlive(namedChild.pid!), false);
+  await assert.rejects(parallelCommand(named.base, "stop M002"), /orchestrator\.json/);
+  assert.equal(pidAlive(namedChild.pid!), true);
   assert.equal(existsSync(join(named.base, ".gsd", "parallel", "R.status.json")), true);
 
   const stale = makeFixture(t);
@@ -404,8 +410,8 @@ test("stop by name and an old heartbeat still stop the worker", async (t) => {
   resetOrchestrator();
   const staleStatus = await parallelCommand(stale.base, "status");
   assert.equal(staleStatus.some((message) => message.includes("**M002**")), true);
-  await parallelCommand(stale.base, "stop");
-  assert.equal(pidAlive(staleChild.pid!), false);
+  await assert.rejects(parallelCommand(stale.base, "stop"), /orchestrator\.json/);
+  assert.equal(pidAlive(staleChild.pid!), true);
 });
 
 test("a file in the place of the parallel folder still shows and stops the worker", async (t) => {
@@ -413,7 +419,7 @@ test("a file in the place of the parallel folder still shows and stops the worke
   const child = sleepChild(t);
   writeFileSync(join(fixture.base, ".gsd", "parallel"), "not a folder\n");
   writeSnapshot(fixture.base, [
-    { milestoneId: "Z", title: "Z", pid: child.pid, worktreePath: "", startedAt: 1, state: "running", cost: 0 },
+    { milestoneId: "Z", title: "Z", ...verified(child.pid!), worktreePath: "", startedAt: 1, state: "running", cost: 0 },
   ]);
   resetOrchestrator();
   const status = await parallelCommand(fixture.base, "status");
@@ -463,6 +469,11 @@ test("parallel start checks the file place before a process is started", async (
   assert.equal(result.started.includes("Z"), true);
   const worker = getOrchestratorState()?.workers.get("Z");
   assert.ok(worker && worker.pid > 0);
+  const saved = JSON.parse(readFileSync(join(fixture.base, ".gsd", "orchestrator.json"), "utf8")).workers[0];
+  const identity = verified(worker.pid);
+  assert.ok(identity.processStartIdentity);
+  assert.equal(saved.processStartIdentity, identity.processStartIdentity);
+  assert.equal(saved.processScope, identity.processScope);
   await stopParallel(fixture.base);
 });
 
@@ -472,6 +483,7 @@ test("a linked parallel folder still shows and stops a running worker", async (t
   mkdirSync(fixture.beside, { recursive: true });
   linkFolder(fixture, fixture.beside, join(fixture.base, ".gsd", "parallel"));
   writeFileSync(join(fixture.beside, "M002.status.json"), JSON.stringify(liveStatus("M002", { pid: child.pid })));
+  writeSnapshot(fixture.base, [{ ...liveStatus("M002"), ...verified(child.pid!) }]);
   resetOrchestrator();
   const shown = await parallelCommand(fixture.base, "status");
   assert.equal(shown.some((message) => message.includes("**M002**")), true, shown.join("\n"));
@@ -504,6 +516,7 @@ async function restartShowsIdle(t: TestContext, linked: boolean, database: boole
   }
   if (database) openDatabase(join(fixture.base, ".gsd", "gsd.db"));
   else closeDatabase();
+  writeSnapshot(fixture.base, [{ ...liveStatus("M002"), ...verified(child.pid!) }]);
   resetOrchestrator();
   const shown = await parallelCommand(fixture.base, "status");
   assert.equal(shown.some((message) => message.includes("**M002**")), true, shown.join("\n"));
@@ -545,6 +558,7 @@ async function namedStopBesideLive(t: TestContext, linked: boolean, database: bo
   }
   if (database) openDatabase(join(fixture.base, ".gsd", "gsd.db"));
   else closeDatabase();
+  writeSnapshot(fixture.base, [{ ...liveStatus("M001"), ...verified(child.pid!) }, liveStatus("M002")]);
   resetOrchestrator();
   const first = await parallelCommand(fixture.base, "status");
   assert.equal(first.some((message) => message.includes("**M001**")), true, first.join("\n"));
@@ -660,9 +674,7 @@ test("a clean exit stays out of merge selection after the folder moves", async (
   await cleanExitAfterFolderMove(t, 7);
 });
 
-test("a worker started again has no requested-stop mark", async (t) => {
-  const fixture = makeFixture(t);
-  initRepo(fixture.base);
+function useInertWorker(t: TestContext, fixture: Fixture) {
   const cli = join(fixture.cage, "inert.mjs");
   writeFileSync(cli, "setInterval(() => {}, 1000);\n");
   const previousBin = process.env.GSD_BIN_PATH;
@@ -670,6 +682,12 @@ test("a worker started again has no requested-stop mark", async (t) => {
   t.after(() => {
     if (previousBin === undefined) delete process.env.GSD_BIN_PATH; else process.env.GSD_BIN_PATH = previousBin;
   });
+}
+
+test("a worker started again has no requested-stop mark", async (t) => {
+  const fixture = makeFixture(t);
+  initRepo(fixture.base);
+  useInertWorker(t, fixture);
   resetOrchestrator();
   await startParallel(fixture.base, ["M001", "M002"], undefined);
   await waitForWorkers(["M001", "M002"]);
@@ -1021,3 +1039,90 @@ test("a legacy signal file is read only from the project parallel folder", (t) =
   assert.equal(existsSync(join(parallel, "Z.signal.json")), false);
   assert.equal(cleanupStaleSessions(fixture.base).includes("Z"), false);
 });
+
+test("a worker that exited normally cannot signal a new owner of its number", async (t) => {
+  const { base, cage } = makeFixture(t);
+  initRepo(base);
+  const cli = join(cage, "exit.mjs");
+  writeFileSync(cli, "process.exit(0);\n");
+  const previous = process.env.GSD_BIN_PATH;
+  process.env.GSD_BIN_PATH = cli;
+  t.after(() => {
+    if (previous === undefined) delete process.env.GSD_BIN_PATH; else process.env.GSD_BIN_PATH = previous;
+  });
+  await startParallel(base, ["M001"], undefined);
+  const worker = getOrchestratorState()!.workers.get("M001")!;
+  assert.ok(worker.process);
+  await new Promise(resolve => worker.process!.once("exit", resolve));
+  assert.equal(worker.process, null);
+  assert.equal(worker.state, "stopped");
+  const signals: number[] = [];
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now += 4000);
+  t.mock.method(process, "kill", (pid: number, signal: number) => {
+    if (signal !== 0) signals.push(pid);
+    return true;
+  });
+  await stopParallel(base, undefined, () => ({ identity: `sha256:${"b".repeat(64)}` }));
+  assert.deepEqual(signals, []);
+});
+
+test("parallel start can still stop a live adopted child", async (t) => {
+  const { base } = makeFixture(t);
+  const child = sleepChild(t);
+  writeSnapshot(base, [{ ...liveStatus("M001"), ...verified(child.pid!) }]);
+  assert.deepEqual((await startParallel(base, ["M002"], undefined)).started, ["M001"]);
+  await stopParallel(base);
+  assert.equal(pidAlive(child.pid!), false);
+});
+
+test("parallel start skips a saved worker whose PID probe returns EPERM", async (t) => {
+  const fixture = makeFixture(t);
+  const { base } = fixture;
+  initRepo(base);
+  useInertWorker(t, fixture);
+  const denied = 2147483646;
+  writeSnapshot(base, [liveStatus("M001", { pid: denied })]);
+  const kill = process.kill;
+  t.mock.method(process, "kill", (pid: number, signal: number) => {
+    if (pid === denied) throw Object.assign(new Error("permission denied"), { code: "EPERM" });
+    return kill(pid, signal);
+  });
+  assert.deepEqual((await startParallel(base, ["M002"], undefined)).started, ["M002"]);
+  assert.ok(getOrchestratorState()?.workers.get("M002")?.process);
+});
+
+test("refusing a named stop still saves updates from other workers", async (t) => {
+  const { base } = makeFixture(t);
+  const child = sleepChild(t);
+  const refused = liveStatus("M001", { pid: child.pid });
+  writeSnapshot(base, [refused, { ...liveStatus("M002"), ...verified(process.pid) }]);
+  getWorkerStatuses(base);
+  await assert.rejects(stopParallel(base, "M001"), /orchestrator\.json/);
+  writeSessionStatus(base, liveStatus("M002", { cost: 9 }));
+  getWorkerStatuses(base);
+  const snapshot = () => JSON.parse(readFileSync(join(base, ".gsd", "orchestrator.json"), "utf8")).workers;
+  const workers = snapshot();
+  const peer = workers.find((w: SessionStatus) => w.milestoneId === "M002");
+  assert.equal(peer.cost, 9);
+  assert.equal(peer.processStartIdentity, processStartIdentity(process.pid));
+  assert.equal(workers.find((w: SessionStatus) => w.milestoneId === "M001").pid, child.pid);
+  clearSnapshot(base);
+  getWorkerStatuses(base);
+  assert.deepEqual(snapshot(), [peer]);
+});
+
+for (const phase of ["restore", "refresh"]) {
+  test(`a new PID in status drops the saved identity during ${phase}`, async (t) => {
+    const { base } = makeFixture(t);
+    const child = sleepChild(t);
+    writeSnapshot(base, [{ ...liveStatus("M001"), ...verified(process.pid) }]);
+    if (phase === "refresh") assert.ok(getWorkerStatuses(base)[0].processStartIdentity);
+    writeSessionStatus(base, liveStatus("M001", { pid: child.pid }));
+    const [worker] = getWorkerStatuses(base);
+    assert.equal(worker.pid, child.pid);
+    assert.equal(worker.processStartIdentity, null);
+    await assert.rejects(stopParallel(base), /orchestrator\.json/);
+    assert.ok(pidAlive(child.pid!));
+  });
+}

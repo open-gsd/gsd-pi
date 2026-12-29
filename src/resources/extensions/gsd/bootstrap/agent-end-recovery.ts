@@ -847,7 +847,7 @@ export async function handleAgentEnd(
     // pausing so unit-phase can finish host verification and publication.
     const currentUnit = getAutoDashboardData().currentUnit;
     if (
-      (isTransient(cls) || (billingRejected && event.willRetry !== true)) &&
+      (isTransient(cls) || rawErrorMsg.startsWith("[length-halt]") || (billingRejected && event.willRetry !== true)) &&
       currentUnit &&
       isTaskExecutionReadyForHostVerification(currentUnit.type, currentUnit.id)
     ) {

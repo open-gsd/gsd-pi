@@ -1,7 +1,7 @@
 import type { Agent, AgentTool, ThinkingLevel } from "@gsd/pi-agent-core";
 import type { Model, SimpleStreamOptions } from "@gsd/pi-ai";
 import { setAgentSystemPrompt } from "../agent-system-prompt.js";
-import { resetApiProviders } from "@gsd/pi-ai";
+import { normalizeToolResultContent, resetApiProviders } from "@gsd/pi-ai";
 import {
 	ExtensionRunner,
 	wrapRegisteredTools,
@@ -550,6 +550,19 @@ export class AgentSessionExtensionsModule {
 		const toolRegistry = new Map(wrappedBuiltInTools.map((tool) => [tool.name, tool]));
 		const extensionToolNames: string[] = [];
 		for (const tool of wrappedExtensionTools as AgentTool[]) {
+			// Untyped local tools may return content directly. Keep valid results intact.
+			const execute = tool.execute;
+			tool.execute = async (...args) => {
+				const result = await execute(...args);
+				if (result == null || typeof result === "string" || Array.isArray(result)) {
+					return { content: normalizeToolResultContent(result), details: {} };
+				}
+				const content = result.content;
+				if (typeof content !== "string") return result;
+				const fields = Object.getOwnPropertyDescriptors(result);
+				fields.content = { value: normalizeToolResultContent(content), enumerable: true, writable: true, configurable: true };
+				return Object.create(Object.getPrototypeOf(result), fields);
+			};
 			toolRegistry.set(tool.name, tool);
 			extensionToolNames.push(tool.name);
 		}

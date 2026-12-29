@@ -68,9 +68,9 @@ token_profile: balanced
 
 | 工具 | 环境变量 | 用途 | 获取地址 |
 |------|----------|------|----------|
-| Tavily Search | `TAVILY_API_KEY` | 为非 Anthropic models 提供 Web 搜索 | [tavily.com/app/api-keys](https://tavily.com/app/api-keys) |
-| Brave Search | `BRAVE_API_KEY` | 为非 Anthropic models 提供 Web 搜索 | [brave.com/search/api](https://brave.com/search/api) |
-| Firecrawl Search | `FIRECRAWL_API_KEY` | 为非 Anthropic models 提供 Web 搜索与页面提取 | [firecrawl.dev](https://firecrawl.dev) |
+| Tavily Search | `TAVILY_API_KEY` | 提供 Web 搜索 | [tavily.com/app/api-keys](https://tavily.com/app/api-keys) |
+| Brave Search | `BRAVE_API_KEY` | 提供 Web 搜索 | [brave.com/search/api](https://brave.com/search/api) |
+| Firecrawl Search | `FIRECRAWL_API_KEY` | 提供 Web 搜索与页面提取 | [firecrawl.dev](https://firecrawl.dev) |
 | Context7 Docs | `CONTEXT7_API_KEY` | 库文档检索 | [context7.com/dashboard](https://context7.com/dashboard) |
 
 要使用 SpecStream，请设置 `SPECSTREAM_API_KEY` 并运行 `/search-provider specstream`。自动选择会跳过它。如果手动选中但没有设置密钥，搜索将不可用。若网络限制出站请求，请允许访问 `api.specstream.ai`。
@@ -81,7 +81,7 @@ token_profile: balanced
 2. 每次会话启动时，`loadToolApiKeys()` 都会读取该文件并设置环境变量
 3. 这些 keys 对所有项目生效，无需单独配置
 4. 环境变量（例如 `export BRAVE_API_KEY=...`）优先级高于保存下来的 keys
-5. Anthropic models 不需要 Brave/Tavily，因为它们自带 Web 搜索
+5. Anthropic provider 下的 Claude 模型自带 Web 搜索，不需要 Brave 或 Tavily 密钥。默认情况下，在会话中切换到这类模型后（例如使用 `/model`），GSD 会启用它。重新选择当前模型不会触发切换。若要在切换之前就能搜索（包括首次提问），请设置 Brave 或 Tavily 密钥。默认情况下，启用后内置搜索会替换你自己的搜索。只要设置了对应密钥，以下任一项都可以保留你自己的搜索：`PREFERENCES.md` 中的 `search_provider: brave` 或 `tavily`、用 `/search-provider specstream` 做出的选择，或 `PREFER_BRAVE_SEARCH=1`。`search_provider: native` 的优先级高于后两项
 
 ## MCP Servers
 

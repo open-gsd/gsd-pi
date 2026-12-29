@@ -8,6 +8,7 @@ import type {
 	ThinkingLevel,
 } from "@gsd/pi-agent-core";
 import type { AssistantMessage, ImageContent, Model, TextContent } from "@gsd/pi-ai";
+import type { LengthContinuation } from "./length-continuation.js";
 import type { BashResult } from "../bash-executor.js";
 import type { CompactionResult } from "../compaction/index.js";
 import type {
@@ -39,6 +40,7 @@ import type {
 	SessionStats,
 	ToolDefinitionEntry,
 } from "./agent-session-types.js";
+import type { PromptRun } from "./agent-session-prompt.js";
 import type { SessionStartEvent } from "@gsd/pi-coding-agent/core/extensions/index.js";
 import type {
 	BeginTurnLatencyOptions,
@@ -67,6 +69,7 @@ export interface AgentSessionHost {
 	_pendingNextTurnMessages: CustomMessage[];
 	_compactionAbortController: AbortController | undefined;
 	_autoCompactionAbortController: AbortController | undefined;
+	readonly _lengthContinuation?: LengthContinuation;
 	_overflowRecoveryAttempted: boolean;
 	_branchSummaryAbortController: AbortController | undefined;
 	_retryAbortController: AbortController | undefined;
@@ -98,6 +101,7 @@ export interface AgentSessionHost {
 	_toolPromptGuidelines: Map<string, string[]>;
 	_baseSystemPrompt: string;
 	_baseSystemPromptOptions: BuildSystemPromptOptions;
+	_promptRun?: PromptRun;
 	_lastAssistantMessage: AssistantMessage | undefined;
 	_activeTurnLatency: TurnLatencyRecord | undefined;
 

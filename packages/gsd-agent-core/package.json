@@ -1,6 +1,6 @@
 {
   "name": "@gsd/agent-core",
-  "version": "1.24.1",
+  "version": "1.24.2",
   "description": "GSD session orchestration layer on top of @gsd/pi-coding-agent",
   "type": "module",
   "gsd": {

@@ -852,6 +852,7 @@ function parseWorkflowArgs<T extends { projectDir?: string }>(
   const worktreeBasePath = resolveActiveWorktreeBasePath(projectRoot, milestoneId)
     ?? (milestoneId ? null : resolveSoleActiveWorktree(projectRoot));
   const effectiveBasePath = worktreeBasePath ?? projectRoot;
+  validateProjectDir(effectiveBasePath);
 
   return {
     ...parsed,
@@ -1069,7 +1070,7 @@ export function _buildBridgeImportCandidates(relativePath: string): string[] {
   return buildBridgeImportCandidates(relativePath);
 }
 
-async function importLocalModule<T>(relativePath: string): Promise<T> {
+export async function importLocalModule<T>(relativePath: string): Promise<T> {
   const rawCandidates = _buildImportCandidates(relativePath);
   const candidates = (import.meta.url.includes("/dist-test/") || import.meta.url.includes("\\dist-test\\")
     ? [...rawCandidates].sort((a, b) => Number(a.endsWith(".ts")) - Number(b.endsWith(".ts")))
@@ -2005,6 +2006,7 @@ async function handleTaskRecoveryResume(
   return adaptExecutorResult(
     await runSerializedWorkflowOperation(async () => {
       const resolvedProjectDir = await resolveRecoveryActionProjectDir(projectDir, args.recoveryActionId);
+      validateProjectDir(resolvedProjectDir);
       await checkWorkflowWriteGate("gsd_task_recovery_resume", resolvedProjectDir);
       const { executeTaskRecoveryResume } = await getWorkflowToolExecutors();
       return executeTaskRecoveryResume(args, resolvedProjectDir, invocation);
