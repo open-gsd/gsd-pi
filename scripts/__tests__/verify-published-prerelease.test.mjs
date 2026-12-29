@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import YAML from 'yaml';
@@ -66,7 +67,28 @@ test('resume skips publication and preserves downstream source/tests/approval ga
  assert.ok(verify.steps.some(s=>s.run?.includes('sha512sum --check')));
  assert.ok(verify.steps.some(s=>s.run?.includes('npm install -g ./recovered-prerelease/package.tgz')));
  for(const script of ['test:smoke','test:live-regression','test:auto-acceptance']) assert.ok(verify.steps.some(s=>s.run?.includes(script)));
- assert.ok(verify.steps.some(s=>s.run?.includes('git rev-parse HEAD')&&s.env?.RECOVERED_SOURCE));
- assert.ok(wf.jobs['prod-release-plan'].steps.some(s=>s.run?.includes('git rev-parse HEAD')&&s.env?.RECOVERED_SOURCE));
  assert.equal(wf.jobs['prod-release'].environment,'prod');
+});
+
+test("both fresh and recovered releases stop if main moves before verification or planning", () => {
+  const publish = wf.jobs["prerelease-publish"];
+  assert.equal(publish.outputs.source_sha, "${{ steps.checkout.outputs.commit }}");
+  assert.ok(publish.steps.find(s => s.id === "checkout").uses.startsWith("actions/checkout@"));
+  const source = "${{ needs.prerelease-resume.outputs.source_sha || needs.prerelease-publish.outputs.source_sha }}";
+  assert.equal(wf.jobs["prerelease-verify"].outputs.source_sha, source);
+  for (const id of ["prerelease-verify", "prod-release-plan"]) {
+    const steps = wf.jobs[id].steps;
+    const guard = steps.find(s => s.env?.PUBLISHED_SOURCE);
+    assert.equal(guard.env.PUBLISHED_SOURCE, id === "prerelease-verify" ? source : "${{ needs.prerelease-verify.outputs.source_sha }}");
+    assert.equal(guard.if, id === "prerelease-verify" ? "${{ inputs.channel == 'latest' }}" : undefined);
+    assert.equal(steps.indexOf(guard), 1);
+    assert.ok(!guard["continue-on-error"]);
+    for (const expected of ["HEAD", "moved", ""]) {
+      const run = spawnSync("bash", ["-ec", 'git() { echo HEAD; }\n' + guard.run], {
+        encoding: "utf8", env: { ...process.env, PUBLISHED_SOURCE: expected },
+      });
+      assert.equal(run.status, expected === "HEAD" ? 0 : 1);
+      if (run.status) assert.match(run.stdout, /Re-run NPM Publish/);
+    }
+  }
 });

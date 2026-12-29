@@ -23,7 +23,7 @@ const path = require('node:path');
 const args = process.argv.slice(2);
 if (args[0] === 'publish') { console.error('You cannot publish over the previously published versions'); process.exit(1); }
 if (args[0] === 'view') {
-  console.log(args.includes('--json') ? JSON.stringify({ name: '@opengsd/gsd-pi', version: '1.2.3', 'dist-tags': { latest: '1.2.3', dev: '1.2.3' }, dist: { integrity: 'sha512-stale' } }) : '1.2.3');
+  console.log(args.includes('--json') ? JSON.stringify({ name: '@opengsd/gsd-pi', version: '1.2.3', 'dist-tags': { latest: '1.2.3', dev: '1.2.3', next: '1.2.3' }, dist: { integrity: 'sha512-stale' } }) : '1.2.3');
 } else if (args[0] === 'pack') {
   fs.writeFileSync(path.join(args[args.indexOf('--pack-destination') + 1], 'package.tgz'), 'new artifact');
   console.log(JSON.stringify([{ filename: 'package.tgz', name: '@opengsd/gsd-pi', version: '1.2.3' }]));
@@ -35,7 +35,7 @@ if (args[0] === 'view') {
     const run = step.run.replaceAll('${{ steps.version-check.outputs.tag_flag }}', '--tag latest');
     const result = spawnSync('bash', ['-e', '-c', run], {
       cwd: dir, encoding: 'utf8', timeout: 10000,
-      env: { ...process.env, PATH: `${join(dir, 'bin')}:${process.env.PATH}`, RELEASE_VERSION: '1.2.3', CHANNEL: 'dev', PUBLISH_TAG: 'latest' },
+      env: { ...process.env, PATH: `${join(dir, 'bin')}:${process.env.PATH}`, RELEASE_VERSION: '1.2.3', CHANNEL: 'dev', PUBLISH_TAG: step.env?.PUBLISH_TAG },
     });
     assert.notEqual(result.status, 0, `stale publication was accepted:\n${result.stdout}\n${result.stderr}`);
     assert.match(result.stderr + result.stdout, /identity mismatch/i);

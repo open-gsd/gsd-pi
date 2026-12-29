@@ -85,8 +85,10 @@ jobs:
         GITHUB_REPO_NAME: ${{ github.repository }}
     outputs:
       version: ${{ steps.stamp.outputs.version }}
+      source_sha: ${{ steps.checkout.outputs.commit }}
     steps:
       - uses: actions/checkout@v7
+        id: checkout
         with:
           ref: ${{ github.event.inputs.channel == 'latest' && 'main' || github.event.inputs.ref || (github.event.inputs.channel == 'next' && 'next' || 'main') }}
           token: ${{ github.token }}
@@ -245,18 +247,22 @@ jobs:
     needs: [prerelease-publish, prerelease-resume]
     if: ${{ always() && !cancelled() && (needs.prerelease-publish.result == 'success' || needs.prerelease-resume.result == 'success') }}
     outputs:
-      source_sha: ${{ needs.prerelease-resume.outputs.source_sha }}
+      source_sha: ${{ needs.prerelease-resume.outputs.source_sha || needs.prerelease-publish.outputs.source_sha }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.inputs.channel == 'latest' && 'main' || github.event.inputs.ref || (github.event.inputs.channel == 'next' && 'next' || 'main') }}
 
-      - name: Require the recovered source to remain current
-        if: ${{ inputs.resume_prerelease_run }}
+      - name: Require main to match the published source
+        if: ${{ inputs.channel == 'latest' }}
         env:
-          RECOVERED_SOURCE: ${{ needs.prerelease-resume.outputs.source_sha }}
-        run: test "$(git rev-parse HEAD)" = "$RECOVERED_SOURCE"
+          PUBLISHED_SOURCE: ${{ needs.prerelease-resume.outputs.source_sha || needs.prerelease-publish.outputs.source_sha }}
+        run: |
+          if [ "$(git rev-parse HEAD)" != "$PUBLISHED_SOURCE" ]; then
+            echo "::error::main moved since the dev publish. Re-run NPM Publish from current main without resume_prerelease_run."
+            exit 1
+          fi
 
       - uses: actions/download-artifact@v8.0.2
         if: ${{ inputs.resume_prerelease_run }}
@@ -359,11 +365,14 @@ jobs:
           ref: main
           fetch-depth: 0
 
-      - name: Require production to use the recovered source
-        if: ${{ inputs.resume_prerelease_run }}
+      - name: Require main to match the published source
         env:
-          RECOVERED_SOURCE: ${{ needs.prerelease-verify.outputs.source_sha }}
-        run: test "$(git rev-parse HEAD)" = "$RECOVERED_SOURCE"
+          PUBLISHED_SOURCE: ${{ needs.prerelease-verify.outputs.source_sha }}
+        run: |
+          if [ "$(git rev-parse HEAD)" != "$PUBLISHED_SOURCE" ]; then
+            echo "::error::main moved since the dev publish. Re-run NPM Publish from current main without resume_prerelease_run."
+            exit 1
+          fi
 
       - name: Generate changelog and determine version
         id: release
