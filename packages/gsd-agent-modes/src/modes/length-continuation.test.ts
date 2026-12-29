@@ -273,6 +273,14 @@ test("output limit fails JSON when the continuation is declined", async t => {
 	assert.deepEqual(exit.mock.calls.map(c => c.arguments), [[1]]);
 });
 
+function captureRpcOutput(t: TestContext) {
+	const output = new PassThrough();
+	let data = "";
+	output.setEncoding("utf8").on("data", chunk => { data += chunk; });
+	t.mock.getter(process, "stdout", () => output as unknown as typeof process.stdout);
+	return () => data.trim().split("\n").map(line => JSON.parse(line));
+}
+
 for (const [name, steps, recovery] of [
 	["four cuts", [cut(), cut(), cut(), cut()]],
 	["a follow_up at the fourth cut", [cut(), cut(), cut(), cut(), answer("NEW reply")]],
@@ -287,9 +295,8 @@ for (const [name, steps, recovery] of [
 	test(`output limit reports one RPC v2 result for ${name}`, async t => {
 		const { session, requests, errors } = await scripted(t, [...steps]);
 		const input = new PassThrough();
-		const output = new PassThrough();
 		t.mock.getter(process, "stdin", () => input as unknown as typeof process.stdin);
-		t.mock.getter(process, "stdout", () => output as unknown as typeof process.stdout);
+		const readEvents = captureRpcOutput(t);
 		const cancel = name === "a cancelled retry";
 		const prompt = t.mock.method(session, "prompt");
 		session.subscribe(event => {
@@ -303,7 +310,7 @@ for (const [name, steps, recovery] of [
 		input.write('{"type":"init"}\n{"type":"prompt","message":"go"}\n');
 		await prompt.mock.calls[0].result;
 		input.end();
-		const events = output.read().toString().trim().split("\n").map((s: string) => JSON.parse(s));
+		const events = readEvents();
 		const completions = events.filter((e: { type: string }) => e.type === "execution_complete");
 		assert.equal(completions.length, 1);
 		if (name === "a follow_up at the fourth cut") {
@@ -330,9 +337,8 @@ for (const [name, steps, recovery] of [
 test("RPC v2 completes both prompts when the second arrives during an uncut retry pause", async t => {
 	const { session } = await scripted(t, [failure("overloaded_error"), answer("second")]);
 	const input = new PassThrough();
-	const output = new PassThrough();
 	t.mock.getter(process, "stdin", () => input as unknown as typeof process.stdin);
-	t.mock.getter(process, "stdout", () => output as unknown as typeof process.stdout);
+	const readEvents = captureRpcOutput(t);
 	const prompt = t.mock.method(session, "prompt");
 	const paused = Promise.withResolvers<void>();
 	session.subscribe(event => {
@@ -347,7 +353,7 @@ test("RPC v2 completes both prompts when the second arrives during an uncut retr
 	session.abortRetry();
 	await prompt.mock.calls[0].result;
 	input.end();
-	const events = output.read().toString().trim().split("\n").map((s: string) => JSON.parse(s));
+	const events = readEvents();
 	const runs = events.filter((e: { command: string }) => e.command === "prompt");
 	const done = events.filter((e: { type: string }) => e.type === "execution_complete");
 	assert.equal(runs.length, 2);
