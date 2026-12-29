@@ -197,6 +197,7 @@
     "https-proxy-agent": "^7.0.6",
     "ignore": "^7.0.5",
     "jiti": "2.7.0",
+    "jose": "6.2.13",
     "lovely-mermaid": "0.3.3",
     "marked": "^15.0.12",
     "marked-cjk-friendly": "0.1.2",

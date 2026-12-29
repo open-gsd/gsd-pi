@@ -113,6 +113,9 @@ importers:
       jiti:
         specifier: 2.7.0
         version: 2.7.0
+      jose:
+        specifier: 6.2.13
+        version: 6.2.13
       lovely-mermaid:
         specifier: 0.3.3
         version: 0.3.3
