@@ -1069,7 +1069,7 @@ export function _buildBridgeImportCandidates(relativePath: string): string[] {
   return buildBridgeImportCandidates(relativePath);
 }
 
-async function importLocalModule<T>(relativePath: string): Promise<T> {
+export async function importLocalModule<T>(relativePath: string): Promise<T> {
   const rawCandidates = _buildImportCandidates(relativePath);
   const candidates = (import.meta.url.includes("/dist-test/") || import.meta.url.includes("\\dist-test\\")
     ? [...rawCandidates].sort((a, b) => Number(a.endsWith(".ts")) - Number(b.endsWith(".ts")))

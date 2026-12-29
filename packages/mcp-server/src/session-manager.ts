@@ -20,6 +20,7 @@ import type {
 } from './types.js';
 import { MAX_EVENTS, INIT_TIMEOUT_MS } from './types.js';
 import { signalAutoLockPid } from './pid-registry.js';
+import { importLocalModule } from './workflow-tools.js';
 
 // ---------------------------------------------------------------------------
 // Inlined detection logic (from headless-events.ts — no internal package imports)
@@ -308,7 +309,16 @@ export class SessionManager {
     if (!existsSync(lockPath)) return false;
     try {
       const lockData = JSON.parse(readFileSync(lockPath, 'utf-8'));
-      return signalAutoLockPid(lockData, projectDir) === 'signaled';
+      // Older locks and standalone installations use the package's existing checks.
+      const identity = lockData?.processStartIdentity === undefined ? null : await importLocalModule<{
+        readProcessStart(pid: number): unknown;
+        checkStoredProcess(expected: unknown, current: unknown, scope: unknown): string;
+      }>('../../../src/resources/extensions/gsd/process-start-identity.js').catch(() => null);
+      return signalAutoLockPid(lockData, projectDir, {
+        matchesProcess: identity ? (pid) => identity.checkStoredProcess(
+          lockData.processStartIdentity, identity.readProcessStart(pid), lockData.processScope,
+        ) === 'same' : undefined,
+      }) === 'signaled';
     } catch {
       return false;
     }

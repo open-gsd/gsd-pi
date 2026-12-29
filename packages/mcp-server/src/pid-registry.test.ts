@@ -929,6 +929,16 @@ describe('signalAutoLockPid', () => {
     assert.ok(signals.every((s) => s.signal === 0));
   });
 
+  for (const cwd of ['/tmp/project', null]) {
+    test(`uses the shared process check with ${cwd ? 'known' : 'unknown'} cwd`, () => {
+      const recorded = Date.now();
+      const { opts, signals } = probes({ startMs: recorded, cwd });
+      const options = { ...opts, matchesProcess: () => false };
+      assert.equal(signalAutoLockPid(lock(7, new Date(recorded).toISOString()), '/tmp/project', options), 'unverified');
+      assert.deepEqual(signals, [{ pid: 7, signal: 0 }]);
+    });
+  }
+
   test('accepts a pid whose start time is within the skew window', () => {
     const recorded = Date.now() - 1_000;
     const { opts, signals } = probes({ startMs: recorded + 30_000 });

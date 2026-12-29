@@ -649,6 +649,7 @@ function killPid(
 }
 
 export type SignalAutoLockPidOptions = {
+  matchesProcess?: (pid: number) => boolean;
   kill?: (pid: number, signal?: NodeJS.Signals | 0) => void;
   getProcessCwd?: (pid: number) => string | null;
   getProcessStartTime?: (pid: number) => number | null;
@@ -666,8 +667,7 @@ export type SignalAutoLockPidResult =
 /**
  * Verify and signal the PID recorded in a project's `.gsd/auto.lock`.
  *
- * The lock only records `pid` + `startedAt`; between write and read that PID
- * can be recycled by an unrelated process. Mirrors the killPid() policy above:
+ * Apply the shared process check when supplied. Mirrors the killPid() policy above:
  * refuse to signal unless the live process's start time is finite, positive,
  * and no later than the recorded one (within STALE_PID_START_SKEW_MS), and its
  * known cwd is rooted in the project directory. An unknown or invalid live
@@ -721,6 +721,7 @@ export function signalAutoLockPid(
   }
 
   try {
+    if (options.matchesProcess && !options.matchesProcess(pid)) return 'unverified';
     sendSignal(pid, 'SIGTERM');
   } catch (error) {
     return { error: error instanceof Error ? error.message : String(error) };
