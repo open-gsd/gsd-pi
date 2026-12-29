@@ -7,6 +7,7 @@
  */
 export interface CollapsibleSection {
 	dataset: { section?: string };
+	querySelector?(selector: string): { setAttribute(name: string, value: string): void } | null;
 	classList: {
 		add(name: string): void;
 		remove(name: string): void;
@@ -34,5 +35,8 @@ export function applySectionCollapseState(
 		} else if (stored[id] === "open") {
 			section.classList.remove("collapsed");
 		}
+		section.querySelector?.(".section-header")?.setAttribute(
+			"aria-expanded", String(!section.classList.contains("collapsed")),
+		);
 	}
 }
