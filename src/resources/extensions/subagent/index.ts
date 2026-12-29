@@ -459,9 +459,12 @@ function readCmuxReceipt(filePath: string, minimum: number, maximum: number): nu
 	try {
 		const expected = fs.lstatSync(filePath);
 		if (!expected.isFile() || expected.size > 32) return undefined;
-		// POSIX nonblocking open prevents a raced FIFO replacement from
-		// hanging the dispatcher. Windows uses ordinary read-only open.
-		const flags = fs.constants.O_RDONLY | (process.platform === "win32" ? 0 : (fs.constants.O_NONBLOCK ?? 0));
+		// POSIX nonblocking/no-follow open rejects raced FIFO and symlink
+		// replacements, including a symlink to the original inode.
+		// Windows uses ordinary read-only open and the identity checks below.
+		const noFollow = fs.constants.O_NOFOLLOW;
+		if (process.platform !== "win32" && !noFollow) return undefined;
+		const flags = fs.constants.O_RDONLY | (process.platform === "win32" ? 0 : (fs.constants.O_NONBLOCK ?? 0) | noFollow);
 		const fd = fs.openSync(filePath, flags);
 		try {
 			const opened = fs.fstatSync(fd);
@@ -1539,8 +1542,8 @@ export async function runSingleAgentInCmuxSplit(
 		if (finished.outcome === "wrapper-died") {
 			// The wrapper shell died without writing exit.code, so the normal
 			// completion can never land. Fail the dispatch now (#2652) and
-			// interrupt the surface best-effort so an orphaned pipeline member
-			// cannot keep editing after the run is marked failed.
+			// interrupt the surface best-effort. The dead wrapper alone does not
+			// establish that any surviving pipeline members have stopped.
 			try {
 				await cmuxClient.sendInterrupt(cmuxSurfaceId);
 			} catch {
@@ -1554,7 +1557,11 @@ export async function runSingleAgentInCmuxSplit(
 				currentResult.stderr = fs.readFileSync(stderrPath, "utf-8");
 			}
 			const deathNotice = `cmux wrapper shell (pid ${finished.wrapperPid}) died without writing an exit code`;
-			currentResult.stderr = currentResult.stderr ? `${currentResult.stderr}\n${deathNotice}` : deathNotice;
+			const diagnostic = readCmuxReceipt(exitPath, 0, 255) === undefined
+				? `${deathNotice}\nNo valid wrapper exit receipt was observed; descendant termination is unconfirmed.`
+				: deathNotice;
+			currentResult.stderr = currentResult.stderr ? `${currentResult.stderr}\n${diagnostic}` : diagnostic;
+			currentResult.errorMessage = currentResult.errorMessage ? `${currentResult.errorMessage}\n${diagnostic}` : diagnostic;
 			currentResult.stopReason = "error";
 			return currentResult;
 		}

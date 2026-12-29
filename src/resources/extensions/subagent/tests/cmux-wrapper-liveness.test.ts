@@ -1,7 +1,8 @@
 // gsd-pi + Cmux-split wrapper liveness (#2652).
 
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import fs, { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
@@ -100,15 +101,58 @@ describe("cmux-split wrapper liveness", () => {
 		const pidPath = pidPathFromScript(surface.script!);
 		const deadPid = await spawnDeadPid();
 		const startedAt = Date.now();
+		writeFileSync(join(pidPath, "..", "stdout.jsonl"), JSON.stringify({
+			type: "message_end",
+			message: {
+				role: "assistant", stopReason: "error", errorMessage: "provider diagnostic",
+				content: [{ type: "text", text: "partial output" }],
+				usage: { input: 7, output: 3, cost: { total: 0.02 } },
+			},
+		}) + "\n", "utf-8");
+		writeFileSync(join(pidPath, "..", "stderr.log"), "child stderr", "utf-8");
 		writeFileSync(pidPath, String(deadPid), "utf-8");
 		const failed = await waitPromise;
 		const elapsedMs = Date.now() - startedAt;
 
 		assert.equal(failed.exitCode, 1);
+		assert.match(failed.stderr ?? "", /child stderr/);
 		assert.match(failed.stderr ?? "", /died without writing an exit code/);
+		assert.match(failed.stderr ?? "", /descendant termination is unconfirmed/i);
+		assert.match(failed.errorMessage ?? "", /provider diagnostic/);
+		assert.match(failed.errorMessage ?? "", /died without writing an exit code/);
+		assert.match(failed.errorMessage ?? "", /descendant termination is unconfirmed/i);
+		assert.equal(failed.stopReason, "error");
+		assert.equal(failed.usage.cost, 0.02);
 		assert.ok(elapsedMs > 4_000, `wait should have elapsed the death grace, took ${elapsedMs}ms`);
 		assert.ok(elapsedMs < 15_000, `wait should resolve long before the ceiling, took ${elapsedMs}ms`);
 		assert.equal(surface.interrupted, true, "the surface is interrupted best-effort after death");
+	});
+
+	it("retains the wrapper death failure even if interrupt publishes a late valid exit receipt", async () => {
+		dir = mkdtempSync(join(tmpdir(), "gsd-cmux-liveness-"));
+		process.env.GSD_BIN_PATH = join(dir, "never-executed-bin");
+		const surface: FakeSurface = { script: null, interrupted: false };
+		const deadPid = await spawnDeadPid();
+		const client = makeFakeCmuxClient(surface, (script) => {
+			writeFileSync(pidPathFromScript(script), String(deadPid), "utf-8");
+		});
+		client.sendInterrupt = async () => {
+			surface.interrupted = true;
+			writeFileSync(exitPathFor(pidPathFromScript(surface.script!)), "0", "utf-8");
+			return true;
+		};
+		const result = await runSingleAgentInCmuxSplit(
+			client, "right", dir, [makeAgent(dir)], "cmux-agent", "late terminal receipt",
+			undefined, undefined, AbortSignal.timeout(60_000), undefined, () => ({}) as never,
+			{ contextMode: "fresh" },
+		);
+		assert.equal(surface.interrupted, true);
+		assert.equal(result.exitCode, 1);
+		assert.equal(result.stopReason, "error");
+		assert.match(result.stderr, /died without writing an exit code/);
+		assert.match(result.errorMessage ?? "", /died without writing an exit code/);
+		assert.doesNotMatch(result.stderr, /descendant termination is unconfirmed/i);
+		assert.doesNotMatch(result.errorMessage ?? "", /descendant termination is unconfirmed/i);
 	});
 
 	it("resolves with the real exit code when the wrapper completes normally", async () => {
@@ -250,6 +294,52 @@ describe("cmux-split wrapper liveness", () => {
 		assert.match(result.stderr, /invalid exit code/i);
 		assert.match(result.errorMessage ?? "", /invalid exit code/i);
 		assert.equal(result.usage.cost, 0.02, "retain observed usage despite bad exit receipt");
+	});
+
+	it("rejects a receipt replaced by a symlink to the same inode between lstat and open", { skip: process.platform === "win32" }, async (t) => {
+		dir = mkdtempSync(join(tmpdir(), "gsd-cmux-liveness-"));
+		process.env.GSD_BIN_PATH = join(dir, "never-executed-bin");
+		const surface: FakeSurface = { script: null, interrupted: false };
+		let exitPath: string | undefined;
+		let raced = false;
+		const open = fs.openSync;
+		const intercepted = t.mock.method(fs, "openSync", (...args: Parameters<typeof open>) => {
+			if (!raced && exitPath !== undefined && args[0] === exitPath) {
+				const saved = `${exitPath}.original`;
+				renameSync(exitPath, saved);
+				symlinkSync(saved, exitPath);
+				raced = true;
+			}
+			return open(...args);
+		});
+		syncBuiltinESMExports();
+		t.after(() => {
+			intercepted.mock.restore();
+			syncBuiltinESMExports();
+		});
+		const client = makeFakeCmuxClient(surface, (script) => {
+			const pidPath = pidPathFromScript(script);
+			writeFileSync(pidPath, String(process.pid), "utf-8");
+			exitPath = exitPathFor(pidPath);
+			writeFileSync(exitPath, "0", "utf-8");
+			writeFileSync(join(pidPath, "..", "stdout.jsonl"), JSON.stringify({
+				type: "message_end",
+				message: {
+					role: "assistant", stopReason: "stop", content: [{ type: "text", text: "completed" }],
+					usage: { input: 7, output: 3, cost: { total: 0.02 } },
+				},
+			}) + "\n", "utf-8");
+		});
+		const result = await runSingleAgentInCmuxSplit(
+			client, "right", dir, [makeAgent(dir)], "cmux-agent", "raced receipt",
+			undefined, undefined, AbortSignal.timeout(10_000), undefined, () => ({}) as never,
+			{ contextMode: "fresh" },
+		);
+		assert.equal(raced, true, "replace the real receipt exactly at open");
+		assert.equal(result.exitCode, 1);
+		assert.equal(result.stopReason, "error");
+		assert.match(result.errorMessage ?? "", /invalid exit code/i);
+		assert.equal(result.usage.cost, 0.02);
 	});
 
 	it("fails closed when the wrapper exit receipt is a directory rather than readable regular data", async () => {
