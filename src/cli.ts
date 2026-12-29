@@ -814,7 +814,7 @@ if (isPrintMode) {
 
   const mode = cliFlags.mode || 'text'
   let tools: string[] | undefined
-  if (cliFlags.tools && !cliFlags.tools.includes('*') && (mode === 'text' || mode === 'json')) {
+  if (cliFlags.tools && !cliFlags.tools.includes('*')) {
     const { allTools } = await import('@gsd/pi-coding-agent/core/tools/index.js')
     const { CLAUDE_CODE_TOOL_ALIASES, resolveAgentToolName } = await import('@gsd/pi-ai/utils/tool-shims')
     tools = cliFlags.tools.map(name => {
@@ -868,10 +868,10 @@ if (isPrintMode) {
     // this MCP session, which is what an external client expects.
     const allToolNames = session.getAllTools().map((t) => t.name)
     session.setActiveToolsByName(allToolNames)
-    const tools = await buildMcpModeTools(session.agent.state.tools ?? [])
+    const mcpTools = await buildMcpModeTools(session.agent.state.tools ?? [], undefined, tools)
 
     await startMcpServer({
-      tools,
+      tools: mcpTools,
       version: process.env.GSD_VERSION || '0.0.0',
     })
     // MCP server runs until the transport closes; keep alive
