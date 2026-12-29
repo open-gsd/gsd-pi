@@ -42,3 +42,11 @@ test("buildMcpModeTools loads missing workflow adapter tools for gsd --mode mcp"
     "gsd_roadmap",
   ]);
 });
+
+test("buildMcpModeTools applies the list to session and adapter tools", async () => {
+  const base = [tool("read"), tool("find")];
+  const load = async () => [tool("gsd_status"), tool("gsd_roadmap")];
+  const merged = await buildMcpModeTools(base, load, ["read", "gsd_status"]);
+  assert.deepEqual(merged.map(entry => entry.name), ["read", "gsd_status"]);
+  assert.deepEqual(await buildMcpModeTools(base, load, []), []);
+});

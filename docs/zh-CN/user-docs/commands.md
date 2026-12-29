@@ -289,7 +289,7 @@ Mac 桌面工具需要本机交互式终端。无头模式、RPC、打印模式�
 | `gsd --no-session` | 禁用会话持久化 |
 | `gsd --extension <path>` | 加载一个额外扩展（可重复） |
 | `gsd --append-system-prompt <text>` | 向 system prompt 末尾追加文本 |
-| `gsd --tools <list>` | 启用的工具列表，逗号分隔 |
+| `gsd --tools <list>` | 用逗号分隔的工具名称，适用于打印、JSON、RPC 和 MCP 模式。空列表会禁用所有 GSD 工具。省略此参数或在列表中加入 `*` 即可使用默认工具。在 RPC 模式下，列表只限制模型可用的工具，宿主命令不受影响。 |
 | `gsd --version`（`-v`） | 输出版本并退出 |
 | `gsd --help`（`-h`） | 输出帮助并退出 |
 | `gsd sessions` | 交互式会话选择器：列出当前目录所有保存的会话并选择一个恢复 |
@@ -397,14 +397,14 @@ gsd headless query | jq '.cost.total'
 
 ## MCP Server 模式
 
-`gsd --mode mcp` 会通过 stdin/stdout 将 GSD 作为一个 [Model Context Protocol](https://modelcontextprotocol.io) server 运行。这会把所有 GSD 工具（read、write、edit、bash 等）暴露给外部 AI 客户端，例如 Claude Desktop、VS Code Copilot，以及任何兼容 MCP 的宿主。
+`gsd --mode mcp` 会通过 stdin/stdout 将 GSD 作为一个 [Model Context Protocol](https://modelcontextprotocol.io) server 运行。默认情况下，Claude Desktop、VS Code Copilot 等 MCP 客户端可以使用所有已注册的 GSD 工具。
 
 ```bash
 # 以 MCP server 模式启动 GSD
 gsd --mode mcp
 ```
 
-服务会注册 agent 会话中的全部工具，并把 MCP 的 `tools/list` 与 `tools/call` 请求映射到 GSD 的工具定义上。连接会一直保持，直到底层 transport 关闭。
+使用 `gsd --mode mcp --tools read,gsd_query` 后，`tools/list` 和 `tools/call` 只能列出和调用这两个工具。列表同时适用于会话工具和工作流适配器工具。`gsd_execute` 启动的独立 GSD 进程使用自己的工具设置。服务会一直运行，直到底层连接关闭。
 
 MCP 模式也会暴露供 headless 和 MCP 客户端使用的 GSD workflow adapter 工具：
 

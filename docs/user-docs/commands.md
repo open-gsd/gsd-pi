@@ -811,7 +811,7 @@ There is no separate `autonomous` alias: `/gsd auto` is the autonomous entry poi
 | `gsd --no-session` | Disable session persistence |
 | `gsd --extension <path>` | Load an additional extension (can be repeated) |
 | `gsd --append-system-prompt <text>` | Append text to the system prompt |
-| `gsd --tools <list>` | Comma-separated list of tools to enable |
+| `gsd --tools <list>` | Comma-separated tool names for print, JSON, RPC and MCP modes. An empty list enables no GSD tools. Omit the flag or include `*` for defaults. In RPC mode the list limits the model and leaves host commands unchanged. |
 | `gsd --version` (`-v`) | Print version and exit |
 | `gsd --help` (`-h`) | Print help and exit |
 | `gsd sessions` | Interactive session picker — list all saved sessions for the current directory and choose one to resume |
@@ -963,14 +963,14 @@ gsd headless query | jq '.cost.total'
 
 ## MCP Server Mode
 
-`gsd --mode mcp` runs GSD as a [Model Context Protocol](https://modelcontextprotocol.io) server over stdin/stdout. This exposes all GSD tools (read, write, edit, bash, etc.) to external AI clients — Claude Desktop, VS Code Copilot, and any MCP-compatible host.
+`gsd --mode mcp` runs GSD as a [Model Context Protocol](https://modelcontextprotocol.io) server over stdin/stdout. By default, it offers all registered GSD tools to Claude Desktop, VS Code Copilot and other MCP clients.
 
 ```bash
 # Start GSD as an MCP server
 gsd --mode mcp
 ```
 
-The server registers all tools from the agent session and maps MCP `tools/list` and `tools/call` requests to GSD tool definitions. It runs until the transport closes.
+`gsd --mode mcp --tools read,gsd_query` limits `tools/list` and `tools/call` to those two names. The list covers session and workflow adapter tools. A separate GSD process started by `gsd_execute` uses its own tool settings. The server runs until the transport closes.
 
 MCP mode also exposes the GSD workflow adapter tools used by headless runtimes:
 
