@@ -5,15 +5,17 @@
  */
 
 import type { Api, Model, ModelThinkingLevel } from "@gsd/pi-ai";
+import { namesProvider, otherRoutesHint, sameProvider } from "@gsd/agent-core/named-provider.js";
 import { bedrockProfile } from "@gsd/agent-core/bedrock-profile.js";
 import { getProviderCapabilities, clampThinkingLevel } from "@gsd/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@gsd/pi-coding-agent";
+import { isCustomProvider } from "./preferences-models.js";
 import type { GSDPreferences } from "./preferences.js";
 import { resolveModelWithFallbacksForUnit, resolveThinkingLevelForUnit, resolveDynamicRoutingConfig } from "./preferences.js";
 import { fallbackCandidate, fallbackEntryThinking, fallbackModelId, type GSDModelFallback } from "./preferences-types.js";
 import type { ComplexityTier } from "./complexity-classifier.js";
 import { classifyUnitComplexity, extractTaskMetadata, tierLabel } from "./complexity-classifier.js";
-import { resolveModelForComplexity, escalateTier, getEligibleModels, loadCapabilityOverrides, adjustToolSet, filterToolsForProvider } from "./model-router.js";
+import { resolveModelForComplexity, resolveNamedModel, escalateTier, getEligibleModels, loadCapabilityOverrides, adjustToolSet, filterToolsForProvider } from "./model-router.js";
 import { readUnitSpend } from "./db/unit-metrics.js";
 import { unitPhaseLabel } from "./auto-dashboard.js";
 import { getSessionModelOverride } from "./session-model-override.js";
@@ -68,24 +70,6 @@ export interface ModelSelectionResult {
    * (e.g. no start level captured). Surfaced for metrics/telemetry.
    */
   appliedThinkingLevel?: ReturnType<ExtensionAPI["getThinkingLevel"]> | null;
-}
-
-const PROVIDER_ALIAS_GROUPS: ReadonlyArray<ReadonlyArray<string>> = [
-  ["github-copilot", "copilot"],
-];
-
-function providerAliases(provider: string): Set<string> {
-  const normalized = provider.toLowerCase();
-  for (const group of PROVIDER_ALIAS_GROUPS) {
-    if (group.includes(normalized)) {
-      return new Set(group);
-    }
-  }
-  return new Set([normalized]);
-}
-
-function sameProvider(a: string, b: string): boolean {
-  return providerAliases(a).has(b.toLowerCase());
 }
 
 function normalizeModelIdToken(modelId: string): string {
@@ -319,8 +303,12 @@ export async function applySupervisorModelIfConfigured(
 
   const availableModels = ctx.modelRegistry.getAvailable();
   for (const candidate of [modelConfig.primary, ...modelConfig.fallbacks]) {
-    const match = resolveModelId(fallbackModelId(candidate), availableModels, ctx.model?.provider);
-    if (!match) continue;
+    const id = fallbackModelId(candidate);
+    const match = resolveModelId(id, availableModels, ctx.model?.provider);
+    if (!match) {
+      ctx.ui.notify(`Supervisor model ${id} is not available.${otherRoutesHint(id, availableModels)}`, "warning");
+      continue;
+    }
     if (isModelUnavailable(basePath, match.provider, match.id)) continue;
     try {
       if (await pi.setModel(match, { persist: false })) {
@@ -749,6 +737,13 @@ export async function selectAndApplyModel(
       }
     }
 
+    // A heavy tier pin is also the fallback ceiling when no downgrade occurs.
+    const availableModelIds = routingEligibleModels.map(m => `${m.provider}/${m.id}`);
+    if (modelConfig.source === "synthesized" && modelConfig.primary === routingConfig.tier_models?.heavy) {
+      const ceiling = resolveNamedModel(modelConfig.primary, availableModelIds);
+      if (ceiling?.match) modelConfig.primary = ceiling.match;
+    }
+
     // Disable routing for flat-rate providers only when the user explicitly
     // opts out with dynamic_routing.allow_flat_rate_providers: false.
     // Fail-closed: if primary model can't be resolved, fall back to
@@ -793,7 +788,6 @@ export async function selectAndApplyModel(
           budgetPct,
           taskMetadataForPolicy,
         );
-        const availableModelIds = routingEligibleModels.map(m => `${m.provider}/${m.id}`);
 
         // Escalate tier on retry when escalate_on_failure is enabled (default: true).
         // #4973: Deterministic policy errors are short-circuited at the postUnit
@@ -934,7 +928,9 @@ export async function selectAndApplyModel(
       const model = resolveModelId(modelId, resolutionPool, ctx.model?.provider);
 
       if (!model) {
-        if (verbose) ctx.ui.notify(`Model ${modelId} not found, trying fallback.`, "info");
+        const hint = otherRoutesHint(modelId, resolutionPool);
+        if (hint) ctx.ui.notify(`Model ${modelId} is not available.${hint}`, "warning");
+        else if (verbose) ctx.ui.notify(`Model ${modelId} not found, trying fallback.`, "info");
         continue;
       }
 
@@ -1152,25 +1148,16 @@ export function resolveModelId<T extends { id: string; provider: string }>(
     const id = requestedModelId.substring(slashIdx + 1);
     const normalizedId = normalizeModelIdToken(id);
 
-    const knownProviders = new Set(availableModels.map(m => m.provider.toLowerCase()));
-    const requestedProviderAliases = providerAliases(maybeProvider);
-    const knownProviderMatch = [...requestedProviderAliases].some(p => knownProviders.has(p));
-    if (knownProviderMatch) {
-      const match = availableModels.find(
-        m => requestedProviderAliases.has(m.provider.toLowerCase())
-          && normalizeModelIdToken(m.id) === normalizedId,
-      );
-      if (match) return match;
-      const profile = bedrockProfile(maybeProvider.toLowerCase(), normalizedId, availableModels);
-      if (profile) return profile.model;
+    const fullId = normalizeModelIdToken(requestedModelId);
+    if (!namesProvider(maybeProvider, availableModels) && !isCustomProvider(maybeProvider)) {
+      return availableModels.find(m => normalizeModelIdToken(m.id) === fullId);
     }
 
-    // Try matching the full string as a model ID (OpenRouter-style)
-    const lower = normalizeModelIdToken(requestedModelId);
-    return availableModels.find(
-      m => normalizeModelIdToken(m.id) === lower
-        || normalizeModelIdToken(`${m.provider}/${m.id}`) === lower,
-    );
+    const providerModels = availableModels.filter(m => sameProvider(m.provider, maybeProvider));
+    // Some IDs include their own provider prefix, such as openrouter/auto.
+    return providerModels.find(m => normalizeModelIdToken(m.id) === normalizedId)
+      ?? providerModels.find(m => normalizeModelIdToken(m.id) === fullId)
+      ?? bedrockProfile(maybeProvider.toLowerCase(), normalizedId, providerModels)?.model;
   }
 
   // Bare ID — resolve with provider precedence to avoid silent misrouting.

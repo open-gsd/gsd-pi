@@ -164,6 +164,13 @@ describe('parseCliArgs — list flags and accumulators', () => {
     assert.deepEqual(parse('--tools', 'read,write,edit').tools, ['read', 'write', 'edit'])
   })
 
+  test('--tools trims names and distinguishes an empty list from defaults', () => {
+    assert.deepEqual(parse('--tools', ' Read, Bash , MixedCase, mcp__docs__Read, ,').tools,
+      ['Read', 'Bash', 'MixedCase', 'mcp__docs__Read'])
+    assert.deepEqual(parse('--tools', ' , ').tools, [])
+    assert.equal(parse('-p').tools, undefined)
+  })
+
   test('--list-models with no value sets to true', () => {
     assert.equal(parse('--list-models').listModels, true)
   })

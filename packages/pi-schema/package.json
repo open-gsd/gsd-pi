@@ -1,6 +1,6 @@
 {
   "name": "@gsd/pi-schema",
-  "version": "1.24.0",
+  "version": "1.24.1",
   "description": "JSON Schema validation (vendored from earendil-works/pi)",
   "type": "module",
   "gsd": {

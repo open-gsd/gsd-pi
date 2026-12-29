@@ -11,6 +11,7 @@ import {
 	getToolStateChanges,
 	mergeClientIdentity,
 	normalizeContext,
+	normalizeToolResultContent,
 	PI_ATTRIBUTION,
 	type SystemMessage,
 	type ToolResultMessage,
@@ -34,7 +35,7 @@ import type {
 
 export type AgentEventSink = (event: AgentEvent) => Promise<void> | void;
 
-/** Cap consecutive turns where every tool call fails preparation (schema / not-found). */
+/** Cap turns where every tool call fails preparation, including a thrown gate error. */
 export const MAX_CONSECUTIVE_VALIDATION_FAILURES = 3;
 
 const ZERO_USAGE = {
@@ -193,7 +194,7 @@ async function runLoop(
 	let config = initialConfig;
 	let lastCompletedTurn: PrepareNextTurnContext | undefined;
 	let explicitContinuation = false;
-	let consecutiveAllToolErrorTurns = 0;
+	let consecutiveInvalidTurns = 0;
 	// Check for steering messages at start (user may have typed while waiting)
 	let pendingMessages: AgentMessage[] = (await config.getSteeringMessages?.()) || [];
 
@@ -283,9 +284,8 @@ async function runLoop(
 			const toolResults: ToolResultMessage[] = [];
 			hasMoreToolCalls = false;
 			if (toolCalls.length > 0) {
-				// A "length" stop means the output was cut off by the token limit, so
-				// every tool call in the message may carry truncated arguments. Fail
-				// them all instead of executing potentially borked calls.
+				// At the output limit, keep completed results but never execute
+				// calls with potentially truncated arguments.
 				const executedToolBatch =
 					message.stopReason === "length"
 						? await failToolCallsFromTruncatedMessage(toolCalls, emit)
@@ -298,20 +298,24 @@ async function runLoop(
 					newMessages.push(result);
 				}
 
-				const allToolsFailed = toolResults.length > 0 && toolResults.every((result) => result.isError);
-				if (allToolsFailed) {
-					consecutiveAllToolErrorTurns++;
-				} else {
-					consecutiveAllToolErrorTurns = 0;
+				// Truncated responses skip preparation. Count their failed calls, too.
+				const invalidCallCount =
+					executedToolBatch.invalidCallCount ?? toolResults.filter((result) => result.isError).length;
+				// Cancellation takes priority even if a gate threw while handling the abort.
+				// A mixed turn neither advances nor clears the count.
+				if (signal?.aborted || invalidCallCount === 0) {
+					consecutiveInvalidTurns = 0;
+				} else if (invalidCallCount === toolResults.length) {
+					consecutiveInvalidTurns++;
 				}
 
-				if (consecutiveAllToolErrorTurns >= MAX_CONSECUTIVE_VALIDATION_FAILURES) {
+				if (consecutiveInvalidTurns >= MAX_CONSECUTIVE_VALIDATION_FAILURES) {
 					const stopMessage: AssistantMessage = {
 						role: "assistant",
 						content: [
 							{
 								type: "text",
-								text: `Agent stopped: ${consecutiveAllToolErrorTurns} consecutive turns with all tool calls failing. This usually means the model is repeatedly sending arguments that do not match the tool schema.`,
+								text: `Agent stopped: ${consecutiveInvalidTurns} consecutive turns with all tool calls failing. This usually means the model is repeatedly sending arguments that do not match the tool schema.`,
 							},
 						],
 						api: config.model.api,
@@ -337,7 +341,7 @@ async function runLoop(
 					return;
 				}
 			} else {
-				consecutiveAllToolErrorTurns = 0;
+				consecutiveInvalidTurns = 0;
 			}
 
 			lastCompletedTurn = {
@@ -542,17 +546,18 @@ async function streamAssistantResponse(
 }
 
 /**
- * Fail all tool calls from an assistant message that was truncated by the
+ * Fail unfinished tool calls from an assistant message that was truncated by the
  * output token limit. Streamed tool-call arguments are finalized with a
  * best-effort JSON salvage parser, so a truncated message can yield tool calls
  * whose arguments parse and validate but are silently incomplete. None of them
- * are safe to execute; report each as an error so the model can re-issue them.
+ * are safe to execute. Keep results for calls the provider already completed.
  */
 async function failToolCallsFromTruncatedMessage(
 	toolCalls: AgentToolCall[],
 	emit: AgentEventSink,
 ): Promise<ExecutedToolCallBatch> {
 	const messages: ToolResultMessage[] = [];
+	const finalizedCalls: FinalizedToolCallOutcome[] = [];
 	for (const toolCall of toolCalls) {
 		await emit({
 			type: "tool_execution_start",
@@ -560,19 +565,21 @@ async function failToolCallsFromTruncatedMessage(
 			toolName: toolCall.name,
 			args: toolCall.arguments,
 		});
+		const external = externalToolOutcome(toolCall);
 		const finalized: FinalizedToolCallOutcome = {
 			toolCall,
-			result: createErrorToolResult(
+			result: external?.result ?? createErrorToolResult(
 				`Tool call "${toolCall.name}" was not executed: the response hit the output token limit, so its arguments may be truncated. Re-issue the tool call with complete arguments.`,
 			),
-			isError: true,
+			isError: external?.isError ?? true,
 		};
+		finalizedCalls.push(finalized);
 		await emitToolExecutionEnd(finalized, emit);
 		const toolResultMessage = createToolResultMessage(finalized);
 		await emitToolResultMessage(toolResultMessage, emit);
 		messages.push(toolResultMessage);
 	}
-	return { messages, terminate: false };
+	return { messages, terminate: shouldTerminateToolBatch(finalizedCalls) };
 }
 
 /**
@@ -596,6 +603,7 @@ async function executeToolCalls(
 }
 
 type ExecutedToolCallBatch = {
+	invalidCallCount?: number;
 	messages: ToolResultMessage[];
 	terminate: boolean;
 };
@@ -609,6 +617,7 @@ async function executeToolCallsSequential(
 	emit: AgentEventSink,
 ): Promise<ExecutedToolCallBatch> {
 	const finalizedCalls: FinalizedToolCallOutcome[] = [];
+	let invalidCallCount = 0;
 	const messages: ToolResultMessage[] = [];
 
 	for (const toolCall of toolCalls) {
@@ -622,6 +631,7 @@ async function executeToolCallsSequential(
 		const preparation = await prepareToolCall(currentContext, assistantMessage, toolCall, config, signal);
 		let finalized: FinalizedToolCallOutcome;
 		if (preparation.kind === "immediate") {
+			if (preparation.isError && preparation.countsTowardValidationFailure !== false) invalidCallCount++;
 			finalized = {
 				toolCall,
 				result: preparation.result,
@@ -648,6 +658,7 @@ async function executeToolCallsSequential(
 
 	return {
 		messages,
+		invalidCallCount,
 		terminate: shouldTerminateToolBatch(finalizedCalls),
 	};
 }
@@ -661,6 +672,7 @@ async function executeToolCallsParallel(
 	emit: AgentEventSink,
 ): Promise<ExecutedToolCallBatch> {
 	const finalizedCalls: FinalizedToolCallEntry[] = [];
+	let invalidCallCount = 0;
 
 	for (const toolCall of toolCalls) {
 		await emit({
@@ -672,6 +684,7 @@ async function executeToolCallsParallel(
 
 		const preparation = await prepareToolCall(currentContext, assistantMessage, toolCall, config, signal);
 		if (preparation.kind === "immediate") {
+			if (preparation.isError && preparation.countsTowardValidationFailure !== false) invalidCallCount++;
 			const finalized = {
 				toolCall,
 				result: preparation.result,
@@ -718,6 +731,7 @@ async function executeToolCallsParallel(
 
 	return {
 		messages,
+		invalidCallCount,
 		terminate: shouldTerminateToolBatch(orderedFinalizedCalls),
 	};
 }
@@ -730,6 +744,7 @@ type PreparedToolCall = {
 };
 
 type ImmediateToolCallOutcome = {
+	countsTowardValidationFailure?: false;
 	kind: "immediate";
 	result: AgentToolResult<any>;
 	isError: boolean;
@@ -768,6 +783,22 @@ function prepareToolCallArguments(tool: AgentTool<any>, toolCall: AgentToolCall)
 	};
 }
 
+// The provider already ran this tool. Keep its result even if the turn was interrupted.
+function externalToolOutcome(toolCall: AgentToolCall): ImmediateToolCallOutcome | undefined {
+	const external = toolCall.externalResult;
+	if (!external) return undefined;
+	return {
+		kind: "immediate",
+		result: {
+			content: normalizeToolResultContent(external.content),
+			details: external.details ?? {},
+			// The same assistant message already contains the response after the tool (#654).
+			terminate: true,
+		},
+		isError: external.isError ?? false,
+	};
+}
+
 async function prepareToolCall(
 	currentContext: AgentContext,
 	assistantMessage: AssistantMessage,
@@ -776,6 +807,9 @@ async function prepareToolCall(
 	signal: AbortSignal | undefined,
 	tools: readonly AgentTool<any>[] = currentContext.tools ?? [],
 ): Promise<PreparedToolCall | ImmediateToolCallOutcome> {
+	const external = externalToolOutcome(toolCall);
+	if (external) return external;
+
 	// Once aborted, skip preparation and the hooks; callers still record this result, so no call
 	// is left without one (#9986).
 	if (signal?.aborted) {
@@ -823,6 +857,7 @@ async function prepareToolCall(
 					kind: "immediate",
 					result,
 					isError: true,
+					countsTowardValidationFailure: false,
 				};
 			}
 		}
@@ -871,8 +906,8 @@ export interface RunToolCallOptions extends ToolCallHooks {
  * apply to those calls too.
  *
  * Never rejects for tool failures: an aborted `signal`, unknown tools, validation errors, blocked
- * calls, and thrown errors come back as `isError: true`. An aborted `signal` is checked first,
- * before the hooks run.
+ * calls, and thrown errors come back as `isError: true`. Completed external calls return their
+ * recorded result. For local calls, an aborted `signal` is checked before the hooks run.
  */
 export async function runToolCall(toolCall: AgentToolCall, options: RunToolCallOptions): Promise<AgentToolCallOutcome> {
 	const { assistantMessage, context, signal } = options;

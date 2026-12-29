@@ -614,6 +614,8 @@ models:
 
 If you use a bare model ID (no provider prefix) and it exists in multiple providers, GSD will warn you and resolve to the first available match. Use `provider/model` format to avoid ambiguity.
 
+If you saved a name that starts with a known provider and want to keep using OpenRouter, add `openrouter/`. For example, change `openai/x` to `openrouter/openai/x`. For other gateways, add the gateway’s own prefix.
+
 **Cost-optimized example** — use cheap models with expensive ones as fallback for critical phases:
 
 ```yaml

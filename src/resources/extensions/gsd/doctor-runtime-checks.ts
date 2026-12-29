@@ -28,6 +28,8 @@ import {
   isExhaustedTransientProjectionSharingError,
   isStructuralProjectionRootError,
   scanProjectionRootStructure,
+  scanProjectionJournalWedges,
+  projectionJournalDisplayPath,
   CONTROL_INTENT_QUARANTINE_MIN_AGE_MS,
 } from "./managed-projection-history.js";
 import {
@@ -251,6 +253,74 @@ export async function checkRuntimeHealth(
         unitId: "project",
         message: `Stale prepared control-publication intent .gsd/migration/projection-mutations/${name} is pending native replay. A pending intent that still completes is drained on the next projection write; if every render fails with "control publication content evidence changed" or "control publication evidence retention is incomplete", quarantine it: with all GSD sessions stopped, move the intent file into .gsd/migration/quarantined-control-publications/ (keep the file; do not delete the journal entry alone). The next GSD operation quarantines it automatically and retries.`,
         file: `.gsd/migration/projection-mutations/${name}`,
+        fixable: false,
+      });
+    }
+    // ── Pending projection-journal wedges (R004) ──────────────────────
+    // Lock-free counterpart of the intent scan above: an entry whose
+    // exchange is still pending while its replay already failed (persisted
+    // replayFailureCount) — or that simply aged past the wedge window —
+    // names the journal entry, its target, and the targeted repair. Never
+    // opens the projection lock; own try/catch so a scan failure cannot
+    // pollute the control-publication findings above.
+    try {
+      const wedgeScan = scanProjectionJournalWedges(basePath);
+      // /gsd doctor rescue owns layout-migration-blocked projects: it moves
+      // migration/projection-mutations under .gsd/quarantine/ without
+      // executing or deleting it. On such a project the journal entries are
+      // part of the unfinished move, so manual archiving must not be
+      // presented as the repair; elsewhere the entry-specific steps apply.
+      for (const [index, wedge] of wedgeScan.wedges.entries()) {
+        const file = projectionJournalDisplayPath(wedge.journalName, "journal");
+        const plan = projectionJournalDisplayPath(wedge.logicalPath, "plan") ?? "a plan file";
+        const left = projectionJournalDisplayPath(wedge.exchangeState.leftPath, "plan");
+        const right = projectionJournalDisplayPath(wedge.exchangeState.rightPath, "plan");
+        const exchange = left && right ? ` ${left} -> ${right}` : "";
+        const failureNote = wedge.replayFailureCount !== null
+          ? `${wedge.replayFailureCount} persisted replay failure(s)`
+          : "no persisted replay failures yet";
+        // Review feedback on PR #3427: the repair text names only the
+        // holder-close and the rerun. Archive/delete-leftovers steps were
+        // removed on maintainer testing: they reported "ok" while the entry
+        // file ended up empty and the old text survived only in a hidden
+        // .replaced file; closing the program that holds the file and
+        // rerunning /gsd doctor was enough.
+        const wedgeRepair = rescueReason !== null
+          ? `A layout migration is also blocking this project. The journal entries are part of the unfinished move. Run /gsd doctor rescue first — it moves migration/projection-mutations under .gsd/quarantine/ without executing or deleting it — then rerun /gsd doctor. Do not archive entries manually while the rescue is pending.`
+          : `Repair: close any program that has ${plan} open (all GSD sessions included), then rerun /gsd doctor.`;
+        issues.push({
+          severity: "error",
+          code: "projection_journal_wedge",
+          scope: "project",
+          unitId: "project",
+          message: `Projection journal entry ${file ?? `${index + 1} of ${wedgeScan.wedges.length}`} has not converged. The pending exchange${exchange} for ${plan} (operation ${wedge.operation}) is ${Math.round(wedge.ageMs / 1000)}s old with ${failureNote}. ${wedgeRepair}`,
+          file,
+          fixable: false,
+        });
+      }
+      const malformedRepair = rescueReason !== null
+        ? `A layout migration is also blocking this project. The /gsd doctor rescue command moves migration/projection-mutations under .gsd/quarantine/ without executing or deleting it, so review the file only after the rescue.`
+        : `Review the file, then close any program holding it (all GSD sessions included) and rerun /gsd doctor.`;
+      for (const [index, entry] of wedgeScan.malformed.entries()) {
+        const file = projectionJournalDisplayPath(entry.journalName, "journal");
+        issues.push({
+          severity: "warning",
+          code: "projection_journal_wedge",
+          scope: "project",
+          unitId: "project",
+          message: `Projection journal entry ${file ?? `${index + 1} of ${wedgeScan.malformed.length}`} could not be assessed (${entry.reason}). ${malformedRepair}`,
+          file,
+          fixable: false,
+        });
+      }
+    } catch {
+      issues.push({
+        severity: "warning",
+        code: "projection_journal_wedge",
+        scope: "project",
+        unitId: "project",
+        message: "Projection journal wedge scan could not read .gsd/migration/projection-mutations.",
+        file: ".gsd/migration/projection-mutations",
         fixable: false,
       });
     }

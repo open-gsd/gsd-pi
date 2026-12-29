@@ -7,7 +7,8 @@ import stripAnsi from "strip-ansi";
 
 import { visibleWidth } from "@gsd/pi-tui";
 import type { GsdProgressState } from "./gsd-progress-state.js";
-import { initTheme } from "@gsd/pi-coding-agent/theme/theme.js";
+import { initTheme, setThemeInstance, Theme, theme, type ThemeColor, type ThemeBg } from "@gsd/pi-coding-agent/theme/theme.js";
+import { THEME_TOKENS } from "@gsd/pi-coding-agent/theme/theme-tokens.js";
 import { GsdStatusWidget } from "./gsd-status-widget.js";
 
 initTheme("dark", false);
@@ -368,6 +369,104 @@ describe("GsdStatusWidget", () => {
 				assert.ok(line.length <= width, `line exceeds width ${width}: ${line.length} "${line}"`);
 			}
 		}
+	});
+});
+
+describe("semantic status emphasis (#2929)", () => {
+	const health = "Runtime maintenance needs attention";
+	const recovery = "see error above · retry when ready";
+	const base = {
+		override: "auto" as const,
+		activeToolCount: 0,
+		cwd: "/tmp/project",
+		manuallyExpanded: false,
+		lastError: "Private diagnostic **literal**",
+	};
+	const makeProgress = (widgetMode: "min" | "small" | "full") => new GsdStatusWidget(() => ({
+		...base,
+		gsdProgress: {
+			phase: "Executing T03 renderer polish",
+			modeTag: "NEXT",
+			healthSummary: health,
+			widgetMode,
+		},
+	}));
+
+	function fixtureTheme(monochrome: boolean): Theme {
+		// In-memory fixture, not a shipped high-contrast palette. Deliberately
+		// omit optional semantic tokens to exercise their existing fallback.
+		const foreground: Partial<Record<ThemeColor, string>> = {};
+		const background: Partial<Record<ThemeBg, string>> = {};
+		for (const [name, descriptor] of Object.entries(THEME_TOKENS)) {
+			if ("fallback" in descriptor) continue;
+			if (descriptor.slot === "foreground") {
+				foreground[name as ThemeColor] = monochrome ? "" : name === "error" ? "#ffff00" :
+					name === "muted" ? "#eeeeee" : name === "dim" ? "#777777" : "#ffffff";
+			} else background[name as ThemeBg] = monochrome ? "" : "#000000";
+		}
+		return new Theme(foreground as Record<ThemeColor, string>, background as Record<ThemeBg, string>,
+			"truecolor", { appearance: "dark" });
+	}
+
+	for (const scheme of ["dark", "light", "high-contrast fixture", "monochrome fixture"] as const) {
+		test(`keeps an explicit error and readable guidance under ${scheme}`, (t) => {
+			t.after(() => initTheme("dark", false));
+			if (scheme === "dark" || scheme === "light") {
+				initTheme(scheme, false);
+				assert.equal(theme.name, scheme, "use the actual shipped theme");
+			} else setThemeInstance(fixtureTheme(scheme === "monochrome fixture"));
+			for (const mode of ["min", "small", "full"] as const) {
+				for (const width of [24, 40, 100]) {
+					const lines = makeProgress(mode).render(width);
+					const plain = stripAnsi(lines.join("\n"));
+					assert.match(stripAnsi(lines[0]!), /blocked/, `${mode}/${width}: error outranks progress details`);
+					assert.ok(lines[0]!.includes(theme.fg("error", theme.bold("blocked"))),
+						`${mode}/${width}: existing error token`);
+					assert.doesNotMatch(plain, /Private diagnostic/);
+					assert.ok(lines.every(line => visibleWidth(line) <= width));
+					if (width === 100 && mode !== "small") {
+						assert.ok(lines[1]!.includes(theme.fg("muted", health)), "supporting health uses readable muted role");
+					}
+				}
+			}
+			const expanded = new GsdStatusWidget(() => ({ ...base, manuallyExpanded: true })).render(100);
+			assert.ok(expanded[0]!.includes(theme.fg("error", theme.bold("blocked"))), "fallback uses the same role");
+			assert.ok(expanded[2]!.includes(theme.fg("text", recovery)), "required action must use normal text");
+			assert.doesNotMatch(stripAnsi(expanded.join("\n")), /Private diagnostic/);
+			assert.equal(base.lastError, "Private diagnostic **literal**", "source error remains unchanged");
+		});
+	}
+
+	test("uses the same active and idle tool roles in each status layout", () => {
+		for (const activeToolCount of [0, 3]) {
+			const toolText = activeToolCount > 0 ? "3 running" : "idle";
+			const role = activeToolCount > 0 ? "toolRunning" : "toolMuted";
+			for (const manuallyExpanded of [false, true]) {
+				const fallback = new GsdStatusWidget(() => ({
+					...base, lastError: undefined, activeToolCount, manuallyExpanded, gsdPhase: "Executing",
+				})).render(100);
+				assert.ok(fallback.some(line => line.includes(theme.fg(role, toolText))),
+					`fallback expanded=${manuallyExpanded}, count=${activeToolCount}`);
+			}
+			const structured = new GsdStatusWidget(() => ({
+				...base, lastError: undefined, activeToolCount, manuallyExpanded: true,
+				gsdProgress: { phase: "Executing", modeTag: "AUTO", widgetMode: "full" },
+			})).render(100);
+			assert.ok(structured.some(line => line.includes(theme.fg(role, toolText))), "structured role");
+		}
+	});
+
+	test("keeps health row height while assigning supporting text a readable role", () => {
+		const withHealth = makeProgress("full").render(100);
+		const healthy = new GsdStatusWidget(() => ({
+			...base,
+			lastError: undefined,
+			manuallyExpanded: true,
+			gsdProgress: { phase: "Executing", modeTag: "AUTO", widgetMode: "full", healthSummary: health },
+		})).render(100);
+		assert.equal(withHealth.length, healthy.length);
+		assert.ok(healthy[1]!.includes(theme.fg("muted", health)));
+		assert.doesNotMatch(stripAnsi(healthy.join("\n")), /blocked/);
 	});
 });
 

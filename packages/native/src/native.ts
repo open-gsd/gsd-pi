@@ -13,12 +13,17 @@
  *      appeared between the existence check and here)
  */
 
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import * as path from "node:path";
 // Type-only import (erased at compile time — no runtime cycle): the lock
 // class shapes are defined once in file-identity/index.ts and referenced here
 // so the two surfaces cannot drift apart.
 import type { ProjectionRootIdentityLock, SqliteFileIdentityLock } from "./file-identity/index.js";
+import {
+  describeAddonIdentity,
+  freshnessAdvisory,
+  missingExpectedExports,
+} from "./addon-identity.js";
 
 // __dirname and require are available in both execution contexts:
 //   - CJS (production build via tsc): provided natively by Node
@@ -55,6 +60,93 @@ function warnIfStale(loaded: Record<string, unknown>, source: string): void {
   );
 }
 
+function statMtimeMs(filePath: string): number | null {
+  try {
+    const mtime = statSync(filePath).mtimeMs;
+    return Number.isFinite(mtime) ? mtime : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Newest mtime among .node binaries shipped with the pinned @opengsd/engine-*
+ * package, or null when the package is not installed / unreadable. Bounded
+ * scan (entry dir + one subdirectory level) so startup stays cheap. Never throws.
+ */
+function findPinnedAddonMtimeMs(): number | null {
+  const packageSuffix = platformPackageMap[platformTag];
+  if (!packageSuffix) return null;
+  try {
+    const entry = _require.resolve(`@opengsd/engine-${packageSuffix}`);
+    const entryDir = path.dirname(entry);
+    let newest: number | null = null;
+    const consider = (filePath: string): void => {
+      const mtime = statMtimeMs(filePath);
+      if (mtime !== null && (newest === null || mtime > newest)) newest = mtime;
+    };
+    consider(entry);
+    let subDirs: string[] = [];
+    try {
+      subDirs = readdirSync(entryDir, { withFileTypes: true })
+        .filter((d) => d.isDirectory())
+        .map((d) => path.join(entryDir, d.name));
+    } catch {
+      subDirs = [];
+    }
+    for (const dir of [entryDir, ...subDirs]) {
+      try {
+        for (const dirent of readdirSync(dir, { withFileTypes: true })) {
+          if (dirent.isFile() && dirent.name.endsWith(".node")) {
+            consider(path.join(dir, dirent.name));
+          }
+        }
+      } catch {
+        // unreadable dir → skip, never throw
+      }
+    }
+    return newest;
+  } catch {
+    // pinned package not installed / unresolvable → no advisory, never throw
+    return null;
+  }
+}
+
+/**
+ * Startup audit trail (R003): the addon identity line — which addon source is
+ * alive and whether it exposes the expected exports — is opt-in via
+ * GSD_DEBUG=1 so default startups never print absolute install paths; the
+ * advisory-only freshness warning (D007 — selection order untouched,
+ * path-free message) is gated behind the same GSD_DEBUG=1 flag per review
+ * feedback on PR #3427, so default startups print nothing at all.
+ * Observability must never break addon loading.
+ */
+function reportAddonIdentity(
+  loaded: Record<string, unknown>,
+  source: string,
+  isLocalSource: boolean,
+): void {
+  try {
+    const missing = missingExpectedExports(loaded, EXPECTED_LOCK_EXPORTS);
+    if (process.env.GSD_DEBUG === "1") {
+      process.stderr.write(
+        describeAddonIdentity({
+          source,
+          platformTag,
+          loadedExportsOk: missing.length === 0,
+          missingExports: missing,
+        }) + "\n",
+      );
+      if (isLocalSource) {
+        const advisory = freshnessAdvisory(statMtimeMs(source), findPinnedAddonMtimeMs());
+        if (advisory !== null) process.stderr.write(advisory + "\n");
+      }
+    }
+  } catch {
+    // logging failures are swallowed: identity logging is advisory-only
+  }
+}
+
 function loadNative(): Record<string, unknown> {
   const errors: string[] = [];
 
@@ -79,6 +171,7 @@ function loadNative(): Record<string, unknown> {
           const loaded = _require(candidate) as Record<string, unknown>;
           _loadedSuccessfully = true;
           warnIfStale(loaded, candidate);
+          reportAddonIdentity(loaded, candidate, true);
           return loaded;
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
@@ -95,6 +188,7 @@ function loadNative(): Record<string, unknown> {
         const loaded = _require(`@opengsd/engine-${packageSuffix}`) as Record<string, unknown>;
         _loadedSuccessfully = true;
         warnIfStale(loaded, `@opengsd/engine-${packageSuffix}`);
+        reportAddonIdentity(loaded, `@opengsd/engine-${packageSuffix}`, false);
         return loaded;
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
@@ -108,6 +202,7 @@ function loadNative(): Record<string, unknown> {
       const loaded = _require(releasePath) as Record<string, unknown>;
       _loadedSuccessfully = true;
       warnIfStale(loaded, releasePath);
+      reportAddonIdentity(loaded, releasePath, true);
       return loaded;
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -120,6 +215,7 @@ function loadNative(): Record<string, unknown> {
       const loaded = _require(devPath) as Record<string, unknown>;
       _loadedSuccessfully = true;
       warnIfStale(loaded, devPath);
+      reportAddonIdentity(loaded, devPath, true);
       return loaded;
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -164,6 +260,10 @@ export const native = loadNative() as {
   grep: (options: unknown) => unknown;
   killTree: (pid: number, signal: number) => number;
   listDescendants: (pid: number) => number[];
+  // Windows only, and missing from engine packages older than this source.
+  listDescendantProcesses?: (pid: number, startTime?: string) => { pid: number; startTime: string }[];
+  processStartTime?: (pid: number) => string | null;
+  terminateProcess?: (pid: number, startTime: string) => boolean;
   processGroupId: (pid: number) => number | null;
   killProcessGroup: (pgid: number, signal: number) => boolean;
   glob: (

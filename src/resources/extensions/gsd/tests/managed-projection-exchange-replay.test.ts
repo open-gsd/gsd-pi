@@ -171,7 +171,14 @@ for (const slot of ["guardPath", "logicalPath"] as const) {
     writeFileSync(join(fixture.rootPath, fixture[slot]), bytes);
 
     for (let pass = 0; pass < 2; pass++) {
-      assert.ok(loadManagedProjectionPaths(fixture.base).includes(fixture.logicalPath));
+      const managed = loadManagedProjectionPaths(fixture.base);
+      if (slot === "logicalPath") {
+        assert.deepEqual(readFileSync(join(fixture.rootPath, fixture.logicalPath)), bytes);
+        assert.ok(loadUnboundProjectionEvidence(fixture.base).some((entry) => entry.evidencePath === fixture.logicalPath));
+        assert.equal(existsSync(fixture.journalPath), false);
+        continue;
+      }
+      assert.ok(managed.includes(fixture.logicalPath));
       assert.equal(readFileSync(join(fixture.rootPath, fixture.logicalPath), "utf8"), "replacement\n");
       const entries = loadUnboundProjectionEvidence(fixture.base);
       assert.equal(entries.length, 1);
@@ -187,11 +194,16 @@ for (const boundary of ["guard recorded", "placeholder moved"]) {
     const f = prepareExchangeFixture("gsd-retain-crash-");
     t.after(() => cleanupFixture(f.base));
     writeExchangeJournal(f);
-    writeFileSync(join(f.rootPath, boundary === "guard recorded" ? f.guardPath : f.logicalPath), "mine");
+    if (boundary === "guard recorded") writeFileSync(join(f.rootPath, f.guardPath), "mine");
     const stat = lstatSync(f.rootPath, { bigint: true });
     const real = acquireProjectionRootIdentityLock(f.rootPath, String(stat.dev), String(stat.ino));
     const interrupted = new Proxy(real, {
       get(target, property) {
+        // An edit present before replay now stays at the target. Exercise
+        // cleanup of one that arrives during publication instead.
+        if (boundary === "placeholder moved" && property === "exchangePaths") {
+          writeFileSync(join(f.rootPath, f.logicalPath), "mine");
+        }
         if (boundary === "placeholder moved" && property === "quarantineFile") {
           return (source: string, destination: string) => {
             target.quarantineFile(source, destination);
@@ -700,6 +712,14 @@ for (const operation of ["remove-tree", "remove", "write"] as const) {
               return existsSync(file) && readFileSync(file).equals(userBytes);
             }), "edited bytes must have a record");
           }
+          // With no digest, or when the original has changed in place,
+          // replay keeps the file and any prepared exchange participants.
+          if (operation === "write" && original === path && (edited || step === "old journal")) {
+            assert.ok(records.some((record) => join(root, record.evidencePath) === path));
+            assert.deepEqual(readFileSync(path), edited ? userBytes : Buffer.from("original"));
+            assert.equal(existsSync(mutation.journalPath), false);
+            continue;
+          }
           assert.equal(records.length, edited || step === "old journal" ? 1 : 0);
           if (records.length) {
             const kept = join(root, records[0]!.evidencePath);
@@ -729,10 +749,9 @@ for (const fresh of [true, false]) {
     writeFileSync(path, userBytes);
     for (let i = 0; i < 2; i++) {
       loadManagedProjectionPaths(base);
-      assert.equal(readFileSync(path, "utf8"), "new");
-      const rows = loadUnboundProjectionEvidence(base);
-      assert.equal(rows.length, 1);
-      assert.deepEqual(readFileSync(join(root, rows[0]!.evidencePath)), userBytes);
+      assert.deepEqual(readFileSync(path), userBytes);
+      assert.ok(loadUnboundProjectionEvidence(base).some((record) => join(root, record.evidencePath) === path));
+      assert.equal(existsSync(mutation.journalPath), false);
     }
   });
 }

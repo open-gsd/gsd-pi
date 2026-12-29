@@ -255,3 +255,26 @@ test("research-slice: unauthenticated registry throws actionable deny reasons", 
     env.cleanup();
   }
 });
+
+for (const [unit, config] of [
+  ["research-slice", "models:\n  research:\n    model: openai/x\n    fallbacks: [anthropic/y]"],
+  ["hook/review", "post_unit_hooks:\n  - name: review\n    after: [plan-slice]\n    prompt: Review\n    model: openai/x"],
+]) {
+  test(`${unit} warns about a missing named provider without verbose mode`, async (t) => {
+    const env = makeTempProject();
+    t.after(() => { env.restoreEnv(); env.cleanup(); });
+    writeFileSync(join(env.dir, ".gsd", "PREFERENCES.md"), `---\n${config}\n---\n`);
+    const session = { provider: "anthropic", id: "y", api: "anthropic-messages" };
+    const available = [session, { provider: "openrouter", id: "openai/x", api: "openai-completions" }];
+    const ctx = makeRegistryCtx({ available, all: available, session });
+    const events: string[] = [];
+    ctx.ui.notify = (message: string, level: string) => {
+      if (level === "warning") events.push(message);
+    };
+    const selection = selectAndApplyModel(ctx, makePi(events), unit, "M001/S01", env.dir, undefined, false, session);
+    if (unit === "hook/review") await assert.rejects(selection, /listed hook model is not available/);
+    else await selection;
+    assert.match(events[0], /openai\/x is not available.*openrouter\/openai\/x/);
+    assert.deepEqual(events.slice(1), unit === "hook/review" ? [] : ["anthropic/y"]);
+  });
+}

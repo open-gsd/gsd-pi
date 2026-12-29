@@ -57,6 +57,11 @@ const HARD_BILLING_CODE_RE = new RegExp(
   `(?:^\\s*(?:429[:\\s]+)?(?:Error Code\\s+)?${HARD_BILLING_CODE}(?:\\s*:|\\s*$)|"(?:code|type)"\\s*:\\s*"${HARD_BILLING_CODE}")`,
   "i",
 );
+
+export function isHardBillingError(errorMsg: string): boolean {
+  return HARD_BILLING_CODE_RE.test(errorMsg);
+}
+
 // Include provider-specific quota-window phrasing like:
 // - "You've hit your limit"
 // - "You've reached your limit"
@@ -179,7 +184,7 @@ export function classifyError(errorMsg: string, retryAfterMs?: number): ErrorCla
   // Check explicit hard billing codes before the generic 429/rate-limit rule.
   // Subscription usage windows and token-budget affordability errors remain
   // transient, so the existing model fallback/retry path still handles those.
-  if (HARD_BILLING_CODE_RE.test(errorMsg)) {
+  if (isHardBillingError(errorMsg)) {
     return { kind: "permanent" };
   }
 
@@ -279,7 +284,7 @@ export function isAuthRejection(errorMsg: string, classification = classifyError
   const failedRenewal = !!provider && errorMsg === signInRenewalMessage(provider);
   return (classification.kind === "permanent" || classification.kind === "unknown")
     && !isTerminalToolSurfaceError(errorMsg)
-    && !HARD_BILLING_CODE_RE.test(errorMsg)
+    && !isHardBillingError(errorMsg)
     && !/\b403\b|forbidden|billing|quota|suspended|deactivated|disabled|credit|payment/i.test(errorMsg)
     && (failedRenewal || AUTH_REJECTION_RE.test(errorMsg) || TOKEN_REJECTION_RE.test(errorMsg));
 }

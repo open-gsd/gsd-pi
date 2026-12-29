@@ -105,7 +105,8 @@ export function buildMemoryLLMCall(ctx: ExtensionContext): LLMCallFn | null {
         messages: [{ role: 'user', content: [{ type: 'text', text: user }], timestamp: Date.now() }],
       }, {
         maxTokens: 2048,
-        temperature: 0,
+        // Newer Claude models refuse a request that has a temperature.
+        ...(/claude/i.test(`${selectedModel.id} ${selectedModel.name}`) ? {} : { temperature: 0 }),
         apiKey: auth.apiKey,
         headers: auth.headers,
       });

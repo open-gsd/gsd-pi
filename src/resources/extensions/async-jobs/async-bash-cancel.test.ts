@@ -8,13 +8,20 @@
  *   3. The job promise settles promptly (SIGTERM kills a well-behaved child).
  *   4. The timeout path force-kills a SIGTERM-immune child via SIGKILL (regression:
  *      it must not be left running in the background after the timeout fires).
+ *   5. On Windows the tree of a shell that has already ended is not stopped by its
+ *      number, and the job still settles.
  */
 
 import test from "node:test";
 import assert from "node:assert/strict";
+import childProcess from "node:child_process";
+import { EventEmitter } from "node:events";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
+import { PassThrough } from "node:stream";
+import { HARD_DEADLINE_MS, SIGKILL_GRACE_MS } from "@gsd/pi-coding-agent";
 import { createAsyncBashTool } from "./async-bash-tool.ts";
 import { createAwaitTool } from "./await-tool.ts";
 import { AsyncJobManager } from "./job-manager.ts";
@@ -358,3 +365,71 @@ test(
 		assert.equal(isAlive(pgid), true, "the real background process must survive an aborted await_job");
 	},
 );
+
+const SHELL_PID = 424_242;
+const taskkill = [`taskkill.exe /F /T /PID ${SHELL_PID}`];
+const groupKill = [`kill ${-SHELL_PID} SIGTERM`, `kill ${-SHELL_PID} SIGKILL`];
+
+// Stand-ins for the shell and for every stop call: nothing real is started or ended.
+for (const { platform, shell, expected } of [
+	{ platform: "win32", shell: "running", expected: taskkill },
+	{ platform: "win32", shell: "ended", expected: [] },
+	{ platform: "linux", shell: "ended", expected: groupKill },
+	{ platform: "darwin", shell: "ended", expected: groupKill },
+] as const) {
+	for (const stop of ["cancel", "timeout"] as const) {
+		test(`${stop} on ${platform} with the shell ${shell} and its output still open`, async (t) => {
+			const stops: string[] = [];
+			const child = Object.assign(new EventEmitter(), {
+				pid: SHELL_PID,
+				exitCode: null as number | null,
+				signalCode: null,
+				stdout: new PassThrough(),
+				stderr: new PassThrough(),
+			});
+			let started = false;
+			t.mock.method(childProcess, "spawn", (command: string, args: string[]) => {
+				if (!started) {
+					started = true;
+					return child;
+				}
+				stops.push([basename(command.replaceAll("\\", "/")), ...args].join(" "));
+				return new EventEmitter();
+			});
+			syncBuiltinESMExports();
+			const realPlatform = process.platform;
+			t.after(() => {
+				Object.defineProperty(process, "platform", { value: realPlatform });
+				t.mock.restoreAll();
+				syncBuiltinESMExports();
+			});
+			t.mock.method(process, "kill", (pid: number, signal: string) => {
+				stops.push(`kill ${pid} ${signal}`);
+				return true;
+			});
+			t.mock.timers.enable({ apis: ["setTimeout"] });
+
+			const manager = new AsyncJobManager();
+			const tool = createAsyncBashTool(() => manager, () => process.cwd());
+			await tool.execute("tc-ended-shell", { command: "true", timeout: 60 }, noopSignal, () => {}, undefined as never);
+			const job = manager.getRunningJobs()[0];
+			assert.ok(started && job, "the job runs");
+
+			// A program that the shell left running holds the output: no "close" follows.
+			if (shell === "ended") {
+				child.exitCode = 0;
+				child.emit("exit", 0, null);
+			}
+			Object.defineProperty(process, "platform", { value: platform });
+			if (stop === "cancel") manager.cancel(job.id);
+			else t.mock.timers.tick(60_000);
+			t.mock.timers.tick(SIGKILL_GRACE_MS + HARD_DEADLINE_MS);
+
+			await job.promise;
+			assert.deepEqual(stops, expected);
+			assert.equal(job.status, stop === "cancel" ? "cancelled" : "completed");
+			if (stop === "timeout") assert.match(job.resultText ?? "", /timed out after 60 seconds/);
+			manager.shutdown();
+		});
+	}
+}

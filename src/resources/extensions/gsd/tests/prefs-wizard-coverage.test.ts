@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import {
   buildCategorySummaries,
   handlePrefsWizard,
+  setPhaseModel,
   serializePreferencesToFrontmatter,
 } from "../commands-prefs-wizard.ts";
 import { parsePreferencesMarkdown, validatePreferences } from "../preferences.ts";
@@ -613,4 +614,11 @@ test("models wizard preserves the thinking sub-field when re-selecting a model",
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("changing phase model drops the previous provider and keeps thinking and fallbacks", () => {
+  const options = { thinking: "high", fallbacks: ["openai/y"] };
+  const models = { execution: { provider: "openrouter", model: "openai/x", ...options } };
+  setPhaseModel(models, "execution", "anthropic/z");
+  assert.deepEqual(models.execution, { model: "anthropic/z", ...options });
 });

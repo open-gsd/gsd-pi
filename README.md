@@ -28,19 +28,16 @@ See [CHANGELOG.md](./CHANGELOG.md) for release-by-release fixes and [Legacy Rele
 ## Latest Release Highlights
 
 <!-- release-highlights:start -->
-Latest release: **v1.24.0**
+Latest release: **v1.24.1**
 
-### Breaking Changes
-- **gsd:** Validate worktree names before cleanup (#3345).
-
-### Other highlights
-- **gsd:** Add /gsd doctor rescue for a project with two plan layouts (#3370).
-- **search:** Add opt-in SpecStream web search (#3265).
-- **pi:** Upgrade to Pi 1.10.0 and honor saved CLI models (#3252).
-- **context:** Content-address memory reinjection; opt-in superseded_injections (#3202).
-- **gsd:** Add a read-only native attention overview.
-- **universal-config:** Discover Codex MCP servers from TOML (#3188).
-- **compaction:** Cache-aware summarization requests (capability-gated cache breakpoints) (#3179).
+- **pi:** Use listed commands for config values and check package refs (#3514).
+- **gsd:** Try listed fallbacks when a provider runs out of credit (#3513).
+- **agent-modes:** Print the answer when tool results follow it (#3511).
+- **pi-ai:** Keep Anthropic web search results and restore the session limit (#3507).
+- **gsd:** Finish an open plan change before comparing files (#3502).
+- **pi-agent-core:** Prevent schema overload after three turns of failing commands (#3494).
+- **agent:** Prevent repeated tool runs and false context retries (#3488).
+- **gsd:** Stop cycling through models after request rejections (#3481).
 
 <!-- release-highlights:end -->
 

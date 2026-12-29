@@ -53,15 +53,6 @@ export const PROVIDER_CAPABILITIES: Record<string, ProviderCapabilities> = {
     thinkingPersistence: "full",
     unsupportedSchemaFeatures: [],
   },
-  "anthropic-vertex": {
-    toolCalling: true,
-    maxTools: 0,
-    imageToolResults: true,
-    structuredOutput: true,
-    toolCallIdFormat: { maxLength: 64, allowedChars: /^[a-zA-Z0-9_-]+$/ },
-    thinkingPersistence: "full",
-    unsupportedSchemaFeatures: [],
-  },
   "openai-responses": {
     toolCalling: true,
     maxTools: 0,

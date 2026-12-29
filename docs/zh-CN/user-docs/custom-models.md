@@ -138,7 +138,7 @@
 - **环境变量：** 取对应环境变量的值
 
   ```json
-  "apiKey": "MY_API_KEY"
+  "apiKey": "$MY_API_KEY"
   ```
 
 - **字面量：** 直接使用
@@ -151,13 +151,13 @@
 
 #### 命令允许列表
 
-Shell 命令（`!command`）只能执行一组已知的凭据工具。只有以下前缀开头的命令才会被允许：
+Shell 命令（`!command`）只能执行一组已知的凭据工具。命令的第一个词必须与列表中的工具名完全匹配。
 
 `pass`、`op`、`aws`、`gcloud`、`vault`、`security`、`gpg`、`bw`、`gopass`、`lpass`
 
 不在列表中的命令会被阻止，最终该值会解析为 `undefined`。同时会向 stderr 输出一条警告。
 
-为了防止注入，命令参数中的 shell 操作符（`;`、`|`、`&`、`` ` ``、`$`、`>`、`<`）同样会被阻止。
+请将命令写在一行内，避免使用 shell 操作符（`;`、`|`、`&`、`` ` ``、`$`、`>`、`<`）。
 
 **自定义允许列表：**
 
@@ -169,7 +169,7 @@ Shell 命令（`!command`）只能执行一组已知的凭据工具。只有以�
 }
 ```
 
-这会完全替换默认列表，因此如果你还想保留默认命令，需要一起写进去。
+这会完全替换默认列表，因此如果你还想保留默认命令，需要一起写进去。更改命令列表后，请重启 GSD。
 
 你也可以设置 `GSD_ALLOWED_COMMAND_PREFIXES` 环境变量（逗号分隔）。环境变量优先级高于 settings.json：
 
@@ -186,10 +186,10 @@ export GSD_ALLOWED_COMMAND_PREFIXES="pass,op,sops,doppler"
   "providers": {
     "custom-proxy": {
       "baseUrl": "https://proxy.example.com/v1",
-      "apiKey": "MY_API_KEY",
+      "apiKey": "$MY_API_KEY",
       "api": "anthropic-messages",
       "headers": {
-        "x-portkey-api-key": "PORTKEY_API_KEY",
+        "x-portkey-api-key": "$PORTKEY_API_KEY",
         "x-secret": "!op read 'op://vault/item/secret'"
       },
       "models": [...]
@@ -244,7 +244,7 @@ export GSD_ALLOWED_COMMAND_PREFIXES="pass,op,sops,doppler"
   "providers": {
     "anthropic": {
       "baseUrl": "https://my-proxy.example.com/v1",
-      "apiKey": "ANTHROPIC_API_KEY",
+      "apiKey": "$ANTHROPIC_API_KEY",
       "api": "anthropic-messages",
       "models": [...]
     }
@@ -456,7 +456,7 @@ Copilot 有意不使用通用的跨 provider 内置回退定价档位：共享�
   "providers": {
     "openrouter": {
       "baseUrl": "https://openrouter.ai/api/v1",
-      "apiKey": "OPENROUTER_API_KEY",
+      "apiKey": "$OPENROUTER_API_KEY",
       "api": "openai-completions",
       "models": [
         {
@@ -482,7 +482,7 @@ Vercel AI Gateway 示例：
   "providers": {
     "vercel-ai-gateway": {
       "baseUrl": "https://ai-gateway.vercel.sh/v1",
-      "apiKey": "AI_GATEWAY_API_KEY",
+      "apiKey": "$AI_GATEWAY_API_KEY",
       "api": "openai-completions",
       "models": [
         {
