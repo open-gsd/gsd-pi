@@ -16,6 +16,17 @@ Full documentation for `~/.gsd/PREFERENCES.md` (global) and `.gsd/PREFERENCES.md
 
 ## Semantics
 
+### Root writes during isolated auto-mode
+
+When another session deliberately writes in the project root while `/gsd auto` runs in a worktree, list those root-relative paths under `root_write_leak_ignore_paths` in the project's `.gsd/PREFERENCES.md`:
+
+```yaml
+root_write_leak_ignore_paths:
+  - "docs/design/**"
+```
+
+Only matching untracked paths are omitted from the root-write leak check. Other untracked paths still stop auto-mode. Use narrow globs so unexpected root writes remain visible.
+
 ### Empty Arrays vs Omitted Fields
 
 **Empty arrays (`[]`) are equivalent to omitting the field entirely.** During validation, GSD deletes empty arrays from the preferences object (see `validatePreferences()` in `preferences.ts`):

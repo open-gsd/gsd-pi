@@ -5,6 +5,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { minimatch } from "minimatch";
 import { GSD_RUNTIME_PATTERNS } from "./gitignore.js";
 
 const MAX_SYNC_FINGERPRINT_BYTES = 1_500_000_000;
@@ -83,10 +84,12 @@ export function detectRootWriteLeak(input: {
   unitType: string;
   unitId: string;
   before: RootDirtySnapshot | null | undefined;
+  ignorePaths?: string[];
 }): RootWriteLeak | null {
   const after = captureRootDirtySnapshot(input.rootPath);
   const leaked: RootDirtyEntry[] = [];
   for (const entry of after.values()) {
+    if (input.ignorePaths?.some((glob) => minimatch(entry.path, glob, { dot: true }))) continue;
     const prior = input.before?.get(entry.path);
     if (!prior || prior.fingerprint !== entry.fingerprint) {
       leaked.push(entry);
@@ -112,6 +115,6 @@ export function formatRootWriteLeakMessage(leak: RootWriteLeak): string {
     `Expected worktree: ${leak.worktreePath}`,
     "Root files changed during isolated auto-mode:",
     files,
-    "Review the root diff, then commit, stash, or discard those root changes before resuming /gsd auto.",
+    "Another session may have written these files. Check their origin before changing them or resuming /gsd auto.",
   ].join("\n");
 }
