@@ -1264,6 +1264,7 @@ export async function createMcpServer(
         projectDir: string; command?: string; model?: string; bare?: boolean;
       };
       try {
+        validateProjectDir(resolve(projectDir));
         const sessionId = await sessionManager.startSession(projectDir, { command, model, bare });
 
         // If the client aborted while startSession was running, cancel the
