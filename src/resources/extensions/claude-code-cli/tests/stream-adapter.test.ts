@@ -55,6 +55,7 @@ import {
 } from "../stream-adapter.ts";
 import { CLAUDE_CODE_MODELS } from "../models.ts";
 import { PROJECTION_WRITE_GUARD_MATCHER } from "../projection-write-guard.ts";
+import { setClaudeCodeProjectTrusted } from "../untrusted-project.ts";
 import type { AssistantMessage, Context, Message } from "@gsd/pi-ai";
 import type { SDKUserMessage } from "../sdk-types.ts";
 import { _setAutoActiveForTest } from "../../gsd/auto.ts";
@@ -63,6 +64,9 @@ import { getInFlightToolCount, hasInteractiveToolInFlight, clearInFlightTools, i
 import { clearMcpConfigCache } from "../../mcp-client/manager.ts";
 import { UNIT_TOOL_CONTRACTS, getRequiredWorkflowToolsForUnit } from "../../gsd/unit-tool-contracts.ts";
 import { getActiveWorkers, resetWorkerRegistry } from "../../subagent/worker-registry.ts";
+
+// These tests run in a trusted project. untrusted-project.test.ts covers the other case.
+setClaudeCodeProjectTrusted(true);
 
 // ---------------------------------------------------------------------------
 // Env helpers — `GSD_WORKFLOW_MCP_*` save/restore

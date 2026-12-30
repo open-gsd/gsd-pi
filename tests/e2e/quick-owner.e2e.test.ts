@@ -177,7 +177,7 @@ for (const scenario of ["branch", "none", "none with untracked MCP files", "link
 		const excludeLocalConfig = (path: string) => writeFileSync(path,
 			".mcp.json\n.claude/settings.local.json\n", { flag: "a" });
 		if (!recovery) excludeLocalConfig(join(project.dir, ".git", "info", "exclude"));
-		const args = ["headless", "--timeout", "120000", "--model", "gsd-fake-model", "quick"];
+		const args = ["--approve", "headless", "--timeout", "120000", "--model", "gsd-fake-model", "quick"];
 		const task = ".gsd/quick/1-add-one";
 		const quick = gsdAsync([...args, "add one"], {
 			cwd,

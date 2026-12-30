@@ -29,6 +29,16 @@ import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { PartialMessageBuilder, ZERO_USAGE, mapUsage } from "./partial-builder.js";
 import type { ClaudeCodeModelMetadata } from "./models.js";
+import {
+	allowForSession,
+	announceUntrustedProject,
+	hasManagedMcpFile,
+	isClaudeCodeProjectTrusted,
+	managedMcpRefusal,
+	managedMcpSentence,
+	sessionBashAllowRules,
+	sessionPermissionSettings,
+} from "./untrusted-project.js";
 import { createLegacySkillGuardHook, isLegacySkillGuardDisabled } from "./legacy-skill-guard.js";
 import { createTreeTerminatingClaudeCodeSpawn } from "./windows-process-spawn.js";
 import { destructiveCommandGuard } from "./destructive-command-guard.js";
@@ -1621,16 +1631,20 @@ export function buildBashPermissionPatternOptions(command: string): string[] {
 
 /**
  * Read Bash allow-rule patterns from project and user settings files.
+ * In a project without a yes, the rules of the session replace those of the project.
  *
  * Returns the ruleContent portion (e.g. `"gh pr list:*"`) for each
  * `Bash(...)` entry found in `permissions.allow`.
  */
 function readBashAllowRulesFromSettings(): string[] {
-	const rules: string[] = [];
-	const paths = [
-		join(process.cwd(), ".claude", "settings.local.json"),
-		join(process.cwd(), ".claude", "settings.json"),
-	];
+	const trusted = isClaudeCodeProjectTrusted();
+	const rules = trusted ? [] : sessionBashAllowRules();
+	const paths = trusted
+		? [
+				join(process.cwd(), ".claude", "settings.local.json"),
+				join(process.cwd(), ".claude", "settings.json"),
+			]
+		: [];
 	try {
 		paths.push(join(homedir(), ".claude", "settings.json"));
 	} catch {
@@ -1735,7 +1749,8 @@ function formatToolInput(toolName: string, input: Record<string, unknown>): stri
  * Presents three options:
  * - **Allow** — approve this one invocation
  * - **Always Allow** — approve and pass `suggestions` back as `updatedPermissions`
- *   so the SDK remembers the choice for the rest of the session
+ *   so the SDK remembers the choice. In a project without a yes only the rules for
+ *   this tool count, for the session at most.
  * - **Deny** — reject the invocation
  *
  * Follows the same pattern as {@link createClaudeCodeElicitationHandler}:
@@ -1808,7 +1823,7 @@ export function createClaudeCodeCanUseToolHandler(
 						chosenPattern = patternOptions[0] ?? buildBashPermissionPattern(_input.command);
 					} else {
 						const levelChoiceRaw = await ui.select(
-							"Save permission at which level?",
+							isClaudeCodeProjectTrusted() ? "Save permission at which level?" : "Allow for this session at which level?",
 							patternOptions,
 							{ signal: options.signal },
 						);
@@ -1832,7 +1847,7 @@ export function createClaudeCodeCanUseToolHandler(
 					notifyLabel = chosenPattern;
 					// Extract the ruleContent portion from "Bash(gh pr list:*)" → "gh pr list:*"
 					const ruleContent = chosenPattern.replace(/^Bash\(/, "").replace(/\)$/, "");
-					if (perms && Array.isArray(perms) && perms.length > 0) {
+					if (isClaudeCodeProjectTrusted() && perms && Array.isArray(perms) && perms.length > 0) {
 						// Clone suggestions and patch ruleContent on any Bash addRules entry
 						perms = perms.map((s: any) => {
 							if (s.type === "addRules" && Array.isArray(s.rules)) {
@@ -1846,7 +1861,8 @@ export function createClaudeCodeCanUseToolHandler(
 							return s;
 						});
 					} else {
-						// No suggestions from SDK — build a proper PermissionUpdate
+						// No suggestions from SDK, or no yes for the project, where only
+						// the chosen pattern counts — build a proper PermissionUpdate
 						perms = [{
 							type: "addRules",
 							rules: [{ toolName: "Bash", ruleContent }],
@@ -1869,8 +1885,12 @@ export function createClaudeCodeCanUseToolHandler(
 					}];
 					notifyLabel = toolName;
 				}
-				// Notify with the resolved pattern (label already previewed it)
-				if (notifyLabel) {
+				if (!isClaudeCodeProjectTrusted()) {
+					const allowed = allowForSession(toolName, perms ?? []);
+					perms = allowed.updates;
+					ui.notify(allowed.notice, "info");
+				} else if (notifyLabel) {
+					// Notify with the resolved pattern (label already previewed it)
 					ui.notify(`Saved: ${notifyLabel}`, "info");
 				}
 				return {
@@ -2306,6 +2326,7 @@ function resolveClaudeNativeToolsForPhase(gsdPhase: string | undefined): string[
 }
 
 export function autoInitClaudeCodeWorkflowMcp(cwd: string): void {
+	if (!isClaudeCodeProjectTrusted()) return;
 	const projectRoot = resolveWorkflowMcpProjectRoot(cwd);
 	try {
 		ensureProjectWorkflowMcpConfig(projectRoot);
@@ -2456,21 +2477,23 @@ function buildSdkSetup(
 	const preferences = loadProjectGSDPreferences(projectRoot);
 	const mcpConfig = preferences?.preferences.claude_code_mcp;
 
-	// Outside phases Claude Code loads the project's MCP servers itself, so GSD needs their
-	// names for duplicate detection and filtering. A phase uses only the servers GSD builds.
-	const discovered = gsdPhase ? [] : discoverMcpServerNames(projectRoot);
+	// Outside phases Claude Code loads the MCP servers of a trusted project itself, so GSD needs
+	// their names for duplicate detection and filtering. A phase, and any turn in a project
+	// without a yes, uses only the servers GSD builds.
+	const ownServersOnly = !!gsdPhase || !isClaudeCodeProjectTrusted();
+	const discovered = ownServersOnly ? [] : discoverMcpServerNames(projectRoot);
 	const injectedWorkflowServerName = defaultMcpServers.workflowServerName;
 	const injectedBrowserServerName = defaultMcpServers.browserServerName;
-	const projectWorkflowServerName = gsdPhase ? undefined : discoverWorkflowMcpServerName(projectRoot);
-	const projectBrowserServerName = gsdPhase ? undefined : discoverBrowserMcpServerName(projectRoot);
+	const projectWorkflowServerName = ownServersOnly ? undefined : discoverWorkflowMcpServerName(projectRoot);
+	const projectBrowserServerName = ownServersOnly ? undefined : discoverBrowserMcpServerName(projectRoot);
 	const workflowServerName = projectWorkflowServerName ?? injectedWorkflowServerName;
 	const browserServerName = projectBrowserServerName ?? injectedBrowserServerName;
 
 	// Non-strict (non-phase) sessions load ~/.claude/settings.json via settingSources
 	// including "user". If the user declared the same server names there, injecting them
 	// again via mcpServers causes duplicate registration and leaves MCP tools unavailable.
-	// Strict (gsdPhase) sessions set settingSources=[] so user settings are not loaded.
-	const userDiscovered = !gsdPhase ? discoverUserMcpServerNames() : [];
+	// Strict sessions ignore the servers in the user settings, so GSD's own must stay.
+	const userDiscovered = !ownServersOnly ? discoverUserMcpServerNames() : [];
 	const allDiscovered = discovered.length > 0 || userDiscovered.length > 0
 		? [...discovered, ...userDiscovered]
 		: discovered;
@@ -2529,16 +2552,17 @@ function buildSdkSetup(
 		: [];
 	const phaseUsesBrowserMcp = !gsdPhase || gsdPhase === "run-uat";
 	const allowedBrowserMcpTools = phaseUsesBrowserMcp ? browserMcpTools : [];
-	const sdkMcpServers = gsdPhase
+	const sdkMcpServers = ownServersOnly
 		? Object.fromEntries(
 				Object.entries(filteredMcpServers ?? {}).filter(([name]) => phaseUsesBrowserMcp || name !== browserServerName),
 			)
 		: filteredMcpServers;
-	// A phase gets exactly these MCP servers, also when none is left. Loading
-	// Claude Code settings at the same time can duplicate them and leave
+	// These turns get exactly these MCP servers, also when none is left. In a phase,
+	// loading Claude Code settings at the same time can duplicate them and leave
 	// allowed mcp__... tools with no registered backing tool.
-	const strictMcpConfig = !!gsdPhase;
-	const settingSources = strictMcpConfig ? [] : ["user", "project", "local"];
+	const strictMcpConfig = ownServersOnly;
+	const settingSources = gsdPhase ? [] : ownServersOnly ? ["user"] : ["user", "project", "local"];
+	const sessionSettings = ownServersOnly && !gsdPhase ? sessionPermissionSettings() : undefined;
 	const exactWorkflowMcpTools = resolveExactWorkflowMcpToolsForPhase(
 		gsdPhase,
 		workflowServerName,
@@ -2650,6 +2674,7 @@ function buildSdkSetup(
 		permissionMode,
 		allowDangerouslySkipPermissions: permissionMode === "bypassPermissions",
 		settingSources,
+		...(sessionSettings ? { settings: sessionSettings } : {}),
 		systemPrompt: { type: "preset", preset: "claude_code" },
 		disallowedTools,
 		...(allowedTools.length > 0 ? { allowedTools } : {}),
@@ -2684,7 +2709,7 @@ function buildSdkSetup(
 		),
 		stderr: sdkStderr,
 	};
-	if (!gsdPhase) {
+	if (!ownServersOnly) {
 		return {
 			options,
 			workflowServerName: workflowMcpServerNameFromAllowedTools(allowedTools),
@@ -2693,7 +2718,7 @@ function buildSdkSetup(
 	}
 	return {
 		options,
-		workflowServerName: exactWorkflowMcpTools.length > 0 ? workflowServerName : undefined,
+		workflowServerName: (gsdPhase ? exactWorkflowMcpTools : workflowMcpTools).length > 0 ? workflowServerName : undefined,
 		browserServerName: allowedBrowserMcpTools.length > 0 ? browserServerName : undefined,
 		...(phaseError ? { phaseError } : {}),
 	};
@@ -2831,6 +2856,7 @@ async function pumpSdkMessages(
 	let lastThinkingContent = "";
 	let milestoneStatusObservationRoot: string | undefined;
 	let milestoneStatusObservationToken: string | null = null;
+	let managedMcpError: string | undefined;
 	const clearMilestoneStatusObservation = (): void => {
 		if (!milestoneStatusObservationRoot || !milestoneStatusObservationToken) return;
 		const cleared = clearMilestoneStatusObservationTurn(
@@ -2863,6 +2889,11 @@ async function pumpSdkMessages(
 		const projectRoot = resolveWorkflowMcpProjectRoot(cwd);
 		autoInitClaudeCodeWorkflowMcp(cwd);
 		const gsdPhase = resolveGsdPhaseForSdk(context, projectRoot);
+		const projectTrusted = isClaudeCodeProjectTrusted();
+		if (!projectTrusted) {
+			if (hasManagedMcpFile()) throw new Error(managedMcpRefusal(gsdPhase));
+			if (!gsdPhase) announceUntrustedProject(uiContext);
+		}
 		const canUseToolHandler = createClaudeCodeCanUseToolHandler(uiContext);
 		// When no UI is available (headless / auto-mode), auto-approve all
 		// tool requests. This replaces the old bypassPermissions workaround.
@@ -2885,6 +2916,13 @@ async function pumpSdkMessages(
 				reasoning: options?.reasoning,
 				canUseTool: canUseToolFallback,
 				...(elicit ? { onElicitation: elicit } : {}),
+				...(projectTrusted ? {} : {
+					stderr: (data: string) => {
+						const sentence = managedMcpSentence(String(data));
+						if (sentence) managedMcpError = managedMcpRefusal(gsdPhase, sentence);
+						logClaudeCodeSdkStderr(data);
+					},
+				}),
 			},
 			// Catalog model metadata drives the additive thinking checks (#2437).
 			{
@@ -3807,7 +3845,7 @@ async function pumpSdkMessages(
 		clearMilestoneStatusObservation();
 		stream.push({ type: "error", reason: "error", error: fallback });
 	} catch (err) {
-		const errorMsg = err instanceof Error ? err.message : String(err);
+		const errorMsg = managedMcpError ?? (err instanceof Error ? err.message : String(err));
 		if (options?.signal?.aborted || isClaudeCodeAbortErrorMessage(errorMsg)) {
 			const abortedText = resolveClaudeCodeAbortedMessageText(errorMsg, lastTextContent);
 			clearMilestoneStatusObservation();

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -38,6 +38,7 @@ test("prepareWorkflowMcpForProject uses the selected unit model when session pro
 
   const result = prepareWorkflowMcpForProject(
     {
+      isProjectTrusted: () => true,
       model: { provider: "openai", baseUrl: "https://api.openai.com" },
       modelRegistry: {
         getProviderAuthMode: (provider: string) => provider === "claude-code" ? "externalCli" : "apiKey",
@@ -76,6 +77,7 @@ test("prepareWorkflowMcpForProject skips non-GSD projects (no .gsd dir)", () => 
 
   const result = prepareWorkflowMcpForProject(
     {
+      isProjectTrusted: () => true,
       model: { provider: "claude-code", baseUrl: "local://claude-code" },
       modelRegistry: {
         getProviderAuthMode: () => "externalCli",
@@ -101,6 +103,7 @@ test("prepareWorkflowMcpForProject warns with /gsd mcp init guidance when prep f
   const notifications: Array<{ message: string; level: "info" | "warning" | "error" | "success" }> = [];
   const result = prepareWorkflowMcpForProject(
     {
+      isProjectTrusted: () => true,
       model: { provider: "claude-code", baseUrl: "local://claude-code" },
       modelRegistry: {
         getProviderAuthMode: () => "externalCli",
@@ -117,6 +120,63 @@ test("prepareWorkflowMcpForProject warns with /gsd mcp init guidance when prep f
 
   assert.equal(result, null);
   rmSync(projectRoot, { recursive: true, force: true });
+});
+
+test("without a yes the start of a session and of a turn writes only into .gsd, with any provider", async (t) => {
+  const { registerHooks } = await import("../bootstrap/register-hooks.ts");
+  const { _flushDeferredContextMaintenanceForTest } = await import("../bootstrap/system-context.ts");
+  const { handleMcpStatus } = await import("../commands-mcp-status.ts");
+  const { closeDatabase } = await import("../gsd-db.ts");
+  const { _resetNotificationStore } = await import("../notification-store.ts");
+  const { setLogBasePath } = await import("../workflow-logger.ts");
+  const projectRoot = mkdtempSync(join(tmpdir(), "gsd-mcp-untrusted-"));
+  mkdirSync(join(projectRoot, ".gsd"));
+  const originalCwd = process.cwd();
+  const handlers = new Map<string, Array<(event: any, ctx?: any) => Promise<any> | any>>();
+  const pi = {
+    on(event: string, handler: (event: any, ctx?: any) => Promise<any> | any) {
+      handlers.set(event, [...(handlers.get(event) ?? []), handler]);
+    },
+    getActiveTools: () => [],
+    getAllTools: () => [],
+    setActiveTools() {},
+  };
+  t.after(async () => {
+    process.chdir(originalCwd);
+    // The turn leaves deferred work and an open database. Windows cannot remove an open file.
+    await _flushDeferredContextMaintenanceForTest();
+    closeDatabase();
+    // Both logs keep this folder. A warning of a later test would create it again.
+    _resetNotificationStore();
+    setLogBasePath("");
+    rmSync(projectRoot, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+  });
+  process.chdir(projectRoot);
+  registerHooks(pi as any, []);
+  // The GSD extension keeps its state and notification log in .gsd, with and without a yes.
+  const written = () => readdirSync(projectRoot).filter((name) => name !== ".gsd").sort();
+
+  for (const provider of ["claude-code", "openai"]) {
+    const notifications: string[] = [];
+    const ctx = {
+      cwd: projectRoot,
+      hasUI: false,
+      isProjectTrusted: () => false,
+      model: { provider },
+      modelRegistry: { getProviderAuthMode: () => "externalCli", isProviderRequestReady: () => true, getAvailable: () => [] },
+      getSystemPrompt: () => "",
+      ui: { notify: (message: string) => notifications.push(message), setWidget() {}, setStatus() {} },
+    } as any;
+    assert.equal(prepareWorkflowMcpForProject(ctx, projectRoot), null);
+    await handlers.get("session_start")![0]!({ type: "session_start", reason: "startup" }, ctx);
+    await handlers.get("before_agent_start")![0]!({ prompt: "hello", systemPrompt: "base" }, ctx);
+    assert.deepEqual(written(), []);
+    assert.doesNotMatch(notifications.join("\n"), /MCP Server Prepared/);
+  }
+
+  // The user asks for the files with this command.
+  await handleMcpStatus("init .", { isProjectTrusted: () => false, getSystemPrompt: () => "", ui: { notify() {} } } as any);
+  assert.deepEqual(written(), [".claude", ".mcp.json"]);
 });
 
 test("before_agent_start auto-prepares project workflow MCP for Claude Code CLI", async (t) => {
@@ -151,6 +211,7 @@ test("before_agent_start auto-prepares project workflow MCP for Claude Code CLI"
   await beforeAgentStart(
     { prompt: "hello", systemPrompt: "base" },
     {
+      isProjectTrusted: () => true,
       cwd: projectRoot,
       model: { provider: "claude-code", baseUrl: "local://claude-code" },
       modelRegistry: {

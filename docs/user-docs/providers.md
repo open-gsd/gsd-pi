@@ -89,7 +89,7 @@ If you already have a Claude Pro or Max subscription and want to use GSD's plann
 
 **Automatic setup (recommended):**
 
-For existing GSD projects, automatic MCP prep is provider-independent. When the project root already contains `.gsd/`, GSD writes or updates `.mcp.json` with the GSD workflow and `gsd-browser` MCP servers during startup, even if the current GSD session is using OpenAI, Codex, Cursor Agent, or another provider. This keeps the project ready for Claude Code or direct `claude` CLI use without dirtying ordinary non-GSD repositories.
+For existing GSD projects, automatic MCP prep is provider-independent. When the project root already contains `.gsd/`, GSD writes or updates `.mcp.json` with the GSD workflow and `gsd-browser` MCP servers during startup, even if the current GSD session is using OpenAI, Codex, Cursor Agent, or another provider. This keeps the project ready for Claude Code or direct `claude` CLI use without dirtying ordinary non-GSD repositories. In a project that you have not trusted, GSD does not write the file by itself.
 
 You can also trigger this manually from inside a GSD session:
 

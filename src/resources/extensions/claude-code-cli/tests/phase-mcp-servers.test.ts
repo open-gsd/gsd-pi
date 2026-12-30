@@ -16,6 +16,7 @@ import { awaitWorkflowMcpToolRegistration, isTerminalToolSurfaceError } from "..
 import { getRequiredWorkflowToolsForUnit } from "../../gsd/unit-tool-contracts.ts";
 import { clearMcpConfigCache } from "../../mcp-client/manager.ts";
 import { streamViaClaudeCode } from "../stream-adapter.ts";
+import { setClaudeCodeProjectTrusted } from "../untrusted-project.ts";
 
 const require = createRequire(import.meta.url);
 const sdkUrl = (path: string) => pathToFileURL(require.resolve(`@modelcontextprotocol/sdk/${path}`)).href;
@@ -28,6 +29,7 @@ const RESULT = {
 
 const savedEnv = { ...process.env };
 beforeEach(() => {
+	setClaudeCodeProjectTrusted(true);
 	for (const key of Object.keys(process.env)) {
 		if (/^GSD_(WORKFLOW_|BROWSER_|CLI_PATH|BIN_PATH|PROJECT_ROOT)/.test(key)) delete process.env[key];
 	}

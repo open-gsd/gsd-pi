@@ -490,6 +490,7 @@ describe("tiny milestone completion e2e (fake LLM)", () => {
 		const transcript = buildTranscript(source.snapshot.aggregateRevision, project.dir);
 		const result = gsdSync(
 			[
+				"--approve",
 				"headless",
 				"--output-format",
 				"stream-json",

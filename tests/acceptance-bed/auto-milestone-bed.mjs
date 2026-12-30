@@ -466,6 +466,7 @@ async function main() {
 	console.error("[bed] running headless auto (cap ~90s)...");
 	const result = gsd(
 		[
+			"--approve",
 			"headless",
 			"--output-format",
 			"stream-json",

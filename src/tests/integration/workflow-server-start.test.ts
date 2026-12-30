@@ -129,7 +129,7 @@ for (const setup of ["fresh", "existing", "letter-case"] as const) {
   test(`headless status starts the installed workflow server (${setup} setup)`, async (t) => {
     const { project, env, remove } = createProject(setup);
     t.after(remove);
-    const result = await runGsd(["headless", "status"], 60_000, env, project);
+    const result = await runGsd(["--approve", "headless", "status"], 60_000, env, project);
     assert.equal(result.code, 0, result.stderr);
     await waitForPreparation(project);
     await assertInstalledServerIsReady(project, setup);
@@ -141,7 +141,7 @@ const skip = process.platform === "linux" ? false : "needs the Linux script comm
 for (const setup of ["fresh", "existing"] as const) {
   test(`a terminal session starts the installed workflow server (${setup} setup)`, { skip }, async (t) => {
     const { project, env, remove } = createProject(setup);
-    const child = spawn("script", ["-qfec", `"${process.execPath}" "${loaderPath}"`, "/dev/null"], {
+    const child = spawn("script", ["-qfec", `"${process.execPath}" "${loaderPath}" --approve`, "/dev/null"], {
       cwd: project,
       env: { ...process.env, ...env },
       stdio: ["pipe", "ignore", "ignore"],
@@ -159,7 +159,7 @@ for (const setup of ["fresh", "existing"] as const) {
 
 test("an RPC session starts and checks the installed workflow server (letter-case setup)", async (t) => {
   const { project, env, remove } = createProject("letter-case");
-  const child = spawn(process.execPath, [loaderPath, "--mode", "rpc", "--no-session"], {
+  const child = spawn(process.execPath, [loaderPath, "--approve", "--mode", "rpc", "--no-session"], {
     cwd: project,
     env: { ...process.env, ...env },
     stdio: ["pipe", "pipe", "ignore"],
@@ -196,7 +196,7 @@ for (const inGitSubfolder of [false, true]) {
     for (const name of ["milestones", "runtime"]) mkdirSync(join(project, ".gsd", name), { recursive: true });
     const { cliPath, readStarts } = createRecordingInstallation(t);
 
-    const result = await runGsd(["headless", "status"], 60_000, { ...createHome(home), GSD_CLI_PATH: cliPath }, project);
+    const result = await runGsd(["--approve", "headless", "status"], 60_000, { ...createHome(home), GSD_CLI_PATH: cliPath }, project);
     assert.equal(result.code, 0, result.stderr);
     await waitForPreparation(project);
     const { mcpServers } = JSON.parse(readFileSync(join(project, ".mcp.json"), "utf-8"));
@@ -213,7 +213,7 @@ test("a rewritten configuration keeps the server that Claude Code selects", asyn
     mcpServers: { "gsd-workflow": server, gsd: server, railway: unrelatedServer },
   }));
 
-  const result = await runGsd(["headless", "status"], 60_000, env, project);
+  const result = await runGsd(["--approve", "headless", "status"], 60_000, env, project);
   assert.equal(result.code, 0, result.stderr);
   await waitForPreparation(project);
 

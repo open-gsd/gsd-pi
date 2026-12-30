@@ -150,9 +150,18 @@ If both files exist, server names are merged and the first definition found wins
 - `.mcp.json` for repo-shared MCP configuration you may want to commit
 - `.gsd/mcp.json` for local-only MCP configuration you do **not** want to share
 
-For existing GSD projects, GSD also auto-prepares the repo-shared `.mcp.json` on session startup. The auto-prep runs regardless of the selected model provider, but only when the project root already contains `.gsd/`; non-GSD repositories are left untouched. It writes the managed `gsd-workflow` entry and, unless `GSD_BROWSER_MCP_ENABLED=0`, the managed `gsd-browser` entry for external MCP clients such as Claude Code.
+For existing GSD projects, GSD also auto-prepares the repo-shared `.mcp.json` on session startup. The auto-prep runs regardless of the selected model provider, but only when the project root already contains `.gsd/`; non-GSD repositories and projects that you have not trusted are left untouched. It writes the managed `gsd-workflow` entry and, unless `GSD_BROWSER_MCP_ENABLED=0`, the managed `gsd-browser` entry for external MCP clients such as Claude Code.
 
-With Claude Code as the provider, a guided or automatic GSD phase uses the workflow and browser servers of the GSD installation. It does not use a workflow or browser server that the project configures itself. A chat outside a phase still does, and so do automatic steps that run with the chat options, such as quick tasks and parallel task runs.
+With Claude Code as the provider, a guided or automatic GSD phase uses the workflow and browser servers of the GSD installation. It does not use a workflow or browser server that the project configures itself. In a trusted project, a chat outside a phase still does, and so do automatic steps that run with the chat options, such as quick tasks and parallel task runs.
+
+In a project that you have not trusted, a chat with Claude Code and these automatic steps start with your own Claude Code settings only:
+
+- The project's Claude Code settings, hooks, MCP servers, skills and instruction files are off. Your own MCP servers and claude.ai connectors are off too. The workflow and browser servers of the GSD installation stay.
+- "Always Allow" counts only for the tool that GSD asks about, at most for this session, and is not saved.
+- GSD does not write `.mcp.json` or `.claude/settings.local.json` into the project. `/gsd mcp init` still does.
+- When an organisation manages the MCP servers of the computer with a `managed-mcp.json` file, Claude Code does not start, and GSD says why. In a GSD phase it does not start there with a yes either: choose another provider with `/gsd model`.
+
+GSD shows this once. To trust the project, answer `/trust` in a terminal and start `gsd` again. For one run, put the flag before the command: `gsd --approve`, or `gsd --approve headless status`. Project text that the model reads, and commands that it runs, are not limited by this.
 
 ### Supported transports
 
