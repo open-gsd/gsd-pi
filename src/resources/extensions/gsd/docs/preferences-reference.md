@@ -145,6 +145,8 @@ Diagnostics record the file path, scope (global/project), severity (error/warnin
 
 - `min_request_interval_ms`: number — minimum integer milliseconds between auto-mode LLM request dispatches. Non-integer values are rounded down (e.g., `1000.9 → 1000`). Use this to proactively slow auto-mode on rate-limited providers and reduce 429 errors. Set to `0` to disable. Default: `0` (disabled).
 
+- `stale_commit_threshold_minutes`: minutes since the last commit before doctor can snapshot tracked changes on the current branch. Use a non-negative safe integer. The default is `30`. Set `0` to disable these snapshots. `git.snapshots: false` takes precedence.
+
 - `git`: configures GSD's git behavior. All fields are optional — omit any to use defaults. Keys:
   - `auto_push`: boolean — automatically push commits to the remote after committing. Default: `false`.
   - `push_branches`: boolean — push the milestone branch to the remote after commits. Default: `false`.

@@ -291,7 +291,7 @@ export async function preDispatchHealthGate(basePath: string): Promise<PreDispat
   // create a safety snapshot so work isn't lost if the next unit crashes.
   try {
     if (isRepo) {
-      const prefs = loadEffectiveGSDPreferences()?.preferences ?? {};
+      const prefs = loadEffectiveGSDPreferences(basePath)?.preferences ?? {};
       // `git.snapshots: false` is the canonical toggle that disables WIP
       // snapshot commits — honour it before touching the threshold path (#4420).
       const snapshotsEnabled = prefs.git?.snapshots !== false;
