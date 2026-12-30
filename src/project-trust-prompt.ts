@@ -3,9 +3,11 @@ import { plainText } from './resources/shared/plain-text.js'
 import { decideProjectTrust, type ProjectTrust, type ProjectTrustFlag } from './resources/shared/project-trust.js'
 import { applyTrustAnswer, BARE_REPOSITORY, protectedProjectFiles, UNCHECKED_GIT } from './resources/shared/project-trust-files.js'
 
+const CLAUDE_CODE = 'Claude Code'
+
 /** Providers whose own program reads the files of a project by itself. */
 export const SELF_READING_PROVIDERS: ReadonlyMap<string, string> = new Map([
-  ['claude-code', 'Claude Code'],
+  ['claude-code', CLAUDE_CODE],
   ['cursor-agent', 'Cursor'],
   ['google-gemini-cli', 'Gemini CLI'],
   ['google-antigravity', 'Antigravity'],
@@ -33,9 +35,24 @@ export function questionText(files: string[], reader?: string): string {
   }
   if (files.includes(BARE_REPOSITORY)) lines.push('This folder is inside a bare Git repository. Its Git settings can run programs on your computer.')
   if (files.includes(UNCHECKED_GIT)) lines.push('GSD could not check the Git files of this folder. Git settings can run programs on your computer.')
-  if (reader) lines.push(`${reader} reads the files of this project by itself. GSD cannot limit that.`)
-  lines.push("A yes covers the project's extensions and settings and its commands.")
-  if (own.length > 0) lines.push("With a no, GSD skips the project's files.")
+  if (reader === CLAUDE_CODE) {
+    // GSD limits this program (claude-code-cli/untrusted-project.ts).
+    lines.push(
+      "Without a yes, Claude Code does not load this project's Claude Code settings, hooks, skills and MCP servers.",
+      'It then also does not load your own MCP servers and claude.ai connectors.',
+      'With a yes, Claude Code can load these in a chat outside a GSD phase without asking GSD.',
+    )
+  } else if (reader) {
+    lines.push(
+      `${reader} reads the files of this project by itself. GSD cannot limit that.`,
+      `Without a yes, GSD does not start ${reader} for a turn in this project.`,
+    )
+  }
+  lines.push(
+    "A yes covers the project's extensions and settings and its commands.",
+    'GSD needs separate approval to use each project MCP server. A no stops them too.',
+  )
+  if (own.length > 0) lines.push('With a no, GSD skips the GSD files listed above.')
   if (own.length < files.length) lines.push('With a no, Git does not use a bare repository here.')
   return lines.join('\n')
 }

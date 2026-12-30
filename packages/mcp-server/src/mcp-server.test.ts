@@ -347,6 +347,43 @@ describe('SessionManager', () => {
     assert.deepEqual(sm.lastClient.prompted, ['/gsd auto --resume']);
   });
 
+  it('a session gets the answer about the project of the run that started this server', async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'mcp-session-trust-'));
+    const manager = new SessionManager();
+    delete process.env.GSD_NO_FROM_PARENT;
+    const serverArgv = process.argv;
+    t.after(async () => {
+      process.argv = serverArgv;
+      await manager.cleanup();
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    });
+    const scriptPath = join(dir, 'agent.cjs');
+    writeFileSync(scriptPath, `
+      require('node:fs').writeFileSync('start.json', JSON.stringify({ args: process.argv.slice(2), marked: process.env.GSD_NO_FROM_PARENT }));
+      require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
+        const { id } = JSON.parse(line);
+        if (id) console.log(JSON.stringify({ type: 'response', id, success: true, data: { protocolVersion: 2, sessionId: 'session', capabilities: {} } }));
+      });
+    `);
+    for (const [index, [serverArgs, sessionArgs]] of ([
+      [[], []],
+      [['--no-approve'], ['--no-approve']],
+      [['--approve-for', dir], ['--approve-for', dir]],
+      [['--approve-for', `commands:${dir}`], ['--approve-for', `commands:${dir}`]],
+      [['--approve-for', `empty:${dir}`], ['--approve-for', `empty:${dir}`]],
+      [['--approve-for', dir, '--no-approve'], ['--no-approve']],
+      [['--approve-for'], []],
+    ] as const).entries()) {
+      const project = join(dir, `project-${index}`);
+      mkdirSync(project);
+      process.argv = [...serverArgv.slice(0, 2), ...serverArgs];
+      await manager.startSession(project, { cliPath: scriptPath });
+      const no = sessionArgs[0] === '--no-approve';
+      assert.deepEqual(JSON.parse(readFileSync(join(project, 'start.json'), 'utf8')),
+        { args: ['--mode', 'rpc', ...sessionArgs], ...(no ? { marked: '1' } : {}) });
+    }
+  });
+
   it('startSession delegates rpc mode to RpcClient exactly once', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'mcp-session-argv-'));
     const argvPath = join(dir, 'argv.json');

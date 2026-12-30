@@ -1,8 +1,8 @@
 /** The one text that says which project files a start skipped, why, and with which model it runs. */
 import { writeSync } from 'node:fs'
 import { plainText } from './plain-text.js'
-import { isProjectTrusted, projectTrust, type ProjectTrust } from './project-trust.js'
-import { protectedProjectFiles } from './project-trust-files.js'
+import { INHERITED_NO, isProjectTrusted, projectRefusal, projectTrust, type ProjectTrust } from './project-trust.js'
+import { projectMcpFiles, protectedProjectFiles } from './project-trust-files.js'
 
 /**
  * `used`: a request with this model was made. `selected`: no request yet.
@@ -33,13 +33,18 @@ export function messageModel(message: unknown): NoticeModel | undefined {
   return { state: 'used', name: selected.name }
 }
 
-function reason({ root, source, error, commandsOnly }: ProjectTrust): string {
+/** Why the project is not trusted, and how to change that. */
+export function trustReason({ root, source, error, commandsOnly }: ProjectTrust): string {
   const folder = plainText(root)
   // The flag stands before a command word, as in `gsd --approve headless status`.
   const once = 'use gsd --approve ... for one run.'
   if (commandsOnly && source !== 'empty') return `your yes for ${folder} came after the start and counts here only for its commands. Start gsd there again, or ${once}`
   switch (source) {
-    case 'run': return '--no-approve was given.'
+    case 'run':
+      // `gsd headless`, subagents and the MCP server also pass a saved no on as this flag.
+      return process.env.GSD_HEADLESS === '1' || process.env.GSD_SUBAGENT_CHILD === '1' || process.env.GSD_NO_FROM_PARENT === '1'
+        ? INHERITED_NO
+        : '--no-approve was given.'
     case 'saved': return `you answered no for ${folder}. To change it, type /trust in gsd there, or ${once}`
     case 'never': return `there is no answer for ${folder}, and your setting defaultProjectTrust is "never". Type /trust in gsd there, or ${once}`
     case 'unreadable': return `cannot read the saved trust answers: ${plainText((error ?? '').replace(/\s+/g, ' '))}.`
@@ -74,7 +79,9 @@ export function skippedProjectFiles(folder: string, settingsFolder = folder): Sk
   const trust = projectTrust(folder)
   if (!trust || isProjectTrusted(folder)) return undefined
   const settings = protectedProjectFiles(settingsFolder).filter((name) => name === '.gsd/settings.json')
-  const files = [...new Set([...settings, ...protectedProjectFiles(folder)])]
+  // Without an answer, MCP servers still ask one by one. Only a no skips them.
+  const servers = projectRefusal(folder) ? projectMcpFiles(folder).map((name) => `MCP servers in ${name}`) : []
+  const files = [...new Set([...settings, ...protectedProjectFiles(folder), ...servers])]
   return files.length > 0 ? { files, trust } : undefined
 }
 
@@ -97,7 +104,7 @@ export function projectNotice(skipped: SkippedProjectFiles | undefined, model?: 
   if (!skipped) return undefined
   const { files, trust } = skipped
   const end = model && files.some((name) => MODEL_FILES.includes(name)) ? modelSentence(model) : ''
-  return `[gsd] Project files skipped (${files.join(', ')}): ${reason(trust)}${end}`
+  return `[gsd] Project files skipped (${files.join(', ')}): ${trustReason(trust)}${end}`
 }
 
 /**

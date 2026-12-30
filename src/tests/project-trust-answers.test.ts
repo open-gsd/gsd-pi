@@ -6,13 +6,13 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test, type TestContext } from 'node:test'
-import { questionText, TRUST_OPTIONS } from '../project-trust-prompt.ts'
+import { questionText, SELF_READING_PROVIDERS, TRUST_OPTIONS } from '../project-trust-prompt.ts'
 import { registerTrust, TRUST_FORGET, TRUST_NO, TRUST_YES } from '../resources/extensions/gsd/commands-trust.ts'
 import { _createMilestoneWorktree } from '../resources/extensions/gsd/parallel-orchestrator.ts'
 import { _createSliceWorktreeForTest } from '../resources/extensions/gsd/slice-parallel-orchestrator.ts'
 import { reportWorkerProjectNotice } from '../resources/extensions/gsd/worker-project-notice.ts'
 import { _resetLogs, peekLogs } from '../resources/extensions/gsd/workflow-logger.ts'
-import { recordSkippedProjectFiles, skippedProjectFiles } from '../resources/shared/project-notice.ts'
+import { projectNotice, recordSkippedProjectFiles, skippedProjectFiles } from '../resources/shared/project-notice.ts'
 import { BARE_REPOSITORY, protectedProjectFiles, UNCHECKED_GIT } from '../resources/shared/project-trust-files.ts'
 import { answerProjectTrust, decideProjectTrust, projectTrust } from '../resources/shared/project-trust.ts'
 import { handleExtensionUIRequest } from '../headless-ui.ts'
@@ -222,9 +222,64 @@ test('headless mode picks none of the answers by itself', () => {
   }
 })
 
+test('only after a no, the notice names the files with MCP servers of the project', (t) => {
+  const { base, home, agent, root, write } = setup(t)
+  const demo = { command: 'demo' }
+  const servers = (path: string, mcpServers: object) => write(path, JSON.stringify({ mcpServers }))
+  for (const [name, config, flag, files] of [
+    ['no', { demo }, false, ['MCP servers in .mcp.json']],
+    ['no-answer', { demo }, undefined, undefined],
+    ['yes', { demo }, true, undefined],
+    ['own-servers', { 'gsd-workflow': demo, 'gsd-browser': demo, off: { ...demo, disabled: true } }, false, undefined],
+  ] as const) {
+    const folder = join(base, name)
+    mkdirSync(join(folder, '.gsd'), { recursive: true })
+    servers(join(folder, '.mcp.json'), config)
+    decideProjectTrust({ folder, agentDir: agent, flag })
+    assert.deepEqual(skippedProjectFiles(folder)?.files, files, name)
+    assert.deepEqual(protectedProjectFiles(folder), [], name)
+  }
+
+  // Two entries with one name: the first one counts, also when it is disabled.
+  const twice = join(base, 'twice')
+  servers(join(twice, '.mcp.json'), { demo: { ...demo, disabled: true } })
+  servers(join(twice, '.gsd', 'mcp.json'), { demo })
+  decideProjectTrust({ folder: twice, agentDir: agent, flag: false })
+  assert.equal(skippedProjectFiles(twice), undefined)
+  servers(join(twice, '.gsd', 'mcp.json'), { demo, second: demo })
+  assert.deepEqual(skippedProjectFiles(twice)?.files, ['MCP servers in .gsd/mcp.json'])
+
+  servers(join(root, '.gsd', 'mcp.json'), { demo })
+  write(join(root, '.gsd', 'settings.json'), '{}')
+  decideProjectTrust({ folder: root, agentDir: agent, defaultProjectTrust: 'never' })
+  assert.match(projectNotice(skippedProjectFiles(root)) ?? '', /^\[gsd\] Project files skipped \(\.gsd\/settings\.json, MCP servers in \.gsd\/mcp\.json\): there is no answer for /)
+
+  servers(join(home, '.gsd', 'mcp.json'), { demo })
+  decideProjectTrust({ folder: home, agentDir: agent, flag: false })
+  assert.equal(skippedProjectFiles(home), undefined, "the user's own file")
+})
+
 test('the question names the files and the program that reads by itself', () => {
+  assert.match(questionText(['.gsd/settings.json']), /\nGSD needs separate approval to use each project MCP server\. A no stops them too\.\n/)
   assert.match(questionText(['.gsd/settings.json', '.gsd/extensions']), /its own GSD files: \.gsd\/settings\.json, \.gsd\/extensions\n/)
-  assert.match(questionText([], 'Cursor'), /^Cursor reads the files of this project by itself/)
+})
+
+test('the question says what a program that reads by itself does without a yes', () => {
+  const servers = [
+    "A yes covers the project's extensions and settings and its commands.",
+    'GSD needs separate approval to use each project MCP server. A no stops them too.',
+  ]
+  for (const name of SELF_READING_PROVIDERS.values()) {
+    const expected = name === 'Claude Code' ? [
+      "Without a yes, Claude Code does not load this project's Claude Code settings, hooks, skills and MCP servers.",
+      'It then also does not load your own MCP servers and claude.ai connectors.',
+      'With a yes, Claude Code can load these in a chat outside a GSD phase without asking GSD.',
+    ] : [
+      `${name} reads the files of this project by itself. GSD cannot limit that.`,
+      `Without a yes, GSD does not start ${name} for a turn in this project.`,
+    ]
+    assert.deepEqual(questionText([], name).split('\n'), [...expected, ...servers])
+  }
 })
 
 test('the question about a Git repository names no GSD files', () => {
@@ -235,7 +290,7 @@ test('the question about a Git repository names no GSD files', () => {
     assert.equal(/its own GSD files|GSD skips/.test(alone), false, alone)
     const both = questionText(['.gsd/settings.json', name])
     assert.match(both, /^This project brings its own GSD files: \.gsd\/settings\.json\n/)
-    assert.match(both, /\nWith a no, GSD skips the project's files\.\nWith a no, Git does not use a bare repository here\.$/)
+    assert.match(both, /\nWith a no, GSD skips the GSD files listed above\.\nWith a no, Git does not use a bare repository here\.$/)
   }
 })
 

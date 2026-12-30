@@ -22,7 +22,8 @@ const HOW_TO_TRUST = "To trust it, answer /trust in a terminal and start gsd aga
 	+ "For one run, put --approve before the command: gsd --approve, or gsd --approve headless ...";
 
 const NOTICE = "You have not trusted this project. Claude Code runs here without the project's Claude Code settings, hooks, "
-	+ "MCP servers, skills and instruction files, and without your own MCP servers and claude.ai connectors. "
+	+ "MCP servers and skills, and without your own MCP servers and claude.ai connectors. "
+	+ "GSD can still put project instructions from AGENTS.md or CLAUDE.md into the prompt, even after a no. "
 	+ `"Always Allow" counts for this session at most. ${HOW_TO_TRUST}`;
 
 // Extensions can be loaded more than once in a process. The notice comes once.

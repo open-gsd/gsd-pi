@@ -12,7 +12,7 @@ import { PROJECT_YES_REFUSAL } from "@opengsd/contracts";
 
 import { isPresent } from "../../shared/git-limits.js";
 import { plainText } from "../../shared/plain-text.js";
-import { commandsDecision, commandsTrust, type ChangedProject } from "../../shared/project-trust.js";
+import { commandsDecision, commandsTrust, INHERITED_NO, type ChangedProject } from "../../shared/project-trust.js";
 import { buildScriptCommand, detectPackageManager, readPackageFile } from "./package-manager.js";
 
 export interface ProjectCommand {
@@ -69,7 +69,7 @@ function howToAllow(trust: ReturnType<typeof commandsTrust>): string {
   switch (trust?.savedNo ? "saved" : trust?.source) {
     case undefined: return OTHER_PROJECT;
     case "saved": return `The saved answer${trust?.answerOf ? ` for ${plainText(trust.answerOf)}` : ""} is no. To change it, type /trust in a terminal in that folder. ${AGAIN} ${ONE_RUN}`;
-    case "run": return `${process.env.GSD_NO_FROM_PARENT === "1" ? "This session inherited a no from the run that started it." : "--no-approve was given for this run."} To see or change the saved answer, type /trust in a terminal in that folder.`;
+    case "run": return `${process.env.GSD_NO_FROM_PARENT === "1" ? INHERITED_NO : "--no-approve was given for this run."} To see or change the saved answer, type /trust in a terminal in that folder.`;
     case "never": return `Your setting defaultProjectTrust is "never". Start gsd in that folder in a terminal, type /trust and answer yes. ${AGAIN} ${ONE_RUN}`;
     case "unreadable": return `The saved answers cannot be read: ${plainText(trust?.error ?? "")}. Repair that file. ${AGAIN} ${ONE_RUN}`;
     case "none": return "GSD found no project that a yes could belong to, so --approve has no effect here.";

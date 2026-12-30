@@ -504,7 +504,7 @@ describe('project settings and resources', { concurrency: 3 }, () => {
       rmSync(setup.gsd, { recursive: true })
       const first = await setup.run(['--model', `${provider}/example`, ...setup.session], true, undefined, { [question]: '\r' })
       assert.equal(first.code, 0, first.stdout)
-      assert.ok(first.stdout.includes(`${name} reads the files of this project by itself.`), first.stdout)
+      assert.ok(first.stdout.includes(name === 'Claude Code' ? 'Without a yes, Claude Code does not load' : `Without a yes, GSD does not start ${name}`), first.stdout)
       assert.equal(first.stdout.includes('This project brings'), false)
       assert.deepEqual(setup.trust(), { [setup.project]: false })
       const second = await setup.run(['--model', `${provider}/example`, ...setup.session], true)
@@ -519,10 +519,10 @@ describe('project settings and resources', { concurrency: 3 }, () => {
     setup.write(join(setup.gsd, 'settings.json'), { defaultProvider: 'claude-code' })
     const byProject = await setup.run(setup.session, true, question)
     assert.ok(byProject.stdout.includes('its own GSD files: .gsd/settings.json'), byProject.stdout)
-    assert.equal(byProject.stdout.includes('Claude Code reads'), false)
+    assert.equal(byProject.stdout.includes('Claude Code'), false)
     setup.write(join(setup.agent, 'settings.json'), { defaultProvider: 'claude-code', defaultModel: 'example' })
     const byUser = await setup.run(setup.session, true, question)
-    assert.ok(byUser.stdout.includes('Claude Code reads the files of this project by itself.'), byUser.stdout)
+    assert.ok(byUser.stdout.includes('Without a yes, Claude Code does not load'), byUser.stdout)
   })
 
   for (const [flags, expected] of [[['--approve'], true], [['--no-approve'], false]] as const) {

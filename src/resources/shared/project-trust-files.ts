@@ -76,6 +76,29 @@ export function protectedProjectFiles(folder: string): string[] {
 }
 
 /**
+ * Config files of the project that bring MCP servers, as fixed names. They need no
+ * yes, because each server asks itself. Servers that GSD sets up in every project,
+ * disabled servers and the user's own file do not count. Of two entries with one
+ * name only the first counts, also when it is disabled, as in the MCP client.
+ */
+export function projectMcpFiles(folder: string): string[] {
+  const own = [process.env.GSD_WORKFLOW_MCP_NAME?.trim() || 'gsd-workflow', process.env.GSD_BROWSER_MCP_NAME?.trim() || 'gsd-browser']
+  const seen = new Set<string>()
+  return ['.mcp.json', '.gsd/mcp.json'].filter((name) => {
+    const path = join(folder, name)
+    if (isSameFolder(path, join(gsdHome(), 'mcp.json'))) return false
+    try {
+      const { mcpServers, servers } = JSON.parse(readFileSync(path, 'utf8'))
+      return Object.entries<{ disabled?: unknown } | null>(mcpServers ?? servers ?? {})
+        .filter(([server, config]) => config && typeof config === 'object' && !seen.has(server) && seen.add(server))
+        .some(([server, config]) => config?.disabled !== true && !own.includes(server))
+    } catch {
+      return false
+    }
+  })
+}
+
+/**
  * Saved folders with a no that differ from `root` only in letter case. Such a no
  * also counts for `root`, and wins over its yes.
  */

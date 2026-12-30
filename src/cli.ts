@@ -543,13 +543,14 @@ async function printProjectNotice(skipped?: SkippedProjectFiles): Promise<string
 /**
  * The settings for the model checks at startup. They repair a saved default model
  * that does not exist. Without the settings of the project, the model of this run
- * can differ from the user's choice. Then the repair is for this run only.
+ * can differ from the user's choice. Then the repair is for this run only. A project
+ * without anything but MCP servers has no say about the model.
  */
 function startupModelSettings(settings: SettingsManagerInstance, skipped: SkippedProjectFiles | undefined): {
   settings: Parameters<typeof validateConfiguredModel>[1]
   saves: boolean
 } {
-  if (!skipped) return { settings, saves: true }
+  if (!skipped?.files.some((name) => !name.startsWith('MCP servers in '))) return { settings, saves: true }
   return {
     settings: {
       getDefaultProvider: () => settings.getDefaultProvider(),

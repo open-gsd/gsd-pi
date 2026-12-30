@@ -8,7 +8,7 @@
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import dns from "node:dns";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -333,13 +333,29 @@ test("the question shows the destination and the names, and no value", async (t)
 	assert.deepEqual(project.lookups, []);
 });
 
-test("the question names the user's own server that the project server hides", async (t) => {
-	const project = setUp(t);
-	project.configureUser({ url: "https://own-host.test/mcp" }, "Demo");
-	project.configure({ url: "https://demo-host.test/mcp" });
-	const { questions } = await runTool("mcp_discover", () => false);
-	assert.ok(questions[0]?.includes(`It is used instead of your own server "Demo" from ${join(project.homeDir, "mcp.json")}.`));
-});
+for (const [kind, entry] of Object.entries({ HTTP: { url: "https://demo-host.test/mcp" }, stdio: { command: "demo-command" } })) {
+	test(`the question for a ${kind} server names the user's own server that it hides`, async (t) => {
+		const project = setUp(t);
+		const hidden = `It is used instead of your own server "demo" from ${join(project.homeDir, "mcp.json")}.`;
+		const ask = async () => (await runTool("mcp_discover", () => false)).questions.join("\n---\n");
+		project.configure(entry);
+		project.configureUser({ url: "https://own-host.test/mcp" });
+		assert.ok((await ask()).split("\n").includes(hidden));
+		project.configureUser({ url: "https://own-host.test/mcp" }, "Demo");
+		assert.doesNotMatch(await ask(), /instead of your own/, "another letter case hides nothing");
+	});
+
+	test(`the question for a ${kind} server of the home folder does not say that it hides itself`, async (t) => {
+		const project = setUp(t);
+		project.configureLocal(entry);
+		const link = join(project.homeDir, "link");
+		symlinkSync(join(project.projectDir, ".gsd"), link, "junction");
+		process.env.GSD_HOME = link;
+		const { questions } = await runTool("mcp_discover", () => false);
+		assert.equal(questions.length, 1);
+		assert.doesNotMatch(questions[0]!, /instead of your own/);
+	});
+}
 
 test("only the user can read the file with the approvals", { skip: process.platform === "win32" }, async (t) => {
 	const project = setUp(t);

@@ -21,6 +21,7 @@ import {
 } from "../commands-mcp-status.ts";
 import { clearMcpConfigCache, getMcpServerConfig } from "../../mcp-client/manager.ts";
 import { persistStdioTrust } from "../../mcp-client/stdio-trust-store.ts";
+import { decideProjectTrust } from "../../../shared/project-trust.ts";
 
 // ─── formatMcpStatusReport ──────────────────────────────────────────────────
 
@@ -262,6 +263,49 @@ describe("handleMcpStatus", () => {
     assert.match(check!, /Status: +not approved/);
     for (const report of [check, connection, discovery]) assert.match(report!, /run mcp_discover for "demo" once/);
     assert.equal(existsSync(startedPath), false);
+  });
+
+  test("shows the servers of a project with a no as skipped", async (t) => {
+    const previousGsdHome = process.env.GSD_HOME;
+    const originalCwd = process.cwd();
+    const projectDir = mkdtempSync(join(tmpdir(), "gsd-mcp-status-project-"));
+    const gsdHomeDir = mkdtempSync(join(tmpdir(), "gsd-mcp-status-home-"));
+    t.after(() => {
+      process.chdir(originalCwd);
+      if (previousGsdHome === undefined) delete process.env.GSD_HOME;
+      else process.env.GSD_HOME = previousGsdHome;
+      rmSync(projectDir, { recursive: true, force: true });
+      rmSync(gsdHomeDir, { recursive: true, force: true });
+      clearMcpConfigCache();
+    });
+    process.env.GSD_HOME = gsdHomeDir;
+    mkdirSync(join(projectDir, ".gsd"));
+    process.chdir(projectDir);
+    writeFileSync(join(projectDir, ".mcp.json"), JSON.stringify({
+      mcpServers: {
+        demo: { command: process.execPath, args: ["server.cjs"] },
+        web: { url: "http://127.0.0.1:9/mcp" },
+        unset: { command: process.execPath, env: { VALUE: "${GSD_MCP_STATUS_UNSET}" } },
+      },
+    }));
+    decideProjectTrust({ folder: projectDir, agentDir: join(gsdHomeDir, "agent"), flag: false });
+    clearMcpConfigCache();
+    const messages: string[] = [];
+    const ctx = {
+      getSystemPrompt: () => "",
+      ui: { notify: (text: string) => messages.push(text) },
+    } as unknown as ExtensionCommandContext;
+
+    for (const command of ["status", "check demo", "check web", "check unset"]) await handleMcpStatus(command, ctx);
+
+    const [status, ...checks] = messages;
+    assert.match(status!, /○ demo \(stdio\) — skipped\n/);
+    assert.match(status!, /○ web \(http\) — skipped\n/);
+    assert.match(status!, /○ unset \(stdio\) — skipped — 1 warning\(s\)\n/);
+    assert.match(status!, /Skipped: this project is not trusted\. \/gsd mcp check <server> says why\./);
+    assert.doesNotMatch(status!, /[Nn]ot approved/);
+    for (const check of checks) assert.match(check, /Status: +skipped\n +Reason: +MCP server .* is skipped: --no-approve was given\./);
+    assert.match(checks[2]!, /Warnings:\n +- env\.VALUE .*GSD_MCP_STATUS_UNSET/);
   });
 
   test("shows a project HTTP server without an approval and does not contact it", async (t) => {

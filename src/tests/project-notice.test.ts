@@ -283,6 +283,29 @@ describe('the global settings', { concurrency: 2 }, () => {
     assert.ok(result.stderr.includes('the saved default was rewritten to local/user-model'), result.stderr)
     assert.equal(settings().defaultModel, 'user-model')
   })
+
+  test('are repaired as before when only MCP servers were skipped', async (t) => {
+    const { base, run, write, settings } = setup(t, { url: await startModel(t), settings: cases['a saved model that is gone'] })
+    const root = join(base, 'servers')
+    write(join(root, '.mcp.json'), { mcpServers: { demo: { command: 'demo' } } })
+    const result = await run(root, [loader, '--no-approve', '-p', 'hello'])
+    assert.equal(result.code, 0, result.stderr)
+    assert.deepEqual(result.notices, ['[gsd] Project files skipped (MCP servers in .mcp.json): --no-approve was given.'])
+    assert.ok(result.stderr.includes('the saved default was rewritten to local/user-model'), result.stderr)
+    assert.equal(settings().defaultModel, 'user-model')
+  })
+
+  test('count for a project that headless mode decides about first', async (t) => {
+    const { base, run, write } = setup(t, { settings: { defaultProjectTrust: 'never' } })
+    const root = join(base, 'servers')
+    mkdirSync(join(root, '.gsd'), { recursive: true })
+    write(join(root, '.mcp.json'), { mcpServers: { demo: { command: 'demo' } } })
+    const { stderr, notices } = await run(root, ['--input-type=module', '-e',
+      `const { parseHeadlessArgs, runHeadless } = await import(${JSON.stringify(headless)})
+      await runHeadless(parseHeadlessArgs(['node', 'gsd', 'headless', 'doctor']))`])
+    assert.equal(notices.length, 1, stderr)
+    assert.match(notices[0]!, /^\[gsd\] Project files skipped \(MCP servers in \.mcp\.json\): there is no answer for .*"never"/)
+  })
 })
 
 describe('a program that connects after the start', { concurrency: 2 }, () => {
@@ -386,6 +409,59 @@ describe('a program that connects after the start', { concurrency: 2 }, () => {
       assert.equal(client.getInstructions(), saved ? undefined : `[gsd] ${undecided(root)}`)
       assert.equal(stderr.includes('Project files skipped'), !saved)
       assert.equal(ran(), saved === true)
+    })
+  }
+
+  // The answer of the server is fixed at its start, also when the saved one changes to a yes.
+  for (const [title, flags, saved, expected, reason] of [
+    ['no answer', [], undefined, [], ' is not trusted.'],
+    ['--approve', ['--approve'], undefined, ['--approve-for', 'ROOT'], undefined],
+    // Neither is a yes for the files of the project: the session says that it skips them.
+    ['a yes for commands only', ['--approve-for', 'commands:ROOT'], undefined, ['--approve-for', 'commands:ROOT'], 'counts here only for its commands.'],
+    ['the automatic yes of an empty project', ['--approve-for', 'empty:ROOT'], undefined, ['--approve-for', 'empty:ROOT'], 'uses none of its files.'],
+    ['--no-approve', ['--no-approve'], true, ['--no-approve'], ': This session inherited a no from the run that started it.'],
+    ['a saved no', [], false, ['--no-approve'], ': This session inherited a no from the run that started it.'],
+  ] as const) {
+    test(`gsd --mode mcp gives its answer to a session (${title})`, async (t) => {
+      const { base, agent, project, env, write, atEnd } = setup(t, { saved })
+      const root = project('app')
+      const other = project('other')
+      const named = (list: readonly string[]) => list.map((arg) => arg.replace('ROOT', () => root))
+      // Notes its arguments and becomes the real session.
+      const child = join(base, 'session.cjs')
+      const calls = join(base, 'calls.jsonl')
+      write(child, `require('node:fs').appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ pid: process.pid, args: process.argv.slice(2) }) + '\\n')
+import(${JSON.stringify(pathToFileURL(loader).href)})\n`)
+      const sessions = () => existsSync(calls)
+        ? readFileSync(calls, 'utf8').trim().split('\n').map((line) => JSON.parse(line) as { pid: number; args: string[] }) : []
+      // The sessions do not end with their server.
+      atEnd(async () => {
+        for (const { pid } of sessions()) {
+          try {
+            process.kill(pid, 'SIGKILL')
+            while (process.kill(pid, 0)) await new Promise((done) => setTimeout(done, 20))
+          } catch {
+            // It has ended.
+          }
+        }
+      })
+      const client = new Client({ name: 'test', version: '1.0.0' })
+      atEnd(() => client.close())
+      await client.connect(new StdioClientTransport({
+        command: process.execPath, args: [loader, ...named(flags), '--mode', 'mcp'], cwd: root, env: { ...env, GSD_CLI_PATH: child }, stderr: 'ignore',
+      }))
+      if (saved === false) write(join(agent, 'trust.json'), { [root]: true })
+      const start = async (projectDir: string) => {
+        const { content } = await client.callTool({ name: 'gsd_execute', arguments: { projectDir, command: '/gsd status' } })
+        return JSON.parse((content as Array<{ text: string }>)[0].text) as { sessionId: string; projectNotice?: string }
+      }
+      const { projectNotice } = await start(root)
+      // A yes for one run is not for another project. A no is.
+      await start(other)
+      const args = (list: readonly string[]) => ['--mode', 'rpc', ...named(list)]
+      assert.deepEqual(sessions().map((session) => session.args), [args(expected), args(expected.length === 1 ? expected : [])])
+      if (reason) assert.ok(projectNotice?.includes(reason), projectNotice)
+      else assert.equal(projectNotice, undefined)
     })
   }
 

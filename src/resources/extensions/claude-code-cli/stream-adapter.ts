@@ -106,6 +106,7 @@ import {
 	MILESTONE_STATUS_OBSERVATION_PENDING_SOURCE_REVISION,
 } from "../gsd/milestone-status-observation-context.js";
 import { resolveUokFlags } from "../gsd/uok/flags.js";
+import { projectTrustChildArgs } from "../../shared/project-trust.js";
 import { findWindowsPrograms, userCommandEnv, type WindowsProgramLookup } from "../../shared/windows-program-lookup.js";
 import { hasBrowserContractPrefix } from "../shared/browser-contract.js";
 import { OTHER_OPTION_LABEL, questionSelectOptions } from "../shared/question-routing.js";
@@ -2266,8 +2267,22 @@ interface GsdMcpServers {
 	workflowServerError?: string;
 }
 
-/** The definitions that GSD builds itself, from its own installation. */
-function buildGsdMcpServers(projectRoot: string): GsdMcpServers {
+/**
+ * The definitions that GSD builds itself, from its own installation. The workflow server also
+ * gets the answer of this process for `sessionFolder`, for the sessions that it starts. That
+ * folder can be a project of its own below `projectRoot`. Never write the answer to `.mcp.json`:
+ * the file outlives this process.
+ */
+function buildGsdMcpServers(projectRoot: string, sessionFolder: string): GsdMcpServers {
+	const built = findGsdMcpServers(projectRoot);
+	const name = built.workflowServerName;
+	const trustArgs = projectTrustChildArgs(sessionFolder);
+	if (!name || trustArgs.length === 0) return built;
+	const server = built.servers[name] as { args?: string[] };
+	return { ...built, servers: { ...built.servers, [name]: { ...server, args: [...(server.args ?? []), ...trustArgs] } } };
+}
+
+function findGsdMcpServers(projectRoot: string): GsdMcpServers {
 	try {
 		return buildProjectGsdMcpServers(projectRoot);
 	} catch (error) {
@@ -2471,7 +2486,7 @@ function buildSdkSetup(
 	// Claude Code runs in the milestone worktree for file/shell work, but workflow MCP
 	// config (.mcp.json) and server discovery live at the project root.
 	const projectRoot = resolveWorkflowMcpProjectRoot(sdkCwd);
-	const defaultMcpServers = buildGsdMcpServers(projectRoot);
+	const defaultMcpServers = buildGsdMcpServers(projectRoot, sdkCwd);
 	const permissionMode = overrides?.permissionMode ?? "bypassPermissions";
 
 	const preferences = loadProjectGSDPreferences(projectRoot);

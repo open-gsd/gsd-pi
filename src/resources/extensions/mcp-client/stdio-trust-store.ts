@@ -23,7 +23,7 @@ function trustStorePath(): string {
 }
 
 /** One spelling per folder: links, Windows letter case and short names give the same path. */
-function nativeRealPath(path: string): string {
+export function nativeRealPath(path: string): string {
 	const absolute = resolve(path);
 	try {
 		return realpathSync.native(absolute);
@@ -121,7 +121,7 @@ export function trustRequiredMessage(config: ManagedMcpServerConfig): string {
 	const name = plainText(config.name);
 	const kind = config.transport === "http" ? "HTTP server" : "stdio command";
 	return `MCP server "${name}" is a ${config.sourceKind} ${kind} from ${config.sourcePath}. ` +
-		`Trust required; run mcp_discover for "${name}" once in an interactive GSD session (start gsd in a terminal in this folder) and answer yes.`;
+		`Trust required; run mcp_discover for "${name}" once in an interactive GSD session (start gsd in a terminal in this folder, or open this folder in gsd --web) and answer yes.`;
 }
 
 export function saveTrustKey(key: string): void {

@@ -1,4 +1,5 @@
 // gsd-pi - Claude Code in a project with and without a yes of the user
+import { execFileSync } from "node:child_process";
 import { afterEach, beforeEach, describe, mock, test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -11,6 +12,7 @@ import { autoSession } from "../../gsd/auto-runtime-state.ts";
 import { classifyError, isTransient } from "../../gsd/error-classifier.ts";
 import { clearGuidedUnitContext, setGuidedUnitContext } from "../../gsd/guided-unit-context.ts";
 import { clearMcpConfigCache } from "../../mcp-client/manager.ts";
+import { decideProjectTrust, isProjectTrusted } from "../../../shared/project-trust.ts";
 import claudeCodeCli from "../index.ts";
 
 const RESULT = {
@@ -208,6 +210,92 @@ describe("Claude Code in a project without a yes", () => {
 		assert.match(prompt, /GSD workflow MCP tools are unavailable/);
 		assert.match(prompt, /mcp__own-browser__browser_snapshot_refs/);
 	});
+});
+
+describe("the answer of this process", () => {
+	const answers = (globalThis as Record<symbol, Map<string, unknown> | undefined>)[Symbol.for("gsd.projectTrust")]!;
+	afterEach(() => answers.clear());
+
+	const cases: Array<{ name: string; flag?: boolean | "commands" | "empty"; saved?: boolean; adds: (root: string) => string[] }> = [
+		{ name: "no answer", adds: () => [] },
+		{ name: "--approve", flag: true, adds: (root) => ["--approve-for", root] },
+		{ name: "a yes for commands only", flag: "commands", adds: (root) => ["--approve-for", `commands:${root}`] },
+		{ name: "the automatic yes of an empty project", flag: "empty", adds: (root) => ["--approve-for", `empty:${root}`] },
+		{ name: "--no-approve", flag: false, adds: () => ["--no-approve"] },
+		{ name: "a saved no, and a yes on disk after the start", saved: false, adds: () => ["--no-approve"] },
+	];
+	const folders = {
+		"the project": undefined,
+		// The workflow files of this folder are those of the repository around it.
+		"a folder of a repository": [],
+		"a folder of a repository, with its own settings": [".gsd/settings.json"],
+	};
+
+	for (const path of ["the usual definitions", "the definitions without a browser server"]) {
+		for (const [where, own] of Object.entries(folders)) {
+			for (const { name, flag, saved, adds } of cases) {
+				for (const unit of [undefined, "execute-task"]) {
+					test(`goes to the workflow server and into no file: ${path}, ${where}, ${name}, ${unit ?? "chat"}`, async (t) => {
+						const { project, write } = createFixture(t);
+						write(join(process.env.HOME!, ".claude", "settings.json"), {});
+						process.env.GSD_WORKFLOW_MCP_ARGS = '["serve"]';
+						// GSD cannot build the browser server with this value, and uses only the workflow server.
+						if (path !== "the usual definitions") process.env.GSD_BROWSER_MCP_ARGS = "{";
+						let folder = project;
+						let configFolder = project;
+						if (own) {
+							configFolder = join(dirname(project), "repo");
+							folder = join(configFolder, "app");
+							mkdirSync(folder, { recursive: true });
+							execFileSync("git", ["init", "-q"], { cwd: configFolder });
+							for (const file of own) write(join(folder, file), {});
+							process.chdir(folder);
+						}
+						folder = realpathSync.native(folder); // As a saved answer names it.
+						write(join(configFolder, ".mcp.json"), { mcpServers: {} });
+						const agentDir = join(process.env.HOME!, "agent");
+						const save = (answer: boolean) => write(join(agentDir, "trust.json"), { [folder]: answer });
+						if (saved !== undefined) save(saved);
+						const { root } = decideProjectTrust({ folder, agentDir, flag: typeof flag === "string" ? { approveFor: `${flag}:${folder}` } : flag });
+						assert.equal(root, folder);
+						const trusted = isProjectTrusted(folder);
+						assert.equal(trusted, flag === true, "no other yes is for the files");
+						if (saved !== undefined) save(true);
+
+						const { options } = onlyQuery(await startSession(trusted).turn(unit));
+
+						const config = JSON.parse(readFileSync(join(configFolder, ".mcp.json"), "utf8"));
+						assert.doesNotMatch(JSON.stringify(config), /approve/);
+						// With a yes, Claude Code reads the server of a chat from the file that GSD wrote.
+						const inFile = "gsd-workflow" in config.mcpServers;
+						assert.equal(inFile, trusted && path === "the usual definitions");
+						if (inFile && !unit) return assert.equal(options.mcpServers?.["gsd-workflow"], undefined);
+						assert.deepEqual(options.mcpServers["gsd-workflow"].args, ["serve", ...adds(folder)]);
+						if (options.mcpServers["gsd-browser"]) assert.doesNotMatch(JSON.stringify(options.mcpServers["gsd-browser"]), /approve/);
+					});
+				}
+			}
+		}
+	}
+
+	// Without preferences of its own, GSD runs the commands of `app` in the repository. The yes counts there for them only.
+	for (const [title, own, adds] of [
+		["only for its commands", undefined, (root: string) => ["--approve-for", `commands:${root}`]],
+		["not at all when the project runs its own commands", "PREFERENCES.md", undefined],
+	] as const) {
+		test(`a yes for this run goes to a session of the repository around the project ${title}`, async (t) => {
+			const { project, write } = createFixture(t);
+			execFileSync("git", ["init", "-q"], { cwd: project });
+			const app = join(project, "app");
+			mkdirSync(join(app, ".gsd"), { recursive: true });
+			if (own) write(join(app, ".gsd", own), "---\nversion: 1\n---\n");
+			const agentDir = join(process.env.HOME!, "agent");
+			assert.equal(decideProjectTrust({ folder: app, agentDir, flag: true }).root, realpathSync.native(app));
+			const { options } = onlyQuery(await startSession(false).turn("execute-task"));
+			assert.deepEqual(options.mcpServers["gsd-workflow"].args, adds?.(realpathSync.native(project)));
+			assert.equal(isProjectTrusted(project), false, "the yes for the files stays with the project");
+		});
+	}
 });
 
 describe("GSD phases have the same options with and without a yes", () => {
@@ -440,7 +528,7 @@ describe("the notice", () => {
 
 		assert.equal(notes.length, 1);
 		assert.ok(isNotice(notes[0]!));
-		for (const text of ["settings, hooks, MCP servers, skills and instruction files", "your own MCP servers and claude.ai connectors", "/trust", "gsd --approve headless"]) {
+		for (const text of ["settings, hooks, MCP servers and skills, and without", "GSD can still put project instructions from AGENTS.md or CLAUDE.md into the prompt, even after a no.", "your own MCP servers and claude.ai connectors", "/trust", "gsd --approve headless"]) {
 			assert.ok(notes[0]!.includes(text), text);
 		}
 	});

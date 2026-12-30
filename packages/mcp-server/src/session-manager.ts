@@ -111,9 +111,29 @@ function isBlockingUIRequest(event: Record<string, unknown>): boolean {
 // SessionManager
 // ---------------------------------------------------------------------------
 
+/**
+ * The answer about a project that the `gsd` which started this server had, as in
+ * `webHostTrustArgs` of src/web/cli-entry.ts. Every session gets it and decides whether it
+ * counts for its own project. Without it the session reads the saved answer.
+ */
+function serverTrustArgs(): string[] {
+  const args = process.argv.slice(2);
+  if (args.includes('--no-approve')) return ['--no-approve'];
+  const claim = args.indexOf('--approve-for');
+  const root = claim === -1 ? undefined : args[claim + 1];
+  // Without a value there is no claim.
+  return root === undefined || root.startsWith('-') ? [] : ['--approve-for', root];
+}
+
 export class SessionManager {
   /** Sessions keyed by projectDir for duplicate-start prevention */
   private sessions = new Map<string, ManagedSession>();
+
+  /**
+   * `trustArgs` gives the arguments that tell a session in a folder about the answer of this
+   * process. A host with answers of its own, such as `gsd --mode mcp`, passes its own function.
+   */
+  constructor(private readonly trustArgs: (projectDir: string) => string[] = serverTrustArgs) {}
 
   /**
    * Start a new GSD auto-mode session for the given project directory.
@@ -152,11 +172,15 @@ export class SessionManager {
     const args: string[] = [];
     if (options.model) args.push('--model', options.model);
     if (options.bare) args.push('--bare');
+    const trustArgs = this.trustArgs(resolvedDir);
+    args.push(...trustArgs);
 
     const client = new RpcClient({
       cliPath,
       cwd: resolvedDir,
       args,
+      // The user did not type this no for the session, and the session says so.
+      ...(trustArgs.includes('--no-approve') ? { env: { GSD_NO_FROM_PARENT: '1' } } : {}),
     });
 
     // Build the session shell before async operations so we can track state

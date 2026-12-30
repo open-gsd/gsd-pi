@@ -71,6 +71,7 @@ When you start `gsd` in a terminal in such a project, it asks once:
 
 GSD also asks when your provider is Claude Code, Cursor, Gemini CLI or Antigravity, because these programs read the files of a project by themselves.
 
+- GSD's own MCP client needs separate approval to use each project MCP server ([Verifying a server](#verifying-a-server)). A yes for the project does not approve a server. A no also stops the servers from `.mcp.json` and `.gsd/mcp.json`, even one that you approved before. That approval stays saved and counts again after a yes for the project. Servers from your own `~/.gsd/mcp.json` are not affected. A project server with the same name as one of yours hides yours, also after a no. Give yours another name then.
 - An answer counts for one project. It does not count for its subfolders that are projects of their own.
 - Without an answer the project is not trusted. Print mode, `gsd headless`, `--mode rpc`, `--mode mcp`, the web interface and pipes cannot ask. They skip the files and say so in one line. When they skip settings or extensions, the line can also say which model they use.
 - `--approve` trusts the project for one run, `--no-approve` skips its files for one run. Put them before a command: `gsd --approve headless status`.
@@ -157,7 +158,8 @@ With Claude Code as the provider, a guided or automatic GSD phase uses the workf
 
 In a project that you have not trusted, a chat with Claude Code and these automatic steps start with your own Claude Code settings only:
 
-- The project's Claude Code settings, hooks, MCP servers, skills and instruction files are off. Your own MCP servers and claude.ai connectors are off too. The workflow and browser servers of the GSD installation stay.
+- The project's Claude Code settings, hooks, MCP servers and skills are off. Your own MCP servers and claude.ai connectors are off too. The workflow and browser servers of the GSD installation stay.
+- GSD can still put project instructions from `AGENTS.md` or `CLAUDE.md` into the prompt, even after a no.
 - "Always Allow" counts only for the tool that GSD asks about, at most for this session, and is not saved.
 - GSD does not write `.mcp.json` or `.claude/settings.local.json` into the project. `/gsd mcp init` still does.
 - When an organisation manages the MCP servers of the computer with a `managed-mcp.json` file, Claude Code does not start, and GSD says why. In a GSD phase it does not start there with a yes either: choose another provider with `/gsd model`.
@@ -249,9 +251,9 @@ Recommended verification order:
 2. `mcp_discover` — confirms the server process starts and responds to `tools/list`
 3. `mcp_call` — confirms at least one real tool invocation works
 
-The first `mcp_discover` or `mcp_call` for a `stdio` server asks you to approve it. GSD saves the approval for this project folder in `~/.gsd/mcp-stdio-trust.json` (or `$GSD_HOME/mcp-stdio-trust.json`); delete an entry there to be asked again. The approval covers the command, arguments, working folder and environment entries of the server; if one of them changes, GSD asks again. Headless runs, with or without `--supervised`, and connection tests (`/gsd mcp test`, `/gsd mcp discover`, `/gsd mcp status`, web settings) use only servers you approved, so approve each server once in a terminal session first. `/gsd mcp status` shows other servers as "not approved". Connection tests need no approval for the servers GSD sets up itself.
+The first `mcp_discover` or `mcp_call` for a `stdio` server asks you to approve it. GSD saves the approval for this project folder in `~/.gsd/mcp-stdio-trust.json` (or `$GSD_HOME/mcp-stdio-trust.json`); delete an entry there to be asked again. The approval covers the command, arguments, working folder and environment entries of the server; if one of them changes, GSD asks again. Headless runs, with or without `--supervised`, and connection tests (`/gsd mcp test`, `/gsd mcp discover`, `/gsd mcp status`, web settings) use only servers you approved, so approve each server once first: in a terminal session, or in the chat of the web interface. `/gsd mcp status` shows other servers as "not approved". Connection tests need no approval for the servers GSD sets up itself.
 
-An HTTP server from `.mcp.json` or `.gsd/mcp.json` follows the same rule: GSD contacts it only after you approved it once in a terminal session. The question shows the scheme, host and port, the names of your environment variables that are sent, the header names, and the config file. Values are not shown. The approval covers the address, the headers and the `oauth` entry as they are written in the file; if one of them changes, GSD asks again. HTTP servers in your own `~/.gsd/mcp.json` need no approval.
+An HTTP server from `.mcp.json` or `.gsd/mcp.json` follows the same rule: GSD contacts it only after you approved it once in a terminal session or in the chat of the web interface. The question shows the scheme, host and port, the names of your environment variables that are sent, the header names, and the config file. Values are not shown. The approval covers the address, the headers and the `oauth` entry as they are written in the file; if one of them changes, GSD asks again. HTTP servers in your own `~/.gsd/mcp.json` need no approval.
 
 ### Notes
 

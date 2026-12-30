@@ -72,7 +72,7 @@ Headless mode has built-in auto-responders for all prompt types:
 | Prompt Type | Default Behavior |
 |-------------|-----------------|
 | Select | Picks first option |
-| Confirm | Auto-confirms (MCP `stdio` servers and HTTP servers of the project are not asked about: they need an approval saved in a terminal session) |
+| Confirm | Auto-confirms (MCP `stdio` servers and HTTP servers of the project are not asked about: they need an approval saved in a terminal session or in the chat of the web interface) |
 | Input | Empty string |
 | Editor | Returns prefill or empty |
 

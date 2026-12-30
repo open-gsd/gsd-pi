@@ -7,6 +7,7 @@ import { join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 
 import { resolveBridgeRuntimeConfig } from "./bridge-service.ts"
+import { webHostTrustArgs } from "./cli-entry.ts"
 import { buildSubprocessPrefixArgs, resolveSubprocessModule } from "./ts-subprocess-flags.ts"
 import type {
   WebMcpManagementPayload,
@@ -44,10 +45,11 @@ async function runMcpManagementSubprocess(
   const resolveTsLoader = resolveTsLoaderPath(packageRoot)
   const managerResolution = resolveSubprocessModule(packageRoot, "resources/extensions/mcp-client/manager.ts")
   const discoveryResolution = resolveSubprocessModule(packageRoot, "resources/extensions/universal-config/discovery.ts")
+  const trustResolution = resolveSubprocessModule(packageRoot, "resources/shared/project-trust.ts")
 
   const requiredPaths = managerResolution.useCompiledJs
-    ? [managerResolution.modulePath, discoveryResolution.modulePath]
-    : [resolveTsLoader, managerResolution.modulePath, discoveryResolution.modulePath]
+    ? [managerResolution.modulePath, discoveryResolution.modulePath, trustResolution.modulePath]
+    : [resolveTsLoader, managerResolution.modulePath, discoveryResolution.modulePath, trustResolution.modulePath]
   for (const requiredPath of requiredPaths) {
     if (!existsSync(requiredPath)) {
       throw new Error(`MCP management provider not found; missing=${requiredPath}`)
@@ -95,6 +97,20 @@ async function runMcpManagementSubprocess(
     '    localConfigPath: status.localConfigPath,',
     '  };',
     '}',
+    // The same answer as a session that starts now in this folder: the flag of the host, or the saved one.
+    'async function decideProject() {',
+    '  const { homedir } = await import("node:os");',
+    '  const { join } = await import("node:path");',
+    '  const { decideProjectTrust, projectTrustFlag } = await import(pathToFileURL(process.env.GSD_MCP_TRUST_MODULE).href);',
+    '  const { SettingsManager } = await import("@gsd/pi-coding-agent/core/settings-manager.js");',
+    '  const agentDir = join(process.env.GSD_HOME || join(homedir(), ".gsd"), "agent");',
+    '  const [flag, approveFor] = JSON.parse(process.env.GSD_MCP_TRUST_ARGS);',
+    '  const settings = SettingsManager.create(projectDir, agentDir, { projectTrusted: false });',
+    '  decideProjectTrust({',
+    '    folder: projectDir, agentDir, defaultProjectTrust: settings.getDefaultProjectTrust(),',
+    '    flag: projectTrustFlag({ noApprove: flag === "--no-approve", approveFor }),',
+    '  });',
+    '}',
     'async function run() {',
     '  if (action.action === "list") return buildPayload();',
     '  if (action.action === "save") {',
@@ -110,6 +126,7 @@ async function runMcpManagementSubprocess(
     '    return { status: "ok", data: await buildPayload() };',
     '  }',
     '  if (action.action === "test") {',
+    '    await decideProject();',
     '    const result = await manager.testMcpServerConnection(action.name, { projectDir });',
     '    return { status: "ok", data: await buildPayload(), result };',
     '  }',
@@ -149,6 +166,8 @@ async function runMcpManagementSubprocess(
           ...(process.env.GSD_HOME ? { GSD_HOME: resolve(process.env.GSD_HOME) } : {}),
           GSD_MCP_MANAGER_MODULE: managerResolution.modulePath,
           GSD_MCP_DISCOVERY_MODULE: discoveryResolution.modulePath,
+          GSD_MCP_TRUST_MODULE: trustResolution.modulePath,
+          GSD_MCP_TRUST_ARGS: JSON.stringify(webHostTrustArgs()),
           GSD_MCP_PROJECT_CWD: projectCwd,
           GSD_MCP_ACTION: JSON.stringify(action),
         },

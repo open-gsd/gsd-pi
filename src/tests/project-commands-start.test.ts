@@ -8,6 +8,9 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, join, resolve } from 'node:path'
 import { describe, test, type TestContext } from 'node:test'
+import { pathToFileURL } from 'node:url'
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { closeDatabase, insertMilestone, insertSlice, insertTask, openDatabase } from '../resources/extensions/gsd/gsd-db.js'
 
 const loader = resolve('dist/loader.js')
@@ -497,6 +500,84 @@ export default function (pi) { pi.on("session_start", (_event, ctx) => {
       assert.deepEqual(project.saved(), { [project.root]: true })
     })
   }
+})
+
+describe('a session that gsd --mode mcp starts', { concurrency: 2 }, () => {
+  /** Starts the server with `flags` in the project, and returns what starts auto mode in a folder. */
+  async function serve(t: TestContext, flags: (root: string) => string[]) {
+    const ends: Array<() => unknown> = []
+    // Before the hook of setup(), which removes the folder. The sessions do not end with their server.
+    t.after(async () => { for (const end of ends) await end() })
+    const project = await setup(t)
+    const script = join(project.home, 'session.cjs')
+    const calls = join(project.home, 'calls.jsonl')
+    project.write(script, `require('node:fs').appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ pid: process.pid, args: process.argv.slice(2) }) + '\\n')
+import(${JSON.stringify(pathToFileURL(loader).href)})\n`)
+    const sessions = () => existsSync(calls)
+      ? readFileSync(calls, 'utf8').trim().split('\n').map((line) => JSON.parse(line) as { pid: number; args: string[] }) : []
+    const client = new Client({ name: 'test', version: '1.0.0' })
+    ends.push(() => client.close(), async () => {
+      for (const { pid } of sessions()) {
+        try {
+          process.kill(pid, 'SIGKILL')
+          for (let left = 250; left > 0 && process.kill(pid, 0); left--) await new Promise((done) => setTimeout(done, 20))
+        } catch {
+          // It has ended.
+        }
+      }
+    })
+    await client.connect(new StdioClientTransport({
+      command: process.execPath, args: [loader, ...flags(project.root), '--mode', 'mcp'], cwd: project.root,
+      env: { ...project.env, GSD_CLI_PATH: script } as Record<string, string>, stderr: 'ignore',
+    }))
+    const call = async (name: string, args: object) => {
+      const { content, isError } = await client.callTool({ name, arguments: { ...args } })
+      const { text } = (content as Array<{ text: string }>)[0]
+      assert.ok(!isError, text)
+      // Not the raw text: JSON doubles the backslashes of a Windows path.
+      return JSON.parse(text) as { error?: string }
+    }
+    /** The arguments of the session, and the refusal, or undefined after a model request. */
+    const auto = async (projectDir: string) => {
+      const before = project.requests.length
+      let answer = await call('gsd_execute', { projectDir, command: '/gsd auto' })
+      for (const end = Date.now() + 60_000; !answer.error?.includes(refusal) && project.requests.length === before;) {
+        assert.ok(Date.now() < end, `no refusal and no model request: ${JSON.stringify(answer)}`)
+        await new Promise((done) => setTimeout(done, 50))
+        answer = await call('gsd_status', { projectDir })
+      }
+      return { args: sessions().at(-1)!.args.slice(2), refused: answer.error?.includes(refusal) ? answer.error : undefined }
+    }
+    return { project, auto }
+  }
+  const folder = ({ home, write }: Setup, name: string, files: Record<string, string> = {}) => {
+    const path = join(home, name)
+    mkdirSync(path)
+    for (const [file, text] of Object.entries(files)) write(join(path, file), text)
+    return path
+  }
+
+  test('uses the automatic yes of the server, and looks itself in another folder', async (t) => {
+    const { project, auto } = await serve(t, (root) => ['--approve-for', `empty:${root}`])
+    // The project is not empty any more. The yes is for the whole run, so the session does not look.
+    sources['a task of the plan'](project)
+    assert.deepEqual(await auto(project.root), { args: ['--approve-for', `empty:${project.root}`], refused: undefined })
+    assert.deepEqual(await auto(folder(project, 'new')), { args: [], refused: undefined })
+    const { args, refused } = await auto(folder(project, 'used', { 'README.md': '# Example\n' }))
+    assert.deepEqual(args, [])
+    assert.ok(refused?.includes('A folder that already has files needs a yes.'), refused)
+    assert.deepEqual(project.saved(), {}, 'GSD does not save its own yes')
+  })
+
+  test('starts nothing after a no of the server, also in a new, empty folder', async (t) => {
+    const { project, auto } = await serve(t, () => ['--no-approve'])
+    for (const path of [project.root, folder(project, 'new')]) {
+      const { args, refused } = await auto(path)
+      assert.deepEqual(args, ['--no-approve'])
+      assert.ok(refused?.includes(`Folder: ${path}. This session inherited a no from the run that started it.`), refused)
+    }
+    assert.equal(project.requests.length, 0)
+  })
 })
 
 describe('gsd headless doctor', { concurrency: 2 }, () => {

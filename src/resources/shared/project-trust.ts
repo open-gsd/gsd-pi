@@ -75,6 +75,9 @@ export interface ChangedProject {
   commandsRoot: string
 }
 
+/** What a session says about a no that the user did not give to it. */
+export const INHERITED_NO = 'This session inherited a no from the run that started it.'
+
 // The extension loader can evaluate this module more than once in a process.
 // Every copy must see the same decisions.
 const decisionsKey = Symbol.for('gsd.projectTrust')
@@ -466,6 +469,15 @@ export function projectTrust(folder: string): ProjectTrust | undefined {
 export function isProjectTrusted(folder: string): boolean {
   const trust = projectTrust(folder)
   return trust?.trusted === true && !trust.commandsOnly
+}
+
+/**
+ * The user's no for the project of `folder`: a saved no, `--no-approve`, or "never"
+ * without an answer. Undefined with a yes, and when nobody said no.
+ */
+export function projectRefusal(folder: string): ProjectTrust | undefined {
+  const trust = projectTrust(folder)
+  return trust && !trust.trusted && ['run', 'saved', 'never'].includes(trust.source) ? trust : undefined
 }
 
 /**

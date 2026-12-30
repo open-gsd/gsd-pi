@@ -27,6 +27,7 @@ import {
 	getMcpServerConfig,
 	isHttpServerApproved,
 	openHttpTransport,
+	projectRefusalMessage,
 	readMcpServerConfigs,
 	resolveMcpEnv,
 	type ManagedMcpServerConfig,
@@ -270,11 +271,15 @@ async function assertTrustedStdioServer(
 	const envSummary = envKeys.length > 0
 		? `\n\nConfigured environment keys: ${envKeys.join(", ")}`
 		: "\n\nNo explicit environment keys configured.";
+	const hidden = findHiddenUserServer(config);
+	const hiddenSummary = hidden
+		? `\n\nIt is used instead of your own server "${plainText(hidden.name)}" from ${plainText(hidden.path)}.`
+		: "";
 	return runWithSerializedStdioTrustPrompt(config.name, signal, timeout, async (approvalSignal) => {
 		if (trustedStdioServers.has(trustKey)) return undefined;
 		const approved = await ctx.ui.confirm(
 			`Trust MCP server "${config.name}"?`,
-			`Project config ${config.sourcePath} wants to start:\n\n${commandLine}${envSummary}\n\nOnly approve MCP servers you trust.`,
+			`Project config ${config.sourcePath} wants to start:\n\n${commandLine}${envSummary}${hiddenSummary}\n\nOnly approve MCP servers you trust.`,
 			_buildMcpTrustConfirmOptionsForTest(approvalSignal, timeout),
 		);
 		if (!approved) {
@@ -357,6 +362,8 @@ async function getOrConnect(name: string, signal?: AbortSignal, ctx?: ExtensionC
 }
 
 async function connectServer(config: McpServerConfig, signal?: AbortSignal, ctx?: ExtensionContext): Promise<Client> {
+	const refusal = projectRefusalMessage(config);
+	if (refusal) throw new Error(refusal);
 	const client = new Client({ name: "gsd", version: "1.0.0" });
 	let transport: StdioClientTransport | StreamableHTTPClientTransport;
 	let approvedTrustKey: string | undefined;
@@ -434,7 +441,8 @@ function formatServerList(servers: McpServerConfig[]): string {
 		const connected = connections.has(s.name) ? "✓" : "○";
 		const cached = toolCache.get(s.name);
 		const toolCount = cached ? ` — ${cached.length} tools` : "";
-		lines.push(`${connected} ${s.name} (${s.transport})${toolCount}`);
+		const skipped = projectRefusalMessage(s) ? " — skipped, this project is not trusted" : "";
+		lines.push(`${connected} ${s.name} (${s.transport})${toolCount}${skipped}`);
 	}
 
 	lines.push("\nUse mcp_discover to see full tool schemas for a specific server.");

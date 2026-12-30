@@ -20,7 +20,7 @@ import { ChildProcess } from 'node:child_process'
 
 import { RpcClient } from '@gsd/agent-modes/modes/rpc/rpc-client.js'
 import { FOLDER_NOT_TRUSTED, projectYesRefusal, REFUSED_CALL_REASON } from '@opengsd/contracts'
-import { SessionManager } from '@gsd/pi-coding-agent'
+import { SessionManager, SettingsManager } from '@gsd/pi-coding-agent'
 import type { SessionInfo } from '@gsd/pi-coding-agent'
 import { otherRoutesHint } from '@gsd/agent-core/named-provider.js'
 import { findModelOverride } from './cli-model-override.js'
@@ -515,7 +515,9 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number, t
   // Not earlier: with the .gsd of new-milestone, a subfolder is a project of its
   // own, and --approve is for that project.
   const flag = projectTrustFlag({ ...trustFlags, noApprove: trustFlags.approve === false })
-  const { source } = decideProjectTrust({ folder: process.cwd(), agentDir, flag })
+  // Never the settings of the project: they are not trusted yet.
+  const own = SettingsManager.create(process.cwd(), agentDir, { projectTrusted: false })
+  const { source } = decideProjectTrust({ folder: process.cwd(), agentDir, flag, defaultProjectTrust: own.getDefaultProjectTrust() })
   // An empty project gets the yes for its commands here, so a restarted child has it
   // too. A child looks at another folder for commands itself.
   if (source === 'undecided' && !otherCommandsTrust(process.cwd()) && (options.command === 'auto' || isNewMilestone)) {

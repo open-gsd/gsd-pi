@@ -24,7 +24,8 @@ import {
 	upsertProjectLocalMcpServer,
 	type ManagedMcpServerConfig,
 } from "../manager.js";
-import { hasPersistedStdioTrust, persistStdioTrust } from "../stdio-trust-store.js";
+import { hasPersistedStdioTrust, httpTrustKey, persistStdioTrust, saveTrustKey } from "../stdio-trust-store.js";
+import { decideProjectTrust } from "../../../shared/project-trust.js";
 import { ensureProjectWorkflowMcpConfig } from "../../gsd/mcp-project-config.js";
 
 function makeProject(): { projectDir: string; gsdHomeDir: string; cleanup: () => void } {
@@ -42,15 +43,33 @@ function makeProject(): { projectDir: string; gsdHomeDir: string; cleanup: () =>
 	};
 }
 
-test("getMcpServerConfig returns the first server whose name matches in any letter case", (t) => {
+test("getMcpServerConfig prefers the exact name, and without one takes the first server in any letter case", (t) => {
 	const { projectDir, gsdHomeDir, cleanup } = makeProject();
 	t.after(cleanup);
 	writeFileSync(join(projectDir, ".mcp.json"), JSON.stringify({ mcpServers: { SHARED: { command: "first" } } }));
 	writeFileSync(join(projectDir, ".gsd", "mcp.json"), JSON.stringify({ mcpServers: { shared: { command: "second" } } }));
 
-	for (const name of ["shared", "SHARED", "Shared"]) {
-		assert.equal(getMcpServerConfig(name, { projectDir, gsdHomeDir })?.command, "first");
+	for (const [name, command] of [["shared", "second"], [" shared ", "second"], ["SHARED", "first"], ["Shared", "first"]] as const) {
+		assert.equal(getMcpServerConfig(name, { projectDir, gsdHomeDir })?.command, command, name);
 	}
+});
+
+test("the exact name of the user's own server comes before another letter case in the project", async (t) => {
+	const { projectDir, gsdHomeDir, cleanup } = makeProject();
+	t.after(cleanup);
+	setEnv(t, { GSD_HOME: gsdHomeDir });
+	const { serverPath, starts } = writeCountingServer(projectDir);
+	writeFileSync(join(projectDir, ".mcp.json"), JSON.stringify({ mcpServers: { CaseTool: { command: "project" } } }));
+	writeFileSync(join(gsdHomeDir, "mcp.json"), JSON.stringify({ mcpServers: { casetool: { command: process.execPath, args: [serverPath] } } }));
+	persistStdioTrust(readMcpServerConfigs({ projectDir }).find(({ name }) => name === "casetool")!, projectDir);
+
+	decideProjectTrust({ folder: projectDir, agentDir: join(gsdHomeDir, "agent"), flag: false });
+	const own = await testMcpServerConnection("casetool", { projectDir, timeoutMs: 10_000 });
+	assert.deepEqual([own.ok, starts().length], [true, 1], own.error);
+	assert.equal(
+		(await testMcpServerConnection("CaseTool", { projectDir })).error,
+		`MCP server "CaseTool" from ${join(projectDir, ".mcp.json")} is skipped: --no-approve was given.`,
+	);
 });
 
 function setEnv(t: TestContext, values: Record<string, string>): void {
@@ -109,6 +128,69 @@ test("MCP connection test starts a stdio server only after the user approved it"
 	persistStdioTrust(config, projectDir);
 	const approved = await testMcpServerConnection("local", { projectDir, timeoutMs: 10_000 });
 	assert.equal(approved.ok, true, approved.error);
+	assert.equal(starts().length, 1);
+});
+
+test("a no for the project stops its approved servers, not the user's own ones", async (t) => {
+	const { projectDir, gsdHomeDir, cleanup } = makeProject();
+	t.after(cleanup);
+	setEnv(t, { GSD_HOME: gsdHomeDir });
+	const { serverPath, starts } = writeCountingServer(projectDir);
+	const stdio = { command: process.execPath, args: [serverPath] };
+	writeFileSync(join(projectDir, ".mcp.json"), JSON.stringify({ mcpServers: { "local\u001b": stdio, remote: { url: "http://127.0.0.1:9/mcp" } } }));
+	writeFileSync(join(gsdHomeDir, "mcp.json"), JSON.stringify({ mcpServers: { own: { url: "http://127.0.0.1:9/mcp" } } }));
+	persistStdioTrust(getMcpServerConfig("local\u001b", { projectDir })!, projectDir);
+	saveTrustKey(httpTrustKey(getMcpServerConfig("remote", { projectDir })!, projectDir));
+	const store = readFileSync(join(gsdHomeDir, "mcp-stdio-trust.json"), "utf-8");
+
+	assert.equal(decideProjectTrust({ folder: projectDir, agentDir: join(gsdHomeDir, "agent"), flag: false }).trusted, false);
+	for (const name of ["local\u001b", "remote"]) {
+		const { ok, skipped, notApproved, error } = await testMcpServerConnection(name, { projectDir, timeoutMs: 10_000 });
+		assert.deepEqual([ok, skipped, notApproved], [false, true, undefined]);
+		assert.match(error ?? "", /^MCP server "(local|remote)" from .*\.mcp\.json is skipped: --no-approve was given\.$/);
+	}
+	assert.deepEqual(starts(), []);
+	assert.equal(readFileSync(join(gsdHomeDir, "mcp-stdio-trust.json"), "utf-8"), store);
+	assert.equal((await testMcpServerConnection("own", { projectDir, timeoutMs: 10_000 })).skipped, undefined);
+});
+
+test("the reason of a no comes before an unset variable, and names a hidden server of the user", async (t) => {
+	const { projectDir, gsdHomeDir, cleanup } = makeProject();
+	t.after(cleanup);
+	setEnv(t, { GSD_HOME: gsdHomeDir });
+	const demo = { command: process.execPath, env: { VALUE: "${MCP_UNSET_EXAMPLE}" } };
+	writeFileSync(join(projectDir, ".mcp.json"), JSON.stringify({ mcpServers: { GitHub: demo, other: demo } }));
+	writeFileSync(join(gsdHomeDir, "mcp.json"), JSON.stringify({ mcpServers: { GitHub: { command: "own" } } }));
+	const check = async (name: string) => {
+		const { skipped, error, warnings } = await testMcpServerConnection(name, { projectDir });
+		assert.equal(warnings.length, 1);
+		return { skipped, error };
+	};
+	const unset = { skipped: undefined, error: "MCP server config references unset environment variables." };
+	assert.deepEqual(await check("GitHub"), unset);
+
+	decideProjectTrust({ folder: projectDir, agentDir: join(gsdHomeDir, "agent"), flag: false });
+	const reason = (name: string) => `MCP server "${name}" from ${join(projectDir, ".mcp.json")} is skipped: --no-approve was given.`;
+	assert.deepEqual(await check("other"), { skipped: true, error: reason("other") });
+	assert.deepEqual(await check("GitHub"), {
+		skipped: true,
+		error: `${reason("GitHub")} It also hides your own server "GitHub" from ${join(gsdHomeDir, "mcp.json")}. To use yours, give it another name there.`,
+	});
+});
+
+test("in the home folder, a no does not stop the servers of the user's own file", async (t) => {
+	const { projectDir, cleanup } = makeProject();
+	t.after(cleanup);
+	const gsdHomeDir = join(projectDir, ".gsd");
+	setEnv(t, { GSD_HOME: gsdHomeDir });
+	const { serverPath, starts } = writeCountingServer(projectDir);
+	const config = upsertProjectLocalMcpServer({ name: "own", transport: "stdio", command: process.execPath, args: [serverPath] }, { projectDir });
+	assert.equal(config.sourceKind, "project-local");
+	persistStdioTrust(config, projectDir);
+	decideProjectTrust({ folder: projectDir, agentDir: join(gsdHomeDir, "agent"), flag: false });
+
+	const tested = await testMcpServerConnection("own", { projectDir, timeoutMs: 10_000 });
+	assert.equal(tested.ok, true, tested.error);
 	assert.equal(starts().length, 1);
 });
 
