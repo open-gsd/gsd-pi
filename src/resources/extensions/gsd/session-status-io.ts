@@ -40,6 +40,8 @@ export interface SessionStatus {
   lastHeartbeat: number;
   startedAt: number;
   worktreePath: string;
+  /** Why the worker did not start: the project has no yes for its commands. */
+  reason?: string;
 }
 
 export type SessionSignal = "pause" | "resume" | "stop" | "rebase";

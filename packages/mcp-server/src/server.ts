@@ -217,6 +217,7 @@ function getSessionStatusPayload(session: ManagedSession): Record<string, unknow
           message: session.pendingBlocker.message,
         }
       : null,
+    error: session.error ?? null,
     cost: session.cost,
     durationMs,
     ...(session.projectNotice ? { projectNotice: session.projectNotice } : {}),

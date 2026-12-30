@@ -216,10 +216,13 @@ Poll the current status of a running GSD session.
   "progress": { "eventCount": 42, "toolCalls": 15 },
   "recentEvents": [ ... ],
   "pendingBlocker": null,
+  "error": null,
   "cost": { "totalCost": 0.12, "tokens": { "input": 5000, "output": 2000, "cacheRead": 1000, "cacheWrite": 500 } },
   "durationMs": 45000
 }
 ```
+
+When GSD refuses the start because the project has no yes for its commands, the status is `error` and `error` has the reason. `gsd_resolve_blocker` cannot answer that. Give the yes in a terminal, then call `gsd_execute` again.
 
 ### `gsd_result`
 

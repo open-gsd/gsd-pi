@@ -8,12 +8,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import type { ExtensionAPI, ExtensionCommandContext, RegisteredCommand } from "@gsd/pi-coding-agent";
+import { PROJECT_YES_REFUSAL } from "@opengsd/contracts";
 
 import { registerGSDCommand } from "../commands/index.ts";
 import { closeDatabase, insertMilestone, insertSlice, openDatabase } from "../gsd-db.ts";
 import { resetOrchestrator } from "../parallel-orchestrator.ts";
 import { clearGSDPreferencesCache } from "../preferences.ts";
+import { readSessionStatus } from "../session-status-io.ts";
+import { resetSliceOrchestrator, startSliceParallel, stopSliceParallel } from "../slice-parallel-orchestrator.ts";
 import { invalidateStateCache } from "../state.ts";
+import { _resetLogs, peekLogs } from "../workflow-logger.ts";
 import { worktreePath } from "../worktree-manager.ts";
 
 /** A project with parallel mode on or off and the given planned milestones. */
@@ -194,4 +198,49 @@ test("parallel stop reports a fixed error for an unverified worker", async (t) =
   assert.match(notices[0].message, /orchestrator\.json.*\.gsd\/parallel/);
   assert.doesNotMatch(notices[0].message, /2147483646|untrusted/);
   assert.deepEqual(signals, ["test:error"]);
+});
+
+const REFUSAL = `${PROJECT_YES_REFUSAL} Folder: /srv/shop.`;
+
+/** The worker of M002 goes on working. Every other worker refuses to start, as \`gsd headless auto\` does without a yes. */
+function refuseWorkers(base: string): void {
+  writeFileSync(join(base, ".gsd", "worker.mjs"), `
+    if (process.env.GSD_MILESTONE_LOCK === "M002") setTimeout(() => {}, 20_000);
+    else process.stdout.write(${JSON.stringify(`${JSON.stringify({ type: "extension_ui_request", id: "1", method: "notify", message: REFUSAL })}\n`)}, () => process.exit(10));
+  `);
+  _resetLogs();
+}
+
+async function untilState(base: string, id: string): Promise<void> {
+  for (let left = 500; readSessionStatus(base, id)?.state !== "error"; left--) {
+    assert.ok(left > 0, `${id} did not end`);
+    await new Promise((done) => setTimeout(done, 20));
+  }
+}
+
+test("a worker that refused to start shows its reason", async (t) => {
+  const base = makeProject(t, true, ["M001", "M002"]);
+  refuseWorkers(base);
+  const start = run(base, "parallel start"); // ends with its last worker
+  await untilState(base, "M001");
+  assert.equal(readSessionStatus(base, "M001")?.reason, REFUSAL);
+  const { messages } = await run(base, "parallel status");
+  await run(base, "parallel stop");
+  await start;
+  const [refused, running] = ["M001", "M002"].map((id) => messages[0]!.split("\n").find((line) => line.includes(`**${id}**`))!);
+  assert.ok(refused!.includes("error") && refused!.endsWith(REFUSAL), refused);
+  assert.match(running!, /running — \$0\.00$/);
+  assert.deepEqual(peekLogs().filter(({ message }) => message.includes(REFUSAL)).map(({ message }) => message), [`Worker M001: ${REFUSAL}`]);
+});
+
+test("a slice worker that refused to start shows its reason", async (t) => {
+  const base = makeProject(t, true, ["M001"]);
+  t.after(() => {
+    stopSliceParallel();
+    resetSliceOrchestrator();
+  });
+  refuseWorkers(base);
+  assert.deepEqual(await startSliceParallel(base, "M001", [{ id: "S01" }]), { started: [], errors: [{ sid: "S01", error: REFUSAL }] });
+  assert.equal(readSessionStatus(base, "M001/S01")?.reason, REFUSAL);
+  assert.ok(peekLogs().some(({ message }) => message === `Worker S01: ${REFUSAL}`));
 });

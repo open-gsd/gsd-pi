@@ -1,5 +1,7 @@
 // Project/App: gsd-pi
-// File Purpose: Tells the user of a parent session which project files its workers skipped.
+// File Purpose: Tells the user of a parent session which project files its workers skipped, and why a worker did not start.
+
+import { projectYesRefusal } from "@opengsd/contracts";
 
 import { messageModel, projectNotice, skippedProjectFiles } from "../../shared/project-notice.js";
 import { logWarningOnce } from "./workflow-logger.js";
@@ -22,4 +24,11 @@ export function reportWorkerProjectNotice(basePath: string): (line: string) => v
     const model = event?.type === "message_end" ? messageModel(event.message) : undefined;
     if (model?.state === "used") logWarningOnce("parallel", projectNotice(skipped, model)!);
   };
+}
+
+/** The text with which a worker refused to start, because the project has no yes. The user sees it as a warning. */
+export function workerRefusal(id: string, event: unknown): string | undefined {
+  const reason = projectYesRefusal(event);
+  if (reason) logWarningOnce("parallel", `Worker ${id}: ${reason}`);
+  return reason ?? undefined;
 }

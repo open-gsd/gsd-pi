@@ -9,7 +9,7 @@
 import { readFileSync, existsSync } from 'node:fs';
 import { resolve, join, delimiter } from 'node:path';
 import { RpcClient } from '@opengsd/rpc-client';
-import { parseWorkflowOutcomeCustomMessage, type RpcWorkflowOutcomeEvent } from '@opengsd/contracts';
+import { parseWorkflowOutcomeCustomMessage, projectYesRefusal, type RpcWorkflowOutcomeEvent } from '@opengsd/contracts';
 import type { SdkAgentEvent, RpcInitResult, RpcCostUpdateEvent, RpcExtensionUIRequest } from '@opengsd/contracts';
 import type {
   ManagedSession,
@@ -206,11 +206,13 @@ export class SessionManager {
       // Kick off auto-mode
       const command = options.command ?? '/gsd auto';
       await client.prompt(command);
+      if (session.refusal) throw new Error(session.refusal);
+      session.announced = true;
 
       return session.sessionId;
     } catch (err) {
       session.status = 'error';
-      session.error = err instanceof Error ? err.message : String(err);
+      session.error = session.refusal ?? (err instanceof Error ? err.message : String(err));
 
       // Attempt cleanup
       try { await client.stop(); } catch { /* swallow cleanup errors */ }
@@ -273,6 +275,7 @@ export class SessionManager {
   async resolveBlocker(sessionId: string, response: string): Promise<void> {
     const session = this.getSession(sessionId);
     if (!session) throw new Error(`Session not found: ${sessionId}`);
+    if (session.refusal) throw new Error(session.refusal);
     if (!session.pendingBlocker) throw new Error(`No pending blocker for session ${sessionId}`);
 
     const blocker = session.pendingBlocker;
@@ -428,6 +431,23 @@ export class SessionManager {
     session.events.push(event);
     if (session.events.length > MAX_EVENTS) {
       session.events.splice(0, session.events.length - MAX_EVENTS);
+    }
+
+    // The project has no yes. No answer can continue this start, so it is an error
+    // and a new start is possible. Later events cannot change that.
+    if (session.refusal) return;
+    const refusal = projectYesRefusal(event);
+    if (refusal) {
+      session.refusal = refusal;
+      session.error = refusal;
+      session.status = 'error';
+      session.pendingBlocker = null;
+      // Before that, startSession() reports the refusal and stops the child.
+      if (session.announced) {
+        session.unsubscribe?.();
+        void session.client.stop().catch(() => { /* swallow */ });
+      }
+      return;
     }
 
     // Cost tracking (K004 — cumulative-max)

@@ -888,6 +888,8 @@ echo "Build a CLI tool" | gsd headless new-milestone --context -
 With `--json` or `--output-format stream-json`, the session event stream ends with a
 `headless_result` object. Its `status` and `exitCode` are the authoritative
 terminal result for automation; human-readable output is diagnostic only.
+With `--output-format json`, the result has a `reason` when GSD refused to run the
+commands of the project.
 Headless can return `status: "no-work-deterministic"` for repeatable no-progress
 tails (for example select → input → cancelled). This status exits with code `1`
 and suppresses automatic restart loops.

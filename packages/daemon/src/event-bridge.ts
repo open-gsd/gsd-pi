@@ -78,6 +78,12 @@ export class EventBridge {
   /** sessionId → active blocker button collectors (stopped on cleanup) */
   private readonly collectors = new Map<string, Set<{ stop: (reason?: string) => void }>>();
 
+  /**
+   * Sessions whose channel is being made → how to tell about their end, if it came
+   * meanwhile. A blocker is not kept: the session still has it when the channel is ready.
+   */
+  private readonly waiting = new Map<string, (() => Promise<void>) | null>();
+
   private readonly verbosity = new VerbosityManager();
 
   /** Bound event handlers for cleanup */
@@ -195,6 +201,7 @@ export class EventBridge {
   private async onSessionStarted(data: SessionStartedPayload): Promise<void> {
     const { sessionId, projectDir, projectName, projectNotice } = data;
 
+    this.waiting.set(sessionId, null);
     try {
       const channel = await this.channelManager.createProjectChannel(projectDir);
 
@@ -222,7 +229,14 @@ export class EventBridge {
         channelId: channel.id,
         projectName,
       });
+
+      const end = this.waiting.get(sessionId);
+      this.waiting.delete(sessionId);
+      const blocker = this.sessionManager.getSession(sessionId)?.pendingBlocker;
+      if (end) await end();
+      else if (blocker) await this.onSessionBlocked({ sessionId, projectDir, projectName, blocker });
     } catch (err) {
+      this.waiting.delete(sessionId);
       // Failure mode: log error, skip streaming for this session
       this.logger.error('bridge: channel creation failed', {
         sessionId,
@@ -274,6 +288,7 @@ export class EventBridge {
 
   private async onSessionCompleted(data: SessionCompletedPayload): Promise<void> {
     const { sessionId, projectName } = data;
+    if (this.keepForChannel(sessionId, () => this.onSessionCompleted(data))) return;
     const batcher = this.batchers.get(sessionId);
     if (!batcher) return;
 
@@ -309,6 +324,7 @@ export class EventBridge {
 
   private async onSessionCancelled(data: SessionCancelledPayload): Promise<void> {
     const { sessionId, projectName } = data;
+    if (this.keepForChannel(sessionId, () => this.onSessionCancelled(data))) return;
     // Cancellation has no completion embed to flush — just tear down the
     // batcher, channel mappings, and any active blocker collectors.
     await this.cleanupSession(sessionId);
@@ -317,14 +333,27 @@ export class EventBridge {
 
   private async onSessionError(data: SessionErrorPayload): Promise<void> {
     const { sessionId, projectName, error } = data;
+    if (this.keepForChannel(sessionId, () => this.onSessionError(data))) return;
     const batcher = this.batchers.get(sessionId);
     if (!batcher) return;
 
-    const errorEmbed = formatError(sessionId, error);
-    batcher.enqueue(errorEmbed);
+    if (this.sessionManager.getSession(sessionId)?.refusal) {
+      // Alone and complete: a batch has no embeds, and `formatError` shortens the text.
+      // The owner can still write in the channel, and gets the reason as the answer.
+      await batcher.enqueueImmediate({ content: `❌ ${error}`.slice(0, 2000) });
+      return;
+    }
+    batcher.enqueue(formatError(sessionId, error));
     await this.cleanupSession(sessionId);
 
     this.logger.info('bridge: session error', { sessionId, projectName, error });
+  }
+
+  /** True when the channel of the session is not ready. `tell` runs when it is. The last call counts. */
+  private keepForChannel(sessionId: string, tell: () => Promise<void>): boolean {
+    if (!this.waiting.has(sessionId)) return false;
+    this.waiting.set(sessionId, tell);
+    return true;
   }
 
   // -----------------------------------------------------------------------
@@ -461,6 +490,12 @@ export class EventBridge {
 
     const session = this.sessionManager.getSession(sessionId);
     if (!session) return;
+
+    if (session.refusal) {
+      // Discord takes at most 2000 characters.
+      await message.reply(session.refusal.slice(0, 2000)).catch(() => {});
+      return;
+    }
 
     // If session has a pending blocker with input/editor method, resolve it
     if (session.pendingBlocker && (session.pendingBlocker.method === 'input' || session.pendingBlocker.method === 'editor')) {

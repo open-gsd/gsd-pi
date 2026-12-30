@@ -47,7 +47,7 @@ import { checkStoredProcess, processScope, processStartIdentity, readProcessStar
 import { terminateProcessTree } from "@gsd/pi-coding-agent";
 import { getErrorMessage } from "./error-utils.js";
 import { logWarning, logWarningOnce } from "./workflow-logger.js";
-import { reportWorkerProjectNotice } from "./worker-project-notice.js";
+import { reportWorkerProjectNotice, workerRefusal } from "./worker-project-notice.js";
 import { resolveUokFlags } from "./uok/flags.js";
 import { selectConflictFreeBatch } from "./uok/execution-graph.js";
 import { projectTrustChildArgs } from "../../shared/project-trust.js";
@@ -65,6 +65,8 @@ export interface WorkerInfo {
   startedAt: number;
   state: "running" | "paused" | "stopped" | "error";
   cost: number;
+  /** Why the worker did not start: the project has no yes for its commands. */
+  reason?: string;
   cleanup?: () => void;
   stopRequested?: boolean;
 }
@@ -763,6 +765,7 @@ export function spawnWorker(
       lastHeartbeat: Date.now(),
       startedAt: w.startedAt,
       worktreePath: w.worktreePath,
+      ...(w.reason ? { reason: w.reason } : {}),
     });
     persistState(basePath);
   });
@@ -863,6 +866,7 @@ function processWorkerLine(basePath: string, milestoneId: string, line: string):
     // GSD auto-mode sends notifications about current unit
     const worker = state.workers.get(milestoneId);
     if (worker) {
+      worker.reason = workerRefusal(milestoneId, event) ?? worker.reason;
       writeSessionStatus(basePath, {
         milestoneId,
         pid: worker.pid,

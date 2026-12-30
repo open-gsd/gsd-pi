@@ -510,6 +510,24 @@ export function parseWorkflowOutcomeCustomMessage(event: {
 	}
 }
 
+/**
+ * How the message starts with which GSD refuses to run the commands of a project
+ * that has no yes of the user. The same words in GSD and in all hosts.
+ */
+export const PROJECT_YES_REFUSAL = "Auto-mode stopped — blocked: this project has no yes for its commands.";
+
+/**
+ * The whole message when `event` is such a refusal, else null. An answer cannot
+ * continue it: the user gives the yes in a terminal, and then starts again.
+ */
+export function projectYesRefusal(event: unknown): string | null {
+	if (!event || typeof event !== "object") return null;
+	const { type, method, message } = event as Record<string, unknown>;
+	return type === "extension_ui_request" && method === "notify" && typeof message === "string" && message.startsWith(PROJECT_YES_REFUSAL)
+		? message
+		: null;
+}
+
 /** Agent event — a loosely typed record from the RPC event stream. */
 export interface SdkAgentEvent {
 	type: string;

@@ -160,7 +160,7 @@ parallel:
 | Command | Description |
 |---------|-------------|
 | `/gsd parallel start` | Analyze eligibility, confirm, and start workers |
-| `/gsd parallel status` | Show all workers with state, units completed, and cost |
+| `/gsd parallel status` | Show all workers with state, units completed, and cost, and why a worker refused to start |
 | `/gsd parallel stop` | Stop all workers (sends stop signal + SIGTERM) |
 | `/gsd parallel stop M002` | Stop a specific milestone's worker |
 | `/gsd parallel pause` | Pause all workers (finish current unit, then wait) |

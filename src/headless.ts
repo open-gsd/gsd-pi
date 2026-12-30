@@ -19,7 +19,7 @@ import { resolve } from 'node:path'
 import { ChildProcess } from 'node:child_process'
 
 import { RpcClient } from '@gsd/agent-modes/modes/rpc/rpc-client.js'
-import { FOLDER_NOT_TRUSTED, REFUSED_CALL_REASON } from '@opengsd/contracts'
+import { FOLDER_NOT_TRUSTED, projectYesRefusal, REFUSED_CALL_REASON } from '@opengsd/contracts'
 import { SessionManager } from '@gsd/pi-coding-agent'
 import type { SessionInfo } from '@gsd/pi-coding-agent'
 import { otherRoutesHint } from '@gsd/agent-core/named-provider.js'
@@ -662,6 +662,8 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number, t
   let lastSessionId: string | undefined
   let quickTaskMetadata: QuickTaskMetadata | undefined
   let quickTaskDetails: QuickTaskResultDetails | undefined
+  // Why GSD did not run the commands of the project
+  let commandsRefusal: string | undefined
 
   // Verbose text-mode state
   const toolStartTimes = new Map<string, number>()
@@ -693,6 +695,8 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number, t
       branch: quickTaskDetails?.branch ?? quickTaskMetadata?.branch,
       artifacts: quickTaskDetails?.artifacts ?? (quickTaskMetadata ? [quickTaskMetadata.artifact] : undefined),
       commits: quickTaskDetails?.commits,
+      // The other formats show it as an event.
+      reason: options.outputFormat === 'json' ? commandsRefusal : undefined,
     }
   }
 
@@ -838,6 +842,7 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number, t
       return
     }
     trackEvent(eventObj)
+    commandsRefusal ??= projectYesRefusal(eventObj) ?? undefined
 
     // Say it once, as soon as it is known.
     const refusal = folderRefusal(eventObj)
@@ -1515,7 +1520,9 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number, t
 
   // On failure, print last 5 events for diagnostics. A refused turn has its reason already.
   if (exitCode !== 0 && !refusedFolder) {
-    const lastFive = recentEvents.slice(-5)
+    // A refusal is there already: as progress, as an event on stdout, or in the result.
+    const refusalShown = options.outputFormat !== 'stream-json' || !options.eventFilter || options.eventFilter.has('extension_ui_request')
+    const lastFive = recentEvents.slice(-5).filter(({ detail }) => !commandsRefusal || !refusalShown || detail !== `notify: ${commandsRefusal}`)
     if (lastFive.length > 0) {
       process.stderr.write('[headless] Last events:\n')
       for (const e of lastFive) {
