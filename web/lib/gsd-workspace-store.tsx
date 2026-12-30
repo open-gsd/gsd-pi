@@ -144,6 +144,8 @@ export interface WorkspaceSessionState {
   retryAttempt: number
   messageCount: number
   pendingMessageCount: number
+  /** Text about project files that the session skipped. Absent when it skipped nothing. */
+  projectNotice?: string
 }
 
 export interface BridgeRuntimeSnapshot {

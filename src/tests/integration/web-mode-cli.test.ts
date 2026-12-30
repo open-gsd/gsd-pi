@@ -421,7 +421,7 @@ test('gsd web <path> is handled as web start with path', async (t) => {
   assert.equal(launchedCwd, projectDir)
 })
 
-test('the trust flags count for the project that the browser opens', async (t) => {
+test('the decision, also a flag, is for the project that the browser opens', async (t) => {
   const tmp = realpathSync.native(mkdtempSync(join(tmpdir(), 'gsd-web-approve-')))
   t.after(() => { rmSync(tmp, { recursive: true, force: true }) });
   const { projectTrust } = await import('../../resources/shared/project-trust.ts')
@@ -432,7 +432,7 @@ test('the trust flags count for the project that the browser opens', async (t) =
   for (const [name, args, expected] of [
     ['one', ['--approve', '--web'], true],
     ['two', ['web', 'start', join(devRoot, 'two', 'src'), '--no-approve'], false],
-    ['three', ['--web'], undefined],
+    ['three', ['--web'], false],
     ['four', ['--approve-for', join(devRoot, 'four'), '--web'], true],
     ['five', ['web', '--approve-for', join(devRoot, 'one')], false],
   ] as const) {
@@ -445,6 +445,11 @@ test('the trust flags count for the project that the browser opens', async (t) =
       agentDir: join(tmp, 'agent'),
       webPreferencesPath,
       stderr: { write: () => true },
+      // This step reads preferences.
+      prepareLaunch: async (folder) => {
+        assert.equal(folder, join(devRoot, name))
+        assert.equal(projectTrust(folder)?.trusted, expected)
+      },
       runWebMode: async (options) => {
         assert.equal(options.cwd, join(devRoot, name))
         atLaunch = projectTrust(options.cwd)?.trusted

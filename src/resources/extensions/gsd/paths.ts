@@ -484,6 +484,21 @@ export function _clearGsdRootCache(): void {
 }
 
 /**
+ * The result of `look` with each project root worked out anew. The kept roots stay
+ * for everybody else: the state of a running session must not move to another folder.
+ */
+export function withFreshGsdRoot<T>(look: () => T): T {
+  const kept = [...gsdRootCache];
+  gsdRootCache.clear();
+  try {
+    return look();
+  } finally {
+    gsdRootCache.clear();
+    for (const [folder, root] of kept) gsdRootCache.set(folder, root);
+  }
+}
+
+/**
  * Resolve a path to its canonical real path using the native resolver.
  * On macOS case-insensitive (HFS+/APFS) volumes, realpathSync.native normalizes
  * case — ensuring that /foo/Bar and /foo/bar resolve to the same string.

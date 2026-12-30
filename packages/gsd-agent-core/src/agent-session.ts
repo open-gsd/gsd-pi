@@ -540,8 +540,14 @@ export class AgentSession implements AgentSessionHost {
 		return this._extensions.bindExtensions(bindings);
 	}
 
-	reload(): Promise<void> {
-		return this._extensions.reload();
+	/** Why nothing may load again in this process, or undefined. `/trust` sets it after the user took back a yes. */
+	get reloadProblem(): string | undefined {
+		return (globalThis as { [key: symbol]: string | undefined })[Symbol.for("gsd.reloadProblem")];
+	}
+
+	async reload(): Promise<void> {
+		if (this.reloadProblem) throw new Error(this.reloadProblem);
+		await this._extensions.reload();
 	}
 
 	get isRetrying(): boolean {

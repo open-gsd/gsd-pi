@@ -138,6 +138,8 @@ export interface RunWebCliBranchDeps {
   baseSessionsDir?: string
   agentDir?: string
   webPreferencesPath?: string
+  /** Runs after the decision about the project that the browser opens. It gets the folder of that project. */
+  prepareLaunch?: (folder: string) => Promise<void>
 }
 
 export function parseCliArgs(argv: string[]): CliFlags {
@@ -437,11 +439,12 @@ export async function runWebCliBranch(
   const baseSessionsDir = deps.baseSessionsDir ?? defaultSessionsDir
   const agentDir = deps.agentDir ?? defaultAgentDir
   const projectSessionsDir = getProjectSessionsDir(currentCwd, baseSessionsDir)
-  if (flags.approve !== undefined || flags.approveFor !== undefined) {
-    // The flag is for the project that the browser opens, not for the current folder.
-    const { decideProjectTrust, projectTrustFlag } = await import('./resources/shared/project-trust.js')
-    decideProjectTrust({ folder: currentCwd, agentDir, flag: projectTrustFlag({ ...flags, noApprove: flags.approve === false }) })
-  }
+  // The decision, also a flag, is for the project that the browser opens, not for
+  // the current folder. The terminal does not ask: each session of the web host
+  // tells in the browser what it skips.
+  const { decideProjectTrust, projectTrustFlag } = await import('./resources/shared/project-trust.js')
+  decideProjectTrust({ folder: currentCwd, agentDir, flag: projectTrustFlag({ ...flags, noApprove: flags.approve === false }) })
+  await deps.prepareLaunch?.(currentCwd)
 
   migrateLegacyFlatSessions(baseSessionsDir, projectSessionsDir)
   const launchOptions: Parameters<typeof launchWebMode>[0] = {

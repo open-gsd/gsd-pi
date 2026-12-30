@@ -48,7 +48,8 @@ import {
 import { hasFileConflict } from "./slice-parallel-conflict.js";
 import { terminateProcessTree } from "@gsd/pi-coding-agent";
 import { getErrorMessage } from "./error-utils.js";
-import { logWarning } from "./workflow-logger.js";
+import { logWarning, logWarningOnce } from "./workflow-logger.js";
+import { reportWorkerProjectNotice } from "./worker-project-notice.js";
 import { selectConflictFreeBatch } from "./uok/execution-graph.js";
 import { projectTrustChildArgs } from "../../shared/project-trust.js";
 
@@ -202,10 +203,11 @@ function createSliceWorktree(basePath: string, milestoneId: string, sliceId: str
     });
   }
 
-  const hookError = runWorktreePostCreateHook(basePath, wtPath);
-  if (hookError) {
-    throw new Error(`slice worktree post-create hook failed (${wtName}): ${hookError}`);
+  const hookProblem = runWorktreePostCreateHook(basePath, wtPath);
+  if (hookProblem?.kind === "failed") {
+    throw new Error(`slice worktree post-create hook failed (${wtName}): ${hookProblem.message}`);
   }
+  if (hookProblem) logWarningOnce("parallel", hookProblem.message);
   syncGsdStateToWorktreeByScope(
     scopeMilestone(createWorkspace(basePath), milestoneId),
     scopeMilestone(createWorkspace(wtPath), milestoneId),
@@ -825,17 +827,20 @@ function spawnSliceWorker(
   // ── NDJSON stdout monitoring ────────────────────────────────────────
   if (child.stdout) {
     let stdoutBuffer = "";
+    const reportNotice = reportWorkerProjectNotice(basePath);
     child.stdout.on("data", (data: Buffer) => {
       stdoutBuffer += data.toString();
       const lines = stdoutBuffer.split("\n");
       stdoutBuffer = lines.pop() || "";
       for (const line of lines) {
         processSliceWorkerLine(basePath, milestoneId, sliceId, line);
+        reportNotice(line);
       }
     });
     child.stdout.on("close", () => {
       if (stdoutBuffer.trim()) {
         processSliceWorkerLine(basePath, milestoneId, sliceId, stdoutBuffer);
+        reportNotice(stdoutBuffer);
       }
     });
   }

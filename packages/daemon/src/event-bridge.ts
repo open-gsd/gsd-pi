@@ -193,7 +193,7 @@ export class EventBridge {
   // -----------------------------------------------------------------------
 
   private async onSessionStarted(data: SessionStartedPayload): Promise<void> {
-    const { sessionId, projectDir, projectName } = data;
+    const { sessionId, projectDir, projectName, projectNotice } = data;
 
     try {
       const channel = await this.channelManager.createProjectChannel(projectDir);
@@ -214,7 +214,7 @@ export class EventBridge {
       this.channels.set(sessionId, channel);
 
       // Post welcome embed
-      const welcome = formatSessionStarted(projectName);
+      const welcome = formatSessionStarted(projectName, projectNotice);
       batcher.enqueue(welcome);
 
       this.logger.info('bridge: session channel created', {
@@ -536,6 +536,7 @@ interface SessionStartedPayload {
   sessionId: string;
   projectDir: string;
   projectName: string;
+  projectNotice?: string;
 }
 
 interface SessionEventPayload {

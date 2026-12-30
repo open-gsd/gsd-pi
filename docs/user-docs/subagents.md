@@ -199,6 +199,25 @@ Subagent run records are JSON files stored under:
 
 The persisted record is the operational source for `status` and `resume`. The child session JSONL file remains the source for conversation continuation.
 
+A child with `context: "fork"` keeps the history of its parent. Where it works depends on the project:
+
+- **In the project of the parent**, its tools start in the folder of the parent, also when `cwd` names another folder of this project. Its session belongs to the folder of the parent. Use full paths in such a task.
+- **In another project**, its tools start in its `cwd`, and its session belongs to that folder. The child is then the newest session there: `gsd --continue` opens it, and your earlier session is in the list of `gsd sessions`.
+
+Where you find the session of such a child depends on where the parent keeps its sessions:
+
+| Parent | Child in the project of the parent | Child in another project |
+|--------|------------------------------------|--------------------------|
+| Terminal or web session | `gsd sessions` in the folder of the parent | `gsd sessions` in the folder of the child |
+| Print or RPC session | In no list of `gsd sessions`, like its parent | `gsd sessions` in the folder of the child |
+| Started with `--session-dir <dir>` | In `<dir>`, with the parent | In `<dir>`, with the parent |
+
+`gsd sessions` and `gsd --continue` do not look in a directory from `--session-dir`. To choose such a session, start `gsd --session-dir <dir>` in the folder that the session belongs to and type `/resume`.
+
+If the path of the folder in another project is too long for the name of a session directory (more than 252 bytes on most systems), the child is in no list. In these cases the `resume` action of the tool still finds the child, by its run record.
+
+A child in another project that an older version of GSD started cannot be resumed, because its session names the folder of the parent. Start a new one.
+
 ## Filesystem Isolation
 
 By default, subagents run in the selected working directory and can edit that checkout according to their tool permissions.

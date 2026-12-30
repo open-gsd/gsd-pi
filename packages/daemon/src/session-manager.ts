@@ -220,12 +220,20 @@ export class SessionManager extends EventEmitter {
         this.handleEvent(session, event);
       });
 
+      // Read it as state: a message at the start of the child came before the
+      // event tracking. Without an answer the session starts all the same.
+      try {
+        session.projectNotice = (await client.getState()).projectNotice;
+      } catch (err) {
+        this.logger.warn('session state unavailable', { sessionId: session.sessionId, error: err instanceof Error ? err.message : String(err) });
+      }
+
       // Kick off auto-mode
       const command = options.command ?? '/gsd auto';
       await client.prompt(command);
 
       this.logger.info('session started', { sessionId: session.sessionId, projectDir: resolvedDir });
-      this.emit('session:started', { sessionId: session.sessionId, projectDir: resolvedDir, projectName });
+      this.emit('session:started', { sessionId: session.sessionId, projectDir: resolvedDir, projectName, ...(session.projectNotice && { projectNotice: session.projectNotice }) });
 
       return session.sessionId;
     } catch (err) {

@@ -10,7 +10,7 @@
  *   grey   = tool / generic
  */
 
-import { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'discord.js';
+import { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, escapeMarkdown } from 'discord.js';
 import type { RpcExtensionUIRequest, SdkAgentEvent } from '@opengsd/contracts';
 import type { FormattedEvent, PendingBlocker } from './types.js';
 
@@ -322,14 +322,16 @@ export function formatCostUpdate(event: SdkAgentEvent): FormattedEvent {
   return { content: `💰 Cost: ${formatCost(cost)}`, embed };
 }
 
-export function formatSessionStarted(projectName: string): FormattedEvent {
+export function formatSessionStarted(projectName: string, projectNotice?: string): FormattedEvent {
+  // In the content, because a message with more than one event has no embeds.
+  const notice = projectNotice ? `\n${truncate(escapeMarkdown(projectNotice), 1500)}` : '';
   const embed = new EmbedBuilder()
     .setColor(COLOR.info)
     .setTitle('🚀 Session Started')
     .setDescription(`Project: **${truncate(projectName, 200)}**`)
     .setTimestamp();
 
-  return { content: `🚀 Session started: ${projectName}`, embed };
+  return { content: `🚀 Session started: ${projectName}${notice}`, embed };
 }
 
 export function formatTaskTransition(event: SdkAgentEvent): FormattedEvent {

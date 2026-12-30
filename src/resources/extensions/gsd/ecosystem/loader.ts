@@ -1,6 +1,6 @@
 // gsd-pi — Ecosystem extension loader for ./.gsd/extensions/
 // Discovers and registers single-file extensions that consume GSDExtensionAPI.
-// Trust-gated (mirrors pi's `.pi/extensions/` model) and isolated from pi's
+// Needs the user's yes for the project, and is isolated from pi's
 // own loader chain — handlers run in GSD's own dispatch step, not pi's.
 
 import * as fs from "node:fs";
@@ -10,6 +10,8 @@ import { pathToFileURL } from "node:url";
 import type { ExtensionAPI } from "@gsd/pi-coding-agent";
 import { getAgentDir } from "@gsd/pi-coding-agent";
 
+import { isProjectTrusted } from "../../../shared/project-trust.js";
+import { withFreshGsdRoot } from "../paths.js";
 import { logWarning } from "../workflow-logger.js";
 import {
   createGSDExtensionAPI,
@@ -17,12 +19,13 @@ import {
   type GSDExtensionAPI,
 } from "./gsd-extension-api.js";
 
-// ─── Trust check (inlined; pi does not export isProjectTrusted from its
-// package root, and constraint forbids modifying packages/pi-coding-agent/) ─
+// ─── Switch for this loader ─────────────────────────────────────────────
+// The list only selects the projects that use this loader. It gives no trust:
+// that is the user's answer for the project.
 
 const TRUSTED_PROJECTS_FILE = "trusted-projects.json";
 
-function isProjectTrusted(projectPath: string, agentDir: string): boolean {
+function isListedProject(projectPath: string, agentDir: string): boolean {
   const canonical = path.resolve(projectPath);
   const trustedPath = path.join(agentDir, TRUSTED_PROJECTS_FILE);
   try {
@@ -32,7 +35,7 @@ function isProjectTrusted(projectPath: string, agentDir: string): boolean {
       return parsed.includes(canonical);
     }
   } catch {
-    // missing or malformed — treat as untrusted
+    // missing or malformed — treat as not listed
   }
   return false;
 }
@@ -40,7 +43,6 @@ function isProjectTrusted(projectPath: string, agentDir: string): boolean {
 // ─── Ready-promise singleton ────────────────────────────────────────────
 
 let _readyPromise: Promise<void> | null = null;
-let _untrustedWarned = false;
 
 /**
  * Discover and register ecosystem extensions from `./.gsd/extensions/`.
@@ -69,7 +71,6 @@ export function getEcosystemReadyPromise(): Promise<void> {
 /** Test-only: clear the singleton so tests can re-run loading. */
 export function _resetEcosystemLoader(): void {
   _readyPromise = null;
-  _untrustedWarned = false;
 }
 
 // ─── Implementation ─────────────────────────────────────────────────────
@@ -82,17 +83,8 @@ async function _loadEcosystemExtensionsImpl(
   const extDir = path.join(cwd, ".gsd", "extensions");
   if (!fs.existsSync(extDir)) return;
 
-  // Trust gate: refuse to load arbitrary code from untrusted project dirs.
-  if (!isProjectTrusted(cwd, getAgentDir())) {
-    if (!_untrustedWarned) {
-      _untrustedWarned = true;
-      logWarning(
-        "ecosystem",
-        ".gsd/extensions present but project is not trusted — skipping ecosystem extensions. Run `pi trust` to opt in.",
-      );
-    }
-    return;
-  }
+  // The engine loads the same files of a trusted project already.
+  if (!withFreshGsdRoot(() => isProjectTrusted(cwd)) || !isListedProject(cwd, getAgentDir())) return;
 
   // Resolve realpath ONCE so symlink-escape detection has a stable anchor.
   let realExtDir: string;

@@ -1,0 +1,163 @@
+/** What a project brings that needs a yes of the user, and what an answer of the user does. */
+import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { ProjectTrustStore } from '@gsd/pi-coding-agent/core/trust-manager.js'
+import { resolvePath } from '@gsd/pi-coding-agent/utils/paths.js'
+import { gsdHome } from '../extensions/gsd/gsd-home.js'
+import { withFreshGsdRoot } from '../extensions/gsd/paths.js'
+import { configuredWorktreeHook } from '../extensions/gsd/worktree-post-create-hook.js'
+import { plainText } from './plain-text.js'
+import { answerProjectTrust, projectTrustRoot, type ProjectTrust } from './project-trust.js'
+
+const GSD_FOLDER_FILES = ['settings.json', 'extensions', 'skills', 'prompts', 'themes', 'SYSTEM.md', 'APPEND_SYSTEM.md']
+
+/** A path that cannot be read counts as present. Only a missing one is absent. */
+function isPresent(path: string): boolean {
+  try {
+    lstatSync(path)
+    return true
+  } catch (error) {
+    const { code } = error as NodeJS.ErrnoException
+    return code !== 'ENOENT' && code !== 'ENOTDIR'
+  }
+}
+
+function isSameFolder(first: string, second: string): boolean {
+  try {
+    return realpathSync.native(first) === realpathSync.native(second)
+  } catch {
+    return false
+  }
+}
+
+/** `.agents/skills` counts in `folder` and its parents, up to the root of the repository. */
+function hasAgentsSkills(folder: string): boolean {
+  const own = join(homedir(), '.agents', 'skills')
+  for (let current = folder; ; current = dirname(current)) {
+    const skills = join(current, '.agents', 'skills')
+    if (isPresent(skills) && !isSameFolder(skills, own)) return true
+    if (isPresent(join(current, '.git')) || dirname(current) === current) return false
+  }
+}
+
+function hasProjectHook(folder: string): boolean {
+  try {
+    return configuredWorktreeHook(folder)?.needsTrust === true
+  } catch {
+    return true
+  }
+}
+
+/**
+ * Files and settings of the project that need a yes, as fixed names. Empty when
+ * there are none. `folder` is the folder whose files GSD reads. Starts no program
+ * of the project. The files of the user (`~/.gsd`, `~/.agents/skills`,
+ * `~/.claude/skills`) never count.
+ */
+export function protectedProjectFiles(folder: string): string[] {
+  const start = resolve(folder)
+  const inHome = isSameFolder(join(start, '.gsd'), gsdHome())
+  const found = GSD_FOLDER_FILES.filter((name) => !inHome && isPresent(join(start, '.gsd', name))).map((name) => `.gsd/${name}`)
+  if (hasAgentsSkills(start)) found.push('.agents/skills')
+  if (!isSameFolder(start, homedir()) && isPresent(join(start, '.claude', 'skills'))) found.push('.claude/skills')
+  if (!inHome && hasProjectHook(start)) found.push('git.worktree_post_create')
+  return found
+}
+
+/**
+ * Saved folders with a no that differ from `root` only in letter case. Such a no
+ * also counts for `root`, and wins over its yes.
+ */
+export function otherCaseNos(root: string, agentDir: string): string[] {
+  let saved: unknown
+  try {
+    saved = JSON.parse(readFileSync(join(agentDir, 'trust.json'), 'utf8').replace(/^\uFEFF/, ''))
+  } catch {
+    return []
+  }
+  return Object.entries(saved ?? {})
+    .filter(([key, value]) => value === false && resolve(key) !== root && resolve(key).toLowerCase() === root.toLowerCase())
+    .map(([key]) => key)
+}
+
+/**
+ * Remove each saved no for the folder `root` itself, from before its name changed
+ * letter case. `otherCaseNos` has the ones that stay, because they can be for
+ * another folder. Windows has none: there the store takes all letter cases for one.
+ */
+function removeOldNos(root: string, agentDir: string): boolean {
+  const old = otherCaseNos(root, agentDir).filter((key) => isSameFolder(key, root))
+  if (old.length > 0) new ProjectTrustStore(agentDir).setMany(old.map((path) => ({ path, decision: null })))
+  return old.length > 0
+}
+
+/**
+ * Apply the answer to the question of the start. Returns null when the folder
+ * belongs to another root by now: decide again and ask again. A saved yes also
+ * removes an old no for the same folder.
+ */
+export function applyTrustAnswer(answer: Parameters<typeof answerProjectTrust>[0]): ProjectTrust | null {
+  const applied = answerProjectTrust(answer)
+  if (!applied?.trusted || answer.saveIn === undefined || !removeOldNos(applied.root, answer.saveIn)) return applied
+  // The store can take a link for its target, and so for this project.
+  return answerProjectTrust(answer)
+}
+
+/**
+ * Save the answer for the next start, or delete it with `null`. This process keeps
+ * the answer of its start.
+ */
+export function saveTrustAnswer(root: string, trusted: boolean | null, agentDir: string): void {
+  const store = new ProjectTrustStore(agentDir)
+  store.set(root, trusted)
+  // The store can take a link for its target, and so for this project.
+  if (trusted !== false && removeOldNos(root, agentDir)) store.set(root, trusted)
+}
+
+// The extension loader can evaluate this module more than once in a process.
+const startKey = Symbol.for('gsd.startProject')
+const shared = globalThis as { [startKey]?: string | null }
+
+/** Fix the project of this process: that of `folder`. Only the start does this. */
+export function fixStartProject(folder: string): void {
+  shared[startKey] = projectTrustRoot(folder)
+}
+
+/**
+ * Why this process cannot work with the session in `file`, or undefined. A process
+ * works for the one project of its start. Reads only the file. A file that is no
+ * session is no reason: the session manager tells about it.
+ */
+export function sessionProblem(file: string): string | undefined {
+  const folder = sessionFolder(file)
+  return folder === undefined ? undefined : sessionFolderProblem(folder)
+}
+
+/** As `sessionProblem`, for a session that works in `folder`. The folder can have got its own project since the start. */
+export function sessionFolderProblem(folder: string): string | undefined {
+  if (!existsSync(folder)) {
+    return `The folder of this session does not exist any more: ${plainText(folder)}. To choose another session, type gsd sessions in a terminal.`
+  }
+  const start = shared[startKey]
+  if (start === undefined || withFreshGsdRoot(() => projectTrustRoot(folder)) === start) return undefined
+  return `This session belongs to another project. To use it, start gsd in its folder: ${plainText(folder)}`
+}
+
+/** The folder in the header of a session file: its first line that is JSON. */
+function sessionFolder(file: string): string | undefined {
+  let text: string
+  try {
+    text = readFileSync(resolvePath(file), 'utf8')
+  } catch {
+    return undefined
+  }
+  for (const line of text.split('\n')) {
+    try {
+      const header = JSON.parse(line) as { type?: unknown; cwd?: unknown } | null
+      return header?.type === 'session' && typeof header.cwd === 'string' ? resolvePath(header.cwd) : undefined
+    } catch {
+      // The session manager skips such a line too.
+    }
+  }
+}

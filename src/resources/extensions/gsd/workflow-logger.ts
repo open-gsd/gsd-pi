@@ -128,6 +128,15 @@ export function logWarning(
   _push("warn", component, message, context);
 }
 
+const loggedOnce = new Set<string>();
+
+/** Record a warning only the first time this process has it. */
+export function logWarningOnce(component: LogComponent, message: string): void {
+  if (loggedOnce.has(message)) return;
+  loggedOnce.add(message);
+  logWarning(component, message);
+}
+
 /**
  * Record an error. Also writes to stderr for terminal visibility.
  */

@@ -90,20 +90,11 @@ that apply depend on the hook:
 Any non-JSON stdout is ignored (your command can still print progress). A
 non-zero exit code counts as a block for `blocking: true` hooks (the default).
 
-## Project-scoped hooks (trust model)
+## Project settings
 
-Hooks declared in `.pi/settings.json` (project-local) **are not executed
-unless the user has explicitly trusted them**. This prevents a cloned
-repository from running arbitrary shell commands on your machine.
-
-To trust project hooks, create a marker file:
-
-```shell
-touch .pi/hooks.trusted
-```
-
-Hooks from the global config at `~/.pi/agent/settings.json` always run —
-global settings are under the user's direct control.
+GSD reads the settings of a project (`.gsd/settings.json`) only after you
+trust the project. See [Project trust](./configuration.md#project-trust).
+Your global settings always count.
 
 ## Example: block dangerous bash commands
 

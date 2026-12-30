@@ -27,6 +27,7 @@ import { findModelOverride } from './cli-model-override.js'
 import { getProjectSessionsDir } from './project-sessions.js'
 import { agentDir } from './app-paths.js'
 import { decideProjectTrust, projectTrustChildArgs, projectTrustFlag } from './resources/shared/project-trust.js'
+import { printProjectNoticeOnce, selectedModel, skippedProjectFiles, type NoticeModel } from './resources/shared/project-notice.js'
 import { loadAndValidateAnswerFile, AnswerInjector } from './headless-answers.js'
 
 import {
@@ -346,6 +347,10 @@ export function parseHeadlessArgs(argv: string[]): HeadlessOptions {
 // Main Orchestrator
 // ---------------------------------------------------------------------------
 
+/** The model that the session has selected. Unknown until the session answers. */
+let sessionModel: NoticeModel = { state: 'unused' }
+let reportSessionEvent: ReturnType<typeof printProjectNoticeOnce>
+
 export async function runHeadless(options: HeadlessOptions, trustFlags: TrustFlags = {}): Promise<void> {
   if (options.command === 'quick' && options.commandArgs.join(' ').trim().length === 0) {
     process.stderr.write('[headless] Error: quick requires a task description.\n')
@@ -604,6 +609,8 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number, t
   }
 
   const client = new RpcClient(clientOptions)
+  // The session does not tell the user itself. One text for all restarts.
+  reportSessionEvent ??= printProjectNoticeOnce(skippedProjectFiles(process.cwd()), () => sessionModel)
 
   // Event tracking
   let totalEvents = 0
@@ -773,6 +780,7 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number, t
   let finishMove: (() => void) | undefined
   // Event handler
   client.onEvent((event) => {
+    reportSessionEvent?.(event)
     if (commandSettled || refusedCallStop) return
     const eventObj = event as unknown as Record<string, unknown>
     // Readiness also ends the wait if the move's end notice never arrives.
@@ -1286,6 +1294,11 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number, t
       await emitStructuredResult()
       process.exit(EXIT_ERROR)
     }
+  }
+
+  if (reportSessionEvent && extensionReadiness !== 'terminated') {
+    // Without an answer the text only names no model.
+    sessionModel = await client.getState().then(({ model }) => selectedModel(model), () => sessionModel)
   }
 
   const preRunMilestoneSnapshot = isNewMilestone && options.auto

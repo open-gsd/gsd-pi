@@ -29,6 +29,7 @@ import {
 import { ScopeBadge } from "@/components/gsd/scope-badge"
 import { Badge } from "@/components/ui/badge"
 import { ProjectsPanel, ProjectSelectionGate } from "@/components/gsd/projects-view"
+import { ProjectNoticeBanner } from "@/components/gsd/project-notice-banner"
 import { UpdateBanner } from "@/components/gsd/update-banner"
 import { getAuthToken, authFetch } from "@/lib/auth"
 
@@ -386,6 +387,7 @@ function WorkspaceChrome() {
       </header>
 
       <UpdateBanner />
+      <ProjectNoticeBanner notice={workspace.boot?.bridge.sessionState?.projectNotice} />
 
       {!isConnecting && visibleError && (
         <div

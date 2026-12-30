@@ -44,6 +44,9 @@ export function getJitiWorkspaceAliases(
     "@gsd/pi-agent-core": piAgentCore,
     "@gsd/pi-tui": piTui,
     "@gsd/pi-coding-agent": piCodingAgent,
+    // The trust module of the extensions imports from these two folders.
+    "@gsd/pi-coding-agent/core": join(dirname(piCodingAgent), "core"),
+    "@gsd/pi-coding-agent/utils": join(dirname(piCodingAgent), "utils"),
     "@gsd/native/directory-sync": nativeDirectorySync,
     "@gsd/native/file-identity": nativeFileIdentity,
     "@gsd/native": native,

@@ -26,6 +26,11 @@ export async function handleReloadCommand(host: InteractiveModeDelegateHost): Pr
 			return;
 		}
 
+		if (host.session.reloadProblem) {
+			host.showWarning(host.session.reloadProblem);
+			return;
+		}
+
 		host.resetExtensionUI();
 
 		const loader = new BorderedLoader(host.ui, theme, "Reloading extensions, skills, prompts, themes...", {

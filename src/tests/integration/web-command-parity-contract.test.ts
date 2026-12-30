@@ -185,13 +185,15 @@ test("registered GSD command roots stay on the prompt/extension path", async () 
   const registeredRoots = await collectRegisteredGsdCommandRoots()
   assert.deepEqual(
     registeredRoots,
-    ["exit", "gsd", "kill", "worktree", "wt"],
+    ["exit", "gsd", "kill", "trust", "worktree", "wt"],
     "browser parity contract only expects the current GSD command roots",
   )
 
   // Non-gsd roots are extension commands that pass through to the bridge.
   // Derived dynamically so adding a new registration fails this assertion loudly.
-  const nonGsdRoots = registeredRoots.filter((r) => r !== "gsd")
+  // /trust is also in Pi's list, and only a terminal session may change the answer.
+  assert.equal(dispatchBrowserSlashCommand("/trust").kind, "reject")
+  const nonGsdRoots = registeredRoots.filter((r) => r !== "gsd" && r !== "trust")
   assert.equal(nonGsdRoots.length, 4, "expected exactly 4 non-gsd passthrough roots; update this count when adding registrations")
   for (const root of nonGsdRoots) {
     assertPromptPassthrough(`/${root}`)

@@ -57,6 +57,28 @@ planning_depth: deep
 - **Array fields** (`always_use_skills`, etc.): concatenated (global first, then project)
 - **Object fields** (`models`, `git`, `auto_supervisor`): shallow-merged, project overrides per-key
 
+### Project trust
+
+A project can bring its own GSD files: settings, extensions, skills, prompts, themes, system prompt files in `.gsd/`, and a `git.worktree_post_create` hook. They can run programs on your computer, so GSD uses them only after you say yes.
+
+When you start `gsd` in a terminal in such a project, it asks once:
+
+| Answer | Effect |
+|--------|--------|
+| Yes, always for this project | GSD uses the files, now and at later starts |
+| Only this time | GSD uses the files in this run |
+| No | GSD skips the files, now and at later starts |
+
+GSD also asks when your provider is Claude Code, Cursor, Gemini CLI or Antigravity, because these programs read the files of a project by themselves.
+
+- An answer counts for one project. It does not count for its subfolders that are projects of their own.
+- Without an answer the project is not trusted. Print mode, `gsd headless`, `--mode rpc`, `--mode mcp`, the web interface and pipes cannot ask. They skip the files and say so in one line. When they skip settings or extensions, the line can also say which model they use.
+- `--approve` trusts the project for one run, `--no-approve` skips its files for one run. Put them before a command: `gsd --approve headless status`.
+- One run of GSD works for one project. GSD stops with a message when `--session` names a session of another project, when the folder of that session does not exist any more, and when you start `gsd -w` in a subfolder that is a project of its own. Worktrees and other subfolders belong to the same project. In a running session you cannot switch to a session of another project.
+- `/trust` in a terminal session shows the answer and changes it for the next start. The running session keeps what it loaded, also after `/reload`. After you take back a yes, that still includes project commands and the worktree hook until you start `gsd` again, and `/reload` loads nothing more.
+- The answers are by default in `~/.gsd/agent/trust.json`. With `"defaultProjectTrust": "never"` in `~/.gsd/agent/settings.json`, GSD does not ask. It uses the files only of projects with a saved yes, or with `--approve`.
+- `PREFERENCES.md` of a project needs no answer, except for its `git.worktree_post_create` hook.
+
 ### Invalid or malformed preferences
 
 Preference loading never throws. When a `PREFERENCES.md` file is malformed or contains invalid settings, GSD keeps running with safe defaults but attaches diagnostics so the problem is visible instead of silently ignored:

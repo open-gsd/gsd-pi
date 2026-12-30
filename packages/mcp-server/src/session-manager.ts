@@ -195,6 +195,14 @@ export class SessionManager {
         this.handleEvent(session, event);
       });
 
+      // Read it as state: a message at the start of the child came before the
+      // event tracking. Without an answer the session starts all the same.
+      try {
+        session.projectNotice = (await client.getState()).projectNotice;
+      } catch (err) {
+        process.stderr.write(`[gsd-mcp-server] Could not read the session state: ${err instanceof Error ? err.message : String(err)}\n`);
+      }
+
       // Kick off auto-mode
       const command = options.command ?? '/gsd auto';
       await client.prompt(command);

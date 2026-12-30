@@ -729,6 +729,7 @@ The following commands are sent directly in your **Telegram chat** to a configur
 |---------|-------------|
 | `/clear` | Start a new session (alias for `/new`) |
 | `/exit` | Graceful shutdown — saves session state before exiting |
+| `/trust` | Show or change the trust answer for this project ([Project trust](./configuration.md#project-trust)) |
 | `/kill` | Kill GSD process immediately |
 | `/model` | Switch the active model |
 | `/login` | Log in to an LLM provider |

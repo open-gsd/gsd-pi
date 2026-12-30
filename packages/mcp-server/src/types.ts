@@ -47,6 +47,9 @@ export interface ManagedSession {
   /** Error message if status is 'error' */
   error?: string;
 
+  /** Text for the user about project files that the session skipped */
+  projectNotice?: string;
+
   /** Cleanup function to unsubscribe from events */
   unsubscribe?: () => void;
 }

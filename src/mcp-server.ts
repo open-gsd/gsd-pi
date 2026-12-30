@@ -115,8 +115,10 @@ export async function startMcpServer(options: {
   version?: string
   /** MCP transport to serve on. Default: stdin/stdout. */
   transport?: unknown
+  /** Text that the server gives to each client when it connects. */
+  instructions?: string
 }): Promise<void> {
-  const { tools, version = '0.0.0' } = options
+  const { tools, version = '0.0.0', instructions } = options
 
   const serverMod = await import(mcpSdkSpecifier('server/index'))
   const stdioMod = await import(mcpSdkSpecifier('server/stdio'))
@@ -134,7 +136,7 @@ export async function startMcpServer(options: {
 
   const server = new Server(
     { name: 'gsd', version },
-    { capabilities: { tools: {} } },
+    { capabilities: { tools: {} }, ...(instructions ? { instructions } : {}) },
   )
   const resolveToolCallIdentity = createToolCallIdentityResolver()
 

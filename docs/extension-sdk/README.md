@@ -104,7 +104,7 @@ The entry point must be `index.ts` and must use a default export that receives `
 | Location | Path | Scope |
 |----------|------|-------|
 | Global | `~/.gsd/agent/extensions/` | Available in all GSD sessions |
-| Project-local | `.gsd/extensions/` | Available only in the current project |
+| Project-local | `.gsd/extensions/` | Available only in the current project, after the user [trusts it](../user-docs/configuration.md#project-trust) |
 | Bundled | `src/resources/extensions/` | Ships with gsd-pi (core extensions) |
 
 Extensions are discovered at startup. Global and project-local extensions load alongside bundled ones. See [Manifest Spec](manifest-spec.md) for how load order and tiers work.

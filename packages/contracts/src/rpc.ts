@@ -359,6 +359,8 @@ export interface RpcSessionState {
 	messageCount: number;
 	pendingMessageCount: number;
 	extensionsReady: boolean;
+	/** Text for the user about project files that the session skipped. Absent when it skipped nothing. */
+	projectNotice?: string;
 }
 
 export type RpcResponse =

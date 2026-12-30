@@ -5,7 +5,7 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join, normalize } from "node:path"
+import { join, normalize, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 import { createJiti } from "@mariozechner/jiti"
 
@@ -35,3 +35,10 @@ for (const [layout, ext] of [["src", "ts"], ["dist", "js"]]) {
     assert.equal(aliases["@gsd/native/file-identity"], entry("native", "file-identity/index"))
   })
 }
+
+test("the worktree hook loads from source with the aliases", async () => {
+  const cli = resolve("dist", "worktree-cli.js")
+  const jiti = createJiti(cli, { interopDefault: true, alias: getJitiWorkspaceAliases(pathToFileURL(cli).href) })
+  const hook = await jiti.import(resolve("src", "resources", "extensions", "gsd", "worktree-post-create-hook.ts")) as Record<string, unknown>
+  assert.equal(typeof hook.runWorktreePostCreateHook, "function")
+})

@@ -1,16 +1,22 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, relative, resolve } from 'node:path'
+import { delimiter, dirname, join, relative, resolve } from 'node:path'
 import { describe, test, type TestContext } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { ProjectTrustStore } from '@gsd/pi-coding-agent'
+import { SELF_READING_PROVIDERS } from '../project-trust-prompt.ts'
 
 const loader = resolve('dist/loader.js')
 const everything = ['append', 'extension', 'listed', 'package', 'prompt', 'skill', 'system']
 
-type Answer = 'none' | 'yes' | 'no' | 'never' | 'broken' | 'yes, never' | 'parent yes, never' | 'parent no'
+type Answer = 'none' | 'yes' | 'no' | 'never' | 'broken' | 'yes, never' | 'parent yes' | 'parent yes, never' | 'parent no'
+
+/** All names that the fixture project has. */
+const names = '.gsd/settings.json, .gsd/extensions, .gsd/skills, .gsd/prompts, .gsd/SYSTEM.md, .gsd/APPEND_SYSTEM.md'
+const question = 'Only this time'
+const up = '\x1b[A'
 
 /** A project with one file of each kind, and a home folder with the given answer. */
 function createProject(t: TestContext, answer: Answer = 'none', folder = 'project') {
@@ -95,9 +101,10 @@ else rmSync(target, { recursive: true })
 export default function (pi) {
   pi.on("session_start", (_event, ctx) => {
     writeFileSync(${JSON.stringify(report)}, JSON.stringify({
-      cwd: process.cwd(), commands: pi.getCommands().map(command => command.name), prompt: ctx.getSystemPrompt(),
+      cwd: process.cwd(), model: ctx.model?.id, commands: pi.getCommands().map(command => command.name), prompt: ctx.getSystemPrompt(),
+      trusted: ctx.isProjectTrusted(),
     }))
-    process.exit(0)
+    setTimeout(() => process.exit(0), Number(process.env.EXIT_AFTER ?? 0))
   })
 }
 `)
@@ -108,18 +115,29 @@ export default function (pi) {
     TERM: 'xterm-256color', PI_OFFLINE: '1', GSD_SKIP_RTK_INSTALL: '1', GSD_RTK_DISABLED: '1',
   }
 
-  /** With `stopAt`, ends the start once the output contains that text. */
-  async function run(args: string[], terminal = false, stopAt?: string) {
+  const start = { cwd: project }
+
+  /**
+   * With `stopAt`, ends the start once the output contains that text. `type` gives
+   * the text to type once the output contains its key.
+   */
+  async function run(args: string[], terminal = false, stopAt?: string, type: Record<string, string> = {}) {
     const [command, ...rest] = terminal
       ? ['script', '-qfec', ['stty cols 120 rows 40;', process.execPath, loader, ...args].join(' '), '/dev/null']
       : [process.execPath, loader, ...args]
     const child = spawn(command, rest, {
-      cwd: project, env, stdio: [terminal ? 'pipe' : 'ignore', 'pipe', 'pipe'], timeout: 60_000, killSignal: 'SIGKILL',
+      cwd: start.cwd, env, stdio: [terminal ? 'pipe' : 'ignore', 'pipe', 'pipe'], timeout: 60_000, killSignal: 'SIGKILL',
     })
     let stdout = ''
     let stderr = ''
+    const waiting = new Map(Object.entries(type))
     child.stdout!.on('data', (chunk) => {
       stdout += chunk
+      for (const [seen, text] of waiting) {
+        if (!stdout.includes(seen)) continue
+        waiting.delete(seen)
+        child.stdin!.write(text)
+      }
       if (stopAt && stdout.includes(stopAt)) child.kill()
     })
     child.stderr!.on('data', (chunk) => { stderr += chunk })
@@ -145,12 +163,18 @@ export default function (pi) {
 
   const settings = (folder: string) => JSON.parse(readFileSync(join(folder, 'settings.json'), 'utf8')) as { packages?: string[] }
 
-  return { base, project, agent, gsd, outside, marker, settings, report, run, ran, used, write, extension, session: ['--extension', reporter] }
+  const trust = () => {
+    const path = join(agent, 'trust.json')
+    return existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) as Record<string, boolean> : undefined
+  }
+
+  return { base, home, project, agent, gsd, outside, marker, settings, report, env, start, write, extension, run, ran, used, trust, session: ['--extension', reporter] }
 }
 
 const cases: Array<[answer: Answer, flags: string[], used: boolean]> = [
-  ['none', [], true],
-  ['parent no', [], true],
+  ['none', [], false],
+  ['parent no', [], false],
+  ['parent yes', [], false],
   ['yes', [], true],
   ['none', ['--approve'], true],
   ['no', ['--approve'], true],
@@ -163,6 +187,28 @@ const cases: Array<[answer: Answer, flags: string[], used: boolean]> = [
   ['yes', ['--no-approve'], false],
 ]
 
+const notices = (text: string) => text.split(/\r?\n/).filter((line) => line.includes('Project files skipped'))
+
+function reason({ project, agent }: ReturnType<typeof createProject>, answer: Answer, flags: readonly string[]): string {
+  if (flags.length) return '--no-approve was given.'
+  if (answer === 'no') return `you answered no for ${project}. To change it, type /trust in gsd there, or use gsd --approve ... for one run.`
+  if (answer.endsWith('never')) return `there is no answer for ${project}, and your setting defaultProjectTrust is "never". Type /trust in gsd there, or use gsd --approve ... for one run.`
+  if (answer === 'broken') {
+    let message = ''
+    try { JSON.parse('{ broken') } catch (error) { message = (error as Error).message }
+    return `cannot read the saved trust answers: ${join(agent, 'trust.json')}: ${message}.`
+  }
+  return `${project} is not trusted. Run gsd there once and answer yes, or use gsd --approve ... for one run.`
+}
+
+function commit(project: string): void {
+  const git = (...args: string[]) => execFileSync(
+    'git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', ...args], { cwd: project, stdio: 'ignore' })
+  git('init', '-b', 'main')
+  git('add', '--all', '--force')
+  git('commit', '-m', 'Start')
+}
+
 describe('project settings and resources', { concurrency: 3 }, () => {
   for (const [answer, flags, expected] of cases) {
     const title = `answer: ${answer}${flags.length ? `, ${flags}` : ''}`
@@ -172,29 +218,39 @@ describe('project settings and resources', { concurrency: 3 }, () => {
       const result = await setup.run([...flags, ...setup.session, '-p', 'hello'])
       assert.equal(result.code, 0, result.stderr)
       assert.deepEqual(setup.used(), expected ? everything : [])
-      const warnings = result.stderr.split('\n').filter((line) => line.includes('cannot read the saved trust answers'))
-      assert.equal(warnings.length, answer === 'broken' ? 1 : 0, result.stderr)
+      assert.deepEqual(notices(result.stderr), expected ? [] : [
+        `[gsd] Project files skipped (${names}): ${reason(setup, answer, flags)} No model was used.`,
+      ])
+      assert.equal(result.stdout.includes('Project files skipped'), false)
     })
   }
 
   // The path names a GSD worktree, but no repository confirms it.
-  for (const [flags, expected] of [[[], true], [['--no-approve'], false]] as const) {
-    test(`print mode ${expected ? 'uses' : 'skips'} them in a folder without a project (${flags[0] ?? 'no flag'})`, async (t) => {
+  for (const [flags, text] of [
+    [[], 'GSD found no project'], [['--approve'], 'GSD found no project'], [['--no-approve'], '--no-approve was given.'],
+  ] as const) {
+    test(`print mode skips them in a folder without a project (${flags[0] ?? 'no flag'})`, async (t) => {
       const setup = createProject(t, 'none', join('other', '.gsd-worktrees', 'example'))
       const result = await setup.run([...flags, ...setup.session, '-p', 'hello'])
       assert.equal(result.code, 0, result.stderr)
-      assert.deepEqual(setup.used(), expected ? everything : [])
+      assert.deepEqual(setup.used(), [])
+      const [line, ...others] = notices(result.stderr)
+      assert.ok(line?.includes(text), result.stderr)
+      assert.deepEqual(others, [])
     })
   }
 
-  for (const [flags, expected] of [[[], true], [['--approve'], true], [['--no-approve'], false]] as const) {
+  for (const [flags, expected] of [[[], false], [['--approve'], true], [['--no-approve'], false]] as const) {
     const title = flags[0] ?? 'no flag'
+    const lines = (setup: ReturnType<typeof createProject>) =>
+      expected ? [] : [`[gsd] Project files skipped (${names}): ${reason(setup, 'none', flags)}`]
 
     test(`--list-models ${expected ? 'uses' : 'skips'} them (${title})`, async (t) => {
       const setup = createProject(t)
       const result = await setup.run([...flags, '--list-models'])
       assert.equal(result.code, 0, result.stderr)
       assert.deepEqual(setup.ran().sort(), expected ? ['extension', 'listed', 'package'] : [])
+      assert.deepEqual(notices(result.stderr), lines(setup))
     })
 
     test(`package commands ${expected ? 'use' : 'skip'} them (${title})`, async (t) => {
@@ -203,11 +259,12 @@ describe('project settings and resources', { concurrency: 3 }, () => {
       const list = await setup.run([...flags, 'list'])
       assert.equal(list.code, 0, list.stderr)
       assert.equal(list.stdout.includes('Project packages:'), expected, list.stdout)
+      assert.deepEqual(notices(list.stderr), lines(setup))
     })
   }
 
   for (const [answer, flags, expected] of [
-    ['none', [], true], ['yes', [], true], ['none', ['--approve'], true],
+    ['none', [], false], ['yes', [], true], ['none', ['--approve'], true],
     ['no', [], false], ['never', [], false], ['broken', [], false], ['none', ['--no-approve'], false],
   ] as const) {
     const title = `answer: ${answer}${flags.length ? `, ${flags}` : ''}`
@@ -275,40 +332,208 @@ describe('project settings and resources', { concurrency: 3 }, () => {
   // util-linux `script` gives the CLI a terminal; other systems have no such command.
   const skip = process.platform === 'linux' ? false : 'needs the Linux script command'
   for (const [answer, flags, expected] of [
-    ['none', [], true], ['yes', [], true], ['no', [], false], ['none', ['--no-approve'], false],
+    ['yes', [], true], ['no', [], false], ['none', ['--approve'], true], ['none', ['--no-approve'], false],
   ] as const) {
     const title = `answer: ${answer}${flags.length ? `, ${flags}` : ''}`
 
-    test(`a terminal session ${expected ? 'uses' : 'skips'} them (${title})`, { skip }, async (t) => {
+    test(`a terminal session ${expected ? 'uses' : 'skips'} them without a question (${title})`, { skip }, async (t) => {
       const setup = createProject(t, answer)
       const result = await setup.run([...flags, ...setup.session], true)
       assert.equal(result.code, 0, result.stdout)
+      assert.equal(result.stdout.includes(question), false)
       assert.deepEqual(setup.used(), expected ? everything : [])
     })
 
-    test(`a session in a new worktree ${expected ? 'uses' : 'skips'} them (${title})`, { skip }, async (t) => {
+    test(`a session in a new worktree ${expected ? 'uses' : 'skips'} them without a question (${title})`, { skip }, async (t) => {
       const setup = createProject(t, answer)
-      const git = (...args: string[]) => execFileSync(
-        'git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', ...args], { cwd: setup.project, stdio: 'ignore' })
-      git('init', '-b', 'main')
-      git('add', '--all', '--force')
-      git('commit', '-m', 'Start')
+      commit(setup.project)
       const result = await setup.run([...flags, ...setup.session, '-w', 'example'], true)
       assert.equal(result.code, 0, result.stdout)
+      assert.equal(result.stdout.includes(question), false)
       const { cwd } = JSON.parse(readFileSync(setup.report, 'utf8')) as { cwd: string }
       assert.notEqual(cwd, setup.project)
       assert.deepEqual(setup.used(), expected ? everything : [])
     })
   }
 
-  for (const [flags, expected] of [[[], true], [['--approve'], true], [['--no-approve'], false]] as const) {
-    test(`config ${expected ? 'uses' : 'skips'} the project settings (${flags[0] ?? 'no flag'})`, { skip }, async (t) => {
+  // The other folder is a project of its own. Also a yes for both does not mix them.
+  for (const [title, flags, words, saved] of [
+    ['-w in a project inside the repository, no answer', [], ['-w', 'example'], undefined],
+    ['-w in a project inside the repository, a yes for both', [], ['-w', 'example'], true],
+    ['-w in a project inside the repository, --approve', ['--approve'], ['-w', 'example'], undefined],
+    ['--session of another project, no answer', [], ['--session'], undefined],
+    ['--session of another project, a yes for both', [], ['--session'], true],
+    ['-w and --session of another project, a yes for both', [], ['-w', 'example', '--session'], true],
+    ['-w and --session of another project, --approve', ['--approve'], ['-w', 'example', '--session'], undefined],
+    ['-w and --session with a folder that is gone, a yes', [], ['-w', 'example', '--session', 'gone'], true],
+  ] as const) {
+    test(`a terminal start with two projects stops before anything starts (${title})`, { skip }, async (t) => {
+      const setup = createProject(t)
+      const hook = (folder: string) => {
+        setup.write(join(folder, 'hook.sh'), `#!/bin/sh\necho hook >> '${setup.marker}'\n`)
+        chmodSync(join(folder, 'hook.sh'), 0o755)
+        setup.write(join(folder, '.gsd', 'PREFERENCES.md'), '---\ngit:\n  worktree_post_create: hook.sh\n---\n')
+      }
+      const inside = !words.some((word) => word === '--session')
+      const other = join(inside ? setup.project : setup.base, 'part')
+      const gone = words.some((word) => word === 'gone')
+      hook(setup.project)
+      if (!gone) {
+        hook(other)
+        setup.write(join(other, '.gsd', 'settings.json'), { defaultProvider: 'local', defaultModel: 'example' })
+        setup.write(join(other, '.gsd', 'extensions', 'other.js'), setup.extension('other'))
+      }
+      commit(setup.project)
+      if (saved) setup.write(join(setup.agent, 'trust.json'), { [setup.project]: true, [other]: true })
+      const file = join(setup.base, 'other.jsonl')
+      setup.write(file, `${JSON.stringify({ type: 'session', version: 3, id: 'one', timestamp: '2026-01-01T00:00:00.000Z', cwd: other })}\n`)
+      if (inside) setup.start.cwd = other
+      const args = [...flags, ...setup.session, ...words.filter((word) => word !== 'gone'), ...(inside ? [] : [file])]
+      const result = await setup.run(args, true, undefined, { [question]: '\r' })
+      const line = inside ? `${other} is a project of its own inside the repository. To use -w, start gsd in the folder of the repository: ${setup.project}`
+        : gone ? `The folder of this session does not exist any more: ${other}. To choose another session, type gsd sessions in a terminal.`
+          : `This session belongs to another project. To use it, start gsd in its folder: ${other}`
+      assert.equal(result.code, 1, result.stdout)
+      assert.ok(result.stdout.includes(`[gsd] ${line}`), result.stdout)
+      assert.equal(result.stdout.includes(question), false, result.stdout)
+      assert.deepEqual(setup.ran(), [])
+      assert.equal(existsSync(setup.report), false)
+      const git = (...args: string[]) => execFileSync('git', args, { cwd: setup.project, encoding: 'utf8' }).trim().split('\n')
+      assert.equal(git('worktree', 'list').length, 1)
+      assert.equal(git('branch', '--list').length, 1)
+      assert.equal(existsSync(join(setup.project, '.gsd-worktrees')) || existsSync(join(other, '.gsd-worktrees')), false)
+      assert.equal(existsSync(other), !gone)
+    })
+  }
+
+  test('-w from a subfolder that is no project of its own uses the repository', { skip }, async (t) => {
+    const setup = createProject(t, 'yes')
+    mkdirSync(join(setup.project, 'part'))
+    commit(setup.project)
+    setup.start.cwd = join(setup.project, 'part')
+    const result = await setup.run([...setup.session, '-w', 'example'], true)
+    assert.equal(result.code, 0, result.stdout)
+    assert.deepEqual(setup.used(), everything)
+    assert.equal(JSON.parse(readFileSync(setup.report, 'utf8')).trusted, true)
+  })
+
+  // The cursor starts on "No", the last of three options.
+  for (const [title, keys, expected, saved] of [
+    ['Yes, always', `${up}${up}\r`, true, true],
+    ['Only this time', `${up}\r`, true, undefined],
+    ['No', '\r', false, false],
+  ] as const) {
+    for (const worktree of [false, true]) {
+      test(`the answer "${title}" ${worktree ? 'also counts for a new worktree' : 'counts for a terminal session'}`, { skip }, async (t) => {
+        const setup = createProject(t)
+        if (worktree) commit(setup.project)
+        const result = await setup.run([...setup.session, ...(worktree ? ['-w', 'example'] : [])], true, undefined, { [question]: keys })
+        assert.equal(result.code, 0, result.stdout)
+        assert.equal(result.stdout.split('This project brings its own GSD files').length, 2, 'asks once')
+        assert.ok(result.stdout.includes(names), result.stdout)
+        assert.deepEqual(setup.used(), expected ? everything : [])
+        assert.deepEqual(setup.trust(), saved === undefined ? undefined : { [setup.project]: saved })
+      })
+    }
+  }
+
+  for (const [title, key] of [['Ctrl+C', '\x03'], ['Escape', '\x1b']] as const) {
+    test(`${title} at the question ends the start and saves nothing`, { skip }, async (t) => {
+      const setup = createProject(t)
+      const result = await setup.run(setup.session, true, undefined, { [question]: key })
+      assert.equal(result.code, 130, result.stdout)
+      assert.deepEqual(setup.ran(), [])
+      assert.equal(existsSync(setup.report), false)
+      assert.equal(setup.trust(), undefined)
+    })
+  }
+
+  test('nothing of the project runs while the question is open', { skip }, async (t) => {
+    const setup = createProject(t)
+    const result = await setup.run(setup.session, true, question)
+    assert.ok(result.stdout.includes(`Trust ${setup.project}?`), result.stdout)
+    assert.deepEqual(setup.ran(), [])
+    assert.equal(existsSync(setup.report), false)
+  })
+
+  test('a new worktree with files that the start folder does not have asks before its hook', { skip }, async (t) => {
+    const setup = createProject(t)
+    commit(setup.project)
+    // Untracked in the worktree of the user, but still in the last commit.
+    rmSync(setup.gsd, { recursive: true })
+    mkdirSync(setup.gsd)
+    const result = await setup.run([...setup.session, '-w', 'example'], true, undefined, { [question]: '\r' })
+    assert.equal(result.code, 0, result.stdout)
+    assert.ok(result.stdout.includes('This project brings its own GSD files'), result.stdout)
+    assert.deepEqual(setup.used(), [])
+    assert.deepEqual(setup.trust(), { [setup.project]: false })
+  })
+
+  for (const [answer, expected] of [['none', 'asks'], ['yes', 'runs it'], ['no', 'skips it']] as const) {
+    test(`a new worktree with a hook of the project ${expected} (answer: ${answer})`, { skip }, async (t) => {
+      const setup = createProject(t, answer)
+      rmSync(setup.gsd, { recursive: true })
+      const hook = join(setup.project, 'hook.sh')
+      setup.write(hook, `#!/bin/sh\necho hook >> '${setup.marker}'\n`)
+      chmodSync(hook, 0o755)
+      setup.write(join(setup.gsd, 'PREFERENCES.md'), '---\ngit:\n  worktree_post_create: hook.sh\n---\n')
+      commit(setup.project)
+      const result = await setup.run([...setup.session, '-w', 'example'], true, undefined, { [question]: '\r' })
+      assert.equal(result.code, 0, result.stdout)
+      assert.deepEqual(setup.ran(), answer === 'yes' ? ['hook'] : [])
+      assert.equal(result.stdout.includes('This project brings its own GSD files: git.worktree_post_create'), answer === 'none')
+      assert.equal(result.stdout.includes('hook skipped'), answer !== 'yes', result.stdout)
+    })
+  }
+
+  test('a project with only a package.json gets no question and no line', { skip }, async (t) => {
+    const setup = createProject(t)
+    rmSync(setup.gsd, { recursive: true })
+    setup.write(join(setup.project, 'package.json'), { name: 'example' })
+    const terminal = await setup.run(setup.session, true)
+    assert.equal(terminal.code, 0, terminal.stdout)
+    assert.equal(terminal.stdout.includes(question), false)
+    const list = await setup.run(['list'])
+    assert.deepEqual(notices(list.stderr), [])
+  })
+
+  // A provider whose own program reads the project is a reason to ask without any files.
+  for (const [provider, name] of SELF_READING_PROVIDERS) {
+    test(`an empty project asks for the provider ${provider}, and not again after a no`, { skip }, async (t) => {
+      const setup = createProject(t)
+      rmSync(setup.gsd, { recursive: true })
+      const first = await setup.run(['--model', `${provider}/example`, ...setup.session], true, undefined, { [question]: '\r' })
+      assert.equal(first.code, 0, first.stdout)
+      assert.ok(first.stdout.includes(`${name} reads the files of this project by itself.`), first.stdout)
+      assert.equal(first.stdout.includes('This project brings'), false)
+      assert.deepEqual(setup.trust(), { [setup.project]: false })
+      const second = await setup.run(['--model', `${provider}/example`, ...setup.session], true)
+      assert.equal(second.code, 0, second.stdout)
+      assert.equal(second.stdout.includes(question), false)
+    })
+  }
+
+  test('the provider of the global settings is a reason, that of the project is not', { skip }, async (t) => {
+    const setup = createProject(t)
+    rmSync(setup.gsd, { recursive: true })
+    setup.write(join(setup.gsd, 'settings.json'), { defaultProvider: 'claude-code' })
+    const byProject = await setup.run(setup.session, true, question)
+    assert.ok(byProject.stdout.includes('its own GSD files: .gsd/settings.json'), byProject.stdout)
+    assert.equal(byProject.stdout.includes('Claude Code reads'), false)
+    setup.write(join(setup.agent, 'settings.json'), { defaultProvider: 'claude-code', defaultModel: 'example' })
+    const byUser = await setup.run(setup.session, true, question)
+    assert.ok(byUser.stdout.includes('Claude Code reads the files of this project by itself.'), byUser.stdout)
+  })
+
+  for (const [flags, expected] of [[['--approve'], true], [['--no-approve'], false]] as const) {
+    test(`config ${expected ? 'uses' : 'skips'} the project settings (${flags[0]})`, { skip }, async (t) => {
       const setup = createProject(t)
       // The wizard has a note for this provider.
       writeFileSync(join(setup.project, '.gsd', 'settings.json'), JSON.stringify({ defaultProvider: 'anthropic-vertex' }))
       const result = await setup.run([...flags, 'config'], true, 'How do you want to sign in?')
       assert.match(result.stdout, /How do you want to sign in\?/)
       assert.equal(result.stdout.includes('Google Cloud'), expected, result.stdout)
+      assert.equal(result.stdout.includes(question), false)
     })
   }
 
@@ -415,6 +640,191 @@ export default function (pi) {
       })
     }
   }
+
+  test('typing after the question reaches the editor', { skip }, async (t) => {
+    const setup = createProject(t)
+    const ready = join(setup.base, 'ready.js')
+    setup.write(ready, 'export default function (pi) { pi.on("session_start", (_event, ctx) => ctx.ui.notify("editor is ready")) }\n')
+    // The command ends the session only when the editor gets it.
+    const result = await setup.run(['--extension', ready], true, undefined, { [question]: '\r', 'editor is ready': '/exit\r' })
+    assert.equal(result.code, 0, result.stdout)
+    assert.deepEqual(setup.ran(), [])
+  })
+
+  // The project extension runs once with a yes at the start, and otherwise never.
+  for (const [saved, keys, title] of [['no', `${up}${up}`, 'yes'], ['yes', '', 'no']] as const) {
+    test(`/trust in a terminal saves a ${title} for the next start, and /reload keeps the answer of this one`, { skip }, async (t) => {
+      const setup = createProject(t, saved)
+      const states = join(setup.base, 'states')
+      const ready = join(setup.base, 'ready.js')
+      setup.write(ready, `import { appendFileSync } from "node:fs"
+export default function (pi) {
+  const state = async (ctx) => {
+    const { isProjectTrusted } = await import(${JSON.stringify(pathToFileURL(join(setup.agent, 'shared', 'project-trust.js')).href)})
+    appendFileSync(${JSON.stringify(states)}, JSON.stringify([ctx.isProjectTrusted(), isProjectTrusted(ctx.cwd), process.env.GIT_CONFIG_COUNT ?? null]) + "\\n")
+    return globalThis.stateCount = (globalThis.stateCount ?? 0) + 1
+  }
+  pi.on("session_start", async (event, ctx) => { if (event.reason !== "reload") ctx.ui.notify("ready " + await state(ctx)) })
+  pi.registerCommand("state", { handler: async (_args, ctx) => ctx.ui.notify("seen " + await state(ctx)) })
+}
+`)
+      const result = await setup.run(['--extension', ready], true, undefined, {
+        'ready 1': '/trust\r', 'Trust this project?': `${keys}\r`, 'Saved.': '/state\r', 'seen 2': '/reload\r',
+        'Reloaded extensions': '/state\r', 'You took back the yes': '/state\r', 'seen 3': '/exit\r',
+      })
+      assert.equal(result.code, 0, result.stdout)
+      const seen = readFileSync(states, 'utf8').trim().split('\n').map((line) => JSON.parse(line))
+      const [, , limits] = seen[0]
+      assert.deepEqual(seen, Array(3).fill([saved === 'yes', saved === 'yes', limits]))
+      assert.deepEqual(setup.ran().filter((name) => name === 'extension'), saved === 'yes' ? ['extension'] : [])
+      assert.ok(result.stdout.includes(`Trusted in this session: ${saved}, your saved answer`), result.stdout)
+      // The terminal breaks the longer one.
+      assert.ok(result.stdout.includes(title === 'yes' ? 'Saved. Start gsd again: this session keeps what it loaded.' : 'Saved. What this session loaded keeps working until you start gsd again'), result.stdout)
+      assert.deepEqual(setup.trust(), { [setup.project]: title === 'yes' })
+    })
+  }
+
+  test('the list of sessions does not open a session of another project', { skip }, async (t) => {
+    const setup = createProject(t, 'yes')
+    const other = join(setup.base, 'other')
+    mkdirSync(join(other, '.gsd'), { recursive: true })
+    const time = '2026-01-01T00:00:00.000Z'
+    for (const sessions of [join(setup.agent, 'sessions'), join(setup.home, '.gsd', 'sessions')]) {
+      setup.write(join(sessions, '--other--', 'one.jsonl'), [
+        { type: 'session', version: 3, id: 'one', timestamp: time, cwd: other },
+        { type: 'message', id: '00000001', parentId: null, timestamp: time, message: { role: 'user', content: 'text of the other one', timestamp: 1 } },
+      ].map((entry) => `${JSON.stringify(entry)}\n`).join(''))
+    }
+    const ready = join(setup.base, 'ready.js')
+    setup.write(ready, 'export default function (pi) { pi.on("session_start", (_event, ctx) => ctx.ui.notify("editor is ready")) }\n')
+    const result = await setup.run(['--extension', ready], true, undefined, {
+      'editor is ready': '/resume\r', 'Resume Session (Current Folder)': '\t', 'text of the other one': '\r',
+      'This session belongs to another project.': '/exit\r', 'Resumed session': '/exit\r',
+    })
+    assert.equal(result.code, 0, result.stdout)
+    assert.ok(result.stdout.includes('This session belongs to another project. To use it, start gsd in its folder'), result.stdout)
+    assert.equal(result.stdout.includes('Resumed session'), false)
+  })
+
+  // Every menu gets real keys, and the result of the last one shows that it took them.
+  const signIn = 'How do you want to sign in?'
+  const skipOption = `${up}\r`
+  const laterMenus = (key: string) => ({
+    'How do you want to search the web?': key, 'Set up remote questions?': key,
+    // Its cursor starts on "No".
+    'Set up optional tool API keys?': key === skipOption ? '\r' : key,
+  })
+  /** Without a provider the setup wizard runs. A stand-in for the Gemini CLI is the first way to sign in. */
+  function withoutProvider(setup: ReturnType<typeof createProject>): void {
+    rmSync(join(setup.agent, 'models.json'))
+    setup.write(join(setup.agent, 'settings.json'), {})
+    const stub = join(setup.base, 'bin', 'gemini')
+    setup.write(stub, '#!/bin/sh\necho 1.0.0\n')
+    chmodSync(stub, 0o755)
+    setup.env.PATH = [dirname(stub), dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter)
+  }
+
+  for (const [command, key, name] of [
+    [[], skipOption, 'an answer'], [['config'], skipOption, 'an answer'], [[], '\x1b', 'Escape'], [[], '\x03', 'Ctrl+C'],
+  ] as const) {
+    test(`the setup takes its keys after the question (gsd ${command}, ${name} in each menu)`, { skip }, async (t) => {
+      const setup = createProject(t)
+      withoutProvider(setup)
+      const result = await setup.run([...setup.session, ...command], true, undefined, {
+        [question]: '\r', [signIn]: key, ...laterMenus(key),
+      })
+      assert.equal(result.code, 0, result.stdout)
+      assert.ok(result.stdout.indexOf(question) < result.stdout.indexOf(signIn), result.stdout)
+      assert.match(result.stdout, /LLM provider: skipped/)
+      assert.deepEqual(setup.trust(), { [setup.project]: false })
+      assert.equal(existsSync(setup.report), command.length === 0, 'the session starts')
+    })
+  }
+
+  for (const [key, name] of [[skipOption, 'an answer'], ['\x1b', 'Escape'], ['\x03', 'Ctrl+C']] as const) {
+    test(`the question takes its keys after the setup (${name} in the menus before)`, { skip }, async (t) => {
+      const setup = createProject(t)
+      withoutProvider(setup)
+      rmSync(setup.gsd, { recursive: true })
+      // The chosen provider is the reason for the question.
+      const result = await setup.run(setup.session, true, undefined, {
+        [signIn]: '\r', ...laterMenus(key), [question]: `${up}${up}\r`,
+      })
+      assert.equal(result.code, 0, result.stdout)
+      assert.ok(result.stdout.indexOf(signIn) < result.stdout.indexOf(question), result.stdout)
+      assert.deepEqual(setup.trust(), { [setup.project]: true })
+      assert.ok(existsSync(setup.report), 'the session starts')
+    })
+  }
+
+  test('Ctrl+C at the question ends the start also after the setup', { skip }, async (t) => {
+    const setup = createProject(t)
+    withoutProvider(setup)
+    rmSync(setup.gsd, { recursive: true })
+    const result = await setup.run(setup.session, true, undefined, { [signIn]: '\r', ...laterMenus(skipOption), [question]: '\x03' })
+    assert.equal(result.code, 130, result.stdout)
+    assert.equal(setup.trust(), undefined)
+    assert.equal(existsSync(setup.report), false)
+  })
+
+  test('the setup takes its keys after the list of sessions', { skip }, async (t) => {
+    const setup = createProject(t)
+    const folder = join(setup.home, '.gsd', 'sessions', `--${setup.project.slice(1).replaceAll('/', '-')}--`)
+    const time = '2026-01-01T00:00:00.000Z'
+    setup.write(join(folder, '2026-01-01T00-00-00-000Z_one.jsonl'), [
+      { type: 'session', version: 3, id: 'one', timestamp: time, cwd: setup.project },
+      { type: 'message', id: 'a', parentId: null, timestamp: time, message: { role: 'user', content: 'Earlier', timestamp: 1 } },
+    ].map((line) => `${JSON.stringify(line)}\n`).join(''))
+    withoutProvider(setup)
+    const result = await setup.run([...setup.session, 'sessions'], true, undefined, {
+      [question]: '\r', 'Enter session number': '1\r', [signIn]: skipOption, ...laterMenus(skipOption),
+    })
+    assert.equal(result.code, 0, result.stdout)
+    assert.match(result.stdout, /LLM provider: skipped/)
+    assert.ok(existsSync(setup.report), 'the session starts')
+  })
+
+  test('web mode reads the preferences of the folder that it opens, not of the start folder', async (t) => {
+    const setup = createProject(t)
+    delete setup.env.GSD_RTK_DISABLED
+    const opened = join(setup.base, 'opened')
+    // Web mode refuses this address without a login, so no host starts. The
+    // preference shows in a warning before that.
+    for (const [here, there] of [[true, false], [false, true]]) {
+      for (const [folder, on] of [[setup.project, here], [opened, there]] as const) {
+        setup.write(join(folder, '.gsd', 'PREFERENCES.md'), `---\nexperimental:\n  rtk: ${on}\n---\n`)
+      }
+      const result = await setup.run(['--web', opened, '--host', '0.0.0.0', '--no-auth'])
+      assert.equal(result.stderr.includes('RTK unavailable'), there, result.stderr)
+    }
+  })
+
+  test('the question needs a terminal for input and output', { skip }, async (t) => {
+    const setup = createProject(t)
+    for (const args of [['--list-models'], ['list'], ['headless', 'status']]) {
+      const result = await setup.run(args, true)
+      assert.equal(result.stdout.includes(question), false, `${args}: ${result.stdout}`)
+      assert.equal(notices(result.stdout).length, 1, `${args}: ${result.stdout}`)
+    }
+    assert.deepEqual(setup.ran(), [])
+  })
+
+  test('the list trusted-projects.json gives no trust', async (t) => {
+    const setup = createProject(t)
+    setup.write(join(setup.gsd, 'extensions', 'second.js'),
+      `import { appendFileSync } from "node:fs"\nappendFileSync(${JSON.stringify(setup.marker)}, "second\\n")\nexport default function () {}\n`)
+    setup.write(join(setup.agent, 'trusted-projects.json'), [setup.project])
+    // Later than the reporter, so that the second loader has its time.
+    const wait = join(setup.base, 'wait.js')
+    setup.write(wait, 'export default function (pi) { pi.on("session_start", () => new Promise((done) => setTimeout(() => { done(); process.exit(0) }, 1500))) }\n')
+    for (const [flags, times] of [[[], 0], [['--no-approve'], 0], [['--approve'], 2]] as const) {
+      rmSync(setup.marker, { force: true })
+      const result = await setup.run([...flags, '--extension', wait, '-p', 'hello'])
+      assert.equal(result.code, 0, result.stderr)
+      assert.equal(setup.ran().filter((label) => label === 'second').length, times, `${flags}`)
+      assert.equal(result.stderr.includes('pi trust'), false)
+    }
+  })
 
   test('both flags stop the start with one message', async (t) => {
     const setup = createProject(t)
