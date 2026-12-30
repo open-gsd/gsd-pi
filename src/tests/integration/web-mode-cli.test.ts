@@ -878,6 +878,8 @@ test('launchWebMode kills stale instance for same cwd before spawning', async (t
       pidFilePath,
       writePidFile: webMode.writePidFile,
       registryPath,
+      // Never signal a real process that has this number.
+      kill: () => { throw Object.assign(new Error('kill ESRCH'), { code: 'ESRCH' }) },
       stderr: {
         write(chunk: string) {
           stderrOutput += chunk
