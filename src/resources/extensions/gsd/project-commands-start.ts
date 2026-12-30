@@ -1,6 +1,6 @@
 // Project/App: gsd-pi
-// File Purpose: What happens before auto mode or a workflow runs the check commands of a project:
-// lists them, gives the automatic yes for an empty project, and asks the user.
+// File Purpose: What happens before auto mode, a workflow or the doctor runs the check commands of a
+// project: lists them, gives the automatic yes for an empty project, and asks the user.
 
 import { readdirSync, readFileSync } from "node:fs";
 import { basename, extname, join } from "node:path";
@@ -244,21 +244,22 @@ async function askForCommands(
 /**
  * Whether auto mode, a workflow or the doctor may start in the project of `base`.
  * Follows the answer that this process has. Without one it says yes for an empty
- * project, asks a person at this terminal, or tells why nothing starts.
+ * project, asks a person at this terminal, or tells why nothing starts. `found`
+ * takes the place of the commands of auto mode.
  */
 export async function allowProjectCommands(
   ctx: Pick<ExtensionCommandContext, "ui" | "isLocalInteractiveDesktop">,
   base: string,
-  options: { workflow?: WorkflowToRun; who?: string } = {},
+  options: { workflow?: WorkflowToRun; found?: ProjectCommands; who?: string } = {},
 ): Promise<boolean> {
   const trust = commandsTrust(base);
   if (trust?.trusted) return true;
   if (trust?.source === "undecided") {
-    const { workflow, who = "Auto mode" } = options;
+    const { workflow, found, who = "Auto mode" } = options;
     // Such a workflow runs no command.
     if (workflow && !hasShellCheck(workflow.definition)) return true;
-    if (!workflow && settleEmptyProject(base)) return true;
-    if (ctx.isLocalInteractiveDesktop) return askForCommands(ctx, base, trust.root, listProjectCommands(base, workflow), who);
+    if (!workflow && !found && settleEmptyProject(base)) return true;
+    if (ctx.isLocalInteractiveDesktop) return askForCommands(ctx, base, trust.root, found ?? listProjectCommands(base, workflow), who);
   }
   ctx.ui.notify(projectYesMissingText(base), "error");
   return false;

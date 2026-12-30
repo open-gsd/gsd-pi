@@ -594,7 +594,8 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number, t
     const { formatDoctorReport, formatDoctorReportJson } = await import('./resources/extensions/gsd/doctor-format.js')
     let exitCode = 1
     try {
-      const report = await runGSDDoctor(process.cwd())
+      const checks = { includeBuild: options.commandArgs.includes('--build'), includeTests: options.commandArgs.includes('--test') }
+      const report = await runGSDDoctor(process.cwd(), checks)
       const out = wantsJson ? formatDoctorReportJson(report) : formatDoctorReport(report)
       process.stdout.write(`${out}\n`)
       exitCode = report.ok ? 0 : 1

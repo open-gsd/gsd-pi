@@ -29,7 +29,9 @@ export function summarizeDoctorIssues(issues: DoctorIssue[]): DoctorSummary {
 export function filterDoctorIssues(issues: DoctorIssue[], options?: { scope?: string; includeWarnings?: boolean; includeHistorical?: boolean }): DoctorIssue[] {
   let filtered = issues;
   // An un-imported override, capture, backlog item, metrics ledger or milestone event is not read until the operator acts, so its warning is always reported, in any scope.
+  // So is a build or test check that did not run: it is not a pass.
   const alwaysReported = (issue: DoctorIssue) =>
+    issue.code === "env_check_not_run" ||
     issue.code === "override_file_block_unimported" ||
     issue.code === "capture_file_entry_unimported" ||
     issue.code === "backlog_file_item_unimported" ||

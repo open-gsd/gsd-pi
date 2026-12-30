@@ -29,6 +29,8 @@ import { isAutoActive } from "./auto.js";
 import { MILESTONE_ID_RE } from "./milestone-ids.js";
 import { currentDirectoryRoot, projectRoot } from "./commands/context.js";
 import { loadPrompt } from "./prompt-loader.js";
+import { commandsTrust } from "../../shared/project-trust.js";
+import type { SlowCheckOptions } from "./doctor-environment.js";
 import { buildClaudeRuntimeFloorAdvisory } from "../../shared/claude-runtime-floor.js";
 import { reconcileGsdBrowserPathAfterInstall } from "../../shared/gsd-browser-path-sync.js";
 import { isPnpmInstall, runInstallCommand } from "../../shared/package-manager-detection.js";
@@ -281,12 +283,22 @@ export async function handleDoctor(args: string, ctx: ExtensionCommandContext, p
     const { assertWorkflowAuthorityNotLost } = await import("./db-workspace.js");
     assertWorkflowAuthorityNotLost(projectRoot());
   }
+  // In a terminal the user can give the yes here. Otherwise the report says that the check did not run.
+  let slowChecks: SlowCheckOptions["slowChecks"];
+  if ((includeBuild || includeTests) && ctx.isLocalInteractiveDesktop && commandsTrust(projectRoot())?.source === "undecided") {
+    const { askedChecks } = await import("./doctor-environment.js");
+    const { allowProjectCommands } = await import("./project-commands-start.js");
+    slowChecks = askedChecks(projectRoot(), { includeBuild, includeTests });
+    const found = { commands: slowChecks.flatMap(({ command }) => command ?? []), unreadable: false };
+    if (found.commands.length > 0) await allowProjectCommands(ctx, projectRoot(), { found, who: "The doctor" });
+  }
   const report = await runGSDDoctor(projectRoot(), {
     fix: repairs || dryRun,
     dryRun,
     scope: effectiveScope,
     includeBuild,
     includeTests,
+    slowChecks,
     importFileOverrides: true,
   });
 

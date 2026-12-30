@@ -17,11 +17,13 @@ import { _clearGsdRootCache } from "../paths.ts";
 import { setPlanningDepth } from "../planning-depth.ts";
 import { describeTrust, registerTrust } from "../commands-trust.ts";
 import { startWithTwoProjects, type TwoProjects } from "./helpers/two-projects.ts";
+import { runSlowEnvironmentChecks } from "../doctor-environment.ts";
 import { closeDatabase, insertMilestone, insertSlice, insertTask, openDatabase } from "../gsd-db.ts";
 import { checkPackageExistence } from "../pre-execution-checks.ts";
+import { handleDoctor } from "../commands-handlers.ts";
 import { startAuto } from "../auto.ts";
 import { autoSession } from "../auto-runtime-state.ts";
-import { mayRunProjectCommands, projectYesMissingText, ProjectYesMissingError, requireProjectYes } from "../project-commands.ts";
+import { doctorCheckNotRunText, doctorChecks, mayRunProjectCommands, projectYesMissingText, ProjectYesMissingError, requireProjectYes } from "../project-commands.ts";
 import { resolveWorktreeProjectRoot } from "../worktree-root.ts";
 import {
   allowProjectCommands,
@@ -628,6 +630,7 @@ describe("a start in a subfolder", () => {
         assert.equal(await allowProjectCommands(ctx, projectRoot()), false);
         assert.equal(await allowProjectCommands(ctx, projectRoot(), { workflow: { definition: definition() }, who: "The workflow" }), false);
         assert.equal(settleEmptyProject(projectRoot()), false);
+        assert.throws(() => runSlowEnvironmentChecks(projectRoot(), { includeTests: true }), ProjectYesMissingError);
         await assert.rejects(runVerificationGate({ cwd: sub, projectFolder: projectRoot(), preferenceCommands: ["node all.js"] }), ProjectYesMissingError);
         assert.equal(questions.length, 0);
         const refusal = `Auto-mode stopped — blocked: this project has no yes for its commands. Folder: ${sub}. ${text()}`;
@@ -730,6 +733,12 @@ describe("the commands of a checkout with two projects", () => {
     test(`the refusal names the project of the commands (${kind})`, () => {
       const { folder, commandsRoot } = start();
       assert.ok(projectYesMissingText(folder).startsWith(`${AUTO_REFUSAL} Folder: ${commandsRoot}. ${why}`), projectYesMissingText(folder));
+    });
+
+    test(`the doctor names the project of the commands (${kind})`, () => {
+      const { folder, commandsRoot } = start();
+      const text = doctorCheckNotRunText(folder, "build");
+      assert.ok(text.startsWith(`Build check not run: this project has no yes for its commands. Folder: ${commandsRoot}. ${why}`), text);
     });
 
     test(`the commands may not run (${kind})`, () => {
@@ -882,6 +891,21 @@ describe("without a yes", () => {
     assert.equal((await runVerificationGate({ cwd: root, projectFolder: root })).passed, true);
   });
 
+  test("the build check of the doctor runs nothing", () => {
+    decide();
+    write(join(root, "package.json"), { scripts: { build: command() } });
+    assert.throws(() => runSlowEnvironmentChecks(root, { includeBuild: true }), ProjectYesMissingError);
+    assert.equal(existsSync(marker()), false);
+  });
+
+  test("the test check of the doctor runs nothing, also for a package.json with a byte order mark", () => {
+    decide();
+    write(join(root, "package.json"), `\uFEFF${JSON.stringify({ scripts: { test: command() } })}`);
+    settleEmptyProject(root);
+    assert.throws(() => runSlowEnvironmentChecks(root, { includeTests: true }), ProjectYesMissingError);
+    assert.equal(existsSync(marker()), false);
+  });
+
   test("npm audit does not start", () => {
     write(join(root, ".npmrc"), "registry=http://127.0.0.1:9/\n");
     write(join(root, "package.json"), { dependencies: { "left-pad": "1.0.0" } });
@@ -916,4 +940,51 @@ describe("without a yes", () => {
     assert.match(results[0].message, /not checked on npm, because this project has no yes/);
     assert.notEqual(results[0].blocking, true);
   });
+});
+
+describe("the checks of the doctor", () => {
+  const file = { packageManager: "yarn@4.0.0", scripts: { build: "node one.js", test: "node two.js" } };
+  const commands = () => doctorChecks(root, ["build", "test"]).map(({ command }) => command?.command);
+
+  for (const [title, mark] of [["with", "\uFEFF"], ["without", ""]]) {
+    test(`use the package manager that package.json names (${title} a byte order mark)`, () => {
+      write(join(root, "package.json"), `${mark}${JSON.stringify(file)}`);
+      assert.deepEqual(commands(), ["yarn build", "yarn test"]);
+      write(join(root, "pnpm-lock.yaml"), "");
+      assert.deepEqual(commands(), ["pnpm build", "pnpm test"], "a lock file counts first");
+    });
+  }
+
+  test("that the question shows are those that run", async () => {
+    const marker = join(base, "marker");
+    write(join(root, "mark.cjs"), `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "ran")\n`);
+    const scripts = { build: "node mark.cjs" };
+    write(join(root, "package.json"), { scripts });
+    decide();
+    process.chdir(root);
+    const { ctx, questions } = context();
+    ctx.ui.select = async (text) => {
+      questions.push({ text, options: [] });
+      // GSD must use the program that the question showed.
+      write(join(root, "package.json"), { scripts, packageManager: "yarn@4.0.0" });
+      return COMMANDS_ONCE;
+    };
+    await handleDoctor("--build", ctx as Parameters<typeof handleDoctor>[1], {} as Parameters<typeof handleDoctor>[2]);
+    assert.equal(questions.length, 1);
+    assert.match(questions[0].text, /npm run build/);
+    assert.equal(existsSync(marker), true);
+  });
+});
+
+test("with a yes, a doctor check whose program cannot be started is an error", (t) => {
+  decide({ flag: true });
+  write(join(root, "package.json"), { scripts: { build: "node one.js", test: "node two.js" } });
+  const { PATH } = process.env;
+  process.env.PATH = join(base, "no-programs");
+  t.after(() => { process.env.PATH = PATH; });
+  const results = runSlowEnvironmentChecks(root, { includeBuild: true, includeTests: true });
+  assert.deepEqual(results.map(({ name, status, message }) => [name, status, message]), [
+    ["check_not_run", "error", `Build check not run: npm cannot be started. Folder: ${root}.`],
+    ["check_not_run", "error", `Test check not run: npm cannot be started. Folder: ${root}.`],
+  ]);
 });

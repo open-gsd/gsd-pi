@@ -23,7 +23,7 @@ import { GLOBAL_STATE_CODES } from "./doctor-types.js";
 import { layoutStuckReason } from "./layout-rescue-gate.js";
 import { checkGitHealth, checkRuntimeHealth, checkGlobalHealth, checkEngineHealth } from "./doctor-checks.js";
 import { checkLifecycleShadowObservationLoss } from "./doctor-engine-checks.js";
-import { checkEnvironmentHealth } from "./doctor-environment.js";
+import { checkEnvironmentHealth, type SlowCheckOptions } from "./doctor-environment.js";
 import { checkGsdStateHealth } from "./doctor-state-checks.js";
 import { validateTitle } from "./validation.js";
 
@@ -143,7 +143,7 @@ export async function selectDoctorScope(basePath: string, requestedScope?: strin
   return state.registry[0]?.id;
 }
 
-export async function runGSDDoctor(basePath: string, options?: { fix?: boolean; automatic?: boolean; dryRun?: boolean; scope?: string; fixLevel?: "task" | "all"; isolationMode?: "none" | "worktree" | "branch"; includeBuild?: boolean; includeTests?: boolean; importFileOverrides?: boolean }): Promise<DoctorReport> {
+export async function runGSDDoctor(basePath: string, options?: { fix?: boolean; automatic?: boolean; dryRun?: boolean; scope?: string; fixLevel?: "task" | "all"; isolationMode?: "none" | "worktree" | "branch"; importFileOverrides?: boolean } & SlowCheckOptions): Promise<DoctorReport> {
   const issues: DoctorIssue[] = [];
   const fixesApplied: string[] = [];
   // A project that is stuck between two layouts is changed only by `/gsd doctor rescue`.
@@ -222,6 +222,7 @@ export async function runGSDDoctor(basePath: string, options?: { fix?: boolean; 
     includeRemote: !options?.scope,
     includeBuild: options?.includeBuild,
     includeTests: options?.includeTests,
+    slowChecks: options?.slowChecks,
   });
   const envMs = Date.now() - t0env;
 

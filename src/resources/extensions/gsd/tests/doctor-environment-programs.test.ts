@@ -17,6 +17,7 @@ import {
   runSlowEnvironmentChecks,
   type EnvironmentCheckResult,
 } from "../doctor-environment.ts";
+import { approvedProject } from "./helpers/approved-project.ts";
 
 const posixOnly = { skip: process.platform === "win32" ? "needs POSIX programs and file names" : false };
 
@@ -160,7 +161,7 @@ test("the build check runs the script with the package manager of the project", 
   writePackage(project, { packageManager: "pnpm@10.0.0", scripts: { build: "x", test: "x" } });
   writeProgram(bin, "pnpm", '[ "$#" = 1 ] && [ "$1" = build ]');
 
-  const results = runSlowEnvironmentChecks(project, { includeBuild: true, includeTests: true });
+  const results = runSlowEnvironmentChecks(approvedProject(project), { includeBuild: true, includeTests: true });
   assert.deepEqual(results.map(({ name, status }) => [name, status]), [["build", "ok"], ["test", "warning"]]);
 });
 

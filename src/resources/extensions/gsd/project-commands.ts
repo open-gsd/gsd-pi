@@ -13,6 +13,7 @@ import { PROJECT_YES_REFUSAL } from "@opengsd/contracts";
 import { isPresent } from "../../shared/git-limits.js";
 import { plainText } from "../../shared/plain-text.js";
 import { commandsDecision, commandsTrust, type ChangedProject } from "../../shared/project-trust.js";
+import { buildScriptCommand, detectPackageManager, readPackageFile } from "./package-manager.js";
 
 export interface ProjectCommand {
   command: string;
@@ -24,6 +25,31 @@ export interface ProjectCommands {
   commands: ProjectCommand[];
   /** Something that can name commands could not be read. */
   unreadable: boolean;
+}
+
+export type DoctorCheckName = "build" | "test";
+
+/** A check of the doctor. Without `command` and `problem` the project has no script for it. */
+export interface DoctorCheck {
+  name: DoctorCheckName;
+  command?: ProjectCommand;
+  /** Why GSD cannot tell what the check would run. */
+  problem?: string;
+}
+
+/** What these checks of the doctor run. Reads the package.json once: decide and run with the same result. */
+export function doctorChecks(folder: string, names: readonly DoctorCheckName[]): DoctorCheck[] {
+  const file = readPackageFile(folder);
+  if (file === null) return names.map((name) => ({ name, problem: "there is no package.json" }));
+  if (file === "unreadable") return names.map((name) => ({ name, problem: "package.json cannot be read" }));
+  const manager = detectPackageManager(folder, file) ?? "npm";
+  return names.map((name) => {
+    if (!Object.hasOwn(file.scripts, name)) return { name };
+    const script = file.scripts[name];
+    if (typeof script !== "string") return { name, problem: `the script "${name}" in package.json is not a text` };
+    if (!script || (name === "test" && script.includes("no test specified"))) return { name };
+    return { name, command: { command: buildScriptCommand(manager, name), source: `package.json: ${JSON.stringify(script)}` } };
+  });
 }
 
 const AGAIN = "Then start gsd again and repeat your command.";
@@ -96,6 +122,13 @@ export function projectYesMissingText(folder: string): string {
   const { trust, root = trust?.root ?? folder } = commandsDecision(folder);
   const why = trust?.source === "undecided" ? `${whyAsked(trust.root).sentence} ` : "";
   return `${PROJECT_YES_REFUSAL} Folder: ${plainText(root)}. ${why}${howToAllow(trust)}`;
+}
+
+/** Why a check of the doctor did not run. */
+export function doctorCheckNotRunText(folder: string, name: DoctorCheckName, problem?: string): string {
+  const { trust, root = trust?.root ?? folder } = commandsDecision(folder);
+  const why = problem ?? "this project has no yes for its commands";
+  return `${name === "build" ? "Build" : "Test"} check not run: ${why}. Folder: ${plainText(root)}.${problem ? "" : ` ${howToAllow(trust)}`}`;
 }
 
 /** A check command did not start, because the project has no yes. It is no result of the check. */

@@ -16,7 +16,8 @@ import { join, posix, win32 } from "node:path";
 import type { DoctorIssue, DoctorIssueCode } from "./doctor-types.js";
 import { resolveVenvInterpreter } from "./python-resolver.js";
 import { projectRootFromWorktreePath } from "./worktree-root.js";
-import { detectPackageManager, buildScriptCommand, type PackageManager } from "./package-manager.js";
+import { doctorCheckNotRunText, doctorChecks, mayRunProjectCommands, requireProjectYes, type DoctorCheck, type DoctorCheckName } from "./project-commands.js";
+import type { PackageManager } from "./package-manager.js";
 
 // ── Types ──────────────────────────────────────────────────────────────────
 
@@ -123,7 +124,8 @@ export function programLaunch(
 /** With this variable, cmd.exe also searches only PATH and not the current folder. */
 const CHECK_ENV = { NoDefaultCurrentDirectoryInExePath: "1" };
 
-function tryRun(name: string, args: string[], cwd: string, checkEnv: Record<string, string> = CHECK_ENV): string | null {
+/** Null when the program does not exist or cannot be started. */
+function runProgram(name: string, args: string[], cwd: string, checkEnv: Record<string, string>) {
   const program = findProgram(name);
   if (!program) return null;
   const launch = programLaunch(program, args);
@@ -135,7 +137,12 @@ function tryRun(name: string, args: string[], cwd: string, checkEnv: Record<stri
     stdio: ["ignore", "pipe", "pipe"],
     encoding: "utf-8",
   });
-  return !result.error && result.status === 0 ? result.stdout.trim() : null;
+  return result.pid ? result : null;
+}
+
+function tryRun(name: string, args: string[], cwd: string): string | null {
+  const result = runProgram(name, args, cwd, CHECK_ENV);
+  return result && !result.error && result.status === 0 ? result.stdout.trim() : null;
 }
 
 function commandExists(name: string): boolean {
@@ -565,71 +572,22 @@ function checkGitRemote(basePath: string): EnvironmentCheckResult | null {
   return { name: "git_remote", status: "ok", message: "Git remote reachable" };
 }
 
-/** Run a package manager command from `buildScriptCommand`; the script gets the unchanged environment. */
-function tryRunScript(command: string, basePath: string): string | null {
-  const [name, ...args] = command.split(" ");
-  return tryRun(name!, args, basePath, {});
-}
-
 /**
- * Check if the project build passes (opt-in slow check, use --build flag).
- * Runs the build script using the detected package manager.
+ * Run the build or test script (opt-in slow checks, use the --build and --test flags).
+ * Null when the project has no such script. The script gets the unchanged environment.
  */
-function checkBuildHealth(basePath: string): EnvironmentCheckResult | null {
-  const pkgPath = join(basePath, "package.json");
-  if (!existsSync(pkgPath)) return null;
-
-  try {
-    const pkg = JSON.parse(readFileSync(pkgPath, "utf-8"));
-    const buildScript = pkg.scripts?.build;
-    if (!buildScript) return null;
-
-    const pm = detectPackageManager(basePath) ?? "npm";
-    const buildCmd = buildScriptCommand(pm, "build");
-    const result = tryRunScript(buildCmd, basePath);
-    if (result === null) {
-      return {
-        name: "build",
-        status: "error",
-        message: `Build failed — ${buildCmd} exited non-zero`,
-        detail: "Fix build errors before dispatching work",
-      };
-    }
-    return { name: "build", status: "ok", message: "Build passes" };
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Check if tests pass (opt-in slow check, use --test flag).
- * Runs the test script using the detected package manager.
- */
-function checkTestHealth(basePath: string): EnvironmentCheckResult | null {
-  const pkgPath = join(basePath, "package.json");
-  if (!existsSync(pkgPath)) return null;
-
-  try {
-    const pkg = JSON.parse(readFileSync(pkgPath, "utf-8"));
-    const testScript = pkg.scripts?.test;
-    // Skip if no test script or the default placeholder
-    if (!testScript || testScript.includes("no test specified")) return null;
-
-    const pm = detectPackageManager(basePath) ?? "npm";
-    const testCmd = buildScriptCommand(pm, "test");
-    const result = tryRunScript(testCmd, basePath);
-    if (result === null) {
-      return {
-        name: "test",
-        status: "warning",
-        message: `Tests failing — ${testCmd} exited non-zero`,
-        detail: "Fix failing tests before shipping",
-      };
-    }
-    return { name: "test", status: "ok", message: "Tests pass" };
-  } catch {
-    return null;
-  }
+function runScriptCheck({ name, command, problem }: DoctorCheck, basePath: string): EnvironmentCheckResult | null {
+  const notRun = (why: string): EnvironmentCheckResult =>
+    ({ name: "check_not_run", status: "error", message: doctorCheckNotRunText(basePath, name, why) });
+  if (problem) return notRun(problem);
+  if (!command) return null;
+  const [program, ...args] = command.command.split(" ");
+  const result = runProgram(program!, args, basePath, {});
+  if (!result) return notRun(`${program} cannot be started`);
+  if (!result.error && result.status === 0) return { name, status: "ok", message: name === "build" ? "Build passes" : "Tests pass" };
+  return name === "build"
+    ? { name, status: "error", message: `Build failed — ${command.command} exited non-zero`, detail: "Fix build errors before dispatching work" }
+    : { name, status: "warning", message: `Tests failing — ${command.command} exited non-zero`, detail: "Fix failing tests before shipping" };
 }
 
 // ── Public API ─────────────────────────────────────────────────────────────
@@ -801,24 +759,40 @@ export function runFullEnvironmentChecks(basePath: string): EnvironmentCheckResu
   return results;
 }
 
+/** `slowChecks` are the build and test checks that the user saw in the question. They take the place of a new look. */
+export type SlowCheckOptions = { includeBuild?: boolean; includeTests?: boolean; slowChecks?: DoctorCheck[] };
+
+export function askedChecks(basePath: string, options?: SlowCheckOptions): DoctorCheck[] {
+  const names: DoctorCheckName[] = [...(options?.includeBuild ? ["build" as const] : []), ...(options?.includeTests ? ["test" as const] : [])];
+  return options?.slowChecks ?? (names.length > 0 ? doctorChecks(basePath, names) : []);
+}
+
+/**
+ * What the report says about the build and test checks in a project without the
+ * user's yes. A check that the user asked for is an error, so nobody takes it for
+ * a pass. Only a package.json without that script needs no check.
+ */
+function slowChecksNotRun(basePath: string, options?: SlowCheckOptions): DoctorIssue[] {
+  const issue = (severity: "error" | "info", message: string): DoctorIssue =>
+    ({ severity, code: "env_check_not_run", scope: "project", unitId: "environment", message, fixable: false });
+  const asked = askedChecks(basePath, options);
+  if (asked.length > 0) {
+    return asked.filter(({ command, problem }) => command || problem)
+      .map(({ name, problem }) => issue("error", doctorCheckNotRunText(basePath, name, problem)));
+  }
+  const found = doctorChecks(basePath, ["build", "test"]).some(({ command }) => command);
+  return found ? [issue("info", "Build and test: not run, needs the project yes.")] : [];
+}
+
 /**
  * Run slow opt-in checks (build and/or test).
  * These are never run on the pre-dispatch gate — only on explicit /gsd doctor --build/--test.
  */
-export function runSlowEnvironmentChecks(
-  basePath: string,
-  options?: { includeBuild?: boolean; includeTests?: boolean },
-): EnvironmentCheckResult[] {
-  const results: EnvironmentCheckResult[] = [];
-  if (options?.includeBuild) {
-    const buildCheck = checkBuildHealth(basePath);
-    if (buildCheck) results.push(buildCheck);
-  }
-  if (options?.includeTests) {
-    const testCheck = checkTestHealth(basePath);
-    if (testCheck) results.push(testCheck);
-  }
-  return results;
+export function runSlowEnvironmentChecks(basePath: string, options?: SlowCheckOptions): EnvironmentCheckResult[] {
+  requireProjectYes(basePath);
+  return askedChecks(basePath, options)
+    .map((check) => runScriptCheck(check, basePath))
+    .filter((result) => result !== null);
 }
 
 /**
@@ -844,13 +818,15 @@ export function environmentResultsToDoctorIssues(results: EnvironmentCheckResult
 export async function checkEnvironmentHealth(
   basePath: string,
   issues: DoctorIssue[],
-  options?: { includeRemote?: boolean; includeBuild?: boolean; includeTests?: boolean },
+  options?: SlowCheckOptions & { includeRemote?: boolean },
 ): Promise<void> {
   const results = options?.includeRemote
     ? runFullEnvironmentChecks(basePath)
     : runEnvironmentChecks(basePath);
 
-  if (options?.includeBuild || options?.includeTests) {
+  if (!mayRunProjectCommands(basePath)) {
+    issues.push(...slowChecksNotRun(basePath, options));
+  } else if (options?.includeBuild || options?.includeTests) {
     results.push(...runSlowEnvironmentChecks(basePath, options));
   }
 

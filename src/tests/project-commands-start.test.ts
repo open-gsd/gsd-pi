@@ -61,7 +61,7 @@ async function setup(t: TestContext, options: { tool?: boolean } = {}) {
     writeFileSync(file, typeof content === 'string' ? content : JSON.stringify(content))
   }
   /** A program that only leaves a mark. */
-  const mark = (file: string) => write(file, `require("node:fs").appendFileSync(${JSON.stringify(marker)}, "ran\\n")\n`)
+  const mark = (file: string) => write(file, `require("node:fs").appendFileSync(${JSON.stringify(marker)}, (process.argv[2] ?? "ran") + "\\n")\n`)
   write(join(agent, 'models.json'), { providers: { local: {
     baseUrl: `http://127.0.0.1:${address.port}/v1`, api: 'openai-completions', apiKey: 'none',
     models: [{ id: 'example', name: 'example', contextWindow: 100_000, maxTokens: 100 }],
@@ -104,6 +104,7 @@ async function setup(t: TestContext, options: { tool?: boolean } = {}) {
     home, agent, root, env, requests, write, mark, run, saved,
     save: (answer: boolean) => write(join(agent, 'trust.json'), { [root]: answer }),
     ran: () => existsSync(marker),
+    marks: () => existsSync(marker) ? readFileSync(marker, 'utf8').trim().split('\n') : [],
     /** Runs until the first model request. */
     starts: (args: string[]) => run(args, { until: () => requests.length > 0 }),
   }
@@ -463,7 +464,7 @@ describe('/gsd auto in a terminal', { skip: process.platform === 'linux' ? false
     })
   }
 
-  for (const command of ['auto', 'workflow run example', 'parallel start']) {
+  for (const command of ['auto', 'workflow run example', 'parallel start', 'doctor --build']) {
     test(`runs nothing in a subfolder that became a project after the start (${command})`, async (t) => {
       const project = await setup(t)
       const app = join(project.root, 'app')
@@ -494,6 +495,138 @@ export default function (pi) { pi.on("session_start", (_event, ctx) => {
       assert.equal(project.requests.length, 0)
       assert.equal(project.ran(), false)
       assert.deepEqual(project.saved(), { [project.root]: true })
+    })
+  }
+})
+
+describe('gsd headless doctor', { concurrency: 2 }, () => {
+  const refused = (check: string, { root }: Setup) => `${check} check not run: this project has no yes for its commands. Folder: ${root}. `
+  const notAsked = 'Build and test: not run, needs the project yes.'
+  // Each script leaves its own mark.
+  const scripts = { scripts: { build: 'node mark.cjs build', test: 'node mark.cjs test' } }
+
+  async function doctorProject(t: TestContext, packageFile: string | object = scripts): Promise<Setup> {
+    const project = await setup(t)
+    project.mark(join(project.root, 'mark.cjs'))
+    if (packageFile !== '') project.write(join(project.root, 'package.json'), packageFile)
+    mkdirSync(join(project.root, 'node_modules'))
+    return project
+  }
+
+  /** The report as text and as JSON. Both have the same exit code. */
+  async function report(project: Setup, args: string[], flags: string[] = []) {
+    const text = await project.run([...flags, 'headless', 'doctor', ...args])
+    const json = await project.run([...flags, 'headless', 'doctor', ...args, '--json'])
+    assert.equal(json.code, text.code, `${text.output}\n${json.output}`)
+    const { ok, issues } = JSON.parse(json.output.slice(json.output.indexOf('{'))) as { ok: boolean; issues: Array<{ code: string; severity: string; message: string }> }
+    assert.equal(ok, text.code === 0)
+    return { text: text.output, code: text.code, found: issues.filter(({ code }) => code === 'env_check_not_run'), project }
+  }
+
+  for (const [args, names] of [[['--build'], ['Build']], [['--test'], ['Test']], [['--build', '--test'], ['Build', 'Test']]] as const) {
+    test(`does not run ${args.join(' ')} without a yes, and that is an error`, async (t) => {
+      const project = await doctorProject(t)
+      const { text, code, found } = await report(project, [...args])
+      assert.equal(code, 1, text)
+      assert.deepEqual(found.map(({ severity }) => severity), names.map(() => 'error'))
+      for (const [index, name] of names.entries()) {
+        assert.ok(text.includes(refused(name, project)), text)
+        assert.ok(found[index].message.startsWith(refused(name, project)))
+        assert.ok(text.includes('repeat your command with --approve before the command word'), text)
+      }
+      assert.equal(project.ran(), false)
+    })
+  }
+
+  test('says that a check that nobody asked for did not run', async (t) => {
+    const project = await doctorProject(t)
+    const { text, code, found } = await report(project, [])
+    assert.equal(code, 0, text)
+    assert.ok(text.includes(`[INFO] environment: ${notAsked}`), text)
+    assert.deepEqual(found.map(({ severity, message }) => [severity, message]), [['info', notAsked]])
+    assert.equal(project.ran(), false)
+  })
+
+  test('names /trust after a saved no', async (t) => {
+    const project = await doctorProject(t)
+    project.save(false)
+    const { text, code } = await report(project, ['--build'])
+    assert.equal(code, 1)
+    assert.ok(text.includes(`${refused('Build', project)}The saved answer is no. To change it, type /trust`), text)
+  })
+
+  for (const [title, flags] of [['--approve', ['--approve']], ['a saved yes', []]] as const) {
+    test(`runs the check with ${title}`, async (t) => {
+      const project = await doctorProject(t)
+      if (flags.length === 0) project.save(true)
+      const { text, code, found } = await report(project, ['--build', '--test'], [...flags])
+      assert.equal(code, 0, text)
+      assert.deepEqual(project.marks(), ['build', 'test', 'build', 'test'])
+      assert.deepEqual(found, [])
+    })
+  }
+
+  test('runs both checks of a package.json that starts with a byte order mark', async (t) => {
+    const project = await doctorProject(t, `\uFEFF${JSON.stringify(scripts)}`)
+    const refusedReport = await report(project, ['--build', '--test'])
+    assert.equal(refusedReport.code, 1)
+    assert.deepEqual(refusedReport.found.map(({ message }) => message.split(' ')[0]), ['Build', 'Test'])
+    assert.deepEqual(project.marks(), [])
+    const { text, code, found } = await report(project, ['--build', '--test'], ['--approve'])
+    assert.equal(code, 0, text)
+    assert.deepEqual(project.marks(), ['build', 'test', 'build', 'test'])
+    assert.deepEqual(found, [])
+  })
+
+  for (const [title, packageFile, reason] of [
+    ['a broken package.json', '{ broken', 'package.json cannot be read'],
+    ['a package.json that is no object', '[]', 'package.json cannot be read'],
+    ['a script that is no text', '{"scripts":{"build":1,"test":2}}', 'is not a text'],
+    ['a script that is false or 0', '{"scripts":{"build":false,"test":0}}', 'is not a text'],
+    ['a script that is null or false', '{"scripts":{"build":null,"test":false}}', 'is not a text'],
+    ['scripts that are null', '{"scripts":null}', 'package.json cannot be read'],
+    ['no package.json', '', 'there is no package.json'],
+  ] as const) {
+    test(`says for each check that it did not run (${title})`, async (t) => {
+      const project = await doctorProject(t, packageFile)
+      for (const flags of [[], ['--approve']]) {
+        const { text, code, found } = await report(project, ['--build', '--test'], flags)
+        assert.equal(code, 1, text)
+        assert.deepEqual(found.map(({ severity, message }) => [severity, message.split(':')[0], message.includes(reason)]), [
+          ['error', 'Build check not run', true], ['error', 'Test check not run', true],
+        ])
+      }
+      assert.deepEqual(project.marks(), [])
+    })
+  }
+
+  test('reports a failed build with a yes', async (t) => {
+    const project = await doctorProject(t, { scripts: { build: 'node missing.cjs' } })
+    const { text, code } = await report(project, ['--build'], ['--approve'])
+    assert.equal(code, 1)
+    assert.match(text, /Build failed/)
+  })
+
+  test('has nothing to say about a script that does not exist', async (t) => {
+    const project = await doctorProject(t, { scripts: { other: 'node mark.cjs' } })
+    const { text, code, found } = await report(project, ['--build', '--test'])
+    assert.equal(code, 0, text)
+    assert.deepEqual(found, [])
+  })
+
+  for (const [title, keys, runs] of [['yes', `${down}${down}\r`, true], ['Enter alone, that is no', '\r', false]] as const) {
+    test(`asks in a terminal (${title})`, { skip: process.platform === 'linux' ? false : 'needs the Linux script command' }, async (t) => {
+      const project = await doctorProject(t)
+      const { output } = await project.run(['--extension', editorIsReady(project)], {
+        type: { 'editor is ready': '/gsd doctor --build\r', [question]: keys },
+        until: (seen) => seen.includes('Compat health'),
+      })
+      assert.ok(output.includes('The doctor runs them with your rights'), output)
+      assert.ok(output.includes('npm run build'), output)
+      assert.equal(output.includes('Build check not run'), !runs)
+      assert.equal(project.ran(), runs)
+      assert.deepEqual(project.saved(), runs ? { [project.root]: true } : {})
+      assert.equal(project.requests.length, 0)
     })
   }
 })
