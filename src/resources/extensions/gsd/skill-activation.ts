@@ -320,6 +320,11 @@ export function buildSkillActivationBlock(params: {
   return `${activationBlock}\n${recommendationsBlock}`;
 }
 
+// The npm flags limit each registry request. The tool timeout limits the whole
+// search, which also contacts the skill search service.
+const SKILL_SEARCH = "run `npx --prefer-offline --fetch-timeout=15000 --fetch-retries=0 skills find \"<technology>\"` with a tool timeout of 30 seconds (`timeout_ms: 30000`)";
+const SKILL_SEARCH_FAILURE = "If the search fails or times out, note \"skill search unavailable\" and continue. Do not retry or search for another technology.";
+
 /**
  * Build the skill discovery template variables for research prompts.
  * Returns { skillDiscoveryMode, skillDiscoveryInstructions } for template substitution.
@@ -338,16 +343,16 @@ export function buildSkillDiscoveryVars(): { skillDiscoveryMode: string; skillDi
     return {
       skillDiscoveryMode: mode,
       skillDiscoveryInstructions: `
-   Check \`<available_skills>\` for installed skills matching core technologies. For gaps, run \`npx skills find "<technology>"\` and note promising install commands in your research output — do NOT install.`,
+   Check \`<available_skills>\` for installed skills matching core technologies. For gaps, ${SKILL_SEARCH} and note promising install commands in your research output — do NOT install. ${SKILL_SEARCH_FAILURE}`,
     };
   }
 
   const autoInstall = mode === "auto";
   const instructions = autoInstall
     ? `
-   Check \`<available_skills>\` first. For missing core-technology skills, run \`npx skills find "<technology>"\`, install relevant matches with \`npx skills add <owner/repo@skill> -g -y\`, and record them in "Skills Discovered".`
+   Check \`<available_skills>\` first. For missing core-technology skills, ${SKILL_SEARCH}. Install relevant matches with \`npx skills add <owner/repo@skill> -g -y\` and a tool timeout of 120 seconds (\`timeout_ms: 120000\`). Record only successful installs in "Skills Discovered". ${SKILL_SEARCH_FAILURE} Skip installs that depend on a failed search. If an install fails or times out, note the failed install and continue. Do not retry it.`
     : `
-   Check \`<available_skills>\` first. For missing core-technology skills, run \`npx skills find "<technology>"\` and note install commands in your research output — do NOT install.`;
+   Check \`<available_skills>\` first. For missing core-technology skills, ${SKILL_SEARCH} and note install commands in your research output — do NOT install. ${SKILL_SEARCH_FAILURE}`;
 
   return {
     skillDiscoveryMode: mode,

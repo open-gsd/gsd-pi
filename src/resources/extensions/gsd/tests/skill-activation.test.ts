@@ -8,9 +8,13 @@ import {
   buildCompleteSlicePrompt,
   buildPlanMilestonePrompt,
   buildResearchMilestonePrompt,
+  buildResearchSlicePrompt,
   buildSkillActivationBlock,
 } from "../auto-prompts.js";
+import { shouldBlockPlanningUnit } from "../bootstrap/write-gate.js";
+import { clearGSDPreferencesCache } from "../preferences.js";
 import { warnIfManifestHasMissingSkills } from "../skill-manifest.js";
+import { resolveManifest } from "../unit-context-manifest.js";
 import { _resetLogs, drainLogs, setStderrLoggingEnabled } from "../workflow-logger.js";
 import type { GSDPreferences } from "../preferences.js";
 import { createWorkspace, scopeMilestone } from "../workspace.js";
@@ -425,6 +429,84 @@ test("milestone prompt builders propagate always_use_skills through buildSkillAc
     cleanup(base);
   }
 });
+
+const SKILL_SEARCH_COMMAND = 'npx --prefer-offline --fetch-timeout=15000 --fetch-retries=0 skills find "<technology>"';
+const SKILL_INSTALL_COMMAND = "npx skills add <owner/repo@skill> -g -y";
+
+const skillDiscoveryUnits: Array<{ unitType: string; build: (base: string) => Promise<string> }> = [
+  { unitType: "research-milestone", build: base => buildResearchMilestonePrompt("M001", "Test", base) },
+  {
+    unitType: "plan-milestone",
+    build: base => buildPlanMilestonePrompt("M001", "Test", base, scopeMilestone(createWorkspace(base), "M001")),
+  },
+  { unitType: "research-slice", build: base => buildResearchSlicePrompt("M001", "Test", "S01", "Slice", base) },
+];
+
+/** The rendered skill discovery step, up to the next numbered step. */
+function skillDiscoveryStep(prompt: string): string {
+  const step = /\*\*Skill Discovery \([\s\S]*?(?=\n\d+\. )/.exec(prompt);
+  assert.ok(step, "the prompt must contain a skill discovery step");
+  return step[0];
+}
+
+for (const { unitType, build } of skillDiscoveryUnits) {
+  for (const configured of [undefined, "suggest", "auto", "off"] as const) {
+    test(`${unitType} prompt bounds skill discovery (skill_discovery: ${configured ?? "unset"})`, async (t) => {
+      const base = makeTempBase();
+      const home = makeTempBase();
+      const previousCwd = process.cwd();
+      const previousGsdHome = process.env.GSD_HOME;
+      t.after(() => {
+        process.chdir(previousCwd);
+        if (previousGsdHome === undefined) delete process.env.GSD_HOME;
+        else process.env.GSD_HOME = previousGsdHome;
+        clearGSDPreferencesCache();
+        cleanup(base);
+        cleanup(home);
+      });
+      writeProjectPreferences(base, configured ? `skill_discovery: ${configured}\n` : "");
+      process.env.GSD_HOME = join(home, ".gsd");
+      // The skill discovery mode is read from the preferences of the working directory.
+      process.chdir(base);
+      clearGSDPreferencesCache();
+
+      const step = skillDiscoveryStep(await build(base));
+      const mode = configured ?? "suggest";
+      assert.ok(step.startsWith(`**Skill Discovery (${mode}):**`), step);
+
+      const commands = [...step.matchAll(/`(npx [^`]+)`/g)].map(match => match[1]);
+      if (mode === "off") {
+        assert.deepEqual(commands, []);
+        assert.doesNotMatch(step, /timeout_ms/);
+        return;
+      }
+
+      assert.deepEqual(
+        commands,
+        mode === "auto" ? [SKILL_SEARCH_COMMAND, SKILL_INSTALL_COMMAND] : [SKILL_SEARCH_COMMAND],
+      );
+      const policy = resolveManifest(unitType)?.tools;
+      assert.ok(policy, `${unitType} must have a tools policy`);
+      for (const command of commands) {
+        const verdict = shouldBlockPlanningUnit("bash", command, base, unitType, policy);
+        assert.equal(verdict.block, false, verdict.reason);
+      }
+
+      // Each command is followed by its own tool deadline.
+      const deadlines = step.split(/`npx [^`]+`/).slice(1).map(text => /`timeout_ms: (\d+)`/.exec(text)?.[1]);
+      assert.deepEqual(deadlines, mode === "auto" ? ["30000", "120000"] : ["30000"]);
+
+      assert.match(step, /If the search fails or times out, note "skill search unavailable" and continue\. Do not retry or search for another technology\./);
+      if (mode === "auto") {
+        assert.match(step, /Record only successful installs in "Skills Discovered"\./);
+        assert.match(step, /Skip installs that depend on a failed search\./);
+        assert.match(step, /If an install fails or times out, note the failed install and continue\. Do not retry it\./);
+      } else {
+        assert.match(step, /do NOT install/);
+      }
+    });
+  }
+}
 
 test("complete-slice prompt composes workspace confinement with an external read-only skill exception", async () => {
   const base = makeTempBase();
