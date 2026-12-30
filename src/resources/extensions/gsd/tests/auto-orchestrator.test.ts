@@ -1635,6 +1635,25 @@ for (const { scenario, second, third } of [
   });
 }
 
+test("finalize display: the pause shows a clean, single-line cause of at most 200 characters", async (t) => {
+  const { errors, runUntilStop } = retryFixture(t);
+  const escape = String.fromCharCode(27);
+  const command = ["npm", escape + "[31mtest" + escape + "[0m", "\n", "x".repeat(2000)].join(" ");
+  const failure = [command, 1] as const;
+  assert.equal(await runUntilStop([failure, failure]), 2);
+  const notice = errors.find(message => message.includes("failed finalize twice"));
+  assert.ok(notice);
+  assert.doesNotMatch(notice, /[\p{Cc}\u2028\u2029]/u);
+  assert.match(notice, /identical inputs: npm test x{190}…\./);
+});
+
+test("finalize display: commands that differ beyond the displayed prefix still get a second retry", async (t) => {
+  const { errors, runUntilStop } = retryFixture(t);
+  const prefix = "npm test " + "x".repeat(2000);
+  assert.equal(await runUntilStop([[prefix + "a", 1], [prefix + "b", 1], ["npm test", 1]]), 3);
+  assert.doesNotMatch(errors.join("\n"), /identical inputs/);
+});
+
 const firstCheck = ["npm test", 1] as const;
 const secondCheck = ["npm test", 2] as const;
 const thirdCheck = ["npm test", 3] as const;

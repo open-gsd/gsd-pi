@@ -62,6 +62,7 @@ import { getRegisteredToolSnapshot, getToolBaselineSnapshot } from "../auto-mode
 import { deriveState } from "../state.js";
 import { isSkippedForDispatch } from "../status-guards.js";
 import { getErrorMessage } from "../error-utils.js";
+import { sanitizeExecDisplayText } from "../tools/exec-tool-renderer.js";
 import { parseUnitId } from "../unit-id.js";
 import { logWarning } from "../workflow-logger.js";
 import { normalizeRealPath } from "../paths.js";
@@ -1889,7 +1890,11 @@ export class AutoOrchestrator implements AutoOrchestrationModule {
         // A plain /gsd auto must see the validation blocker after this pause.
         if (unit.unitType === "validate-milestone") releaseUnitRetry(unit.unitType, unit.unitId);
         const cause = ledgerError ?? check;
-        const detail = cause && cause !== "finalize-retry" ? `: ${cause}` : "";
+        const display = cause && cause !== "finalize-retry"
+          ? sanitizeExecDisplayText(cause).replace(/\s+/g, " ").trim()
+          : "";
+        const preview = display.length > 200 ? `${display.slice(0, 199)}…` : display;
+        const detail = preview ? `: ${preview}` : "";
         const failure = sameFailure
           ? `failed finalize twice with identical inputs${detail}. Retrying unchanged inputs cannot resolve this failure`
           : `failed finalize again${detail}. Its automatic retries are used up`;
