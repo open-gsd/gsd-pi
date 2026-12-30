@@ -551,7 +551,7 @@ export async function checkGitHealth(
   // longer ago than the configured threshold, flag it and optionally
   // auto-commit a safety snapshot so work isn't lost.
   try {
-    const prefs = loadEffectiveGSDPreferences()?.preferences ?? {};
+    const prefs = loadEffectiveGSDPreferences(basePath)?.preferences ?? {};
     // `git.snapshots: false` is the canonical toggle that disables WIP
     // snapshot commits — honour it here as well so both the proactive gate
     // and the doctor-run path stay consistent (#4420).

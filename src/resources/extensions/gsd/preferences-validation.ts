@@ -1775,6 +1775,15 @@ export function validatePreferences(preferences: GSDPreferences): {
     }
   }
 
+  const threshold: unknown = preferences.stale_commit_threshold_minutes;
+  if (threshold != null && threshold !== "") {
+    if (typeof threshold === "number" && Number.isSafeInteger(threshold) && threshold >= 0) {
+      validated.stale_commit_threshold_minutes = threshold;
+    } else {
+      errors.push("stale_commit_threshold_minutes must be a non-negative safe integer");
+    }
+  }
+
   // ─── Experimental Features ────────────────────────────────────────
   if (preferences.experimental !== undefined) {
     if (typeof preferences.experimental === "object" && preferences.experimental !== null) {

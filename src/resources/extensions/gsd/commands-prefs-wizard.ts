@@ -1026,11 +1026,11 @@ async function configureGit(
   if (thresholdInput !== null && thresholdInput !== undefined) {
     const val = thresholdInput.trim();
     const parsed = tryParseInteger(val);
-    if (val && parsed !== null && parsed >= 0) {
+    if (parsed !== null && Number.isSafeInteger(parsed)) {
       prefs.stale_commit_threshold_minutes = parsed;
-    } else if (val && parsed === null) {
+    } else if (val) {
       ctx.ui.notify(`Invalid value "${val}" — must be a whole number. Keeping previous value.`, "warning");
-    } else if (!val && currentThreshold !== undefined) {
+    } else if (currentThreshold !== undefined) {
       delete prefs.stale_commit_threshold_minutes;
     }
   }

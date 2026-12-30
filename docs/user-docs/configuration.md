@@ -878,6 +878,16 @@ unique_milestone_ids: true
 # Produces: M001-eh88as instead of M001
 ```
 
+### `stale_commit_threshold_minutes`
+
+Set this top-level preference to the number of minutes since the last commit before doctor can snapshot tracked changes on the current branch. It applies to doctor fixes and the check before dispatch.
+
+```yaml
+stale_commit_threshold_minutes: 30
+```
+
+Use a whole number from `0` to `9007199254740991`. Set `0` to disable these snapshots. Leaving the value empty uses the global setting or the default of `30` minutes. Setting `git.snapshots: false` disables snapshots regardless of the threshold.
+
 ### `git`
 
 Git behavior configuration. All fields optional:
