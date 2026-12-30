@@ -65,6 +65,7 @@ import type { SliceRow } from "./db-task-slice-rows.js";
 import { getSlice } from "./gsd-db.js";
 import { getLedger } from "./metrics.js";
 import { getUnitCostSpikeAction, resolveUnitCostSpikeMultiplier } from "./auto-budget.js";
+import { sanitizeExecDisplayText } from "./tools/exec-tool-renderer.js";
 import { formatPostUnitStatusCard } from "./auto-status-message.js";
 import type { DomainJsonValue } from "./db/domain-operation.js";
 import { execRunSucceeded, listExecRunsOfAttempt } from "./db/writers/exec-runs.js";
@@ -232,6 +233,8 @@ function recordHostTechnicalVerdict(input: {
     ? Math.max(...reusedChecks.map((check) => Date.parse(check.reusedRun!.startedAt) + Math.max(0, check.reusedRun!.durationMs)))
     : startedAtMs + durationMs;
   const commands = input.result.checks.map((check) => check.command).filter(Boolean);
+  // A runtime error can fail the gate without a failing command.
+  const exitCode = input.verdict === "pass" ? 0 : input.result.checks.find((check) => check.exitCode !== 0)?.exitCode;
   const targetSourceRevisions = Object.fromEntries(
     (input.sourceBefore?.targets ?? []).map((target) => [target.targetId, target.revision]),
   );
@@ -247,7 +250,7 @@ function recordHostTechnicalVerdict(input: {
       workingDirectory: s.basePath,
       startedAt: new Date(startedAtMs).toISOString(),
       endedAt: new Date(endedAtMs).toISOString(),
-      exitCode: input.verdict === "pass" ? 0 : (input.result.checks.find((check) => check.exitCode !== 0)?.exitCode ?? 1),
+      ...(exitCode !== undefined ? { exitCode } : {}),
       observation: input.verdict === "pass" ? "passed" : input.verdict === "fail" ? "failed" : "inconclusive",
       durableOutputRef: `db://host-verification/${input.attempt.attemptId}`,
       environment: {
@@ -1115,7 +1118,12 @@ async function verifyCurrentUnit(
       });
     }
 
-    // Auto-fix retry preferences
+    const blockingErrors = (result.runtimeErrors ?? [])
+      .filter((error) => error.blocking)
+      .map(({ source, severity, message }) => {
+        const detail = sanitizeExecDisplayText(message).replace(/[\s\p{Bidi_Control}]+/gu, " ").trim();
+        return `[${source}] ${severity}: ${detail.slice(0, 200)}`;
+      });
     if (result.checks.length > 0) {
       const passCount = result.checks.filter((c) => c.exitCode === 0).length;
       const total = result.checks.length;
@@ -1125,8 +1133,9 @@ async function verifyCurrentUnit(
         ctx.ui.notify(formatPostUnitStatusCard("⚠ Verification Gate", verdict.failureContext), "warning");
       } else {
         const failures = result.checks.filter((c) => c.exitCode !== 0);
-        const failNames = failures.map((f) => f.command).join(", ");
-        ctx.ui.notify(formatPostUnitStatusCard("✕ Verification Gate", `FAILED — ${failNames}`));
+        const failNames = failures.map((f) => f.command);
+        if (blockingErrors.length > 0) failNames.push(verificationFailureSummary(blockingErrors, null));
+        ctx.ui.notify(formatPostUnitStatusCard("✕ Verification Gate", `FAILED — ${failNames.join(", ")}`));
         process.stderr.write(
           `verification-gate: ${total - passCount}/${total} checks failed\n`,
         );
@@ -1139,15 +1148,12 @@ async function verifyCurrentUnit(
     }
 
     // Log blocking runtime errors
-    if (result.runtimeErrors?.some((e) => e.blocking)) {
-      const blockingErrors = result.runtimeErrors.filter((e) => e.blocking);
+    if (blockingErrors.length > 0) {
       process.stderr.write(
         `verification-gate: ${blockingErrors.length} blocking runtime error(s) detected\n`,
       );
       for (const err of blockingErrors) {
-        process.stderr.write(
-          `  [${err.source}] ${err.severity}: ${err.message.slice(0, 200)}\n`,
-        );
+        process.stderr.write(`  ${err}\n`);
       }
     }
 
@@ -1514,7 +1520,7 @@ async function verifyCurrentUnit(
       const failedCmds = result.checks
         .filter((c) => c.exitCode !== 0)
         .map((c) => c.command);
-      const cmdSummary = verificationFailureSummary(failedCmds, postExecFailureSummary);
+      const cmdSummary = verificationFailureSummary([...failedCmds, ...blockingErrors], postExecFailureSummary);
       ctx.ui.notify(
         `Verification failed (${cmdSummary}) — auto-fix attempt ${nextAttempt}/${Math.max(maxRetries, nextAttempt)}`,
         "warning",

@@ -7,6 +7,7 @@ import {
 	DEFAULT_MAX_BYTES,
 	DEFAULT_MAX_LINES,
 } from "@gsd/pi-coding-agent";
+import { stripAnsi } from "../shared/format-utils.js";
 import type { BgProcess, OutputDigest, OutputLine, GetOutputOptions } from "./types.js";
 import {
 	ERROR_PATTERNS,
@@ -30,8 +31,8 @@ import { formatUptime, formatTimeAgo } from "./utilities.js";
 // ── Output Analysis ────────────────────────────────────────────────────────
 
 export function analyzeLine(bg: BgProcess, line: string, stream: "stdout" | "stderr"): void {
-	// Error detection — single union regex instead of .some(p => p.test(line))
-	if (ERROR_PATTERN_UNION.test(line)) {
+	// A color prefix ends in "m", which hides the word boundary before "Error".
+	if (ERROR_PATTERN_UNION.test(stripAnsi(line))) {
 		bg.recentErrors.push(line.trim().slice(0, 200)); // Cap line length
 		if (bg.recentErrors.length > 50) bg.recentErrors.splice(0, bg.recentErrors.length - 50);
 
