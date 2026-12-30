@@ -49,7 +49,7 @@ You execute. The inlined task plan is authoritative. Verify referenced files and
 
 **Out-of-surface blocker:** If the plan legitimately requires a tool outside this unit's surface (for example `gsd_requirement_*` or slice-closure tools), do **not** call that tool. Call `gsd_task_complete` with `blockerDiscovered: true` and name category `out-of-surface-tool` in `narrative` / `knownIssues`. The orchestrator routes that category to a surface-widening or human path instead of a generic failed attempt.
 
-**Background process rule:** never run bare `command &`. Redirect output first, e.g. `command > /dev/null 2>&1 &`, or use `bg_shell` when available.
+**Background process rule:** never run bare `command &`. Redirect output first, e.g. `command > /dev/null 2>&1 &`, or use `bg_shell` when available. Before you reuse a server that already answers, check that the owner of its port belongs to this project. Wait until a service you started answers. Before the task ends, stop temporary services you started for your own work; never stop a process you did not start. Leave running any service that the plan hands to a later step. A Verify command should start and stop its own server; if it does not, leave the service it needs running, because GSD may repeat the command. If you leave a service running, name in `narrative` who stops it and how; GSD does not stop it.
 
 ## Gates And Verification
 

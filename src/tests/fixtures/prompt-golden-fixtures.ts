@@ -35,7 +35,14 @@ export const promptGoldenUnits = [
     // the minimal level too, so this DB-less fixture has the same "Project
     // Knowledge unavailable" block as plan-slice (136 chars with separator).
     // 136 / 0.6 = 227 keeps the headroom unchanged.
-    phase2StartChars: 14757,
+    // Re-baseline (14757 -> 15702): the background process rule now also covers
+    // services: who owns a port, waiting for an answer, stopping temporary
+    // services, and keeping those that a later step or the Verify command
+    // needs (+567 chars). Measured 9361 chars from source in a checkout
+    // with a 42-char path; 567 / 0.6 = 945 keeps the headroom unchanged at 60
+    // there. The prompt contains the checkout path, so a longer path uses
+    // some of that headroom.
+    phase2StartChars: 15702,
     requiredMarkers: [
       "UNIT: Execute Task T01",
       "Inlined Task Plan",
