@@ -14,7 +14,7 @@ import type { ExtensionAPI, ExtensionContext } from "@gsd/pi-coding-agent";
 
 import type { AutoAdvanceResult, AutoOrchestrationModule, AutoSessionContext, AutoStatus, AutoTerminalOutcome, UnitRef, WedgeRecheckResult, WedgeRecheckTarget } from "./contracts.js";
 import { UNIT_ALREADY_ACTIVE_SKIP_CODE, UNIT_ALREADY_ACTIVE_SKIP_REASON } from "./contracts.js";
-import type { AutoSession, PendingOrchestrationDispatch } from "./session.js";
+import type { AutoSession, PendingOrchestrationDispatch, PendingVerificationRetry } from "./session.js";
 import type { GSDState, Phase } from "../types.js";
 import type { MinimalModelRegistry } from "../context-budget.js";
 
@@ -62,6 +62,7 @@ import { getRegisteredToolSnapshot, getToolBaselineSnapshot } from "../auto-mode
 import { deriveState } from "../state.js";
 import { isSkippedForDispatch } from "../status-guards.js";
 import { getErrorMessage } from "../error-utils.js";
+import { sanitizeExecDisplayText } from "../tools/exec-tool-renderer.js";
 import { parseUnitId } from "../unit-id.js";
 import { logWarning } from "../workflow-logger.js";
 import { normalizeRealPath } from "../paths.js";
@@ -105,7 +106,7 @@ import {
   getActiveForWorker,
   getDispatchById,
 } from "../db/unit-dispatches.js";
-import { readStoredUnitRetry, releaseUnitRetry } from "../db/unit-dispatch-retries.js";
+import { readPreviousUnitRetry, readStoredUnitRetry, releaseUnitRetry } from "../db/unit-dispatch-retries.js";
 import { isDbAvailable } from "../gsd-db.js";
 import { isAutoWorkerLive } from "../db/auto-workers.js";
 import type { IterationRunOutcome } from "./iteration-run.js";
@@ -1861,16 +1862,21 @@ export class AutoOrchestrator implements AutoOrchestrationModule {
     const scopeId = this.backstopScopeId();
     if (scopeId) {
       const ledgerError = lookupLatestLedgerError(unit.unitType, unit.unitId);
+      // A succeeded Attempt closes its dispatch before verification. Post-execution
+      // checks have only failure text. Git commit signatures include a retry number.
+      const failedCheck = (retry: PendingVerificationRetry | null) =>
+        unit.unitType === "execute-task" && retry?.unitId === unit.unitId && !retry.signature?.startsWith("git-commit:")
+          ? retry.signature ?? retry.failureContext
+          : undefined;
+      const check = failedCheck(this.s.pendingVerificationRetry);
+      const previousCheck = failedCheck(readPreviousUnitRetry(unit.unitType, unit.unitId));
       // #3249: the replan that the stored limit allowed is not a repeat of an
       // earlier retry. It has its own counter, so a loop on the same replan
       // still stops and the finalize-retry counter stays as it is.
       const replanId = retryReason === "task-recovery-replan" ? storedReplanId(unit) : null;
-      // #2198: the finalize-retry recurrence is already known to be
-      // non-progressing, so the trip pauses with the concrete finalize-failure
-      // cause instead of minting a wedge — the acknowledge gate would only
-      // repeat what the pause says, and the guard's own sanctioned exit resumes
-      // with plain `/gsd auto`. The signature ledger still re-trips an
-      // unchanged re-entry (recordNonAdvancingRecurrence).
+      // Keep one counter across checks and executor failures. A different check
+      // can earn one extra retry at count two, without resetting the counter.
+      const sameFailure = !!(replanId || ledgerError) || check === previousCheck;
       const outcome = recordNonAdvancingRecurrence({
         scopeId,
         guardId: replanId ? "task-recovery-replan" : "finalize-retry",
@@ -1880,13 +1886,20 @@ export class AutoOrchestrator implements AutoOrchestrationModule {
       });
       if ('error' in outcome) {
         this.pendingBackstopFailure = outcome.error;
-      } else if (outcome.recurred) {
+      } else if (outcome.recurred && !(outcome.count === 2 && check && previousCheck && !sameFailure)) {
         // A plain /gsd auto must see the validation blocker after this pause.
         if (unit.unitType === "validate-milestone") releaseUnitRetry(unit.unitType, unit.unitId);
-        const detail = ledgerError && ledgerError !== "finalize-retry" ? `: ${ledgerError}` : "";
+        const cause = ledgerError ?? check;
+        const display = cause && cause !== "finalize-retry"
+          ? sanitizeExecDisplayText(cause).replace(/\s+/g, " ").trim()
+          : "";
+        const preview = display.length > 200 ? `${display.slice(0, 199)}…` : display;
+        const detail = preview ? `: ${preview}` : "";
+        const failure = sameFailure
+          ? `failed finalize twice with identical inputs${detail}. Retrying unchanged inputs cannot resolve this failure`
+          : `failed finalize again${detail}. Its automatic retries are used up`;
         const reason =
-          `${unit.unitType} ${unit.unitId} failed finalize twice with identical inputs${detail}. ` +
-          `Retrying unchanged inputs cannot resolve this failure — fix the finalize failure ` +
+          `${unit.unitType} ${unit.unitId} ${failure} — fix the finalize failure ` +
           `(new verification evidence, changed source revision, or a recovery action), ` +
           `then re-run /gsd auto; pausing auto-mode.`;
         this.status.phase = "stopped";

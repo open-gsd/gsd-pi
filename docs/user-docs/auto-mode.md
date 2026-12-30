@@ -316,9 +316,9 @@ When a wedge trips, auto mode stops with blocked exit code 10, prints the guard 
 
 ### Repeated Finalize Failures
 
-With orchestration active, the second `finalize-retry` closeout failure with identical inputs pauses auto mode and surfaces the concrete cause from the dispatch ledger, such as stale source-integrity evidence. This path creates no wedge and needs no `--resume-wedge` acknowledgment. Headless runs retain blocked exit code 10.
+With orchestration active, auto mode pauses at the second `finalize-retry` closeout failure of a task and names the cause when it is known. If a different host check failed than before, it allows one more retry first. The cause comes from the dispatch ledger or the verification retry. This path creates no wedge and needs no `--resume-wedge` acknowledgment. Headless runs retain blocked exit code 10.
 
-Resolve the reported failure by supplying new verification evidence, changing the source revision, or applying the required recovery action, then run `/gsd auto`. Plain re-entry does not reset the persisted counter: unchanged inputs allow one redispatch, then the same failure pauses again. Changed inputs supersede the old signature. Other liveness guards and the loop fallback retain their wedge behavior; the no-orchestration fallback is unchanged.
+Resolve the reported failure by supplying new verification evidence, changing the source revision, or applying the required recovery action, then run `/gsd auto`. Plain re-entry does not reset the persisted counter: unchanged inputs allow one redispatch, then the same failure pauses again. A different check does not reset the counter. Other liveness guards and the loop fallback retain their wedge behavior; the no-orchestration fallback is unchanged.
 
 ### Consecutive Dispatch Blocker
 

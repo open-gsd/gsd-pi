@@ -1496,7 +1496,7 @@ test("retryActiveUnit pauses with the finalize cause when finalize-retry trips t
 async function closeRetriedAttempt(
   f: Fixture,
   key: string,
-  failureKind: "transient-execution" | "plan-invalid",
+  failureKind: "transient-execution" | "plan-invalid" | "tool-schema",
   retryOfAttemptId?: string,
 ): Promise<string> {
   const next = await f.orchestrator.advance();
@@ -1546,6 +1546,154 @@ async function closeRetry(f: Fixture, dispatchId: number | null, reason: string)
       retryActiveUnit: f.orchestrator.retryActiveUnit.bind(f.orchestrator),
     },
   );
+}
+
+type RetryFailure = readonly [command: string, exitCode: number] | "missing-a" | "missing-b" | "missing-c"
+  | "transient-execution" | "tool-schema";
+
+// Drive the real dispatch, Attempt, verification and recovery paths. Only the
+// executor outcome and the host checks are controlled by each test.
+function retryFixture(t: TestContext) {
+  const f = makeFixture();
+  t.after(() => f.cleanup());
+  insertTask({ id: "T01", sliceId: "S01", milestoneId: "M001", status: "active", keyFiles: ["index.js"] });
+  const errors: string[] = [];
+  f.ctx.ctx.ui.notify = (message, level) => { if (level === "error") errors.push(message); };
+  let retryOfAttemptId: string | undefined;
+  let runs = 0;
+
+  async function fail(failure: RetryFailure) {
+    runs++;
+    f.session.pendingVerificationRetry = null; // consumed at dispatch
+    if (failure === "transient-execution" || failure === "tool-schema") {
+      retryOfAttemptId = await closeRetriedAttempt(f, `executor-${runs}`, failure, retryOfAttemptId);
+      return "retry";
+    }
+    const next = await f.orchestrator.advance();
+    assert.equal(next.kind, "advanced", JSON.stringify(next));
+    const attempt = claimTaskAttempt({
+      invocation: internalExecutionInvocation(`test:verify:${next.dispatchId}:claim`),
+      task: { milestoneId: "M001", sliceId: "S01", taskId: "T01" },
+      workerId: f.session.workerId!,
+      milestoneLeaseToken: f.session.milestoneLeaseToken!,
+      coordinationDispatchId: next.dispatchId,
+      retryOfAttemptId,
+    });
+    retryOfAttemptId = attempt.attemptId;
+    settleTaskAttempt({
+      invocation: internalExecutionInvocation(`test:verify:${next.dispatchId}:settle`),
+      attemptId: attempt.attemptId, outcome: "succeeded", failureClass: "none", summary: "ready", output: {},
+    });
+    assert.equal(getDispatchById(next.dispatchId)?.error_summary, null);
+    f.session.currentUnit = { type: next.unit.unitType, id: next.unit.unitId, startedAt: Date.now() };
+    const [command, exitCode] = typeof failure === "string" ? ["npm test", 0] : failure;
+    const result = await runPostUnitVerification({
+      s: f.session, ctx: f.ctx.ctx, pi: f.ctx.pi,
+      runVerificationGate: () => ({
+        passed: exitCode === 0, discoverySource: "task-plan", timestamp: Date.now(),
+        checks: [{ command, exitCode, stdout: "", stderr: `pid ${next.dispatchId}`, durationMs: next.dispatchId }],
+      }),
+      runPostExecutionChecks: () => ({
+        status: "fail", durationMs: 1,
+        checks: [{ category: "import", target: "index.js", passed: false, blocking: true, message: `./${failure}.js` }],
+      }),
+    }, async () => assert.fail("unexpected verification pause"));
+    if (result === "retry") await closeRetry(f, next.dispatchId, "finalize-retry");
+    return result;
+  }
+
+  async function runUntilStop(sequence: readonly RetryFailure[]) {
+    for (const failure of sequence) {
+      const result = await fail(failure);
+      if (result === "abort" || f.orchestrator.getStatus().phase === "stopped") return runs;
+    }
+    assert.fail("expected a pause or abort");
+  }
+  return { f, errors, fail, runUntilStop };
+}
+
+for (const { scenario, second, third } of [
+  { scenario: "the same command and exit code pause with the cause despite changing output", second: ["npm test", 1], third: undefined },
+  { scenario: "different commands allow the second retry", second: ["npm run lint", 1], third: ["npm test", 1] },
+  { scenario: "a changed exit code allows the second retry", second: ["npm test", 2], third: ["npm test", 2] },
+  { scenario: "even three distinct failures exhaust the two retries", second: ["npm run lint", 2], third: ["npm run build", 3] },
+] as const) {
+  test(`host verification retry: ${scenario}`, async (t) => {
+    const { f, errors, fail } = retryFixture(t);
+    assert.equal(await fail(["npm test", 1]), "retry");
+    assert.notEqual(f.orchestrator.getStatus().phase, "stopped");
+    assert.equal(await fail(second), "retry");
+    if (!third) {
+      assert.equal(f.orchestrator.getStatus().phase, "stopped");
+      assert.match(errors.join("\n"), /failed finalize twice with identical inputs: npm test#1/);
+      return;
+    }
+    assert.doesNotMatch(errors.join("\n"), /identical inputs/);
+    assert.notEqual(f.orchestrator.getStatus().phase, "stopped");
+    assert.equal(await fail(third), "abort");
+    assert.ok(f.session.lastTaskRecoveryAbortId);
+  });
+}
+
+test("finalize display: the pause shows a clean, single-line cause of at most 200 characters", async (t) => {
+  const { errors, runUntilStop } = retryFixture(t);
+  const escape = String.fromCharCode(27);
+  const command = ["npm", escape + "[31mtest" + escape + "[0m", "\n", "x".repeat(2000)].join(" ");
+  const failure = [command, 1] as const;
+  assert.equal(await runUntilStop([failure, failure]), 2);
+  const notice = errors.find(message => message.includes("failed finalize twice"));
+  assert.ok(notice);
+  assert.doesNotMatch(notice, /[\p{Cc}\u2028\u2029]/u);
+  assert.match(notice, /identical inputs: npm test x{190}…\./);
+});
+
+test("finalize display: commands that differ beyond the displayed prefix still get a second retry", async (t) => {
+  const { errors, runUntilStop } = retryFixture(t);
+  const prefix = "npm test " + "x".repeat(2000);
+  assert.equal(await runUntilStop([[prefix + "a", 1], [prefix + "b", 1], ["npm test", 1]]), 3);
+  assert.doesNotMatch(errors.join("\n"), /identical inputs/);
+});
+
+const firstCheck = ["npm test", 1] as const;
+const secondCheck = ["npm test", 2] as const;
+const thirdCheck = ["npm test", 3] as const;
+const executorFailure = "transient-execution";
+
+for (const { scenario, sequence, runs, notice } of [
+  { scenario: "executor failure after a check", sequence: [firstCheck, executorFailure, firstCheck, firstCheck],
+    runs: 2, notice: /failed finalize again\. Its automatic retries are used up/ },
+  { scenario: "check after an executor failure", sequence: [executorFailure, firstCheck, executorFailure, secondCheck],
+    runs: 2, notice: /failed finalize again: npm test#1/ },
+  { scenario: "executor failure after two different checks", sequence: [firstCheck, secondCheck, executorFailure, thirdCheck],
+    runs: 3, notice: /failed finalize again/ },
+  { scenario: "different post-execution failures", sequence: ["missing-a", "missing-b", "missing-c"],
+    runs: 3, notice: null },
+  { scenario: "repeated post-execution failure", sequence: ["missing-a", "missing-a"],
+    runs: 2, notice: /identical inputs: \[import\] index.js: \.\/missing-a\.js/ },
+] as const) {
+  test(`finalize retry: ${scenario}`, async (t) => {
+    const { f, errors, runUntilStop } = retryFixture(t);
+    assert.equal(await runUntilStop(sequence), runs);
+    if (notice) assert.match(errors.join("\n"), notice);
+    else {
+      assert.doesNotMatch(errors.join("\n"), /identical inputs/);
+      assert.ok(f.session.lastTaskRecoveryAbortId);
+    }
+  });
+}
+
+// Only two different checks may use a third run, even when another failure
+// kind still has its own recovery budget.
+const retryChecks = new Set<RetryFailure>([firstCheck, secondCheck, "missing-a", "missing-b"]);
+const retryFailures = [...retryChecks, executorFailure, "tool-schema"] as const;
+for (const first of retryFailures) {
+  for (const second of retryFailures) {
+    test(`finalize retry limit: ${first} then ${second}`, async (t) => {
+      const { runUntilStop } = retryFixture(t);
+      const differentChecks = first !== second && retryChecks.has(first) && retryChecks.has(second);
+      assert.equal(await runUntilStop([first, second, thirdCheck]), differentChecks ? 3 : 2);
+    });
+  }
 }
 
 test("#3249: the stored one-time replan after an earlier retry does not stop auto-mode, but its repeat does", async (t) => {
