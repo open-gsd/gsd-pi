@@ -794,10 +794,31 @@ export default function (pi) {
       for (const [folder, on] of [[setup.project, here], [opened, there]] as const) {
         setup.write(join(folder, '.gsd', 'PREFERENCES.md'), `---\nexperimental:\n  rtk: ${on}\n---\n`)
       }
-      const result = await setup.run(['--web', opened, '--host', '0.0.0.0', '--no-auth'])
+      const result = await setup.run(['--approve', '--web', opened, '--host', '0.0.0.0', '--no-auth'])
       assert.equal(result.stderr.includes('RTK unavailable'), there, result.stderr)
     }
   })
+
+  for (const [title, flags, own, runs] of [
+    ['does not start without a yes', [], false, false], ['starts with --approve', ['--approve'], false, true],
+    ['starts when the user turned it on', [], true, true],
+  ] as const) {
+    test(`a program for RTK that a project turns on ${title}`, { skip: process.platform === 'win32' && 'needs a shell script' }, async (t) => {
+      const setup = createProject(t)
+      delete setup.env.GSD_RTK_DISABLED
+      delete setup.env.GSD_SKIP_RTK_INSTALL
+      const on = '---\nexperimental:\n  rtk: true\n---\n'
+      setup.write(join(setup.gsd, 'PREFERENCES.md'), on)
+      if (own) setup.write(join(setup.home, '.gsd', 'PREFERENCES.md'), on)
+      const program = join(setup.base, 'programs', 'rtk')
+      setup.write(program, `#!/bin/sh\necho rtk >> '${setup.marker}'\necho 'rtk git status'\n`)
+      chmodSync(program, 0o755)
+      setup.env.PATH = `${process.env.PATH}${delimiter}${dirname(program)}`
+      const result = await setup.run([...flags, 'headless', 'query'])
+      assert.equal(result.code, 0, result.stderr)
+      assert.equal(setup.ran().includes('rtk'), runs)
+    })
+  }
 
   test('the question needs a terminal for input and output', { skip }, async (t) => {
     const setup = createProject(t)

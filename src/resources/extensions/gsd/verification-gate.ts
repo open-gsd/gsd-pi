@@ -34,9 +34,11 @@ import {
 } from "./workflow-tool-surface.js";
 import {
   detectPackageManager,
+  readPackageFile,
   buildScriptCommand,
   normalizeWindowsPackageManagerCommand,
 } from "./package-manager.js";
+import { mayRunProjectCommands, requireProjectYes } from "./project-commands.js";
 import { userCommandEnv } from "../../shared/windows-program-lookup.js";
 
 /** Maximum bytes of stdout/stderr to retain per command (10 KB). */
@@ -341,25 +343,14 @@ export function discoverCommands(options: DiscoverCommandsOptions): DiscoveredCo
   }
 
   // 3. package.json scripts
-  const pkgPath = join(options.cwd, "package.json");
-  if (existsSync(pkgPath)) {
-    try {
-      const raw = readFileSync(pkgPath, "utf-8");
-      const pkg = JSON.parse(raw);
-      if (pkg && typeof pkg === "object" && pkg.scripts && typeof pkg.scripts === "object") {
-        const pm = detectPackageManager(options.cwd) ?? "npm";
-        const commands: string[] = [];
-        for (const key of PACKAGE_SCRIPT_KEYS) {
-          if (typeof pkg.scripts[key] === "string") {
-            commands.push(buildScriptCommand(pm, key));
-          }
-        }
-        if (commands.length > 0) {
-          return { commands, source: "package-json" };
-        }
-      }
-    } catch {
-      // Malformed package.json — fall through to "none"
+  const packageFile = readPackageFile(options.cwd);
+  if (packageFile !== null && packageFile !== "unreadable") {
+    const pm = detectPackageManager(options.cwd, packageFile) ?? "npm";
+    const commands = PACKAGE_SCRIPT_KEYS
+      .filter((key) => typeof packageFile.scripts[key] === "string")
+      .map((key) => buildScriptCommand(pm, key));
+    if (commands.length > 0) {
+      return { commands, source: "package-json" };
     }
   }
 
@@ -1254,6 +1245,8 @@ export function preExecutionVerifyProblem(verify: string, taskId: string): strin
 
 export interface RunVerificationGateOptions {
   cwd: string;
+  /** The project that the user's yes is for. Not `cwd`, which can be a worktree or another repository. */
+  projectFolder: string;
   preferenceCommands?: string[];
   taskPlanVerify?: string;
   /** Structured task-specific evidence supplied at completion (#1591). */
@@ -1861,6 +1854,7 @@ function interpreterPathCheck(command: string, error: unknown): VerificationChec
  * - The event loop stays free while a command runs.
  * - `passed` is true when every command exits 0 (or no commands are discovered).
  * - stdout/stderr per command are truncated to 10 KB.
+ * - Throws `ProjectYesMissingError` when commands exist and the project has no yes.
  */
 export async function runVerificationGate(options: RunVerificationGateOptions): Promise<VerificationResult> {
   const timestamp = Date.now();
@@ -1901,6 +1895,8 @@ export async function runVerificationGate(options: RunVerificationGateOptions): 
       timestamp,
     };
   }
+
+  requireProjectYes(options.projectFolder);
 
   if (options.reuseExecRuns) {
     const reused = tryReuseExecRuns(commands, options.reuseExecRuns, options.cwd, options.commandTimeoutMs, source);
@@ -2074,6 +2070,7 @@ export async function runVerificationGate(options: RunVerificationGateOptions): 
 
 export async function runVerificationGateForTargets(options: {
   targets: VerificationTarget[];
+  projectFolder: string;
   preferenceCommands?: string[];
   taskPlanVerify?: string;
   /** Structured task-specific evidence supplied at completion (#1591). */
@@ -2097,6 +2094,7 @@ export async function runVerificationGateForTargets(options: {
   for (const target of options.targets) {
     const result = await runVerificationGate({
       cwd: target.cwd,
+      projectFolder: options.projectFolder,
       preferenceCommands: options.preferenceCommands ?? target.preferenceCommands,
       taskPlanVerify: options.taskPlanVerify,
       ...(options.taskEvidence ? { taskEvidence: options.taskEvidence } : {}),
@@ -2374,8 +2372,11 @@ function defaultNpmAudit(cwd: string): { stdout: string; exitCode: number } {
  */
 export function runDependencyAudit(
   cwd: string,
+  projectFolder: string,
   options?: DependencyAuditOptions,
 ): AuditWarning[] {
+  // npm runs in the project folder, so this check needs the yes for the project.
+  if (!mayRunProjectCommands(projectFolder)) return [];
   try {
     const gitDiff = options?.gitDiff ?? defaultGitDiff;
     const npmAudit = options?.npmAudit ?? defaultNpmAudit;

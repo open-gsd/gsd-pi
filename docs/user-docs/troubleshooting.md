@@ -828,6 +828,14 @@ For non-TTY environments (CI, cron, scripted automation), `gsd headless recover`
 
 **Fix:** Put a direct check or single pipeline in the verify field or `verification_commands`. For example, `python3 -m pytest tests -q --tb=short | tail -5` is valid, but `python3 -m pytest tests -q --tb=short 2>&1 | tail -5` is rejected because it uses a redirect. For when planning tools reject a task Verify field and how to repair an old one, see [Configuration — Verification](./configuration.md#verification).
 
+### Auto mode stops with "this project has no yes for its commands"
+
+**Symptoms:** `/gsd auto`, a workflow or `gsd headless auto` stops at once with `Auto-mode stopped — blocked: this project has no yes for its commands.` Headless mode ends with exit code `10`.
+
+**Cause:** Auto mode runs check commands in the project folder, and it needs your yes for that. Only a new, empty folder starts without one. This start could not ask, or the answer is no.
+
+**Fix:** Follow the end of the message. Start gsd in the named folder in a terminal on the same computer, type `/trust` and answer yes. Then start gsd again and repeat your command. For CI, put `--approve` before the command word, for example `gsd --approve headless auto`. A web interface or VS Code session that already runs must start again to see the answer. See [Commands Need Your Yes](./auto-mode.md#commands-need-your-yes).
+
 ## LSP (Language Server Protocol)
 
 ### "LSP isn't available in this workspace"

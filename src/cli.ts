@@ -243,9 +243,11 @@ async function doRtkBootstrap(folder: string): Promise<void> {
   // Honor GSD_RTK_DISABLED if already explicitly set in the environment
   // (env var takes precedence over preferences for manual override).
   if (!rtkDisabled) {
-    const { loadEffectiveGSDPreferences } = await import('./resources/extensions/gsd/preferences.js')
-    const prefs = loadEffectiveGSDPreferences(folder)
-    const rtkEnabled = prefs?.preferences.experimental?.rtk === true
+    const { loadEffectiveGSDPreferences, loadGlobalGSDPreferences } = await import('./resources/extensions/gsd/preferences.js')
+    const { isProjectTrusted } = await import('./resources/shared/project-trust.js')
+    const isOn = (loaded: ReturnType<typeof loadGlobalGSDPreferences>) => loaded?.preferences.experimental?.rtk === true
+    // A project turns on RTK only with the user's yes.
+    const rtkEnabled = isOn(loadEffectiveGSDPreferences(folder)) && (isProjectTrusted(folder) || isOn(loadGlobalGSDPreferences()))
     if (!rtkEnabled) {
       process.env[GSD_RTK_DISABLED_ENV] = '1'
       rtkDisabled = true

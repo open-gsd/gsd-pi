@@ -24,6 +24,7 @@ import { handlePlanSlice } from "../tools/plan-slice.ts";
 import { handlePlanTask } from "../tools/plan-task.ts";
 import { handleReplanSlice } from "../tools/replan-slice.ts";
 import { handleReplanTask } from "../tools/replan-task.ts";
+import { approvedProject } from "./helpers/approved-project.ts";
 
 const unsafeVerify = 'npm test && npm run lint && test -z "$(git status --porcelain -- src tests)"';
 const safeVerify = "npm test\nnpm run lint";
@@ -184,6 +185,7 @@ for (const [label, verify] of [
 
     const checks = checkVerificationCommands(saved);
     const gate = await runVerificationGate({
+      projectFolder: approvedProject(base),
       cwd: base,
       taskPlanVerify: verify,
       taskEvidence: [{ command: "npm test", exitCode: 0, verdict: "pass", durationMs: 1 }],
@@ -235,7 +237,7 @@ test("the issue command runs when moved to the script named in the refusal", asy
   const saved = await handlePlanSlice(plan([task("T02", replacement)]), base, internalPlanningInvocation());
   assert.ok(!("error" in saved), "error" in saved ? saved.error : undefined);
   assert.deepEqual(checkVerificationCommands(getSliceTasks(slice.milestoneId, slice.sliceId)), []);
-  const gate = await runVerificationGate({ cwd: base, taskPlanVerify: replacement });
+  const gate = await runVerificationGate({ projectFolder: approvedProject(base), cwd: base, taskPlanVerify: replacement });
   assert.equal(gate.discoverySource, "task-plan");
   assert.deepEqual(gate.checks.map(({ command, exitCode }) => ({ command, exitCode })), [
     { command: replacement, exitCode: 0 },

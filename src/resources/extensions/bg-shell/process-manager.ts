@@ -482,7 +482,10 @@ export function persistManifest(cwd: string): void {
 				readyPort: p.readyPort,
 				pid: p.proc.pid,
 			}));
-		writeFileSync(getManifestPath(cwd), JSON.stringify(manifest, null, 2));
+		const path = getManifestPath(cwd);
+		// A list without processes is needed only to replace an older one.
+		if (manifest.length === 0 && !existsSync(path)) return;
+		writeFileSync(path, JSON.stringify(manifest, null, 2));
 	} catch { /* best effort */ }
 }
 

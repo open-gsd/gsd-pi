@@ -77,6 +77,7 @@ import {
 import type { RuntimeError } from "../types.js";
 import { registerBgShellTool } from "../../bg-shell/bg-shell-tool.js";
 import { cleanupAll, processes } from "../../bg-shell/process-manager.js";
+import { approvedProject } from "./helpers/approved-project.ts";
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -2438,6 +2439,7 @@ test("a custom workflow step that breaks or retries terminalizes its dispatch", 
   ] as const) {
     _resetPendingResolve();
     const basePath = realpathSync(makeLoopTestBase(`gsd-custom-step-${action}-`));
+    approvedProject(basePath);
     const runDir = join(basePath, ".gsd", "workflow-runs", "wf", "2026-01-01T00-00-00");
     mkdirSync(runDir, { recursive: true });
     try {
@@ -2661,6 +2663,7 @@ test("a custom workflow step fails loudly when its dispatch cannot be terminaliz
 
   _resetPendingResolve();
   const basePath = realpathSync(makeLoopTestBase("gsd-custom-step-terminalization-failure-"));
+  approvedProject(basePath);
   const runDir = join(basePath, ".gsd", "workflow-runs", "wf", "2026-01-01T00-00-00");
   mkdirSync(runDir, { recursive: true });
   try {
@@ -2722,6 +2725,7 @@ async function checkDurableCloseout(error: { errorMessage: string } | { content:
   ctx.sessionManager = { getSessionFile: () => "/tmp/session.json" };
   const pi = makeMockPi();
   const basePath = realpathSync(makeLoopTestBase("gsd-canonical-task-publish-"));
+  approvedProject(basePath);
   execSync("git commit --allow-empty -m initial", { cwd: basePath, stdio: "ignore" });
   const slicePath = join(basePath, ".gsd", "milestones", "M001", "slices", "S01");
   mkdirSync(join(slicePath, "tasks"), { recursive: true });
@@ -2863,6 +2867,7 @@ test("autoLoop resumes host verification for a settled succeeded Attempt without
   ctx.sessionManager = { getSessionFile: () => "/tmp/session.json" };
   const pi = makeMockPi();
   const basePath = realpathSync(makeLoopTestBase("gsd-canonical-task-resume-verify-"));
+  approvedProject(basePath);
   execSync("git commit --allow-empty -m initial", { cwd: basePath, stdio: "ignore" });
   const originalBasePath = realpathSync(makeLoopTestBase("gsd-canonical-task-resume-root-"));
   execSync("git commit --allow-empty -m initial", { cwd: originalBasePath, stdio: "ignore" });
@@ -9018,6 +9023,7 @@ async function runAttemptsWithJobs(t: TestContext, turns: AttemptTurn[], opts: {
   _resetPendingResolve();
   const s = makeLoopSession();
   const basePath = realpathSync(s.basePath);
+  approvedProject(basePath);
   const tasksDir = join(basePath, ".gsd", "milestones", "M001", "slices", "S01", "tasks");
   mkdirSync(tasksDir, { recursive: true });
   writeFileSync(join(tasksDir, "..", "S01-PLAN.md"), "# Slice Plan\n\n- [ ] **T01:** task one\n- [ ] **T02:** task two\n");

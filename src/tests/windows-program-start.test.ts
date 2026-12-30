@@ -19,6 +19,7 @@ import { handleUpdate } from "../resources/extensions/gsd/commands-handlers.ts";
 import { openInBrowser } from "../resources/extensions/gsd/export.ts";
 import { checkPackageExistence } from "../resources/extensions/gsd/pre-execution-checks.ts";
 import { awaitWorkflowMcpToolRegistration } from "../resources/extensions/gsd/tool-surface-readiness.ts";
+import { approvedProject } from "../resources/extensions/gsd/tests/helpers/approved-project.ts";
 import { runUpdate } from "../update-cmd.ts";
 
 interface Start {
@@ -144,6 +145,8 @@ describe("programs that GSD starts on Windows", () => {
 
 	test("the package check starts npm by its full path", async () => {
 		const tasks = [{ id: "T01", description: "npm install left-pad" }] as never;
+		approvedProject(folder);
+		started.length = 0;
 		await checkPackageExistence(tasks, folder);
 		assert.deepEqual(lines(), []);
 

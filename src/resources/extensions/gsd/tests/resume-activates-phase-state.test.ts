@@ -14,6 +14,7 @@ import { pauseAuto, startAuto } from "../auto.ts";
 import { autoSession } from "../auto-runtime-state.ts";
 import { closeDatabase, insertMilestone, insertSlice, insertTask, openDatabase } from "../gsd-db.ts";
 import { activateGSD, isGSDActive } from "../../shared/gsd-phase-state.ts";
+import { approvedProject } from "./helpers/approved-project.ts";
 
 function makeProject(t: TestContext): string {
   const base = realpathSync(mkdtempSync(join(tmpdir(), "gsd-resume-phase-")));
@@ -56,6 +57,7 @@ function makeProject(t: TestContext): string {
     else process.env.USERPROFILE = previousUserProfile;
     rmSync(base, { recursive: true, force: true });
   });
+  approvedProject(base);
   return base;
 }
 

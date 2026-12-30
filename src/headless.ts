@@ -26,7 +26,7 @@ import { otherRoutesHint } from '@gsd/agent-core/named-provider.js'
 import { findModelOverride } from './cli-model-override.js'
 import { getProjectSessionsDir } from './project-sessions.js'
 import { agentDir } from './app-paths.js'
-import { decideProjectTrust, projectTrustChildArgs, projectTrustFlag } from './resources/shared/project-trust.js'
+import { decideProjectTrust, otherCommandsTrust, projectTrustChildArgs, projectTrustFlag } from './resources/shared/project-trust.js'
 import { printProjectNoticeOnce, projectNotice, selectedModel, skippedProjectFiles, type NoticeModel } from './resources/shared/project-notice.js'
 import { followTrustForGit } from './resources/shared/project-trust-files.js'
 import { loadAndValidateAnswerFile, AnswerInjector } from './headless-answers.js'
@@ -515,7 +515,13 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number, t
   // Not earlier: with the .gsd of new-milestone, a subfolder is a project of its
   // own, and --approve is for that project.
   const flag = projectTrustFlag({ ...trustFlags, noApprove: trustFlags.approve === false })
-  decideProjectTrust({ folder: process.cwd(), agentDir, flag })
+  const { source } = decideProjectTrust({ folder: process.cwd(), agentDir, flag })
+  // An empty project gets the yes for its commands here, so a restarted child has it
+  // too. A child looks at another folder for commands itself.
+  if (source === 'undecided' && !otherCommandsTrust(process.cwd()) && (options.command === 'auto' || isNewMilestone)) {
+    const { settleEmptyProject } = await import('./resources/extensions/gsd/project-commands-start.js')
+    settleEmptyProject(process.cwd(), { wroteBrief: isNewMilestone })
+  }
   followTrustForGit(process.cwd())
   const trustArgs = projectTrustChildArgs(process.cwd())
 

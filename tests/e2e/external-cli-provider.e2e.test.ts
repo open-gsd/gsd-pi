@@ -57,7 +57,7 @@ Verification:
 
 		const result = await run(auto
 			? [
-				"headless", "--output-format", "stream-json", "--events", "tool_execution_end,agent_end",
+				"--approve", "headless", "--output-format", "stream-json", "--events", "tool_execution_end,agent_end",
 				"--model", model, "--timeout", "60000", "--max-restarts", "0", "auto",
 			]
 			: ["--model", model, "--mode", mode, "-p", prompt], auto);

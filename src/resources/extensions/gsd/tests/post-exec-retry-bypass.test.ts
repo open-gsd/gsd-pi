@@ -50,6 +50,8 @@ import { recordFailureAndSelectRecovery } from "../task-recovery-domain-operatio
 import { classifyFailure } from "../recovery-classification.ts";
 import { GSDError, GSD_IDEMPOTENCY_CONFLICT } from "../errors.ts";
 import { internalExecutionInvocation } from "../execution-invocation.ts";
+import { approvedProject, refusedProject } from "./helpers/approved-project.ts";
+import { answerProjectTrust, projectTrust } from "../../../shared/project-trust.ts";
 
 // ─── Test Fixtures ───────────────────────────────────────────────────────────
 
@@ -154,6 +156,7 @@ function setupTestEnvironment(): void {
   const milestonesDir = join(gsdDir, "milestones", "M001", "slices", "S01", "tasks");
   mkdirSync(milestonesDir, { recursive: true });
 
+  approvedProject(tempDir);
   process.chdir(tempDir);
   execFileSync("git", ["init", "-q"], { cwd: tempDir });
   execFileSync("git", ["config", "user.email", "test@test.com"], { cwd: tempDir });
@@ -1173,6 +1176,40 @@ describe("Post-execution blocking failure retry bypass", () => {
     // On success, retry count should be cleared
     assert.equal(result, "continue");
     assert.equal(usedUnitBudget(s, "execute-task", "M001/S01/T01"), 0);
+  });
+
+  test("a check without the yes of the project pauses with no verdict and keeps the used retries", async (t) => {
+    const marker = `${tempDir}-marker`;
+    t.after(() => rmSync(marker, { force: true }));
+    createBasicTask("node mark.cjs");
+    writeFileSync(join(tempDir, "mark.cjs"), `require("node:fs").appendFileSync(${JSON.stringify(marker)}, "ran\\n")\n`);
+    refusedProject(tempDir);
+    const ctx = makeMockCtx();
+    const pi = makeMockPi();
+    const pauses: unknown[][] = [];
+    const s = makeMockSession(tempDir, { type: "execute-task", id: "M001/S01/T01" });
+    useUnitBudget(s, "execute-task", "M001/S01/T01", 1);
+    const vctx = makeVerificationContext(s, ctx, pi);
+    const recordTaskTechnicalVerdict = mock.fn(() => verdictReceipt("fail"));
+    const routeTaskFailure = mock.fn(() => recoveryReceipt("remediate"));
+    vctx.taskAuthority = { ...vctx.taskAuthority!, recordTaskTechnicalVerdict, routeTaskFailure };
+    const pause = async (...args: unknown[]) => { pauses.push(args); };
+
+    assert.equal(await runPostUnitVerification(vctx, pause), "pause");
+
+    assert.equal(pauses.length, 1);
+    assert.equal(pauses[0][2], "consent");
+    assert.match((pauses[0][3] as { message: string }).message, /this project has no yes for its commands/);
+    assert.equal(recordTaskTechnicalVerdict.mock.callCount(), 0);
+    assert.equal(routeTaskFailure.mock.callCount(), 0);
+    assert.equal(usedUnitBudget(s, "execute-task", "M001/S01/T01"), 1);
+    assert.equal(existsSync(marker), false);
+
+    // The next start has the yes and runs the check, with no model turn before it.
+    answerProjectTrust({ folder: tempDir, shownRoot: projectTrust(tempDir)!.root, trusted: true });
+    assert.equal(await runPostUnitVerification(makeVerificationContext(s, ctx, pi), pause), "continue");
+    assert.equal(readFileSync(marker, "utf8"), "ran\n");
+    assert.equal(pi.sendMessage.mock.callCount(), 0);
   });
 
   test("cost spike during verification retry is warning telemetry, not the pause reason", async () => {

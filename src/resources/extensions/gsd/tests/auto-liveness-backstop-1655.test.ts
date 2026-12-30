@@ -46,12 +46,14 @@ import {
 } from '../auto/loop-sanctioned-exits.ts';
 import { markBlockedStopReason } from '../stop-notice.ts';
 import { formatStopNoticePrefix } from '../stop-notice.ts';
+import { approvedProject } from "./helpers/approved-project.ts";
 
 const SCOPE = '/tmp/liveness-backstop-project';
 
 function makeBase(): string {
   const base = mkdtempSync(join(tmpdir(), 'gsd-liveness-backstop-'));
   mkdirSync(join(base, '.gsd'), { recursive: true });
+  approvedProject(base);
   return base;
 }
 

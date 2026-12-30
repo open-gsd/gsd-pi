@@ -863,7 +863,8 @@ gsd headless auto --model claude-code/claude-sonnet-5-6 --thinking medium
 gsd headless dispatch plan
 
 # Create a new milestone from a context file and start auto mode
-gsd headless new-milestone --context brief.md --auto
+# (a folder that already holds the brief is not a new, empty folder)
+gsd --approve headless new-milestone --context brief.md --auto
 
 # Create a milestone from inline text
 gsd headless new-milestone --context-text "Build a REST API with auth"
@@ -884,6 +885,8 @@ echo "Build a CLI tool" | gsd headless new-milestone --context -
 | `--auto` | With `new-milestone --auto`, the timer covers milestone creation only. When auto mode starts, GSD clears even an explicit `--timeout`. Per-unit limits still apply. |
 
 **Session exit codes:** `0` = complete, `1` = refusal, error or timeout, `10` = blocked, `11` = cancelled.
+
+`auto`, `new-milestone --auto`, `workflow run` and `parallel start` need your yes for the [commands of the project](./auto-mode.md#commands-need-your-yes), except in a new, empty folder. A folder that already holds the brief, such as `brief.md` above, is not empty. Without a yes they stop with `10` before the first model request and are not restarted. For a scheduled run or CI, put the flag before the command: `gsd --approve headless auto`.
 
 With `--json` or `--output-format stream-json`, the session event stream ends with a
 `headless_result` object. Its `status` and `exitCode` are the authoritative

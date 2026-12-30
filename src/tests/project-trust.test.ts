@@ -632,11 +632,13 @@ test('the worktree of an isolated subagent counts as the folder it copies', asyn
     await cleanup()
   }
 
-  // The yes for one folder of the repository does not reach the rest of the copy.
+  // The yes for one folder of the repository does not reach the files of the rest of
+  // the copy. No folder of it is an initialized project, so GSD runs commands in its root.
   const { workDir, cleanup } = await createWorktreeIsolation(join(root, 'pkg'), 'task-2')
   decide(join(root, 'pkg'), { flag: true })
   assert.deepEqual(projectTrustChildArgs(join(workDir, 'pkg')), ['--approve-for', join(root, 'pkg')])
-  assert.deepEqual(projectTrustChildArgs(workDir), [])
+  assert.deepEqual(projectTrustChildArgs(workDir), ['--approve-for', `commands:${root}`])
+  assert.equal(isProjectTrusted(workDir), false)
 
   // A link in the project does not count as the folder at the same place in the copy.
   symlinkSync(project('link-target'), join(root, 'later'), 'junction')

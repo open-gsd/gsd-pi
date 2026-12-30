@@ -162,6 +162,7 @@ export async function runLiveWorkflowScenario(scenario: LiveWorkflowScenario): P
     const headlessTimeoutMs = resolveHeadlessTimeoutMs(scenario);
     const outputFormat = resolveLiveWorkflowOutputFormat();
     const dispatchArgs = [
+      "--approve",
       "headless",
       "--output-format",
       outputFormat,

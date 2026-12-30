@@ -210,7 +210,7 @@ export async function handleAutoCommand(trimmed: string, ctx: ExtensionCommandCo
       // then auto-mode starts automatically via checkAutoStartAfterDiscuss
       // when the LLM says "Milestone X ready."
       const { showHeadlessMilestoneCreation } = await import("../../guided-flow.js");
-      await showHeadlessMilestoneCreation(ctx, pi, basePath, seedContent);
+      await showHeadlessMilestoneCreation(ctx, pi, basePath, seedContent, { autoWillFollow: true });
     } else if (milestoneId) {
       const accepted = startAutoDetached(ctx, pi, basePath, verboseMode, {
         milestoneLock: milestoneId,

@@ -10,11 +10,19 @@
  * - `answerProjectTrust` stores the answer to that question, for this run or
  *   also on disk, and only for the root that the question named. When it returns
  *   null, decide again, and ask again only when that decision is `undecided`.
- * - All other code asks `isProjectTrusted` with the folder that owns the file
- *   or command. Without a decision for the root of that folder it is false.
+ * - All other code asks `isProjectTrusted` with the folder that owns the file.
+ *   Without a decision for the root of that folder it is false. Code that runs
+ *   a check command of the project asks `gsd/project-commands.ts`.
+ * - GSD can run commands in another folder than that of the start. The answer for it
+ *   is decided together with the start too, and nothing is read again later.
+ *   `commandsDecision` finds it, from the project or any folder in it.
+ * - A yes with `commandsOnly` lets those commands run and nothing else: the user
+ *   gave it after the start, or GSD gave it by itself to an empty project.
  * - `projectTrustChildArgs` gives the arguments for a child process. The child
  *   decides: it looks for its own root in its own process. A yes for this run
  *   travels as `--approve-for <root>`, and a child with another root ignores it.
+ *   A yes for commands only travels as `--approve-for commands:<root>`, and the
+ *   yes that GSD gave by itself as `--approve-for empty:<root>`.
  *   A saved yes does not travel, the child reads it itself. A no of this run goes to
  *   every child. A saved no does too, except to a root with its own yes in this process.
  * - The root is the folder whose `.gsd` GSD uses, as `gsdRoot()` says. It counts
@@ -34,8 +42,8 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { ProjectTrustStore } from '@gsd/pi-coding-agent/core/trust-manager.js'
 import { resolvePath } from '@gsd/pi-coding-agent/utils/paths.js'
 import { gsdHome } from '../extensions/gsd/gsd-home.js'
-import { gsdRoot } from '../extensions/gsd/paths.js'
-import { resolveWorktreeOwningProjectRoot, worktreeRootFromWorktreePath } from '../extensions/gsd/worktree-root.js'
+import { gsdRoot, withFreshGsdRoot } from '../extensions/gsd/paths.js'
+import { resolveWorktreeOwningProjectRoot, resolveWorktreeProjectRoot, worktreeRootFromWorktreePath } from '../extensions/gsd/worktree-root.js'
 
 export interface ProjectTrust {
   /** The project. Without a root for the start folder, the start folder itself. */
@@ -45,11 +53,26 @@ export interface ProjectTrust {
    * `run`: flag or answer for this run. `saved`: saved answer. `never`: the user
    * does not want the question. `unreadable`: the saved answers cannot be read.
    * `undecided`: no answer yet. `none`: the folder does not exist, or does not
-   * belong to the folder whose `.gsd` GSD uses.
+   * belong to the folder whose `.gsd` GSD uses. `empty`: not an answer of the
+   * user. GSD said yes by itself for this run, because the project was empty.
    */
-  source: 'run' | 'saved' | 'never' | 'unreadable' | 'undecided' | 'none'
+  source: 'run' | 'saved' | 'never' | 'unreadable' | 'undecided' | 'none' | 'empty'
+  /** The yes is for check commands only. Files and Git keep the limits of the start. */
+  commandsOnly?: true
   /** Why the saved answers cannot be read. */
   error?: string
+  /** `--no-approve` was given, and the saved answer is no too. A child process gets a saved no as that flag. */
+  savedNo?: true
+  /** The project whose saved answer counts here, when that is not `root`. */
+  answerOf?: string
+}
+
+/** `root` is no longer the project in which this process runs commands: that is `commandsRoot` since the start. */
+export interface ChangedProject {
+  root: string
+  trusted: false
+  source: 'changed'
+  commandsRoot: string
 }
 
 // The extension loader can evaluate this module more than once in a process.
@@ -57,6 +80,9 @@ export interface ProjectTrust {
 const decisionsKey = Symbol.for('gsd.projectTrust')
 const shared = globalThis as { [decisionsKey]?: Map<string, ProjectTrust> }
 const decisions = (shared[decisionsKey] ??= new Map<string, ProjectTrust>())
+// The root of the project in which this process runs commands. Set at the start, and never changed.
+const commandsRootKey = Symbol.for('gsd.projectCommandsRoot')
+const start = globalThis as { [commandsRootKey]?: string }
 
 /** Comparison key of a path. Windows paths do not differ by case. */
 function pathKey(path: string): string {
@@ -239,10 +265,15 @@ export function projectTrustFlag(flags: { approve?: boolean; noApprove?: boolean
   return flags.approveFor === undefined ? undefined : { approveFor: flags.approveFor }
 }
 
-/** The answer of `flag` for `root`. A claim for another root, or one that is no full path, is no answer. */
-function flagAnswer(flag: ProjectTrustFlag | undefined, root: string | null): boolean | undefined {
+/**
+ * The answer of `flag` for `root`: yes, no, or a yes of the parent process for
+ * commands only. A claim for another root, or one that is no full path, is no answer.
+ */
+function flagAnswer(flag: ProjectTrustFlag | undefined, root: string | null): boolean | 'commands' | 'empty' | undefined {
   if (typeof flag !== 'object') return flag
-  return root && isAbsolute(flag.approveFor) && pathKey(flag.approveFor) === pathKey(root) ? true : undefined
+  const [, kind, claimed] = /^(?:(commands|empty):)?(.*)$/s.exec(flag.approveFor)!
+  if (!root || !isAbsolute(claimed) || pathKey(claimed) !== pathKey(root)) return undefined
+  return kind === undefined ? true : kind as 'commands' | 'empty'
 }
 
 /**
@@ -298,30 +329,126 @@ export function decideProjectTrust(options: {
   let answer: Omit<ProjectTrust, 'root'> | null = null
   // Without a root a yes has no project to belong to, but a no can only restrict.
   const flag = flagAnswer(options.flag, root)
-  if (flag !== undefined && (root || !flag)) answer = { trusted: flag, source: 'run' }
+  if (typeof flag === 'boolean' && (root || !flag)) answer = { trusted: flag, source: 'run' }
   else if (root) answer = savedTrust(root, options.agentDir)
-  return remember(key, {
+  // The saved answer of the user counts more than a yes for commands only.
+  if (!answer && typeof flag === 'string') answer = { trusted: true, source: flag === 'empty' ? 'empty' : 'run', commandsOnly: true }
+  const saved = flag === false && root ? savedTrust(root, options.agentDir) : null
+  const decision = remember(key, {
     root: root ?? realPathOrNull(options.folder) ?? resolve(options.folder),
     ...(answer ?? { trusted: false, source: noAnswer }),
+    ...(saved?.source === 'saved' && !saved.trusted ? { savedNo: true } : {}),
   })
+  if (root) decideForCommands(options.folder, decision, options.agentDir)
+  return decision
+}
+
+/** True when `folder` is `root` or below it, in the same repository. */
+function belongsTo(folder: string, root: string): boolean {
+  for (let current = folder; ; current = dirname(current)) {
+    if (pathKey(current) === pathKey(root)) return true
+    if (existsSync(join(current, '.git')) || dirname(current) === current) return false
+  }
+}
+
+/**
+ * In a checkout, the project for check commands is the nearest initialized one, else the
+ * root of the checkout (`resolveWorktreeProjectRoot`). When it is not the root of the start
+ * but contains that root in the same checkout, decide for it now, together with the start:
+ * a flag of this run counts there too, else its own saved answer, else the answer of the
+ * start, but not an automatic yes. A yes is for commands only. When it is another project
+ * that does not contain the root of the start, this process has no answer for it: GSD
+ * refuses its check commands, also with a flag, and names the folder to start in.
+ */
+function decideForCommands(folder: string, first: ProjectTrust, agentDir: string): void {
+  const root = commandsRootNow(folder)
+  if (!root) return
+  start[commandsRootKey] ??= root
+  if (decisions.has(pathKey(root)) || !belongsTo(first.root, root)) return
+  const saved = first.source === 'run' ? null : savedTrust(root, agentDir)
+  remember(pathKey(root), saved ? { root, ...saved, ...(saved.trusted ? { commandsOnly: true } : {}) } : forCommands(root, first))
+}
+
+/** The answer of the start for the commands in `root`. A yes that GSD gave by itself is only for the empty folder. */
+function forCommands(root: string, first: ProjectTrust): ProjectTrust {
+  if (first.source === 'empty') return { root, trusted: false, source: 'undecided' }
+  const answerOf = first.source === 'saved' || first.savedNo ? { answerOf: first.root } : {}
+  return first.trusted ? { root, trusted: true, source: 'run', commandsOnly: true, ...answerOf } : { ...first, root, ...answerOf }
+}
+
+/** The root in which a command in `folder` would run now. Keeps nothing of this look: GSD looks there again. */
+function commandsRootNow(folder: string): string | null {
+  return withFreshGsdRoot(() => projectTrustRoot(resolveWorktreeProjectRoot(folder)))
+}
+
+/**
+ * The project in which GSD runs the commands for `folder`, and the answer of this process
+ * for it. The root is that of the start. When a folder became a project of its own after
+ * that, for example a subfolder that got preferences, no answer counts for it: the user must
+ * start again. Without `trust` this process has no answer for `root`. The answer for the
+ * files of `folder` never takes its place. Without `root` there is no project here.
+ */
+export function commandsDecision(folder: string): { root?: string; trust?: ProjectTrust | ChangedProject } {
+  const commandsRoot = start[commandsRootKey]
+  const root = commandsRootNow(folder)
+  if (!commandsRoot || !root) return { trust: decisions.get(decisionKey(folder, null)) }
+  if (pathKey(root) !== pathKey(commandsRoot)) return { root, trust: { root, trusted: false, source: 'changed', commandsRoot } }
+  return { root, trust: decisions.get(pathKey(commandsRoot)) }
+}
+
+/** The answer for the commands that GSD is about to run for `folder`. */
+export function commandsTrust(folder: string): ProjectTrust | ChangedProject | undefined {
+  return commandsDecision(folder).trust
+}
+
+/** The root that a yes for commands belongs to. Null when this process has no answer for it that a yes could change. */
+function commandsAnswerRoot(folder: string): string | null {
+  const { root, trust } = commandsDecision(folder)
+  return root && trust && trust.source !== 'changed' ? root : null
+}
+
+/** The decision for the project in which this process runs commands, when that is not the project of `folder`. */
+export function otherCommandsTrust(folder: string): ProjectTrust | undefined {
+  const root = start[commandsRootKey]
+  const trust = root === undefined ? undefined : decisions.get(pathKey(root))
+  return trust === projectTrust(folder) ? undefined : trust
 }
 
 /**
  * Store the user's answer for this run, and on disk when `saveIn` names the
  * agent folder. `shownRoot` is the root that the question named. Returns null
  * and stores nothing when `folder` belongs to another root by now, or to none.
- * Throws and keeps nothing when the answer cannot be saved.
+ * Throws and keeps nothing when the answer cannot be saved. `commandsOnly` is for
+ * a yes after the start. It belongs to the project of `commandsDecision`.
  */
 export function answerProjectTrust(options: {
   folder: string
   shownRoot: string
   trusted: boolean
   saveIn?: string
+  commandsOnly?: boolean
 }): ProjectTrust | null {
-  const root = projectTrustRoot(options.folder)
+  const root = options.commandsOnly ? commandsAnswerRoot(options.folder) : projectTrustRoot(options.folder)
   if (!root || pathKey(root) !== pathKey(options.shownRoot)) return null
   if (options.saveIn !== undefined) new ProjectTrustStore(options.saveIn).set(root, options.trusted)
-  return remember(pathKey(root), { root, trusted: options.trusted, source: options.saveIn === undefined ? 'run' : 'saved' })
+  const decision = remember(pathKey(root), {
+    root,
+    trusted: options.trusted,
+    source: options.saveIn === undefined ? 'run' : 'saved',
+    ...(options.trusted && options.commandsOnly ? { commandsOnly: true } : {}),
+  })
+  // The question of the start: its answer counts for the commands too.
+  const commands = options.commandsOnly ? undefined : otherCommandsTrust(options.folder)
+  if (commands?.source === 'undecided') remember(pathKey(commands.root), forCommands(commands.root, decision))
+  return decision
+}
+
+/** GSD says yes by itself, for the commands of this run. Only where the user has not answered. */
+export function approveEmptyProject(folder: string): boolean {
+  const trust = projectTrust(folder)
+  if (trust?.source !== 'undecided') return false
+  remember(pathKey(trust.root), { root: trust.root, trusted: true, source: 'empty', commandsOnly: true })
+  return true
 }
 
 function remember(key: string, decision: ProjectTrust): ProjectTrust {
@@ -335,8 +462,10 @@ export function projectTrust(folder: string): ProjectTrust | undefined {
   return decisions.get(decisionKey(folder, projectTrustRoot(folder)))
 }
 
+/** Whether GSD may use the files of the project. A yes that is for commands only does not count. */
 export function isProjectTrusted(folder: string): boolean {
-  return projectTrust(folder)?.trusted === true
+  const trust = projectTrust(folder)
+  return trust?.trusted === true && !trust.commandsOnly
 }
 
 /**
@@ -345,11 +474,14 @@ export function isProjectTrusted(folder: string): boolean {
  * its own yes in this process keeps it, unless the no is for this whole run. A
  * yes for this run names its root, and the child compares that with its own. A
  * saved yes, "never" and "unreadable" are not passed: the child reads them itself.
+ * A yes for commands only stays one, and so does a yes that GSD gave by itself.
  */
 export function projectTrustChildArgs(childFolder: string): string[] {
-  const answers = [...decisions.values()].filter(({ source }) => source === 'run' || source === 'saved')
+  const answers = [...decisions.values()].filter(({ source }) => source === 'run' || source === 'saved' || source === 'empty')
   const own = projectTrust(childFolder)
   const yes = own !== undefined && own.trusted && answers.includes(own)
   if (answers.some(({ trusted, source }) => !trusted && (!yes || source === 'run'))) return ['--no-approve']
-  return yes && own.source === 'run' ? ['--approve-for', own.root] : []
+  if (!yes || own.source === 'saved') return []
+  const kind = own.source === 'empty' ? 'empty:' : own.commandsOnly ? 'commands:' : ''
+  return ['--approve-for', `${kind}${own.root}`]
 }

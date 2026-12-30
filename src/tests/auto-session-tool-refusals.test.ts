@@ -13,6 +13,7 @@ import { registerHooks } from "../resources/extensions/gsd/bootstrap/register-ho
 import { readOpenAutoPause } from "../resources/extensions/gsd/db/writers/auto-pauses.js";
 import { closeDatabase, openDatabase } from "../resources/extensions/gsd/gsd-db.js";
 import { makeTempRepo } from "../resources/extensions/gsd/tests/test-utils.js";
+import { approvedProject } from "../resources/extensions/gsd/tests/helpers/approved-project.ts";
 
 async function autoFixture(t: TestContext, unit: string, registered: string[], step = false) {
   const dir = makeTempRepo("auto-tools-");
@@ -28,6 +29,7 @@ async function autoFixture(t: TestContext, unit: string, registered: string[], s
   writeFileSync(join(dir, "dist", "resource-loader.js"), "exports.initResources = () => {};");
   process.chdir(dir);
   mkdirSync(join(dir, ".gsd"));
+  approvedProject(dir);
   writeFileSync(join(dir, "notes.md"), "ready");
   autoSession.reset();
   t.after(() => {

@@ -15,6 +15,7 @@ import { gitEnvironmentWithoutInheritedContext } from '../resources/extensions/g
 import { bareRepository, deleteGitVariables, liftGitLimits, limitGit, limitGitHere } from '../resources/shared/git-limits.ts'
 import { applyTrustAnswer, followTrustForGit, protectedProjectFiles, saveTrustAnswer } from '../resources/shared/project-trust-files.ts'
 import { decideProjectTrust } from '../resources/shared/project-trust.ts'
+import { approvedProject } from '../resources/extensions/gsd/tests/helpers/approved-project.ts'
 
 const loader = resolve('dist/loader.js')
 const posix = { skip: process.platform === 'win32' }
@@ -262,7 +263,7 @@ console.log(JSON.stringify({ limited, lifted: monitor(), before: pick(before), a
   assert.deepEqual(after, [before, before, []])
 })
 
-test('commands of the user in a bare repository work without a yes in a normal project', posix, async (t) => {
+test('commands of the user in a bare repository work with the Git limits of a normal project', posix, async (t) => {
   const folder = temporaryFolder(t)
   git(folder, 'init', '-q')
   const bare = makeBare(join(folder, 'fixture.git'))
@@ -279,7 +280,7 @@ test('commands of the user in a bare repository work without a yes in a normal p
     const bash = await createBashTool(start).execute('1', { command })
     assert.match(JSON.stringify(bash.content), /fixture\.git/)
   }
-  const verify = await runVerificationGate({ cwd: folder, preferenceCommands: [command] } as Parameters<typeof runVerificationGate>[0])
+  const verify = await runVerificationGate({ projectFolder: approvedProject(folder), cwd: folder, preferenceCommands: [command] })
   assert.equal(verify.passed, true, JSON.stringify(verify))
   const hook = join(folder, 'hook')
   writeFileSync(hook, `#!/bin/sh\n${command}\n`)

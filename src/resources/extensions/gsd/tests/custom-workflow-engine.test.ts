@@ -20,6 +20,7 @@ import { runCustomVerificationWithEvidence } from "../custom-verification.ts";
 import { closeDatabase, openDatabase } from "../gsd-db.ts";
 import { writeGraph, readGraph, type WorkflowGraph, type GraphStep } from "../graph.ts";
 import { stringify } from "yaml";
+import { approvedProject } from "./helpers/approved-project.ts";
 
 // ─── Helpers ─────────────────────────────────────────────────────────────
 
@@ -301,7 +302,7 @@ describe("CustomWorkflowEngine.reconcile", () => {
     ], "wf");
 
     const state = await engine.deriveState("/unused");
-    runCustomVerificationWithEvidence(runDir, "step-1");
+    runCustomVerificationWithEvidence(runDir, "step-1", approvedProject(runDir));
     const result = await engine.reconcile(state, {
       unitType: "custom-step",
       unitId: "wf/step-1",
@@ -324,7 +325,7 @@ describe("CustomWorkflowEngine.reconcile", () => {
     ], "wf");
 
     const state = await engine.deriveState("/unused");
-    runCustomVerificationWithEvidence(runDir, "only-step");
+    runCustomVerificationWithEvidence(runDir, "only-step", approvedProject(runDir));
     const result = await engine.reconcile(state, {
       unitType: "custom-step",
       unitId: "wf/only-step",
@@ -341,7 +342,7 @@ describe("CustomWorkflowEngine.reconcile", () => {
     ], "nested/workflow");
 
     const state = await engine.deriveState("/unused");
-    runCustomVerificationWithEvidence(runDir, "deep-step");
+    runCustomVerificationWithEvidence(runDir, "deep-step", approvedProject(runDir));
     const result = await engine.reconcile(state, {
       unitType: "custom-step",
       unitId: "nested/workflow/deep-step",
@@ -369,7 +370,7 @@ describe("CustomWorkflowEngine.reconcile", () => {
       makeStep({ id: "step-3", dependsOn: ["step-2"] }),
     ], "wf"));
 
-    runCustomVerificationWithEvidence(runDir, "step-1");
+    runCustomVerificationWithEvidence(runDir, "step-1", approvedProject(runDir));
     const result = await engine.reconcile(state, {
       unitType: "custom-step",
       unitId: "wf/step-1",
@@ -396,7 +397,7 @@ describe("CustomWorkflowEngine.reconcile", () => {
     assert.equal(dispatch.action, "dispatch");
 
     const activeState = await engine.deriveState("/unused");
-    runCustomVerificationWithEvidence(runDir, "step-1");
+    runCustomVerificationWithEvidence(runDir, "step-1", approvedProject(runDir));
     const result = await engine.reconcile(activeState, {
       unitType: "custom-step",
       unitId: "wf/step-1",

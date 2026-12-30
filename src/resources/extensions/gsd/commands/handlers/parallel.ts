@@ -15,6 +15,8 @@ import { formatEligibilityReport } from "../../parallel-eligibility.js";
 import { formatMergeResults, mergeAllCompleted, mergeCompletedMilestone, type MergeResult } from "../../parallel-merge.js";
 import { loadEffectiveGSDPreferences, resolveParallelConfig } from "../../preferences.js";
 import { reconcileBeforeSpawn } from "../../state-reconciliation.js";
+import { ensureDbOpen } from "../../bootstrap/dynamic-tools.js";
+import { allowProjectCommands } from "../../project-commands-start.js";
 import { projectRoot } from "../context.js";
 function emitParallelMessage(pi: ExtensionAPI, content: string): void {
   pi.sendMessage({ customType: "gsd-parallel", content, display: true });
@@ -44,6 +46,9 @@ export async function handleParallelCommand(trimmed: string, _ctx: ExtensionComm
       _ctx.ui.notify("Parallel mode is not enabled. Set `parallel.enabled: true` in your preferences.", "error");
       return true;
     }
+    // The workers cannot ask.
+    await ensureDbOpen(root);
+    if (!(await allowProjectCommands(_ctx, root))) return true;
     const candidates = await prepareParallelStart(root, loaded?.preferences);
     const report = formatEligibilityReport(candidates);
     if (candidates.eligible.length === 0) {

@@ -23,6 +23,7 @@ import { normalizeRealPath } from "../paths.ts";
 import type { RecoveryClassification } from "../recovery-classification.ts";
 import { invalidateStateCache } from "../state.ts";
 import { cutOver, seedLifecycles } from "./helpers/authority-cutover.ts";
+import { approvedProject } from "./helpers/approved-project.ts";
 
 const RETRY: RecoveryClassification = { failureKind: "tool-schema", action: "retry",
   reason: "Mechanical schema correction", exitReason: "retry", remediation: "Retry corrected operation" };
@@ -56,6 +57,7 @@ function fixture(t: TestContext, blocked = false) {
   cutOver();
   if (blocked) insertAssessment({ path: join(base, ".gsd", "milestones", "M001", "M001-VALIDATION.md"),
     milestoneId: "M001", status: "needs-attention", scope: "milestone-validation", fullContent: "---\nverdict: needs-attention\n---" });
+  approvedProject(base);
   autoSession.basePath = base;
   t.after(() => {
     autoSession.reset(); closeDatabase(); process.chdir(cwd);

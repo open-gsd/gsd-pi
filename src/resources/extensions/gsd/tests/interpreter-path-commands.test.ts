@@ -25,6 +25,7 @@ import { handlePlanTask } from "../tools/plan-task.ts";
 import { handleReplanTask } from "../tools/replan-task.ts";
 import { runVerificationGate, runVerificationGateForTargets } from "../verification-gate.ts";
 import { decideVerificationVerdict } from "../verification-verdict.ts";
+import { approvedProject } from "./helpers/approved-project.ts";
 
 type Shell = "posix" | "git-bash" | "cmd";
 
@@ -228,7 +229,7 @@ describe("interpreter paths of real projects", { skip: process.platform === "win
         {},
         { preferenceCommands: ["cd tests && python -m pytest"] },
       ]) {
-        const result = await runVerificationGate({ cwd: dir, ...options });
+        const result = await runVerificationGate({ projectFolder: approvedProject(dir), cwd: dir, ...options });
         assert.equal(result.passed, true, `${name}: ${result.checks[0]?.stderr}`);
         assert.equal(result.checks[0]?.stdout, "project-python -m pytest\n", name);
       }
@@ -245,7 +246,7 @@ describe("interpreter paths of real projects", { skip: process.platform === "win
         {},
         { preferenceCommands: ['cd "$(pwd)" && python -m pytest'] },
       ]) {
-        const result = await runVerificationGate({ cwd: dir, ...options });
+        const result = await runVerificationGate({ projectFolder: approvedProject(dir), cwd: dir, ...options });
         assert.equal(result.passed, true, `${name}: ${result.checks[0]?.stderr}`);
         assert.equal(result.checks[0]?.stdout, "project-python -m pytest\n", name);
       }
@@ -266,7 +267,7 @@ describe("interpreter paths of real projects", { skip: process.platform === "win
   test("a completed substitution in a configured command does not stop the check", async () => {
     for (const name of PLAIN) {
       const { dir } = makeProject(name);
-      const result = await runVerificationGate({ cwd: dir, preferenceCommands: ['cd "$(pwd)" && python -m pytest'] });
+      const result = await runVerificationGate({ projectFolder: approvedProject(dir), cwd: dir, preferenceCommands: ['cd "$(pwd)" && python -m pytest'] });
       assert.equal(result.checks[0]?.stdout, "project-python -m pytest\n", `${name}: ${result.checks[0]?.stderr}`);
     }
   });
@@ -279,7 +280,7 @@ describe("interpreter paths of real projects", { skip: process.platform === "win
         [{}, "python3 -m pytest"],
         [{ preferenceCommands: ["cd tests && python -m pytest"] }, "cd tests && python -m pytest"],
       ] as const) {
-        const result = await runVerificationGate({ cwd: dir, ...options, preferenceCommands: "preferenceCommands" in options ? [...options.preferenceCommands] : undefined });
+        const result = await runVerificationGate({ projectFolder: approvedProject(dir), cwd: dir, ...options, preferenceCommands: "preferenceCommands" in options ? [...options.preferenceCommands] : undefined });
         assert.equal(result.passed, false, name);
         assert.deepEqual(result.checks.map((check) => check.command), [command]);
         assert.equal(result.checks[0]?.failureClass, "interpreter-path");
@@ -293,7 +294,7 @@ describe("interpreter paths of real projects", { skip: process.platform === "win
   test("commands without Python run in every folder", async () => {
     for (const name of SPECIAL) {
       const { dir } = makeProject(name);
-      const result = await runVerificationGate({ cwd: dir, taskPlanVerify: "test -d tests\npython3 -m pytest" });
+      const result = await runVerificationGate({ projectFolder: approvedProject(dir), cwd: dir, taskPlanVerify: "test -d tests\npython3 -m pytest" });
       assert.deepEqual(result.checks.map((check) => check.exitCode), [0, 126], name);
       const verdict = decideVerificationVerdict(result, { hasQualifyingEvidence: true });
       assert.equal(verdict.reason, "execution-fault");
@@ -305,12 +306,12 @@ describe("interpreter paths of real projects", { skip: process.platform === "win
     const { dir } = makeProject("plain");
     process.env.VIRTUAL_ENV = join(root, "env one");
     makeEnvironment(process.env.VIRTUAL_ENV, "active-python");
-    const accepted = await runVerificationGate({ cwd: dir, taskPlanVerify: "python3 -V" });
+    const accepted = await runVerificationGate({ projectFolder: approvedProject(dir), cwd: dir, taskPlanVerify: "python3 -V" });
     assert.equal(accepted.checks[0]?.stdout, "active-python -V\n");
 
     process.env.VIRTUAL_ENV = join(root, "env $(touch ran)");
     makeEnvironment(process.env.VIRTUAL_ENV, "active-python");
-    const refused = await runVerificationGate({ cwd: dir, taskPlanVerify: "python3 -V" });
+    const refused = await runVerificationGate({ projectFolder: approvedProject(dir), cwd: dir, taskPlanVerify: "python3 -V" });
     assert.equal(refused.checks[0]?.failureClass, "interpreter-path");
     assert.throws(() => normalizePythonCommand("python3 -V", dir), InterpreterPathError);
     assert.throws(() => normalizeVerifyCommandForVenv("pytest", dir), InterpreterPathError);
@@ -320,14 +321,14 @@ describe("interpreter paths of real projects", { skip: process.platform === "win
   test("a stored path is checked whatever project it comes from", async () => {
     const { dir } = makeProject("plain");
     const older = makeProject("older one");
-    const accepted = await runVerificationGate({ cwd: dir, taskPlanVerify: `${formatPythonInvocation(older.python)} -V` });
+    const accepted = await runVerificationGate({ projectFolder: approvedProject(dir), cwd: dir, taskPlanVerify: `${formatPythonInvocation(older.python)} -V` });
     assert.equal(accepted.checks[0]?.stdout, "project-python -V\n");
 
     for (const name of [...SPECIAL, ...QUOTED]) {
       const stored = `${formatPythonInvocation(join(root, name, ".venv", "bin", "python"))} -m pytest`;
       for (const taskPlanVerify of [stored, `test -d tests\n${stored}`]) {
-        const single = await runVerificationGate({ cwd: dir, taskPlanVerify });
-        const targets = await runVerificationGateForTargets({ targets: [{ id: "project", cwd: dir }], taskPlanVerify });
+        const single = await runVerificationGate({ projectFolder: approvedProject(dir), cwd: dir, taskPlanVerify });
+        const targets = await runVerificationGateForTargets({ projectFolder: approvedProject(dir), targets: [{ id: "project", cwd: dir }], taskPlanVerify });
         for (const result of [single, targets]) {
           assert.equal(result.passed, false, name);
           assert.deepEqual(result.checks.map((check) => check.failureClass), ["interpreter-path"], name);
@@ -382,7 +383,7 @@ describe("interpreter paths of real projects", { skip: process.platform === "win
       assert.equal(getTask("M001", "S01", "T02")?.verify, `"${python}" -m pytest`);
       assert.equal(getTask("M001", "S01", "T01")?.verify, `cd tests && "${python}" -m pytest`);
       for (const taskId of ["T01", "T02"]) {
-        const result = await runVerificationGate({ cwd: dir, taskPlanVerify: getTask("M001", "S01", taskId)?.verify });
+        const result = await runVerificationGate({ projectFolder: approvedProject(dir), cwd: dir, taskPlanVerify: getTask("M001", "S01", taskId)?.verify });
         assert.equal(result.checks[0]?.stdout, "project-python -m pytest\n", `${name}: ${result.checks[0]?.stderr}`);
       }
       closeDatabase();
@@ -414,6 +415,7 @@ describe("interpreter paths of real projects", { skip: process.platform === "win
     const { dir } = makeProject("$(touch ran) q");
     execFileSync("git", ["init", "-q"], { cwd: dir });
     openProject(dir, "python3 -m pytest");
+    approvedProject(dir);
     const messages: string[] = [];
     let paused = false;
     const outcome = await runPostUnitVerification({

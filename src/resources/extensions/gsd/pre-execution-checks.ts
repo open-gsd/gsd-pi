@@ -22,6 +22,7 @@ import { existsSync, readdirSync, statSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { homedir } from "node:os";
 import { basename, isAbsolute, relative, resolve } from "node:path";
+import { mayRunProjectCommands } from "./project-commands.js";
 import type { TaskRow } from "./db-task-slice-rows.js";
 import type { PreExecutionCheckJSON } from "./verification-evidence.ts";
 import { preExecutionVerifyProblem } from "./verification-gate.js";
@@ -212,8 +213,13 @@ function normalizePackageName(raw: string): string {
  */
 async function checkPackageOnNpm(
   packageName: string,
+  projectFolder: string,
   timeoutMs = 5000
 ): Promise<{ exists: boolean; error?: string }> {
+  // npm runs in the project folder, so this check needs the yes for the project.
+  if (!mayRunProjectCommands(projectFolder)) {
+    return { exists: true, error: "not checked on npm, because this project has no yes for its commands" };
+  }
   return new Promise((resolve) => {
     let npm: ProgramInvocation;
     try {
@@ -273,7 +279,7 @@ async function checkPackageOnNpm(
  */
 export async function checkPackageExistence(
   tasks: TaskRow[],
-  _basePath: string
+  projectFolder: string
 ): Promise<PreExecutionCheckJSON[]> {
   const results: PreExecutionCheckJSON[] = [];
   const packagesToCheck = new Set<string>();
@@ -292,7 +298,7 @@ export async function checkPackageExistence(
 
   // Check packages in parallel
   const checkPromises = Array.from(packagesToCheck).map(async (pkg) => {
-    const result = await checkPackageOnNpm(pkg);
+    const result = await checkPackageOnNpm(pkg, projectFolder);
     return { pkg, result };
   });
 
@@ -1380,7 +1386,7 @@ export async function runPreExecutionChecks(
   allChecks.push(...pathChecks, ...contractChecks, ...verificationChecks);
 
   // Run async package checks
-  const packageChecks = await checkPackageExistence(tasks, basePath);
+  const packageChecks = await checkPackageExistence(tasks, context?.canonicalProjectRoot ?? basePath);
   allChecks.push(...packageChecks);
 
   const durationMs = Date.now() - startTime;

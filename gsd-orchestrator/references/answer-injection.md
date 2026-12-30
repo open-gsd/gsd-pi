@@ -6,7 +6,7 @@ Pre-supply answers and secrets to eliminate interactive prompts during headless 
 
 ```bash
 gsd headless --answers answers.json auto
-gsd headless --answers answers.json new-milestone --context spec.md --auto
+gsd --approve headless --answers answers.json new-milestone --context spec.md --auto  # files in the folder: it needs a yes
 ```
 
 The `--answers` flag takes a path to a JSON file containing pre-supplied answers and secrets.

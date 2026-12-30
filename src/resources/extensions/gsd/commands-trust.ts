@@ -8,7 +8,8 @@ import { getAgentDir, type ExtensionAPI, type ExtensionCommandContext } from "@g
 import { plainText } from "../../shared/plain-text.js";
 import { projectNotice, recordedSkippedProjectFiles, selectedModel } from "../../shared/project-notice.js";
 import { otherCaseNos, protectedProjectFiles, saveTrustAnswer, sessionProblem } from "../../shared/project-trust-files.js";
-import { projectTrust, type ProjectTrust } from "../../shared/project-trust.js";
+import { commandsDecision, projectTrust, type ProjectTrust } from "../../shared/project-trust.js";
+import { newProjectText, OTHER_PROJECT } from "./project-commands.js";
 
 // The headless host picks an option with "skip", "cancel", "exit", "abort" or
 // "not yet" by itself. No option may contain one of these words.
@@ -16,15 +17,28 @@ export const TRUST_YES = "Yes, always for this project";
 export const TRUST_NO = "No";
 export const TRUST_FORGET = "Forget the answer";
 
-function answerText({ trusted, source, error }: ProjectTrust): string {
+function answerText({ trusted, source, error, commandsOnly }: ProjectTrust): string {
+  const late = commandsOnly ? ". You gave it after the start, so this session runs the commands, but loads no project files" : "";
   switch (source) {
-    case "run": return trusted ? "yes, for this run only" : "no, for this run only (--no-approve)";
-    case "saved": return trusted ? "yes, your saved answer" : "no, your saved answer";
+    case "run": return trusted ? `yes, for this run only${late}` : "no, for this run only (--no-approve)";
+    case "saved": return trusted ? `yes, your saved answer${late}` : "no, your saved answer";
+    case "empty": return "no answer yet. The project was empty, so GSD runs its commands in this run, but uses none of its files";
     case "never": return 'no answer, and your setting defaultProjectTrust is "never"';
     case "unreadable": return `no, the saved answers cannot be read: ${plainText(error ?? "")}`;
     case "none": return "no, GSD found no project here that an answer could belong to";
     case "undecided": return "no answer yet, so not trusted";
   }
+}
+
+/** Where the commands of this session run, when that is not the project that /trust is about. */
+function commandsText(folder: string): string[] {
+  const { root, trust } = commandsDecision(folder);
+  if (trust?.source === "changed") return [newProjectText(trust)];
+  if (!root) return [];
+  if (!trust) return [`The commands here belong to ${plainText(root)}, and none of them runs. ${OTHER_PROJECT}`];
+  if (trust === projectTrust(folder)) return [];
+  const answer = trust.answerOf ? `your saved answer for ${plainText(trust.answerOf)} counts there` : answerText({ ...trust, commandsOnly: undefined });
+  return [`Commands of this session run in ${plainText(root)}: ${answer}. To change the answer for that folder, start gsd there.`];
 }
 
 /** The project of `folder`, the answer that this session started with, and what the answer is about. */
@@ -34,6 +48,7 @@ export function describeTrust(folder: string, trust: ProjectTrust): string {
   return [
     `Project: ${plainText(trust.root)}`,
     `Trusted in this session: ${answerText(trust)}`,
+    ...commandsText(folder),
     files.length ? `Project files that need a yes: ${files.join(", ")}` : "The project has no files that need a yes.",
     ...(skipped ? [`When this session loaded: ${skipped.replace("[gsd] ", "")}`] : []),
   ].join("\n");
@@ -56,7 +71,7 @@ async function handleTrust(ctx: ExtensionCommandContext): Promise<void> {
   // Print mode shows no notices. Keep its stdout free for the answer.
   const show = (text: string) => ctx.hasUI ? ctx.ui.notify(text, "info") : void process.stderr.write(`${text}\n`);
   const trust = projectTrust(ctx.cwd);
-  if (!trust) return show("GSD has no trust decision for this folder.");
+  if (!trust) return show(["GSD has no trust decision for this folder.", ...commandsText(ctx.cwd)].join("\n"));
 
   const text = describeTrust(ctx.cwd, trust);
   // Only a person at this terminal may answer.
@@ -72,7 +87,7 @@ async function handleTrust(ctx: ExtensionCommandContext): Promise<void> {
     return ctx.ui.notify(`Nothing was saved: ${error instanceof Error ? error.message : String(error)}`, "error");
   }
   // `AgentSession.reload` reads this: after a yes was taken back, nothing loads a second time.
-  const takenBack = trust.trusted && choice !== TRUST_YES;
+  const takenBack = trust.trusted && !trust.commandsOnly && choice !== TRUST_YES;
   (globalThis as { [key: symbol]: string | undefined })[Symbol.for("gsd.reloadProblem")] =
     takenBack ? "You took back the yes for this project. Start gsd again to load its files anew." : undefined;
   ctx.ui.notify(resultText(choice, trust.root, takenBack), "info");

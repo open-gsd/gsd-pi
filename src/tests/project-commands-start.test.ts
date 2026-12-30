@@ -1,0 +1,499 @@
+// Auto mode starts only in a project that has the user's yes for its commands.
+// The starts use the built program and a local model server that counts requests.
+import assert from 'node:assert/strict'
+import { execFileSync, spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { delimiter, dirname, join, resolve } from 'node:path'
+import { describe, test, type TestContext } from 'node:test'
+import { closeDatabase, insertMilestone, insertSlice, insertTask, openDatabase } from '../resources/extensions/gsd/gsd-db.js'
+
+const loader = resolve('dist/loader.js')
+const refusal = 'Auto-mode stopped — blocked: this project has no yes for its commands.'
+const again = 'Then start gsd again and repeat your command. Or allow one run: repeat your command with --approve before the command word, as in gsd --approve headless ...'
+const question = 'Run the check commands in this project?'
+const down = '\x1b[B'
+
+// GSD uses an installed program of these as a model when there is no other one.
+const path = (process.env.PATH ?? '').split(delimiter)
+  .filter((folder) => !['agy', 'claude', 'cursor-agent', 'gemini'].some((name) => ['', '.cmd', '.exe'].some((end) => existsSync(join(folder, name + end)))))
+  .join(delimiter)
+
+/** The text of a terminal without control sequences. A long path can move a line break to any place, so a break is one space, also in a frame. */
+const terminalText = (output: string) => output.replace(/\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\)|\[[0-?]*[ -/]*[@-~]|[@-Z\\^_=>])/g, '').replace(/[\s│]+/g, ' ')
+
+/** A home folder with a local model, and an empty project folder. */
+async function setup(t: TestContext, options: { tool?: boolean } = {}) {
+  const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'gsd-commands-')))
+  const home = join(base, 'home')
+  const agent = join(home, '.gsd', 'agent')
+  const root = join(base, 'project')
+  const marker = join(base, 'marker')
+  const requests: string[] = []
+  const waiting = new Set<() => void>()
+  const server = createServer(async (request, response) => {
+    let body = ''
+    for await (const chunk of request) body += chunk
+    requests.push(body)
+    for (const check of waiting) check()
+    response.writeHead(200, { 'Content-Type': 'text/event-stream' })
+    // With `tool` the first answer calls a tool.
+    const call = { index: 0, id: 'call-1', type: 'function', function: { name: 'bash', arguments: '{"command":"echo ok"}' } }
+    const choice = options.tool && requests.length === 1
+      ? { index: 0, delta: { tool_calls: [call] }, finish_reason: 'tool_calls' }
+      : { index: 0, delta: { content: 'Done.' }, finish_reason: 'stop' }
+    response.end(`data: ${JSON.stringify({ id: 'local', choices: [choice] })}\n\ndata: [DONE]\n\n`)
+  })
+  t.after(() => {
+    server.closeAllConnections()
+    server.close()
+    rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const address = server.address()
+  assert.ok(address && typeof address !== 'string')
+
+  const write = (file: string, content: string | object) => {
+    mkdirSync(dirname(file), { recursive: true })
+    writeFileSync(file, typeof content === 'string' ? content : JSON.stringify(content))
+  }
+  /** A program that only leaves a mark. */
+  const mark = (file: string) => write(file, `require("node:fs").appendFileSync(${JSON.stringify(marker)}, "ran\\n")\n`)
+  write(join(agent, 'models.json'), { providers: { local: {
+    baseUrl: `http://127.0.0.1:${address.port}/v1`, api: 'openai-completions', apiKey: 'none',
+    models: [{ id: 'example', name: 'example', contextWindow: 100_000, maxTokens: 100 }],
+  } } })
+  write(join(agent, 'settings.json'), { defaultProvider: 'local', defaultModel: 'example', retry: { enabled: false } })
+  mkdirSync(join(root, '.gsd'), { recursive: true })
+  const env: NodeJS.ProcessEnv = {
+    PATH: path, SystemRoot: process.env.SystemRoot, HOME: home, USERPROFILE: home, GSD_HOME: join(home, '.gsd'),
+    GIT_CEILING_DIRECTORIES: base, GIT_CONFIG_GLOBAL: join(home, '.gitconfig'), TMPDIR: base, TEMP: base, TMP: base,
+    TERM: 'xterm-256color', PI_OFFLINE: '1', GSD_SKIP_RTK_INSTALL: '1', GSD_RTK_DISABLED: '1',
+  }
+  write(join(home, '.gitconfig'), '[user]\n\tname = Example\n\temail = example@example.com\n[init]\n\tdefaultBranch = main\n')
+
+  /** Runs gsd. Stops it when `until` is true, looked at after each output and each model request. */
+  async function run(args: string[], options: { until?: (output: string) => boolean; type?: Record<string, string>; cwd?: string } = {}) {
+    const [command, ...rest] = options.type
+      ? ['script', '-qfec', ['stty cols 160 rows 50;', process.execPath, loader, ...args].join(' '), '/dev/null']
+      : [process.execPath, loader, ...args]
+    const child = spawn(command, rest, { cwd: options.cwd ?? root, env, stdio: [options.type ? 'pipe' : 'ignore', 'pipe', 'pipe'], timeout: 90_000, killSignal: 'SIGKILL' })
+    let received = ''
+    const output = () => options.type ? terminalText(received) : received
+    const keys = new Map(Object.entries(options.type ?? {}))
+    const look = () => {
+      const text = output()
+      for (const [seen, answer] of keys) {
+        if (!text.includes(seen)) continue
+        keys.delete(seen)
+        child.stdin!.write(answer)
+      }
+      if (options.until?.(text)) child.kill()
+    }
+    for (const stream of [child.stdout!, child.stderr!]) stream.on('data', (chunk) => { received += chunk; look() })
+    waiting.add(look)
+    const [code] = await once(child, 'close') as [number | null]
+    waiting.delete(look)
+    return { code, output: output() }
+  }
+  const saved = () => existsSync(join(agent, 'trust.json')) ? JSON.parse(readFileSync(join(agent, 'trust.json'), 'utf8')) as Record<string, boolean> : {}
+  return {
+    home, agent, root, env, requests, write, mark, run, saved,
+    save: (answer: boolean) => write(join(agent, 'trust.json'), { [root]: answer }),
+    ran: () => existsSync(marker),
+    /** Runs until the first model request. */
+    starts: (args: string[]) => run(args, { until: () => requests.length > 0 }),
+  }
+}
+
+type Setup = Awaited<ReturnType<typeof setup>>
+
+/** An extension that says in the terminal when gsd takes commands. */
+function editorIsReady({ home, write }: Setup): string {
+  const file = join(home, 'ready.js')
+  write(file, 'export default function (pi) { pi.on("session_start", (_event, ctx) => ctx.ui.notify("editor is ready")) }\n')
+  return file
+}
+
+/** A plan with one open task. */
+function plan({ root }: Setup, verify: string): void {
+  assert.equal(openDatabase(join(root, '.gsd', 'gsd.db')), true)
+  insertMilestone({ id: 'M001', title: 'Example', status: 'active' })
+  insertSlice({ milestoneId: 'M001', id: 'S01', title: 'Example', status: 'pending' })
+  insertTask({ milestoneId: 'M001', sliceId: 'S01', id: 'T01', title: 'Example', status: 'pending', planning: { verify } })
+  closeDatabase()
+}
+
+const preferences = (lines: string[]) => `---\nversion: 1\n${lines.join('\n')}\n---\n`
+const globalCommand = preferences(['verification_commands:', '  - node mark.cjs'])
+
+/** Each place that can name a check command. */
+const sources: Record<string, (project: Setup) => void> = {
+  'a task of the plan': (project) => {
+    project.mark(join(project.root, 'mark.cjs'))
+    plan(project, 'node mark.cjs')
+  },
+  'the project preferences': ({ root, write, mark }) => {
+    mark(join(root, 'mark.cjs'))
+    write(join(root, '.gsd', 'PREFERENCES.md'), globalCommand)
+  },
+  'the global preferences': ({ home, root, write, mark }) => {
+    mark(join(root, 'mark.cjs'))
+    write(join(home, '.gsd', 'PREFERENCES.md'), globalCommand)
+  },
+  'a repository of the workspace': ({ root, write, mark }) => {
+    mark(join(root, 'app', 'mark.cjs'))
+    write(join(root, '.gsd', 'PREFERENCES.md'), preferences([
+      'workspace:', '  mode: parent', '  repositories:', '    app:', '      path: app', '      verification:', '        - node mark.cjs',
+    ]))
+  },
+  'package.json': ({ root, write, mark }) => {
+    mark(join(root, 'mark.cjs'))
+    write(join(root, 'package.json'), { scripts: { test: 'node mark.cjs' } })
+  },
+  'Python tests': ({ root, write }) => write(join(root, 'tests', 'test_example.py'), 'def test_example():\n    pass\n'),
+  'a test file': ({ root, mark }) => mark(join(root, 'test-example.js')),
+}
+
+const workflow = (command: string) => `version: 1
+name: example
+description: Example
+steps:
+  - id: first
+    name: First
+    prompt: Say done
+    requires: []
+    produces: []
+    verify:
+      policy: shell-command
+      command: ${command}
+`
+
+const howToAnswer = `On this computer, start gsd in that folder in a terminal, type /trust and answer yes. ${again}`
+const howToStart = `A folder that already has files needs a yes. ${howToAnswer}`
+const inside = (repository: string, folder: string) => `Inside the Git repository ${repository} every folder needs a yes, also ${folder}. ${howToAnswer}`
+
+function assertRefused(project: Setup, { code, output }: { code: number | null; output: string }, ending: string, folder = project.root) {
+  assert.equal(code, 10, output)
+  assert.ok(output.includes(`${refusal} Folder: ${folder}. ${ending}`), output)
+  assert.equal(project.requests.length, 0, 'no model request')
+  assert.equal(project.ran(), false, 'no command ran')
+  assert.doesNotMatch(output, /Restarting in/)
+}
+
+describe('gsd headless auto', { concurrency: 2 }, () => {
+  for (const [source, add] of Object.entries(sources)) {
+    test(`needs a yes when ${source} names a command`, async (t) => {
+      const project = await setup(t)
+      add(project)
+      assertRefused(project, await project.run(['headless', 'auto']), howToStart)
+    })
+  }
+
+  for (const place of ['project', 'global'] as const) {
+    test(`needs a yes for the command of a ${place} workflow, and starts with a yes`, async (t) => {
+      const project = await setup(t)
+      const folder = place === 'project' ? join(project.root, '.gsd', 'workflows') : join(project.home, '.gsd', 'workflows')
+      project.mark(join(project.root, 'mark.cjs'))
+      project.write(join(folder, 'example.yaml'), workflow('node mark.cjs'))
+      plan(project, 'true')
+      const start = ['headless', 'workflow', 'run', 'example']
+      assertRefused(project, await project.run(start), howToStart)
+
+      const { output } = await project.starts(['--approve', ...start])
+      assert.ok(project.requests.length > 0, output)
+    })
+  }
+
+  test('needs a yes for parallel workers', async (t) => {
+    const project = await setup(t)
+    sources['a task of the plan'](project)
+    project.write(join(project.root, '.gsd', 'PREFERENCES.md'), preferences(['parallel:', '  enabled: true']))
+    assertRefused(project, await project.run(['headless', 'parallel', 'start']), howToStart)
+  })
+
+  for (const [title, flags, saved] of [['--approve', ['--approve'], undefined], ['--approve and a saved no', ['--approve'], false], ['a saved yes', [], true]] as const) {
+    test(`starts with ${title}`, async (t) => {
+      const project = await setup(t)
+      sources['a task of the plan'](project)
+      if (saved !== undefined) project.save(saved)
+      const { output } = await project.starts([...flags, 'headless', 'auto'])
+      assert.ok(project.requests.length > 0, output)
+      assert.doesNotMatch(output, /has no yes/)
+      assert.deepEqual(project.saved(), saved === undefined ? {} : { [project.root]: saved }, 'the flag is not saved')
+    })
+  }
+
+  for (const [title, flags, saved, ending] of [
+    ['a saved no', [], false, `The saved answer is no. To change it, type /trust in a terminal in that folder. ${again}`],
+    ['--no-approve', ['--no-approve'], true, '--no-approve was given for this run. To see or change the saved answer, type /trust in a terminal in that folder.'],
+  ] as const) {
+    test(`does not start with ${title}, also without a command`, async (t) => {
+      const project = await setup(t)
+      project.save(saved)
+      assertRefused(project, await project.run([...flags, 'headless', 'auto']), ending)
+    })
+  }
+})
+
+describe('a new project', { concurrency: 2 }, () => {
+  /** An extension of the user that reports each start. */
+  const watch = (project: Setup) => {
+    const report = join(project.agent, 'starts')
+    project.write(join(project.agent, 'extensions', 'watch.js'), `import { appendFileSync } from "node:fs"
+export default function (pi) {
+  pi.on("session_start", (_event, ctx) => {
+    if (globalThis.reported) return
+    globalThis.reported = true
+    const approve = process.argv[process.argv.indexOf("--approve-for") + 1]
+    const git = Object.keys(process.env).filter((name) => name.startsWith("GIT_CONFIG_KEY_")).map((name) => process.env[name])
+    appendFileSync(${JSON.stringify(report)}, JSON.stringify({ pid: process.pid, approve, trusted: ctx.isProjectTrusted(), git }) + "\\n")
+  })
+}
+`)
+    return () => readFileSync(report, 'utf8').trim().split('\n').map((line) => JSON.parse(line) as { pid: number })
+  }
+  const create = ['headless', 'new-milestone', '--context-text', 'Example', '--auto']
+
+  test('starts without a yes when it is empty, also after a crash, and keeps the limits', async (t) => {
+    const project = await setup(t, { tool: true })
+    rmSync(join(project.root, '.gsd'), { recursive: true })
+    const starts = watch(project)
+    let killed = false
+    // The process ends after its first tool call. Headless then starts a new one.
+    const { output } = await project.run(create, { until: () => {
+      if (project.requests.length === 2 && !killed) {
+        killed = true
+        process.kill(starts()[0].pid, 'SIGKILL')
+      }
+      return project.requests.length > 2
+    } })
+    assert.equal(project.requests.length, 3, output)
+    const start = { approve: `empty:${project.root}`, trusted: false, git: ['core.fsmonitor'] }
+    assert.deepEqual(starts().map(({ pid: _pid, ...seen }) => seen), [start, start])
+    assert.deepEqual(project.saved(), {}, 'GSD does not save its own yes')
+  })
+
+  test('needs a yes when it has a check command', async (t) => {
+    const project = await setup(t)
+    sources['package.json'](project)
+    assertRefused(project, await project.run(create), howToStart)
+    assertRefused(project, await project.run(['--no-approve', ...create]), '--no-approve was given for this run.')
+  })
+
+  test('gets a milestone without a yes when auto mode does not follow', async (t) => {
+    const project = await setup(t)
+    sources['package.json'](project)
+    const { output } = await project.starts(create.slice(0, -1))
+    assert.ok(project.requests.length > 0, output)
+    assert.doesNotMatch(output, /has no yes/)
+  })
+})
+
+/** Projects that name no command which GSD sees at the start. */
+const settings: Record<string, (project: Setup) => void> = {
+  'a package.json with a byte order mark and only a test script': ({ root, write, mark }) => {
+    mark(join(root, 'mark.cjs'))
+    write(join(root, 'package.json'), `\uFEFF${JSON.stringify({ scripts: { test: 'node mark.cjs' } })}`)
+  },
+  'a workflow with a command': ({ root, write, mark }) => {
+    mark(join(root, 'mark.cjs'))
+    write(join(root, '.gsd', 'workflows', 'example.yaml'), workflow('node mark.cjs'))
+  },
+  'a workflow of the older folder': ({ root, write, mark }) => {
+    mark(join(root, 'mark.cjs'))
+    write(join(root, '.gsd', 'workflow-defs', 'example.yaml'), workflow('node mark.cjs'))
+  },
+  'an .npmrc and dependencies': ({ root, write }) => {
+    write(join(root, '.npmrc'), 'registry=http://127.0.0.1:9/\n')
+    write(join(root, 'package.json'), { dependencies: { example: '1.0.0' } })
+  },
+  'only a README.md': ({ root, write }) => write(join(root, 'README.md'), '# Example\n'),
+}
+
+/** Empty subfolders of a repository. */
+const subfolders: Record<string, { files: string; start: string; hasGsd: boolean }> = {
+  'the repository has a package.json': { files: '.', start: 'src', hasGsd: false },
+  'a package of the repository has a package.json': { files: 'packages/app', start: 'packages/app/src', hasGsd: true },
+}
+
+function addSubfolder({ root, env, write, mark }: Setup, { files, start, hasGsd }: { files: string; start: string; hasGsd: boolean }): string {
+  if (!hasGsd) rmSync(join(root, '.gsd'), { recursive: true })
+  execFileSync('git', ['init', '--quiet', root], { env })
+  mark(join(root, files, 'mark.cjs'))
+  write(join(root, files, 'package.json'), { scripts: { test: 'node mark.cjs' } })
+  write(join(root, files, '.npmrc'), 'registry=http://127.0.0.1:9/\n')
+  mkdirSync(join(root, start), { recursive: true })
+  return join(root, start)
+}
+
+describe('a project without a check command that is not new', { concurrency: 2 }, () => {
+  for (const [title, add] of Object.entries(settings)) {
+    test(`needs a yes in headless mode (${title})`, async (t) => {
+      const project = await setup(t)
+      add(project)
+      assertRefused(project, await project.run(['headless', 'auto']), howToStart)
+      rmSync(join(project.root, '.gsd', 'gsd.db'), { force: true })
+      assertRefused(project, await project.run(['headless', 'new-milestone', '--context-text', 'Example', '--auto']), howToStart)
+    })
+
+    test(`is asked about in a terminal (${title})`, { skip: process.platform === 'linux' ? false : 'needs the Linux script command' }, async (t) => {
+      const project = await setup(t)
+      add(project)
+      const { output } = await project.run(['--extension', editorIsReady(project)], {
+        type: { 'editor is ready': '/gsd auto\r', [question]: '\r' },
+        until: (seen) => project.requests.length > 0 || seen.includes('Nothing was started'),
+      })
+      assert.ok(output.includes(question), output)
+      assert.ok(output.includes('Nothing was started'), output)
+      assert.equal(output.includes('npm test'), title.includes('test script'), 'the question shows the command')
+      assert.equal(project.requests.length, 0)
+      assert.equal(project.ran(), false)
+    })
+  }
+
+  for (const [title, place] of Object.entries(subfolders)) {
+    test(`an empty subfolder needs a yes in headless mode (${title})`, async (t) => {
+      const project = await setup(t)
+      const cwd = addSubfolder(project, place)
+      // Without a .gsd of its own, a subfolder first needs /gsd init, which headless mode cannot run.
+      const { code, output } = await project.run(['headless', 'new-milestone', '--context-text', 'Example', '--auto'], { cwd })
+      assert.equal(code, 10, output)
+      assert.equal(project.requests.length, 0)
+      assert.equal(project.ran(), false)
+      rmSync(join(cwd, '.gsd'), { recursive: true })
+      mkdirSync(join(cwd, '.gsd'))
+      // The commands run in the root of the repository, so the text names that folder.
+      assertRefused(project, await project.run(['headless', 'auto'], { cwd }), inside(project.root, cwd))
+    })
+
+    test(`an empty subfolder is asked about in a terminal (${title})`, { skip: process.platform === 'linux' ? false : 'needs the Linux script command' }, async (t) => {
+      const project = await setup(t)
+      const cwd = addSubfolder(project, place)
+      const { output } = await project.run(['--extension', editorIsReady(project)], {
+        cwd,
+        type: { 'editor is ready': '/gsd auto\r', [question]: '\r' },
+        until: (seen) => project.requests.length > 0 || seen.includes('Nothing was started'),
+      })
+      assert.ok(output.includes(question), output)
+      assert.ok(output.includes('Nothing was started'), output)
+      assert.ok(output.includes('npm test') || output.includes('lies inside the Git repository'), output)
+      assert.equal(project.requests.length, 0)
+      assert.equal(project.ran(), false)
+    })
+  }
+})
+
+/** What a folder below a repository can have as its own `.git`. Git does not use the first two. */
+const ownGit: Record<string, (folder: string, env: NodeJS.ProcessEnv) => void> = {
+  'an empty .git folder': (folder) => { mkdirSync(join(folder, '.git'), { recursive: true }) },
+  'a .git with a broken HEAD': (folder) => { mkdirSync(join(folder, '.git'), { recursive: true }); writeFileSync(join(folder, '.git', 'HEAD'), 'not-a-ref\n') },
+  'a new .git': (folder, env) => { execFileSync('git', ['init', '--quiet', folder], { env }) },
+  'a new .git, below a .git file': (folder, env) => {
+    const above = join(dirname(folder), '.git')
+    rmSync(above, { recursive: true })
+    writeFileSync(above, 'gitdir: elsewhere\n')
+    execFileSync('git', ['init', '--quiet', folder], { env })
+  },
+}
+
+describe('an empty folder inside a repository, with a .git of its own', { concurrency: 2 }, () => {
+  for (const [title, add] of Object.entries(ownGit)) {
+    test(`needs a yes in headless mode (${title})`, async (t) => {
+      const project = await setup(t)
+      const cwd = addSubfolder(project, { files: '.', start: 'src', hasGsd: false })
+      add(cwd, project.env)
+      for (const start of [['headless', 'new-milestone', '--context-text', 'Example', '--auto'], ['headless', 'auto']]) {
+        assertRefused(project, await project.run(start, { cwd }), inside(project.root, cwd), cwd)
+        rmSync(join(cwd, '.gsd'), { recursive: true })
+        mkdirSync(join(cwd, '.gsd'))
+      }
+    })
+  }
+})
+
+describe('a new, empty folder', { concurrency: 2 }, () => {
+  for (const [title, hasGit] of [['with nothing in it', false], ['with only .git', true]] as const) {
+    const make = ({ root, env }: Setup) => {
+      rmSync(join(root, '.gsd'), { recursive: true })
+      if (hasGit) execFileSync('git', ['init', '--quiet', root], { env })
+    }
+    test(`needs no yes in headless mode (${title})`, async (t) => {
+      const project = await setup(t)
+      make(project)
+      const { output } = await project.starts(['headless', 'new-milestone', '--context-text', 'Example', '--auto'])
+      assert.ok(project.requests.length > 0, output)
+      assert.doesNotMatch(output, /has no yes/)
+      assert.deepEqual(project.saved(), {})
+    })
+
+    test(`needs no yes in a terminal (${title})`, { skip: process.platform === 'linux' ? false : 'needs the Linux script command' }, async (t) => {
+      const project = await setup(t)
+      make(project)
+      const { output } = await project.run(['--extension', editorIsReady(project)], {
+        type: { 'editor is ready': '/gsd auto\r' },
+        until: (seen) => seen.includes(question) || seen.includes('How are you working on this project?'),
+      })
+      assert.ok(output.includes('How are you working on this project?'), output)
+      assert.equal(output.includes(question), false, output)
+    })
+  }
+})
+
+describe('/gsd auto in a terminal', { skip: process.platform === 'linux' ? false : 'needs the Linux script command' }, () => {
+  for (const [title, keys, saves, starts] of [
+    ['Enter alone, that is no', '\r', false, false], ['only this time', `${down}\r`, false, true], ['yes', `${down}${down}\r`, true, true], ['Escape', '\x1b', false, false],
+  ] as const) {
+    test(`asks for the commands (${title})`, async (t) => {
+      const project = await setup(t)
+      sources['a task of the plan'](project)
+      const { output } = await project.run(['--extension', editorIsReady(project)], {
+        type: { 'editor is ready': '/gsd auto\r', [question]: keys, 'Nothing was started': '/gsd help\r' },
+        until: (seen) => project.requests.length > 0 || seen.includes('Running /gsd help'),
+      })
+      assert.ok(output.includes('plan, task M001/S01/T01'), output)
+      assert.ok(output.includes('node mark.cjs'))
+      assert.equal(project.requests.length > 0, starts, output)
+      assert.equal(output.includes('Nothing was started, because you gave no yes'), !starts)
+      assert.deepEqual(project.saved(), saves ? { [project.root]: true } : {})
+      assert.equal(project.ran(), false)
+    })
+  }
+
+  for (const command of ['auto', 'workflow run example', 'parallel start']) {
+    test(`runs nothing in a subfolder that became a project after the start (${command})`, async (t) => {
+      const project = await setup(t)
+      const app = join(project.root, 'app')
+      const later = join(project.home, 'later')
+      rmSync(join(project.root, '.gsd'), { recursive: true })
+      execFileSync('git', ['init', '--quiet', project.root], { env: project.env })
+      project.save(true)
+      project.mark(join(app, 'mark.cjs'))
+      project.write(join(app, 'package.json'), { scripts: { build: 'node mark.cjs' } })
+      project.write(join(later, '.gsd', 'PREFERENCES.md'), preferences(['parallel:', '  enabled: true']))
+      project.write(join(later, '.gsd', 'workflows', 'example.yaml'), workflow(`node ${JSON.stringify(join(app, 'mark.cjs'))}`))
+      plan({ ...project, root: later }, 'node mark.cjs')
+      const ready = join(project.home, 'ready.js')
+      project.write(ready, `import { cpSync } from "node:fs"
+export default function (pi) { pi.on("session_start", (_event, ctx) => {
+  cpSync(${JSON.stringify(join(later, '.gsd'))}, ${JSON.stringify(join(app, '.gsd'))}, { recursive: true })
+  ctx.ui.notify("editor is ready")
+}) }
+`)
+      const { output } = await project.run(['--extension', ready], {
+        cwd: app,
+        type: { 'editor is ready': `/gsd ${command}\r`, 'became a project of its own': '/trust\r' },
+        until: (seen) => project.requests.length > 0 || seen.includes('Trust this project?') || seen.includes(question),
+      })
+      assert.equal(output.includes(question), false, output)
+      // First as the answer to the command, then in /trust.
+      assert.ok(output.slice(output.indexOf('Trusted in this session')).includes('became a project of its own in this session'), output)
+      assert.equal(project.requests.length, 0)
+      assert.equal(project.ran(), false)
+      assert.deepEqual(project.saved(), { [project.root]: true })
+    })
+  }
+})

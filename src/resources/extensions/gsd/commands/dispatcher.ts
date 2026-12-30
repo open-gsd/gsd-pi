@@ -19,6 +19,7 @@ import {
   isUnmergedMilestoneAllowedCommand,
 } from "../unmerged-milestone-guard.js";
 import { getWorkspaceGitBlockMessageForBase } from "../workspace-git-guard.js";
+import { settleEmptyProject } from "../project-commands-start.js";
 import { clearFreshGsdRunSurfaces, isFreshGsdWorkCommand } from "../fresh-run-ui.js";
 
 function emitVisibleCommandBlock(
@@ -72,6 +73,8 @@ export async function handleGSDCommand(
         clearFreshGsdRunSurfaces(ctx);
       }
       const base = projectRoot();
+      // Now, because these commands themselves write a database and preferences.
+      if (isFreshGsdWorkCommand(trimmed) || /^(init|new-project)(\s|$)/.test(trimmed)) settleEmptyProject(base);
       const workspaceGitBlocked = await getWorkspaceGitBlockMessageForBase(base, trimmed);
       if (workspaceGitBlocked) {
         emitVisibleCommandBlock(ctx, pi, workspaceGitBlocked);

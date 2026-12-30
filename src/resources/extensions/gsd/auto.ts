@@ -321,6 +321,11 @@ import {
   type WorktreeLifecycleDeps,
 } from "./worktree-lifecycle.js";
 import { WorktreeStateProjection } from "./worktree-state-projection.js";
+import { customWorkflowRunId } from "./db/custom-workflow-runs.js";
+import { readFrozenDefinition } from "./definition-io.js";
+import { mayRunProjectCommands } from "./project-commands.js";
+import { allowProjectCommands } from "./project-commands-start.js";
+import { openRunForResume } from "./run-manager.js";
 import { reorderForCaching } from "./prompt-ordering.js";
 import { initTokenCounter } from "./token-counter.js";
 
@@ -3120,9 +3125,11 @@ export async function startAuto(
   base: string,
   verboseMode: boolean,
   options?: AutoStartOptions,
-): Promise<void> {
+): Promise<boolean> {
   // Keep the public full-run lifetime and rejection semantics unchanged.
-  await startAutoWithAcknowledgement(ctx, pi, base, verboseMode, options);
+  let started = false;
+  await startAutoWithAcknowledgement(ctx, pi, base, verboseMode, options, (accepted) => { started ||= accepted; });
+  return started;
 }
 
 async function startAutoWithAcknowledgement(
@@ -3259,6 +3266,15 @@ async function startAutoImplementation(
     );
     return;
   }
+
+  // The database is open, so the commands of a stored plan are known.
+  if (!mayRunProjectCommands(base)) {
+    // A workflow that an earlier process paused has no run in this session yet.
+    const run = s.activeRunDir ?? (s.paused ? null : readPausedSessionMetadata(base)?.activeRunDir);
+    const workflow = run ? { definition: readFrozenDefinition(openRunForResume(base, customWorkflowRunId(run))) } : undefined;
+    if (!(await allowProjectCommands(ctx, base, { workflow })) || !isAutoStartCurrent(startup)) return;
+  }
+
   const scopeId = normalizeRealPath(base) || base;
   const gcResult = await garbageCollectResolvedWedges(scopeId, async (wedge) => {
     if (wedge.guardId === COMPLETED_NO_ADVANCE_GUARD_ID) {

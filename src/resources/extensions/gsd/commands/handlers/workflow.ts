@@ -15,7 +15,8 @@ import { setPlanningDepth } from "../../planning-depth.js";
 import { normalizeDiscussTarget } from "../../milestone-ids.js";
 import { currentDirectoryRoot, projectRoot } from "../context.js";
 import { createRun, listRuns, loadRunDefinition, openRunForResume } from "../../run-manager.js";
-import { CustomWorkflowEngine } from "../../custom-workflow-engine.js";
+import { CustomWorkflowEngine, readFrozenDefinition } from "../../custom-workflow-engine.js";
+import { allowProjectCommands } from "../../project-commands-start.js";
 import {
   setActiveEngineId,
   setActiveRunDir,
@@ -269,6 +270,9 @@ async function dispatchPluginByMode(
       try {
         const base = projectRoot();
         if (await blockRunWithoutDb(`/gsd workflow ${plugin.name}`, base, ctx)) return;
+        const workflow = { definition: loadRunDefinition(base, plugin.name), own: plugin.source === "global" };
+        // Before the run exists, so a no leaves nothing behind.
+        if (!(await allowProjectCommands(ctx, base, { workflow, who: "The workflow" }))) return;
         const runDir = createRun(base, plugin.name, Object.keys(overrides).length > 0 ? overrides : undefined);
         setActiveEngineId("custom");
         setActiveRunDir(runDir);
@@ -343,8 +347,10 @@ async function handleCustomWorkflow(
     try {
       const base = projectRoot();
       // An unknown definition name fails here, before the database is opened.
-      loadRunDefinition(base, defName);
+      const definition = loadRunDefinition(base, defName);
       if (await blockRunWithoutDb("/gsd workflow run", base, ctx)) return true;
+      const workflow = { definition, own: resolvePlugin(base, defName)?.source === "global" };
+      if (!(await allowProjectCommands(ctx, base, { workflow, who: "The workflow" }))) return true;
       const runDir = createRun(base, defName, Object.keys(overrides).length > 0 ? overrides : undefined);
       setActiveEngineId("custom");
       setActiveRunDir(runDir);
@@ -563,6 +569,8 @@ async function handleCustomWorkflow(
       const base = projectRoot();
       if (await blockWithoutDb("/gsd workflow resume", base, ctx)) return true;
       const runDir = openRunForResume(base, rest);
+      const workflow = { definition: readFrozenDefinition(runDir) };
+      if (!(await allowProjectCommands(ctx, base, { workflow, who: "The workflow" }))) return true;
       setActiveEngineId("custom");
       setActiveRunDir(runDir);
       ctx.ui.notify(`Resuming workflow run: ${rest}`, "info");
@@ -609,7 +617,7 @@ async function handleCustomWorkflow(
     }
     const accepted = startAutoDetached(ctx, pi, projectRoot(), false);
     pi.onAutoStart?.(accepted);
-    ctx.ui.notify("Custom workflow resumed.", "info");
+    void accepted.then((ok) => { if (ok) ctx.ui.notify("Custom workflow resumed.", "info"); });
     return true;
   }
 
@@ -691,6 +699,7 @@ export async function handleWorkflowCommand(trimmed: string, ctx: ExtensionComma
       try { unlinkSync(headlessContextPath); } catch { /* non-fatal */ }
       await showHeadlessMilestoneCreation(ctx, pi, basePath, seedContext, {
         startAutoAfterReady: !headlessChainAuto,
+        autoWillFollow: headlessChainAuto,
       });
     } else {
       const { showSmartEntry } = await import("../../guided-flow.js");

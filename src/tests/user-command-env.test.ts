@@ -29,6 +29,7 @@ import { hasUncommittedVerificationSource } from "../resources/extensions/gsd/ve
 import { cleanupConflictState, popStashByRef } from "../resources/extensions/gsd/worktree-git-recovery.ts";
 import { runWorktreePostCreateHook } from "../resources/extensions/gsd/worktree-post-create-hook.ts";
 import { limitWindowsProgramSearchToPath, userCommandEnv } from "../resources/shared/windows-program-lookup.ts";
+import { approvedProject } from "../resources/extensions/gsd/tests/helpers/approved-project.ts";
 
 const VARIABLE = "NoDefaultCurrentDirectoryInExePath";
 const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
@@ -110,7 +111,7 @@ describe("a script of the project, called by its bare name through cmd.exe", () 
 		Object.defineProperty(process, "platform", { ...platform, value: "win32" });
 	});
 
-	const runGate = () => runVerificationGate({ cwd: project, preferenceCommands: ["build.cmd %CD%"] });
+	const runGate = () => runVerificationGate({ projectFolder: approvedProject(project), cwd: project, preferenceCommands: ["build.cmd %CD%"] });
 
 	test("runs in the verification gate", async () => {
 		limitWindowsProgramSearchToPath();

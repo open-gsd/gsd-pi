@@ -28,6 +28,7 @@ import {
   type GraphStep,
 } from "../graph.ts";
 import type { WorkflowDefinition } from "../definition-loader.ts";
+import { approvedProject } from "./helpers/approved-project.ts";
 
 // ─── Helpers ─────────────────────────────────────────────────────────────
 
@@ -111,7 +112,8 @@ async function dispatch(engine: CustomWorkflowEngine) {
 /** Drive a full deriveState→verify→reconcile cycle for a given unitId. */
 async function reconcile(engine: CustomWorkflowEngine, unitId: string) {
   const state = await engine.deriveState("/unused");
-  runCustomVerificationWithEvidence(runDirs.get(engine)!, unitId.slice(unitId.indexOf("/") + 1));
+  const runDir = runDirs.get(engine)!;
+  runCustomVerificationWithEvidence(runDir, unitId.slice(unitId.indexOf("/") + 1), approvedProject(runDir));
   return engine.reconcile(state, {
     unitType: "custom-step",
     unitId,

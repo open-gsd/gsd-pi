@@ -995,6 +995,21 @@ export function getContextArtifactMilestoneIds(): Set<string> {
   return new Set(rows.map((row) => String(row["milestone_id"])));
 }
 
+/** The Verify field of every Task that is still open and has one. */
+export function getOpenTaskVerifyFields(): Array<{ milestoneId: string; sliceId: string; taskId: string; verify: string }> {
+  const rows = getDbOrNull()?.prepare(
+    `SELECT milestone_id, slice_id, id, verify FROM tasks
+     WHERE verify <> '' AND status NOT IN (${TERMINAL_STATUS_SQL})
+     ORDER BY milestone_id, slice_id, sequence, id`,
+  ).all() ?? [];
+  return rows.map((row) => ({
+    milestoneId: String(row["milestone_id"]),
+    sliceId: String(row["slice_id"]),
+    taskId: String(row["id"]),
+    verify: String(row["verify"]),
+  }));
+}
+
 /** The number of Slices of every Milestone that has them. */
 export function getSliceCountsByMilestoneId(): Map<string, number> {
   if (!getDbOrNull()) return new Map();

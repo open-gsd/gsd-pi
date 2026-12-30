@@ -36,6 +36,8 @@ import { deriveState, isGhostMilestone } from "./state.js";
 import { invalidateAllCaches } from "./cache.js";
 import { renderStateProjection } from "./workflow-projections.js";
 import { startAutoDetached } from "./auto.js";
+import { resolveProjectRootDbPath } from "./db-workspace.js";
+import { allowProjectCommands, settleEmptyProject } from "./project-commands-start.js";
 import { clearLock } from "./crash-recovery.js";
 import {
   assessInterruptedSession,
@@ -214,6 +216,8 @@ export { resolveGuidedExecuteLaunchMode } from "./smart-entry-routing.js";
 
 export interface HeadlessMilestoneCreationOptions {
   startAutoAfterReady?: boolean;
+  /** The caller starts auto mode when the milestone is ready, so its commands need the yes now. */
+  autoWillFollow?: boolean;
 }
 
 export const _scheduleAutoStartAfterIdleForTest = scheduleAutoStartAfterIdle;
@@ -1278,13 +1282,18 @@ export async function showHeadlessMilestoneCreation(
   seedContext: string,
   options: HeadlessMilestoneCreationOptions = {},
 ): Promise<void> {
+  const { ensureDbOpen } = await import("./bootstrap/dynamic-tools.js");
+  // Before the first model request, and before GSD makes anything in the project.
+  if (existsSync(resolveProjectRootDbPath(basePath))) await ensureDbOpen(basePath);
+  if (options.autoWillFollow && !(await allowProjectCommands(ctx, basePath))) return;
+  const mayStartAuto = settleEmptyProject(basePath);
+
   // Clear stale reservations from previous cancelled sessions (#2488)
   clearReservedMilestoneIds();
 
   // Ensure .gsd/ is bootstrapped
   bootstrapGsdProject(basePath);
 
-  const { ensureDbOpen } = await import("./bootstrap/dynamic-tools.js");
   await ensureDbOpen(basePath);
 
   // Generate next milestone ID
@@ -1309,7 +1318,8 @@ export async function showHeadlessMilestoneCreation(
     basePath,
     milestoneId: nextId,
     step: true,
-    startAuto: options.startAutoAfterReady !== false,
+    // Without a yes the milestone is made, but auto mode could only refuse to start.
+    startAuto: options.startAutoAfterReady !== false && mayStartAuto,
   });
 
   // Dispatch as discuss-milestone. The LLM writes PROJECT.md, REQUIREMENTS.md,

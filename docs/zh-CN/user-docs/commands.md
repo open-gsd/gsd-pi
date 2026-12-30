@@ -325,7 +325,8 @@ gsd headless auto --model claude-code/claude-sonnet-5-6 --thinking medium
 gsd headless dispatch plan
 
 # 根据上下文文件创建新 milestone，并启动自动模式
-gsd headless new-milestone --context brief.md --auto
+# （文件夹中已有 brief 文件时，它不再是新的空文件夹，因此需要 --approve）
+gsd --approve headless new-milestone --context brief.md --auto
 
 # 用内联文本创建 milestone
 gsd headless new-milestone --context-text "Build a REST API with auth"

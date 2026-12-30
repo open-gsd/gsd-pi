@@ -32,6 +32,7 @@ import {
 } from "../interrupted-session.ts";
 import { assertMigrationTargetAvailable } from "../migrate/safety.ts";
 import { _setProperLockfileForTests } from "../session-lock.ts";
+import { approvedProject } from "./helpers/approved-project.ts";
 
 function makeProject(t: TestContext): string {
   const base = realpathSync(mkdtempSync(join(tmpdir(), "gsd-pause-row-")));
@@ -49,6 +50,7 @@ function makeProject(t: TestContext): string {
     process.chdir(previousCwd);
     rmSync(base, { recursive: true, force: true });
   });
+  approvedProject(base);
   return base;
 }
 

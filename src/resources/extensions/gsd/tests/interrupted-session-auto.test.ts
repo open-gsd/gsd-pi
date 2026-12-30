@@ -25,10 +25,12 @@ import {
   type InterruptedSessionAssessment,
 } from "../interrupted-session.ts";
 import { normalizeRealPath } from "../paths.ts";
+import { approvedProject } from "./helpers/approved-project.ts";
 
 function makeTmpBase(): string {
   const base = join(tmpdir(), `gsd-auto-interrupted-${randomUUID()}`);
   mkdirSync(join(base, ".gsd"), { recursive: true });
+  approvedProject(base);
   return base;
 }
 
