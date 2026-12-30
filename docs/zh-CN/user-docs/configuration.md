@@ -494,7 +494,7 @@ git:
 | `auto_pr` | boolean | `false` | milestone 完成时自动创建 pull request。要求 `auto_push: true` 且已安装认证 `gh` CLI |
 | `pr_target_branch` | string | （main branch） | 自动创建 PR 的目标分支，例如 `develop`、`qa`。未设置时默认回退到 `main_branch` |
 
-`git.pre_merge_check` 和 `git.commit_type` 没有任何作用。GSD 从未运行过该检查（team 模式下也没有），提交类型始终自动推断。如果偏好文件中仍有这两项，GSD 会保留原值，并在启动时显示提示。你可以删除它们。如需在合并前检查更改，请使用 CI 或分支保护；`verification_commands` 在 task 完成后运行，而不是在合并前。
+`git.pre_merge_check` 和 `git.commit_type` 没有任何作用。GSD 从未运行过该检查，team 模式下也没有。GSD 根据标题和可选的摘要推断 task 提交的类型。如果偏好文件设置了其中一项，GSD 会在启动时显示警告。布尔值 `pre_merge_check: false` 例外：它本来就表示“关闭”，因此不会显示警告。用 `/gsd prefs` 保存时会保留普通的值，例如 `true`、`auto`、命令或有效的提交类型。你可以删除这两项设置。如需在合并前检查更改，请使用 CI 或分支保护；`verification_commands` 在 task 完成后运行，而不是在合并前。
 
 #### `git.worktree_post_create`
 

@@ -923,7 +923,7 @@ git:
 | `auto_pr` | boolean | `false` | Automatically create a pull request when a milestone completes. Requires `auto_push: true` and `gh` CLI installed and authenticated |
 | `pr_target_branch` | string | (main branch) | Target branch for auto-created PRs (e.g. `develop`, `qa`). Defaults to `main_branch` if not set |
 
-`git.pre_merge_check` and `git.commit_type` have no effect. GSD never ran the check, not even in team mode, and always infers the commit type. If your preferences file still has them, GSD keeps the values and shows a message at start. You can remove them. Use CI or branch protection to check changes before a merge; `verification_commands` run after tasks, not before the merge.
+`git.pre_merge_check` and `git.commit_type` have no effect. GSD never ran the check, not even in team mode. GSD infers task commit types from the title and optional summary. If your preferences file sets one of them, GSD shows a warning at start. The exception is the boolean `pre_merge_check: false`: it gives no warning, because it already meant "off". Saving with `/gsd prefs` keeps ordinary values, such as `true`, `auto`, a command or a valid commit type. You can delete both settings. Use CI or branch protection to check changes before a merge; `verification_commands` run after tasks, not before the merge.
 
 #### `git.worktree_post_create`
 

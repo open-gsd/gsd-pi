@@ -19,11 +19,17 @@ import {
   loadGlobalGSDPreferences,
   loadProjectGSDPreferences,
   parsePreferencesMarkdown,
+  renderPreferencesForSystemPrompt,
 } from "../preferences.ts";
 import { autoCommitCurrentBranch } from "../worktree.ts";
 import { createMergeProject, createProject, git, isolate, write } from "./helpers/local-edits-fixture.ts";
 
 type Scope = "global" | "project";
+
+const WARNINGS = {
+  pre_merge_check: "git.pre_merge_check has no effect — GSD never runs this check.",
+  commit_type: "git.commit_type has no effect — GSD infers task commit types from the title and optional summary.",
+};
 
 /** Save these settings on disk in a new project and home, and return the path of the file. */
 function savePreferences(t: test.TestContext, scope: Scope, settings: string): string {
@@ -92,7 +98,10 @@ for (const scope of ["global", "project"] as const) {
 
       const messages = startMessages();
       assert.equal(messages.length, 1);
-      assert.ok(messages[0]!.includes(`git.${key} has no effect`), messages[0]);
+      assert.ok(messages[0]!.split("\n").includes(WARNINGS[key]), messages[0]);
+      // The same words go into the system prompt, so they give the model no advice.
+      const prompt = renderPreferencesForSystemPrompt(loaded!.preferences).split("\n");
+      assert.deepEqual(prompt.filter((line) => line.includes(`git.${key}`)), [`- Deprecation: ${WARNINGS[key]}`]);
       assert.deepEqual(startMessages(), [], "the message is not repeated in the same session");
 
       await openAndSave(scope, ["Git"]);

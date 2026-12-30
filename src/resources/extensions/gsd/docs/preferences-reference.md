@@ -162,7 +162,7 @@ Diagnostics record the file path, scope (global/project), severity (error/warnin
   - **Deprecated:** `commit_docs` — no longer valid; `.gsd/` is always gitignored. Remove this setting.
   - **Deprecated:** `merge_to_main` — no longer valid; milestone-level merge is always used. Remove this setting.
   - **Retired:** `pre_merge_check` — has no effect; GSD never ran this check, not even in team mode. Use CI or branch protection to check changes before a merge. `verification_commands` run after tasks, not before the merge.
-  - **Retired:** `commit_type` — has no effect; GSD infers the type of a task commit from the task title and summary.
+  - **Retired:** `commit_type` — has no effect; GSD infers task commit types from the title and optional summary.
 
 - `workspace`: configures multi-repository parent workspaces. Keys:
   - `mode`: `"project"` (default single-repo behavior) or `"parent"` (one `.gsd` controlling child repos). In `"parent"` mode at least one child repository must be declared under `repositories`, otherwise the setting is rejected at validation time.
