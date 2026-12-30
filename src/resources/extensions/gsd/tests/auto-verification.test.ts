@@ -7,6 +7,8 @@ import {
 	_routeHostTechnicalFailureForTest,
 	runPostUnitVerification,
 } from "../auto-verification.ts";
+import { AutoSession } from "../auto/session.ts";
+import type { RecordTaskTechnicalVerdictInput } from "../task-verification-domain-operation.ts";
 import { DEFAULT_COMMAND_TIMEOUT_MS } from "../constants.ts";
 import { closeDatabase, insertMilestone, insertSlice, insertTask, openDatabase } from "../gsd-db.ts";
 import { describeHostVerificationRationale } from "../verification-verdict.ts";
@@ -317,6 +319,66 @@ test("non-blocker failed attempt still throws at the verify gate (#2148)", async
 	);
 });
 
+test("a blocking runtime error fails verification even when the command passed", async (t) => {
+	const basePath = makeTempRepo("gsd-verify-runtime-");
+	t.after(() => cleanup(basePath));
+	openDatabase(":memory:");
+	t.after(() => closeDatabase());
+	const s = new AutoSession();
+	s.basePath = basePath;
+	s.currentUnit = { type: "execute-task", id: "M001/S01/T01", startedAt: Date.now() };
+	const notices: string[] = [];
+	const stderr: string[] = [];
+	t.mock.method(process.stderr, "write", (chunk: string) => { stderr.push(chunk); return true; });
+	const record = t.mock.fn((_input: RecordTaskTechnicalVerdictInput) => ({
+		verdictId: "verdict-1", evidenceId: "evidence-1",
+	}));
+	const outcome = await runPostUnitVerification({
+		s,
+		ctx: { ui: { notify: (message: string) => notices.push(message) } },
+		pi: {},
+		taskAuthority: {
+			readLatestTaskAttempt: () => ({
+				attemptId: "attempt-1", resultId: "result-1", state: "settled", outcome: "succeeded", nextStage: "verify",
+			}),
+			readTaskTechnicalVerdict: () => null,
+			recordTaskTechnicalVerdict: record,
+			routeTaskFailure: () => ({ action: "remediate", status: "applied", recoveryActionId: "ra-1" }),
+		},
+		runVerificationGate: () => ({
+			passed: false,
+			checks: [{ command: "npm test", exitCode: 0, stdout: "", stderr: "", durationMs: 1 }],
+			runtimeErrors: [
+				{ source: "browser", severity: "warning", blocking: false, message: "deprecated API" },
+				{ source: "bg-shell", severity: "crash", blocking: true, message: "[pre\x1b[2Jview] exitCode=23 errors: port\n\tbusy\x07" },
+			],
+			discoverySource: "task-plan",
+			timestamp: Date.now(),
+		}),
+	} as never, async () => assert.fail("should retry"));
+
+	assert.equal(outcome, "retry");
+	assert.equal(s.pendingVerificationRetry?.attempt, 1);
+	const input = record.mock.calls[0].arguments[0];
+	assert.equal(input.verdict, "fail");
+	for (const marker of ["FAILED —", "auto-fix attempt 1/2"]) {
+		await t.test(`the ${marker} notice names the job and its error`, () => {
+			const notice = notices.find((message) => message.includes(marker)) ?? "";
+			assert.match(notice, /\[preview\] exitCode=23 errors: port busy/);
+			assert.doesNotMatch(notice, /deprecated API|\x1b\[2J|\x07/);
+		});
+	}
+	await t.test("stderr also shows the runtime error on one safe line", () => {
+		assert.match(stderr.join(""), /\[preview\] exitCode=23 errors: port busy\n/);
+	});
+	await t.test("host evidence has no failing exit code for a passing command", () => {
+		assert.equal(Object.hasOwn(input.evidence, "exitCode"), false);
+		assert.deepEqual(input.evidence.environment.checks, [
+			{ command: "npm test", exitCode: 0, durationMs: 1, verdict: "pass" },
+		]);
+	});
+});
+
 test("identical gate failures count 1/2, then 2/2, then exhaust into a durable abort (#1971)", async (t) => {
 	const basePath = makeTempRepo("gsd-auto-fix-retry-bound-");
 	t.after(() => cleanup(basePath));
@@ -324,6 +386,7 @@ test("identical gate failures count 1/2, then 2/2, then exhaust into a durable a
 	t.after(() => closeDatabase());
 	const notifications: string[] = [];
 	let routeCalls = 0;
+	let recordedExitCode: number | undefined;
 	let attemptNumber = 0;
 	let paused = false;
 	const session = {
@@ -345,10 +408,10 @@ test("identical gate failures count 1/2, then 2/2, then exhaust into a durable a
 			nextStage: "verify",
 		}),
 		readTaskTechnicalVerdict: () => null,
-		recordTaskTechnicalVerdict: () => ({
-			verdictId: `verdict-${attemptNumber}`,
-			evidenceId: `evidence-${attemptNumber}`,
-		}),
+		recordTaskTechnicalVerdict: (input: RecordTaskTechnicalVerdictInput) => {
+			recordedExitCode = input.evidence.exitCode;
+			return { verdictId: `verdict-${attemptNumber}`, evidenceId: `evidence-${attemptNumber}` };
+		},
 		invalidateTaskTechnicalPass: () => { throw new Error("must not invalidate"); },
 		routeTaskFailure: () => {
 			routeCalls++;
@@ -369,7 +432,7 @@ test("identical gate failures count 1/2, then 2/2, then exhaust into a durable a
 			passed: false,
 			checks: [{
 				command: "npm test",
-				exitCode: 1,
+				exitCode: 7,
 				stdout: "",
 				stderr: "Cannot find module './later-task-module'",
 				durationMs: 10,
@@ -383,6 +446,9 @@ test("identical gate failures count 1/2, then 2/2, then exhaust into a durable a
 
 	attemptNumber = 1;
 	assert.equal(await runGate(), "retry");
+	assert.equal(recordedExitCode, 7);
+	assert.ok(notifications.some((message) => message.includes("FAILED — npm test")));
+	assert.ok(notifications.some((message) => message.includes("Verification failed (npm test)")));
 	assert.ok(
 		notifications.some((message) => message.includes("auto-fix attempt 1/")),
 		`first failure must announce attempt 1, got: ${JSON.stringify(notifications)}`,
