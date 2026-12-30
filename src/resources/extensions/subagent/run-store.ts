@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { randomInt } from "node:crypto";
 import { getAgentDir } from "@gsd/pi-coding-agent";
+import type { SubagentSelection, SubagentModelSelection } from "./launch.js";
 
 export type SubagentRunMode = "single" | "parallel" | "chain";
 export type SubagentRunStatus = "queued" | "running" | "succeeded" | "failed" | "interrupted";
@@ -27,6 +28,8 @@ export interface SubagentChildArtifact {
 	stopReason?: string;
 	model?: string;
 	reportedModel?: string;
+	modelSelection?: SubagentModelSelection;
+	thinkingSelection?: SubagentSelection;
 	thinking?: string;
 	usage?: {
 		input: number;
@@ -206,7 +209,7 @@ export function createInitialRunRecord(input: {
 	mode: SubagentRunMode;
 	contextMode: "fresh" | "fork";
 	cwd: string;
-	children: Array<{ agent: string; trackingName?: string; task: string; cwd?: string; thinking?: string }>;
+	children: Array<{ agent: string; trackingName?: string; task: string; cwd?: string; thinking?: string; modelSelection?: SubagentModelSelection; thinkingSelection?: SubagentSelection }>;
 	now?: string;
 }): SubagentRunRecord {
 	const now = input.now ?? new Date().toISOString();
@@ -226,6 +229,8 @@ export function createInitialRunRecord(input: {
 			task: child.task,
 			cwd: child.cwd,
 			thinking: child.thinking,
+			...(child.modelSelection ? { modelSelection: child.modelSelection } : {}),
+			...(child.thinkingSelection ? { thinkingSelection: child.thinkingSelection } : {}),
 			status: "queued",
 		})),
 	};

@@ -61,6 +61,27 @@ Optional fields:
 | `background` | all modes | Return immediately and persist progress for later `status` checks |
 | `isolated` | launch | Run through the configured filesystem isolation backend before merging patches back |
 
+## Model and effort selection
+
+An explicit tool-call `model` override takes precedence over the agent's
+frontmatter `model`. Write `model: inherit` in an agent's Markdown frontmatter
+to remove its model pin, equivalently to omitting the field. This marker is
+for agent definitions, not a literal model name or an override parameter.
+Project definitions still shadow same-name user definitions in the default
+`both` scope; explicit `user` scope still reaches user definitions.
+
+An unpinned role can be given a per-task model by the dispatcher. GSD's
+configured subagent model preference guides that choice by complexity;
+without an explicit model flag, the child resolves its own defaults. The
+marker alone does not guarantee a particular provider, model or effort.
+Existing bundled role pins are unchanged.
+
+Run status distinguishes a dispatch override, a frontmatter request, and
+the child's default selection. The observed model ID comes from a child
+assistant message; before such a message arrives it is unknown. A thinking
+level shown as a request is not evidence that the provider accepted that
+level. The records do not infer a benchmark-optimal choice or entitlement.
+
 ## Child Tools And Session Evidence
 
 Print children now use the agent's `tools` list to select GSD tools. The launcher passes this list as `--tools`. If your custom agent relied on an unlisted tool, add it to the list. Omit the field or include `*` anywhere in the list for the default set. Use `tools: []` to offer no GSD tools.

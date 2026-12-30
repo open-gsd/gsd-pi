@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, before, describe, it } from "node:test";
+import { afterEach, before, describe, it } from "node:test";
 
 import { initTheme } from "@gsd/pi-coding-agent";
 import { stripAnsi } from "@gsd/pi-coding-agent/utils/ansi.js";
@@ -205,11 +205,43 @@ describe("status action carries the run record to the renderer (#2928)", () => {
 	const savedAgentDir = process.env.GSD_CODING_AGENT_DIR;
 	let dir: string | undefined;
 
-	after(() => {
+	afterEach(() => {
 		if (dir) rmSync(dir, { recursive: true, force: true });
 		dir = undefined;
 		if (savedAgentDir === undefined) delete process.env.GSD_CODING_AGENT_DIR;
 		else process.env.GSD_CODING_AGENT_DIR = savedAgentDir;
+	});
+
+	it("preserves persisted legacy thinking when optional selection metadata is malformed", async () => {
+		dir = mkdtempSync(join(tmpdir(), "gsd-subagent-thinking-"));
+		process.env.GSD_CODING_AGENT_DIR = dir;
+		const record = createInitialRunRecord({
+			runId: "run-thinking-fallback",
+			mode: "parallel",
+			contextMode: "fresh",
+			cwd: dir,
+			children: [{ agent: "malformed", task: "inspect" }, { agent: "legacy", task: "inspect" }, { agent: "valid", task: "inspect" }],
+		});
+		record.status = "succeeded";
+		record.children = [
+			{ ...record.children[0], status: "succeeded", model: "fixture-model", thinking: "high", thinkingSelection: { source: "invalid" } as any },
+			{ ...record.children[1], status: "succeeded", model: "fixture-model", thinking: "medium" },
+			{ ...record.children[2], status: "succeeded", model: "fixture-model", thinking: "low", thinkingSelection: { source: "role-frontmatter", requested: "low" } },
+		];
+		new SubagentRunStore().create(record);
+		const result: any = await tool.execute("thinking-status", { action: "status", runId: record.runId },
+			undefined, undefined, { cwd: dir, hasUI: false });
+		for (const text of [
+			result.content[0].text,
+			renderComponent(tool.renderResult(result, { expanded: true }, fakeTheme)),
+			renderComponent(tool.renderResult(result, { expanded: false }, fakeTheme)),
+		]) {
+			assert.match(text, /selection: fixture-model · high/, "invalid optional provenance does not discard the legacy thinking value");
+			assert.equal([...text.matchAll(/thinking: medium/g)].length, 1, "legacy-only thinking remains exactly one separate line");
+			assert.doesNotMatch(text, /fixture-model · medium/, "legacy-only thinking is not duplicated inline");
+			assert.match(text, /thinking request: low \(role frontmatter\)/, "valid provenance takes priority");
+			assert.doesNotMatch(text, /thinking: low|fixture-model · low/, "valid provenance is not duplicated");
+		}
 	});
 
 	it("status returns the snapshot in details while the content text stays the model-facing dump", async () => {

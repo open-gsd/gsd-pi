@@ -6,6 +6,7 @@
  */
 
 import { formatDuration } from "../shared/format-utils.js";
+import type { SubagentSelection, SubagentModelSelection } from "./launch.js";
 
 export interface WorkerEntry {
   id: string;
@@ -23,6 +24,8 @@ export interface WorkerEntry {
   model?: string;
   /** Provider-reported model, when it differs from the requested one (#2396) */
   reportedModel?: string;
+  modelSelection?: SubagentModelSelection;
+  thinkingSelection?: SubagentSelection;
   /** Requested thinking level (#2396) */
   thinking?: string;
   /** When the worker reached a terminal state (#2396) */
@@ -36,12 +39,28 @@ export interface WorkerEntry {
 export interface WorkerIdentityFields {
   model?: string;
   reportedModel?: string;
+  modelSelection?: SubagentModelSelection;
+  thinkingSelection?: SubagentSelection;
   thinking?: string;
   startedAt?: number;
   completedAt?: number;
 }
 
 export type WorkerIdentityState = "running" | "completed" | "failed";
+
+/** Persisted records can predate this optional metadata; don't infer a source from malformed values. */
+function selectionSourceLabel(selection: SubagentSelection | undefined): string | undefined {
+  switch (selection?.source) {
+    case "dispatch-override":
+      return typeof selection.requested === "string" && selection.requested ? "dispatch override" : undefined;
+    case "role-frontmatter":
+      return typeof selection.requested === "string" && selection.requested ? "role frontmatter" : undefined;
+    case "child-default":
+      return selection.requested === undefined ? "child default" : undefined;
+    default:
+      return undefined;
+  }
+}
 
 /**
  * Format the model/thinking tokens for a worker: `model · thinking`, or
@@ -51,7 +70,12 @@ export type WorkerIdentityState = "running" | "completed" | "failed";
  */
 export function formatWorkerModelTokens(fields: WorkerIdentityFields): string {
   const parts: string[] = [];
-  if (fields.model) {
+  const modelSource = selectionSourceLabel(fields.modelSelection);
+  if (fields.modelSelection && modelSource) {
+    const source = modelSource;
+    parts.push(fields.modelSelection.requested ? `model request: ${fields.modelSelection.requested} (${source})` : `model: ${source}`);
+    if (typeof fields.modelSelection.observed === "string" && fields.modelSelection.observed) parts.push(`observed: ${fields.modelSelection.observed}`);
+  } else if (fields.model) {
     parts.push(
       fields.reportedModel && fields.reportedModel !== fields.model
         ? `${fields.model} ← ${fields.reportedModel}`
@@ -60,7 +84,13 @@ export function formatWorkerModelTokens(fields: WorkerIdentityFields): string {
   } else if (fields.reportedModel) {
     parts.push(fields.reportedModel);
   }
-  if (fields.thinking) parts.push(fields.thinking);
+  const thinkingSource = selectionSourceLabel(fields.thinkingSelection);
+  if (fields.thinkingSelection && thinkingSource) {
+    const source = thinkingSource;
+    parts.push(fields.thinkingSelection.requested
+      ? `thinking request: ${fields.thinkingSelection.requested} (${source})`
+      : `thinking: ${source}`);
+  } else if (fields.thinking) parts.push(fields.thinking);
   return parts.join(" · ");
 }
 
@@ -110,7 +140,7 @@ export function registerWorker(
   index: number,
   batchSize: number,
   batchId: string,
-  identity?: { model?: string; thinking?: string },
+  identity?: WorkerIdentityFields,
 ): string {
   const id = `worker-${++workerIdCounter}`;
   activeWorkers.set(id, {
@@ -124,6 +154,8 @@ export function registerWorker(
     batchId,
     ...(identity?.model !== undefined ? { model: identity.model } : {}),
     ...(identity?.thinking !== undefined ? { thinking: identity.thinking } : {}),
+    ...(identity?.modelSelection ? { modelSelection: identity.modelSelection } : {}),
+    ...(identity?.thinkingSelection ? { thinkingSelection: identity.thinkingSelection } : {}),
   });
   return id;
 }
@@ -137,6 +169,8 @@ export function updateWorkerIdentity(id: string, identity: WorkerIdentityFields)
   if (!entry) return;
   if ("model" in identity) entry.model = identity.model;
   if ("reportedModel" in identity) entry.reportedModel = identity.reportedModel;
+  if ("modelSelection" in identity) entry.modelSelection = identity.modelSelection;
+  if ("thinkingSelection" in identity) entry.thinkingSelection = identity.thinkingSelection;
   if ("thinking" in identity) entry.thinking = identity.thinking;
 }
 

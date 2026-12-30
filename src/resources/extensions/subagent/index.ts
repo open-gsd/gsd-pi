@@ -52,6 +52,9 @@ import {
 	createSubagentLaunchPlan,
 	isSubagentChildProcess,
 	resolveSubagentProjectRoot,
+	resolveSubagentSelections,
+	type SubagentSelection,
+	type SubagentModelSelection,
 	type SubagentContextMode,
 	type SubagentSessionArgs,
 } from "./launch.js";
@@ -314,6 +317,8 @@ interface SingleResult {
 	model?: string;
 	/** Provider-reported model when it differs from the requested `model` (#2396) */
 	reportedModel?: string;
+	modelSelection?: SubagentModelSelection;
+	thinkingSelection?: SubagentSelection;
 	thinking?: string;
 	/** When this child started executing (#2396) */
 	startedAt?: number;
@@ -430,6 +435,7 @@ function processSubagentEventLine(
 			}
 			const reportedModel = typeof msg.model === "string" ? msg.model.trim() : "";
 			if (reportedModel) {
+				if (currentResult.modelSelection) currentResult.modelSelection.observed = reportedModel;
 				if (!currentResult.model) currentResult.model = reportedModel;
 				else currentResult.reportedModel = currentResult.model === reportedModel ? undefined : reportedModel;
 			}
@@ -637,6 +643,8 @@ function resultToChildArtifact(result: SingleResult, index: number, cwd?: string
 		stopReason: result.stopReason,
 		model: result.model,
 		reportedModel: result.reportedModel,
+		...(result.modelSelection ? { modelSelection: result.modelSelection } : {}),
+		...(result.thinkingSelection ? { thinkingSelection: result.thinkingSelection } : {}),
 		...(result.thinking !== undefined ? { thinking: result.thinking } : {}),
 		usage: result.usage,
 		merge: result.mergeResult
@@ -668,14 +676,6 @@ export function markMissingFinalResponse(result: SingleResult): void {
 	const diagnostic = `Subagent produced no valid final response (child exited 0; ${detail}).`;
 	result.errorMessage = result.errorMessage ? `${result.errorMessage}\n${diagnostic}` : diagnostic;
 	result.stderr = result.stderr || diagnostic;
-}
-
-function effectiveThinkingForAgent(
-	agents: AgentConfig[],
-	agentName: string,
-	thinkingOverride?: string,
-): string | undefined {
-	return thinkingOverride ?? agents.find((a) => a.name === agentName)?.thinking;
 }
 
 function formatAgentLabel(agent: string, trackingName?: string): string {
@@ -895,9 +895,14 @@ function runRecordChildMetaLines(child: NonNullable<ReturnType<SubagentRunStore[
 	const modelIdentity = formatWorkerModelTokens({
 		model: child.model,
 		reportedModel: child.reportedModel,
+		modelSelection: child.modelSelection,
+		thinkingSelection: child.thinkingSelection,
+		// Let malformed optional metadata fall back to the recorded legacy
+		// value, without duplicating the separate legacy-only line below.
+		thinking: child.thinkingSelection ? child.thinking : undefined,
 	});
-	if (modelIdentity) lines.push(`  model: ${modelIdentity}`);
-	if (child.thinking) lines.push(`  thinking: ${child.thinking}`);
+	if (modelIdentity) lines.push(`  ${child.modelSelection || child.thinkingSelection ? "selection" : "model"}: ${modelIdentity}`);
+	if (child.thinking && !child.thinkingSelection) lines.push(`  thinking: ${child.thinking}`);
 	// #2973: resumability must be stated, not inferred from an omitted field —
 	// including a recorded session file that has vanished from disk.
 	if (child.sessionFile) {
@@ -1039,7 +1044,8 @@ async function runSingleAgent(
 			thinking: thinkingOverride,
 		};
 	}
-	const effectiveThinking = thinkingOverride ?? agent.thinking;
+	const selections = resolveSubagentSelections(agent, modelOverride, thinkingOverride);
+	const effectiveThinking = selections.thinkingSelection.requested;
 
 	// GSD phase guard: block agents that conflict with the active GSD phase
 	if (agent.conflictsWith && agent.conflictsWith.length > 0) {
@@ -1076,7 +1082,8 @@ async function runSingleAgent(
 		messages: [],
 		stderr: "",
 		usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, contextTokens: 0, turns: 0 },
-		model: modelOverride ?? agent.model,
+		model: selections.modelSelection.requested,
+		...selections,
 		thinking: effectiveThinking,
 		startedAt: Date.now(),
 		step,
@@ -1301,7 +1308,8 @@ export async function runSingleAgentInCmuxSplit(
 	if (!agent) {
 		return runSingleAgent(defaultCwd, agents, agentName, task, cwd, step, signal, onUpdate, makeDetails, options);
 	}
-	const effectiveThinking = thinkingOverride ?? agent.thinking;
+	const selections = resolveSubagentSelections(agent, modelOverride, thinkingOverride);
+	const effectiveThinking = selections.thinkingSelection.requested;
 
 	let tmpPromptDir: string | null = null;
 	let tmpPromptPath: string | null = null;
@@ -1324,7 +1332,8 @@ export async function runSingleAgentInCmuxSplit(
 		messages: [],
 		stderr: "",
 		usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, contextTokens: 0, turns: 0 },
-		model: modelOverride ?? agent.model,
+		model: selections.modelSelection.requested,
+		...selections,
 		thinking: effectiveThinking,
 		startedAt: Date.now(),
 		step,
@@ -1868,20 +1877,21 @@ export default function (pi: ExtensionAPI) {
 					: hasTasks
 						? taskParams[index]?.cwd
 						: params.cwd;
+				const selections = resolveSubagentSelections(
+					agents.find((candidate) => candidate.name === agent),
+					hasChain ? chainParams[index]?.model || params.model
+						: hasTasks ? taskParams[index]?.model || params.model : params.model,
+					hasChain ? chainParams[index]?.thinking ?? params.thinking
+						: hasTasks ? taskParams[index]?.thinking ?? params.thinking : params.thinking,
+				);
+
 				return {
 					agent,
 					trackingName: dispatchTrackingNames[index],
 					task: dispatchTasks[index] ?? "",
 					cwd: resolveSubagentWorktreeCwd(ctx.cwd, rawCwd),
-					thinking: effectiveThinkingForAgent(
-						agents,
-						agent,
-						hasChain
-							? chainParams[index]?.thinking ?? params.thinking
-							: hasTasks
-								? taskParams[index]?.thinking ?? params.thinking
-								: params.thinking,
-					),
+					...selections,
+					thinking: selections.thinkingSelection.requested,
 				};
 			});
 			try {
@@ -1997,7 +2007,7 @@ export default function (pi: ExtensionAPI) {
 				failureSignal: AbortSignal | undefined,
 			): SingleResult => {
 				const message = errorMessageFor(err);
-				const dispatchIndex = dispatchAgents.findIndex((dispatchAgent, index) =>
+				const dispatchIndex = trackingName !== undefined ? dispatchTrackingNames.indexOf(trackingName) : dispatchAgents.findIndex((dispatchAgent, index) =>
 					dispatchAgent === agent && dispatchTasks[index] === task
 				);
 				return {
@@ -2012,6 +2022,7 @@ export default function (pi: ExtensionAPI) {
 					stopReason: failureSignal?.aborted ? "aborted" : "error",
 					errorMessage: message,
 					thinking: dispatchIndex >= 0 ? dispatchChildren[dispatchIndex]?.thinking : undefined,
+					...(dispatchIndex >= 0 ? { modelSelection: dispatchChildren[dispatchIndex]?.modelSelection, thinkingSelection: dispatchChildren[dispatchIndex]?.thinkingSelection } : {}),
 					...(step !== undefined ? { step } : {}),
 				};
 			};
@@ -2216,7 +2227,7 @@ export default function (pi: ExtensionAPI) {
 				const workerIdentities = taskParams.map((t) => {
 					const taskAgent = agents.find((a) => a.name === t.agent);
 					return {
-						model: t.model || params.model || taskAgent?.model,
+						...resolveSubagentSelections(taskAgent, t.model || params.model, t.thinking ?? params.thinking),
 						thinking: t.thinking ?? params.thinking ?? taskAgent?.thinking,
 					};
 				});
@@ -2233,7 +2244,9 @@ export default function (pi: ExtensionAPI) {
 						stderr: "",
 						usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, contextTokens: 0, turns: 0 },
 						// Identity is known before the child's first event; timing starts at execution
-						...(workerIdentities[i].model !== undefined ? { model: workerIdentities[i].model } : {}),
+						...(workerIdentities[i].modelSelection.requested !== undefined ? { model: workerIdentities[i].modelSelection.requested } : {}),
+						modelSelection: workerIdentities[i].modelSelection,
+						thinkingSelection: workerIdentities[i].thinkingSelection,
 						...(workerIdentities[i].thinking !== undefined ? { thinking: workerIdentities[i].thinking } : {}),
 					};
 				}
@@ -2262,11 +2275,13 @@ export default function (pi: ExtensionAPI) {
 				const results = await mapWithConcurrencyLimit(taskParams, MAX_CONCURRENCY, async (t, index) => {
 					const taskModel = t.model || params.model;
 					const taskThinking = t.thinking ?? params.thinking;
-					const workerId = registerWorker(t.agent, t.task, index, batchSize, batchId, workerIdentities[index]);
+					const workerId = registerWorker(t.agent, t.task, index, batchSize, batchId, { ...workerIdentities[index], model: workerIdentities[index].modelSelection.requested });
 					const syncWorkerIdentity = (result: SingleResult) => {
 						updateWorkerIdentity(workerId, {
 							...(result.model !== undefined ? { model: result.model } : {}),
 							reportedModel: result.reportedModel,
+							modelSelection: result.modelSelection,
+							thinkingSelection: result.thinkingSelection,
 							...(result.thinking !== undefined ? { thinking: result.thinking } : {}),
 						});
 					};

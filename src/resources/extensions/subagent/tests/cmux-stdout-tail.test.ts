@@ -12,6 +12,7 @@ import { afterEach, describe, it } from "node:test";
 
 import { runSingleAgentInCmuxSplit } from "../index.js";
 import type { AgentConfig } from "../agents.js";
+import type { SubagentModelSelection, SubagentSelection } from "../launch.js";
 import type { CmuxClient } from "../../cmux/index.js";
 
 function makeAgent(dir: string): AgentConfig {
@@ -43,7 +44,7 @@ interface ScenarioPaths {
 }
 
 interface ScenarioResult {
-	result: { exitCode: number; messages: unknown[]; usage: { input: number }; model?: string; reportedModel?: string };
+	result: { exitCode: number; messages: unknown[]; usage: { input: number }; model?: string; reportedModel?: string; modelSelection?: SubagentModelSelection; thinkingSelection?: SubagentSelection };
 	paths: ScenarioPaths;
 	banked: BankedSnapshot[];
 	updates: ObservedUpdate[];
@@ -198,6 +199,8 @@ describe("cmux-split stdout tailing", () => {
 		assert.equal(result.usage.input, 100);
 		assert.equal(result.model, "requested-model");
 		assert.equal(result.reportedModel, "provider-model");
+		assert.deepEqual(result.modelSelection, {source:"dispatch-override",requested:"requested-model",observed:"provider-model"});
+		assert.deepEqual(result.thinkingSelection, {source:"child-default"});
 		assert.equal(updates[0]!.totalInput, 100);
 		assert.equal(Math.max(...banked.map((s) => s.usage.input)), 100, "reconciled snapshots never exceed the real cumulative usage");
 	});

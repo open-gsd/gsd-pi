@@ -401,10 +401,13 @@ describe("subagent usage reconciliation into the parent session", () => {
 
 		assert.equal(result.details.results[0].model, "requested-model");
 		assert.equal(result.details.results[0].reportedModel, "test-model");
-		assert.match(renderCard(tool, result), /requested-model ← test-model/);
+		assert.deepEqual(result.details.results[0].modelSelection, {
+			source: "dispatch-override", requested: "requested-model", observed: "test-model",
+		});
+		assert.match(renderCard(tool, result), /model request: requested-model \(dispatch override\) · observed: test-model/);
 		assert.match(
 			renderCard(tool, { ...result, details: { ...result.details, mode: "single" } }),
-			/requested-model ← test-model/,
+			/model request: requested-model \(dispatch override\) · observed: test-model/,
 		);
 		assert.match(
 			renderCard(tool, {
@@ -415,7 +418,7 @@ describe("subagent usage reconciliation into the parent session", () => {
 					results: [{ ...result.details.results[0], step: 1 }],
 				},
 			}),
-			/requested-model ← test-model/,
+			/model request: requested-model \(dispatch override\) · observed: test-model/,
 		);
 		assert.ok(
 			liveIdentities.some(
@@ -431,8 +434,11 @@ describe("subagent usage reconciliation into the parent session", () => {
 		);
 		assert.equal(storedRun?.children[0]?.model, "requested-model");
 		assert.equal(storedRun?.children[0]?.reportedModel, "test-model");
+		assert.deepEqual(storedRun?.children[0]?.modelSelection, {
+			source: "dispatch-override", requested: "requested-model", observed: "test-model",
+		});
 		const statusResult = await execute({ action: "status", runId: storedRun?.runId });
-		assert.match(statusResult.content[0].text, /model: requested-model ← test-model/);
+		assert.match(statusResult.content[0].text, /selection: model request: requested-model \(dispatch override\) · observed: test-model/);
 
 		const matchingResult = await execute({
 			agent: "usage-emitter",
@@ -454,13 +460,15 @@ describe("subagent usage reconciliation into the parent session", () => {
 		});
 
 		assert.equal(result.details.results[0].reportedModel, undefined);
-		assert.doesNotMatch(renderCard(tool, result), /←/);
+		assert.match(renderCard(tool, result), /model request: requested-model \(dispatch override\) · observed: requested-model/);
+		assert.doesNotMatch(renderCard(tool, result), /observed: fallback-model/);
 		const storedRun = new SubagentRunStore().list().find((record) =>
 			record.children.some((child) => child.task === "return to requested model")
 		);
 		assert.equal(storedRun?.children[0]?.reportedModel, undefined);
 		const statusResult = await execute({ action: "status", runId: storedRun?.runId });
-		assert.doesNotMatch(statusResult.content[0].text, /←/);
+		assert.match(statusResult.content[0].text, /selection: model request: requested-model \(dispatch override\) · observed: requested-model/);
+		assert.doesNotMatch(statusResult.content[0].text, /observed: fallback-model/);
 	});
 
 	it("clears a failed attempt's provider model when a retry emits no events", async () => {
