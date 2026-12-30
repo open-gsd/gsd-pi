@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { appRoot, webPidFilePath as defaultWebPidFilePath } from './app-paths.js'
+import { checkStoredProcess, processScope, processStartIdentity, readProcessStart } from './resources/extensions/gsd/process-start-identity.js'
 
 const DEFAULT_HOST = '127.0.0.1'
 const DEFAULT_PACKAGE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -143,6 +144,9 @@ export interface WebInstanceEntry {
   url: string
   cwd: string
   startedAt: string
+  /** Start identity of the server process and the scope of its number. Missing in records of older versions. */
+  processStartIdentity?: string | null
+  processScope?: string | null
 }
 
 export type WebInstanceRegistry = Record<string, WebInstanceEntry>
@@ -151,7 +155,9 @@ const WEB_INSTANCES_PATH = join(appRoot, 'web-instances.json')
 
 export function readInstanceRegistry(registryPath = WEB_INSTANCES_PATH): WebInstanceRegistry {
   try {
-    return JSON.parse(readFileSync(registryPath, 'utf8')) as WebInstanceRegistry
+    const registry = JSON.parse(readFileSync(registryPath, 'utf8')) as WebInstanceRegistry
+    // An entry without a process number names no server.
+    return Object.fromEntries(Object.entries(registry).filter(([, entry]) => Number.isInteger(entry?.pid)))
   } catch {
     return {}
   }
@@ -177,15 +183,36 @@ export function unregisterInstance(cwd: string, registryPath = WEB_INSTANCES_PAT
   writeInstanceRegistry(registry, registryPath)
 }
 
-function killPid(pid: number, killFn: (pid: number, signal: string | number) => void = process.kill): 'killed' | 'already-dead' | { error: string } {
+/** Stop the saved process only if it is still the web server that GSD started. */
+function stopSavedProcess(
+  pid: number,
+  entry: WebInstanceEntry | undefined,
+  killFn: (pid: number, signal: string | number) => void = process.kill,
+): 'killed' | 'already-dead' | 'unverified' | { error: string } {
+  const isGone = (error: unknown) => (error as NodeJS.ErrnoException | null)?.code === 'ESRCH'
+  try {
+    killFn(pid, 0)
+  } catch (error) {
+    if (isGone(error)) return 'already-dead'
+    // The process exists but refuses the probe. The check below decides.
+  }
+  const match = entry
+    ? checkStoredProcess(entry.processStartIdentity, readProcessStart(pid, true), entry.processScope, entry.startedAt)
+    : 'unknown'
+  if (match === 'another') return 'already-dead'
+  if (match === 'unknown') return 'unverified'
   try {
     killFn(pid, 'SIGTERM')
     return 'killed'
   } catch (error) {
-    const isAlreadyDead = error instanceof Error && 'code' in error && (error as NodeJS.ErrnoException).code === 'ESRCH'
-    if (isAlreadyDead) return 'already-dead'
+    if (isGone(error)) return 'already-dead'
     return { error: error instanceof Error ? error.message : String(error) }
   }
+}
+
+function unverifiedMessage(pid: number, cwd: string): string {
+  return `[gsd] Could not verify that process ${pid} is the web server for ${cwd}, so GSD left it running and kept the record.\n`
+    + `[gsd] If it is your GSD web server, end it yourself. If not, remove the entry for this folder from ${WEB_INSTANCES_PATH}.\n`
 }
 
 export function writePidFile(filePath: string, pid: number): void {
@@ -230,8 +257,14 @@ export function stopWebMode(deps: Pick<WebModeDeps, 'pidFilePath' | 'readPidFile
       return stopLegacyPidFile(deps)
     }
     let stopped = 0
+    let unverified = 0
     for (const [cwd, entry] of entries) {
-      const result = killPid(entry.pid, killFn)
+      const result = stopSavedProcess(entry.pid, entry, killFn)
+      if (result === 'unverified') {
+        stderr.write(unverifiedMessage(entry.pid, cwd))
+        unverified++
+        continue
+      }
       if (result === 'killed') {
         stderr.write(`[gsd] Stopped web server for ${cwd} (pid=${entry.pid})\n`)
         stopped++
@@ -243,12 +276,12 @@ export function stopWebMode(deps: Pick<WebModeDeps, 'pidFilePath' | 'readPidFile
       }
       unregisterInstance(cwd)
     }
-    // Also clean up legacy PID file
+    // Also clean up legacy PID file, unless it may name a process that was left running
     const deletePid = deps.deletePidFile ?? deletePidFile
     const pidFilePath = deps.pidFilePath ?? defaultWebPidFilePath
-    deletePid(pidFilePath)
+    if (unverified === 0) deletePid(pidFilePath)
     stderr.write(`[gsd] Stopped ${stopped} instance${stopped === 1 ? '' : 's'}.\n`)
-    return { ok: true, stoppedCount: stopped }
+    return unverified === 0 ? { ok: true, stoppedCount: stopped } : { ok: false, reason: 'unverified', stoppedCount: stopped }
   }
 
   // ── Stop specific project ──────────────────────────────────────────
@@ -260,7 +293,11 @@ export function stopWebMode(deps: Pick<WebModeDeps, 'pidFilePath' | 'readPidFile
       stderr.write(`[gsd] No web server running for ${resolvedCwd}\n`)
       return { ok: false, reason: 'not-found' }
     }
-    const result = killPid(entry.pid, killFn)
+    const result = stopSavedProcess(entry.pid, entry, killFn)
+    if (result === 'unverified') {
+      stderr.write(unverifiedMessage(entry.pid, resolvedCwd))
+      return { ok: false, reason: 'unverified' }
+    }
     unregisterInstance(resolvedCwd)
     if (result === 'killed') {
       stderr.write(`[gsd] Stopped web server for ${resolvedCwd} (pid=${entry.pid})\n`)
@@ -293,7 +330,16 @@ function stopLegacyPidFile(deps: Pick<WebModeDeps, 'pidFilePath' | 'readPidFile'
 
   stderr.write(`[gsd] Stopping web server (pid=${pid})…\n`)
 
-  const result = killPid(pid, killFn)
+  // The file holds only a number. The newest registry entry with that number has the identity.
+  const entry = Object.values(readInstanceRegistry())
+    .filter((candidate) => candidate.pid === pid && !Number.isNaN(Date.parse(candidate.startedAt)))
+    .sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt))[0]
+  const result = stopSavedProcess(pid, entry, killFn)
+  if (result === 'unverified') {
+    stderr.write(`[gsd] Could not verify that this process is the GSD web server, so GSD left it running and kept the record.\n`)
+    stderr.write(`[gsd] If it is your GSD web server, end it yourself. If not, delete ${pidFilePath}.\n`)
+    return { ok: false, reason: 'unverified' }
+  }
   deletePid(pidFilePath)
   if (result === 'killed') {
     stderr.write(`[gsd] Web server stopped.\n`)
@@ -602,16 +648,22 @@ async function waitForBootReady(url: string, timeoutMs = 180_000, stderr?: Writa
  * If a previous web server instance is registered for the same `cwd`, attempt
  * to kill it and remove its registry entry so the new launch can bind the port
  * cleanly.  This handles the "orphan process" scenario where a prior `gsd --web`
- * was terminated without clean shutdown (e.g. terminal closed).
+ * was terminated without clean shutdown (e.g. terminal closed).  A process that
+ * GSD cannot verify is left running, and the launch continues.
  */
-function cleanupStaleInstance(cwd: string, stderr: WritableLike, registryPath?: string): void {
+function cleanupStaleInstance(cwd: string, stderr: WritableLike, registryPath?: string, killFn?: WebModeDeps['kill']): void {
   const registry = readInstanceRegistry(registryPath)
   const key = resolve(cwd)
   const stale = registry[key]
   if (!stale) return
 
   stderr.write(`[gsd] Cleaning up stale web server for ${key} (pid=${stale.pid}, port=${stale.port})…\n`)
-  const result = killPid(stale.pid)
+  const result = stopSavedProcess(stale.pid, stale, killFn)
+  if (result === 'unverified') {
+    // Keep the record: it is replaced only if the new launch succeeds.
+    stderr.write(`[gsd] Could not verify that process ${stale.pid} is the earlier web server (${stale.url}), so GSD left it running. If it is, end it yourself.\n`)
+    return
+  }
   if (result === 'killed') {
     stderr.write(`[gsd] Killed stale web server (pid=${stale.pid}).\n`)
   } else if (result === 'already-dead') {
@@ -684,7 +736,7 @@ export async function launchWebMode(
   // would tear down a healthy server and leave the project with none. The
   // interlock must have no side effects. (regression guard: see the "refusal
   // does not clean up an existing instance" test)
-  cleanupStaleInstance(options.cwd, stderr, deps.registryPath)
+  cleanupStaleInstance(options.cwd, stderr, deps.registryPath, deps.kill)
 
   const port = options.port ?? await (deps.resolvePort ?? reserveWebPort)(host)
   const authToken = noAuth ? null : randomBytes(32).toString('hex')
@@ -806,6 +858,9 @@ export async function launchWebMode(
     return failure
   }
 
+  // Read the identity right after the start, while the number still belongs to the new host.
+  const hostIdentity = spawnResult.child.pid === undefined ? null : processStartIdentity(spawnResult.child.pid)
+
   const buildBootFailure = (failureReason: string): WebModeLaunchFailure => ({
     mode: 'web',
     ok: false,
@@ -860,7 +915,7 @@ export async function launchWebMode(
       const pidFilePath = deps.pidFilePath ?? defaultWebPidFilePath
       ;(deps.writePidFile ?? writePidFile)(pidFilePath, pid)
       // Register in multi-instance registry
-      registerInstance(options.cwd, { pid, port, url }, deps.registryPath)
+      registerInstance(options.cwd, { pid, port, url, processStartIdentity: hostIdentity, processScope: processScope() }, deps.registryPath)
     }
     const browserUrl = authToken ? `${url}/#token=${authToken}` : url
     try {
