@@ -1,6 +1,7 @@
 import { execFile, execFileSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, isAbsolute, join, resolve } from "node:path";
+import { deleteGitVariables } from "../../shared/git-limits.js";
 import { gsdHome } from "./gsd-home.js";
 
 export interface WorktreeSegment {
@@ -366,9 +367,7 @@ function resolveVerifiedGitCommonDirectory(path: string, workingTreeRoot?: strin
 
 export function gitEnvironmentWithoutInheritedContext() {
   const env = { ...process.env };
-  for (const key of Object.keys(env)) {
-    if (key.startsWith("GIT_")) delete env[key];
-  }
+  deleteGitVariables(env);
   return env;
 }
 

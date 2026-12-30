@@ -257,5 +257,9 @@ if (missingPackages.length > 0) {
 const { registerAgentBundles } = await import('./register-agent-bundles.js')
 await registerAgentBundles()
 
+// Before the first Git command. Only a yes of the user for the project ends this.
+const { startGitLimits } = await import('./resources/shared/git-limits.js')
+startGitLimits()
+
 // Dynamic import defers ESM evaluation — config.js will see PI_PACKAGE_DIR above
 await import('./cli.js')

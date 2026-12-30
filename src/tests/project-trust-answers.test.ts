@@ -13,7 +13,7 @@ import { _createSliceWorktreeForTest } from '../resources/extensions/gsd/slice-p
 import { reportWorkerProjectNotice } from '../resources/extensions/gsd/worker-project-notice.ts'
 import { _resetLogs, peekLogs } from '../resources/extensions/gsd/workflow-logger.ts'
 import { recordSkippedProjectFiles, skippedProjectFiles } from '../resources/shared/project-notice.ts'
-import { protectedProjectFiles } from '../resources/shared/project-trust-files.ts'
+import { BARE_REPOSITORY, protectedProjectFiles, UNCHECKED_GIT } from '../resources/shared/project-trust-files.ts'
 import { answerProjectTrust, decideProjectTrust, projectTrust } from '../resources/shared/project-trust.ts'
 import { handleExtensionUIRequest } from '../headless-ui.ts'
 
@@ -206,6 +206,18 @@ test('headless mode picks none of the answers by itself', () => {
 test('the question names the files and the program that reads by itself', () => {
   assert.match(questionText(['.gsd/settings.json', '.gsd/extensions']), /its own GSD files: \.gsd\/settings\.json, \.gsd\/extensions\n/)
   assert.match(questionText([], 'Cursor'), /^Cursor reads the files of this project by itself/)
+})
+
+test('the question about a Git repository names no GSD files', () => {
+  for (const [name, text] of [[BARE_REPOSITORY, /^This folder is inside a bare Git repository\./], [UNCHECKED_GIT, /^GSD could not check the Git files of this folder\./]] as const) {
+    const alone = questionText([name])
+    assert.match(alone, text)
+    assert.match(alone, /\nWith a no, Git does not use a bare repository here\.$/)
+    assert.equal(/its own GSD files|GSD skips/.test(alone), false, alone)
+    const both = questionText(['.gsd/settings.json', name])
+    assert.match(both, /^This project brings its own GSD files: \.gsd\/settings\.json\n/)
+    assert.match(both, /\nWith a no, GSD skips the project's files\.\nWith a no, Git does not use a bare repository here\.$/)
+  }
 })
 
 test('a worker goes on without a skipped hook, and the parent says it once', { skip: process.platform === 'win32' }, (t) => {

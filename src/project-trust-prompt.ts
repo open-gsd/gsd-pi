@@ -1,7 +1,7 @@
 /** The question whether the user trusts a project, in a terminal before a session starts. */
 import { plainText } from './resources/shared/plain-text.js'
 import { decideProjectTrust, type ProjectTrust, type ProjectTrustFlag } from './resources/shared/project-trust.js'
-import { applyTrustAnswer, protectedProjectFiles } from './resources/shared/project-trust-files.js'
+import { applyTrustAnswer, BARE_REPOSITORY, protectedProjectFiles, UNCHECKED_GIT } from './resources/shared/project-trust-files.js'
 
 /** Providers whose own program reads the files of a project by itself. */
 export const SELF_READING_PROVIDERS: ReadonlyMap<string, string> = new Map([
@@ -24,15 +24,19 @@ type TrustAnswer = typeof TRUST_OPTIONS[number]['value']
 /** The lines above the question. `reader` is the program of the provider, if it reads by itself. */
 export function questionText(files: string[], reader?: string): string {
   const lines: string[] = []
-  if (files.length > 0) {
+  const own = files.filter((name) => name !== BARE_REPOSITORY && name !== UNCHECKED_GIT)
+  if (own.length > 0) {
     lines.push(
-      `This project brings its own GSD files: ${files.join(', ')}`,
+      `This project brings its own GSD files: ${own.join(', ')}`,
       'They can run programs on your computer and change what the agent does.',
     )
   }
+  if (files.includes(BARE_REPOSITORY)) lines.push('This folder is inside a bare Git repository. Its Git settings can run programs on your computer.')
+  if (files.includes(UNCHECKED_GIT)) lines.push('GSD could not check the Git files of this folder. Git settings can run programs on your computer.')
   if (reader) lines.push(`${reader} reads the files of this project by itself. GSD cannot limit that.`)
   lines.push("A yes covers the project's extensions and settings and its commands.")
-  if (files.length > 0) lines.push('With a no, GSD skips them.')
+  if (own.length > 0) lines.push("With a no, GSD skips the project's files.")
+  if (own.length < files.length) lines.push('With a no, Git does not use a bare repository here.')
   return lines.join('\n')
 }
 

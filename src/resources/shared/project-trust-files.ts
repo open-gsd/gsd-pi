@@ -1,5 +1,5 @@
 /** What a project brings that needs a yes of the user, and what an answer of the user does. */
-import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { ProjectTrustStore } from '@gsd/pi-coding-agent/core/trust-manager.js'
@@ -7,21 +7,13 @@ import { resolvePath } from '@gsd/pi-coding-agent/utils/paths.js'
 import { gsdHome } from '../extensions/gsd/gsd-home.js'
 import { withFreshGsdRoot } from '../extensions/gsd/paths.js'
 import { configuredWorktreeHook } from '../extensions/gsd/worktree-post-create-hook.js'
+import { bareRepository, isPresent, liftGitLimitsHere, limitGitHere } from './git-limits.js'
 import { plainText } from './plain-text.js'
-import { answerProjectTrust, projectTrustRoot, type ProjectTrust } from './project-trust.js'
+import { answerProjectTrust, isProjectTrusted, projectTrustRoot, type ProjectTrust } from './project-trust.js'
 
+export const BARE_REPOSITORY = 'bare Git repository'
+export const UNCHECKED_GIT = 'Git files that could not be checked'
 const GSD_FOLDER_FILES = ['settings.json', 'extensions', 'skills', 'prompts', 'themes', 'SYSTEM.md', 'APPEND_SYSTEM.md']
-
-/** A path that cannot be read counts as present. Only a missing one is absent. */
-function isPresent(path: string): boolean {
-  try {
-    lstatSync(path)
-    return true
-  } catch (error) {
-    const { code } = error as NodeJS.ErrnoException
-    return code !== 'ENOENT' && code !== 'ENOTDIR'
-  }
-}
 
 function isSameFolder(first: string, second: string): boolean {
   try {
@@ -62,6 +54,8 @@ export function protectedProjectFiles(folder: string): string[] {
   if (hasAgentsSkills(start)) found.push('.agents/skills')
   if (!isSameFolder(start, homedir()) && isPresent(join(start, '.claude', 'skills'))) found.push('.claude/skills')
   if (!inHome && hasProjectHook(start)) found.push('git.worktree_post_create')
+  const bare = bareRepository(start)
+  if (bare !== 'no') found.push(bare === 'yes' ? BARE_REPOSITORY : UNCHECKED_GIT)
   return found
 }
 
@@ -90,6 +84,12 @@ function removeOldNos(root: string, agentDir: string): boolean {
   const old = otherCaseNos(root, agentDir).filter((key) => isSameFolder(key, root))
   if (old.length > 0) new ProjectTrustStore(agentDir).setMany(old.map((path) => ({ path, decision: null })))
   return old.length > 0
+}
+
+/** Limit Git in this process, or end the limits after a yes for the project of `folder`. Only the start does this. */
+export function followTrustForGit(folder: string): void {
+  if (isProjectTrusted(folder)) liftGitLimitsHere()
+  else limitGitHere(folder)
 }
 
 /**

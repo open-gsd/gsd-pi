@@ -27,7 +27,8 @@ import { findModelOverride } from './cli-model-override.js'
 import { getProjectSessionsDir } from './project-sessions.js'
 import { agentDir } from './app-paths.js'
 import { decideProjectTrust, projectTrustChildArgs, projectTrustFlag } from './resources/shared/project-trust.js'
-import { printProjectNoticeOnce, selectedModel, skippedProjectFiles, type NoticeModel } from './resources/shared/project-notice.js'
+import { printProjectNoticeOnce, projectNotice, selectedModel, skippedProjectFiles, type NoticeModel } from './resources/shared/project-notice.js'
+import { followTrustForGit } from './resources/shared/project-trust-files.js'
 import { loadAndValidateAnswerFile, AnswerInjector } from './headless-answers.js'
 
 import {
@@ -495,6 +496,7 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number, t
   // own, and --approve is for that project.
   const flag = projectTrustFlag({ ...trustFlags, noApprove: trustFlags.approve === false })
   decideProjectTrust({ folder: process.cwd(), agentDir, flag })
+  followTrustForGit(process.cwd())
   const trustArgs = projectTrustChildArgs(process.cwd())
 
   // Migrate: preview or apply a v1 .planning migration, with no RPC child
@@ -549,6 +551,11 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number, t
   // The interactive `/gsd doctor` command lives in the GSD extension; this CLI
   // path lets non-interactive callers (CI, recovery scripts, the live-regression
   // suite) get the same diagnostic without a TTY.
+  if (options.command === 'doctor') {
+    // In a skipped bare repository the Git checks find nothing.
+    const notice = projectNotice(skippedProjectFiles(process.cwd()))
+    if (notice) process.stderr.write(`${notice}\n`)
+  }
   if (options.command === 'doctor' && options.commandArgs[0] === 'rescue') {
     const { handleDoctorRescue } = await import('./resources/extensions/gsd/doctor-rescue.js')
     const ui = { notify: (message: string) => process.stdout.write(`${message}\n`) }

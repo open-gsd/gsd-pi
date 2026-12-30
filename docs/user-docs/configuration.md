@@ -59,7 +59,7 @@ planning_depth: deep
 
 ### Project trust
 
-A project can bring its own GSD files: settings, extensions, skills, prompts, themes, system prompt files in `.gsd/`, and a `git.worktree_post_create` hook. They can run programs on your computer, so GSD uses them only after you say yes.
+A project can bring its own GSD files: settings, extensions, skills, prompts, themes, system prompt files in `.gsd/`, and a `git.worktree_post_create` hook. A bare Git repository that you start GSD in counts too. They can run programs on your computer, so GSD uses them only after you say yes.
 
 When you start `gsd` in a terminal in such a project, it asks once:
 
@@ -77,6 +77,8 @@ GSD also asks when your provider is Claude Code, Cursor, Gemini CLI or Antigravi
 - One run of GSD works for one project. GSD stops with a message when `--session` names a session of another project, when the folder of that session does not exist any more, and when you start `gsd -w` in a subfolder that is a project of its own. Worktrees and other subfolders belong to the same project. In a running session you cannot switch to a session of another project.
 - `/trust` in a terminal session shows the answer and changes it for the next start. The running session keeps what it loaded, also after `/reload`. After you take back a yes, that still includes project commands and the worktree hook until you start `gsd` again, and `/reload` loads nothing more.
 - The answers are by default in `~/.gsd/agent/trust.json`. With `"defaultProjectTrust": "never"` in `~/.gsd/agent/settings.json`, GSD does not ask. It uses the files only of projects with a saved yes, or with `--approve`.
+- Until you say yes, GSD starts Git with `core.fsmonitor=false`. When you start GSD inside a bare Git repository, it also sets `safe.bareRepository=explicit`, so Git does not use that repository. Both settings also count for the Git commands that you or the model run in the session. A yes for the project files that GSD has at its start removes both settings; your own `GIT_CONFIG_*` entries stay as they are. Git older than 2.31 ignores both settings, older than 2.38 the second one.
+- Git itself runs the hooks and filters of a repository, for example Git LFS. The answer does not change that.
 - `PREFERENCES.md` of a project needs no answer, except for its `git.worktree_post_create` hook.
 
 ### Invalid or malformed preferences

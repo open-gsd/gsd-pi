@@ -3,6 +3,7 @@
  */
 
 import { userCommandEnv } from "../../shared/windows-program-lookup.js";
+import { followGitLimits } from "../../shared/git-limits.js";
 
 /**
  * Parent process env vars that, if leaked into a git child process, can
@@ -41,3 +42,4 @@ export const GIT_NO_PROMPT_ENV: NodeJS.ProcessEnv = {
   GIT_SVN_ID: "",
   LC_ALL: "C", // force English git output so stderr string checks work on all locales (#1997)
 };
+followGitLimits(GIT_NO_PROMPT_ENV);

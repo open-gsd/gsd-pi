@@ -504,6 +504,9 @@ async function decideProject(folder = projectFolder): Promise<void> {
     provider: cliFlags.messages[0] === 'config' ? undefined : provider, // No turn follows.
     mayAsk: mayAskAboutProject(),
   })
+  // The web host serves many folders and keeps the limits. Its sessions decide themselves.
+  const { followTrustForGit } = await import('./resources/shared/project-trust-files.js')
+  followTrustForGit(projectFolder)
 }
 
 /**
@@ -565,7 +568,7 @@ function handTerminalToSession(): void {
 
 // These commands decide themselves: for another folder, after their own flags, or
 // not at all because they use nothing that needs a yes.
-const commandsThatDecideThemselves = new Set(['headless', 'quick', 'read', 'web', 'worktree', 'wt'])
+const commandsThatDecideThemselves = new Set(['headless', 'quick', 'read', 'web'])
 const redirectsToHeadless = shouldRedirectAutoToHeadless(cliFlags.messages[0], process.stdin.isTTY, process.stdout.isTTY)
 if (!cliFlags.web && !redirectsToHeadless && !commandsThatDecideThemselves.has(cliFlags.messages[0] ?? '')) {
   if (opensSession()) await resolveStartProject()
