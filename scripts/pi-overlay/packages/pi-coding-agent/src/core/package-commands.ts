@@ -18,6 +18,8 @@ export interface PackageCommandRunnerOptions {
 	args: string[];
 	cwd: string;
 	agentDir: string;
+	/** Settings of `cwd`. They also say if project packages may be used. */
+	settingsManager?: SettingsManager;
 	stdout?: NodeJS.WriteStream;
 	stderr?: NodeJS.WriteStream;
 	allowedCommands?: ReadonlySet<PackageCommand>;
@@ -200,7 +202,11 @@ export async function runPackageCommand(
 		return { handled: true, exitCode: 1 };
 	}
 
-	const settingsManager = SettingsManager.create(options.cwd, options.agentDir);
+	const settingsManager = options.settingsManager ?? SettingsManager.create(options.cwd, options.agentDir);
+	if (parsed.local && !settingsManager.isProjectTrusted()) {
+		stderr.write(chalk.red("Project is not trusted. Use --approve to modify local package config.") + "\n");
+		return { handled: true, exitCode: 1 };
+	}
 	reportSettingsErrors(settingsManager, "package command", stderr);
 	const packageManager = new DefaultPackageManager({
 		cwd: options.cwd,

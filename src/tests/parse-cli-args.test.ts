@@ -25,7 +25,117 @@ describe('parseCliArgs — modes', () => {
   })
 })
 
+describe('parseCliArgs — --approve and --no-approve', () => {
+  test('reads each flag before and after commands of this process', () => {
+    assert.equal(parse().approve, undefined)
+    assert.equal(parse('--approve', '-p', 'hello').approve, true)
+    assert.equal(parse('--no-approve').approve, false)
+    for (const command of ['config', 'install', 'list', 'remove', 'sessions', 'web']) {
+      const flags = parse(command, 'one', '--no-approve', '-l')
+      assert.equal(flags.approve, false, command)
+      assert.deepEqual(flags.messages, [command, 'one', '-l'])
+    }
+  })
+
+  test('leaves the arguments of other commands alone', () => {
+    const flags = parse('headless', '--approve', 'status')
+    assert.equal(flags.approve, undefined)
+    assert.deepEqual(flags.messages, ['headless', '--approve', 'status'])
+  })
+
+  test('keeps the optional value of an option that stands before the flag', () => {
+    for (const [flag, approve] of [['--approve', true], ['--no-approve', false]] as const) {
+      assert.deepEqual(parse('--web', flag, 'inner'), { ...parse('--web', 'inner'), approve })
+      assert.deepEqual(parse('-w', flag, 'requested'), { ...parse('-w', 'requested'), approve })
+      assert.deepEqual(parse('--worktree', flag, 'requested'), { ...parse('-w', 'requested'), approve })
+      assert.deepEqual(parse('--list-models', flag, 'search'), { ...parse('--list-models', 'search'), approve })
+      assert.deepEqual(parse('-w', flag), { ...parse('-w'), approve })
+      assert.deepEqual(parse('-w', flag, '-c'), { ...parse('-w', '-c'), approve })
+    }
+  })
+
+  test('tells a command at the start from a prompt with the same word', () => {
+    for (const word of ['install', 'list', 'remove']) {
+      for (const args of [[word, 'one'], ['--approve', word, 'one'], [word, '--approve', 'one']]) {
+        const flags = parse(...args)
+        assert.equal(flags.startsWithCommand, true, args.join(' '))
+        assert.deepEqual(flags.messages, [word, 'one'])
+      }
+      for (const [flag, text] of [['--approve', '--no-approve'], ['--no-approve', '--approve']]) {
+        const flags = parse(flag, '-p', word, '--append-system-prompt', text)
+        assert.equal(flags.startsWithCommand, undefined)
+        assert.equal(flags.approve, flag === '--approve')
+        assert.equal(flags.appendSystemPrompt, text)
+        assert.deepEqual(flags.messages, [word])
+      }
+    }
+  })
+
+  test('does not take the value of another option as a flag', () => {
+    const flags = parse('--append-system-prompt', '--approve', '-p', 'hello')
+    assert.equal(flags.approve, undefined)
+    assert.equal(flags.appendSystemPrompt, '--approve')
+  })
+
+  test('rejects both flags together', () => {
+    const message = 'Use --approve or --no-approve, not both.'
+    assert.throws(() => parse('--approve', '--no-approve'), { message })
+    assert.throws(() => parse('-w', '--approve', '--no-approve', 'requested'), { message })
+    assert.throws(() => parse('--no-approve', 'install', 'npm:example', '--approve'), { message })
+  })
+})
+
+describe('parseCliArgs — --approve-for', () => {
+  const root = '/some/project'
+
+  test('is taken out with its value in every position', () => {
+    for (const args of [
+      ['-p', 'hello'], ['--mode', 'rpc', '-c'], ['--web', 'inner'], ['--web', 'inner', '--port', '8080'], ['-w', 'requested'],
+      ['--worktree', 'requested', '-c'], ['-w', '-c'], ['--list-models', 'search'], ['--list-models'], ['config'], ['list'],
+      ['install', 'npm:example', '-l'], ['remove', 'one'], ['sessions'], ['web', 'start', 'inner'], ['web', 'stop', 'all'], ['auto', 'next'],
+    ]) {
+      const expected = { ...parse(...args), approveFor: root }
+      for (let at = 0; at <= args.length; at++) {
+        // The next argument after these options is always their value.
+        if (['--mode', '--port'].includes(args[at - 1])) continue
+        const title = [...args.slice(0, at), '--approve-for', root, ...args.slice(at)]
+        assert.deepEqual(parse(...title), expected, title.join(' '))
+      }
+    }
+  })
+
+  test('is no error without a value, and does not take the next option', () => {
+    assert.deepEqual(parse('--approve-for'), parse())
+    assert.deepEqual(parse('list', '--approve-for'), parse('list'))
+    assert.deepEqual(parse('--approve-for', '-p', 'hello'), parse('-p', 'hello'))
+    assert.deepEqual(parse('-w', '--approve-for', '--no-approve', 'requested'), parse('--no-approve', '-w', 'requested'))
+    assert.deepEqual(parse('--approve-for', '', '-p', 'hello'), { ...parse('-p', 'hello'), approveFor: '' })
+  })
+
+  test('is no conflict with the flags of the user', () => {
+    for (const [flag, approve] of [['--approve', true], ['--no-approve', false]] as const) {
+      const expected = { ...parse('-w', 'requested'), approve, approveFor: root }
+      assert.deepEqual(parse(flag, '--approve-for', root, '-w', 'requested'), expected)
+      assert.deepEqual(parse('-w', '--approve-for', root, flag, 'requested'), expected)
+    }
+  })
+
+  test('leaves values and the arguments of other commands alone', () => {
+    assert.equal(parse('--append-system-prompt', '--approve-for', '-p', 'hello').appendSystemPrompt, '--approve-for')
+    assert.deepEqual(parse('headless', '--approve-for', root, 'status').messages, ['headless', '--approve-for', root, 'status'])
+  })
+})
+
 describe('buildHeadlessCommandArgs', () => {
+  test('passes --approve-for on', () => {
+    assert.deepEqual(buildHeadlessCommandArgs(parse('--approve-for', '/some/project', 'auto', 'next')), ['--approve-for', '/some/project', 'auto', 'next'])
+  })
+
+  test('passes --approve and --no-approve on', () => {
+    assert.deepEqual(buildHeadlessCommandArgs(parse('--approve', 'auto', 'next')), ['--approve', 'auto', 'next'])
+    assert.deepEqual(buildHeadlessCommandArgs(parse('--no-approve', 'quick', 'task')), ['--no-approve', 'quick', 'task'])
+  })
+
   test('preserves auto positional args without a model override', () => {
     const args = buildHeadlessCommandArgs({ messages: ['auto', 'next'] })
     assert.deepEqual(args, ['auto', 'next'])

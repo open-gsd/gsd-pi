@@ -139,14 +139,14 @@ async function resolveEntryPathsFromTarget(
 	if (target === "source") {
 		const localSourcePath = resolveLocalSourcePath(options.source, options.cwd);
 		if (!localSourcePath) return { entryPaths: [] };
-		const resolved = await options.packageManager.resolveExtensionSources([localSourcePath], { local: true });
+		const resolved = await options.packageManager.resolveExtensionSources([localSourcePath], { local: options.local });
 		const entryPaths = resolved.extensions.filter((resource) => resource.enabled).map((resource) => resource.path);
 		return { entryPaths, installedPath: localSourcePath };
 	}
 
 	const installedPath = options.packageManager.getInstalledPath(options.source, scope);
 	if (!installedPath) return { entryPaths: [] };
-	const resolved = await options.packageManager.resolveExtensionSources([installedPath], { local: true });
+	const resolved = await options.packageManager.resolveExtensionSources([installedPath], { local: options.local });
 	const entryPaths = resolved.extensions.filter((resource) => resource.enabled).map((resource) => resource.path);
 	return { entryPaths, installedPath };
 }

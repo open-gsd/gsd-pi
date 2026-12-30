@@ -181,7 +181,7 @@ describe("the environment of the places that run user commands", () => {
 			process.chdir(project);
 			let onAgentEnd: ((event: unknown, ctx: unknown) => Promise<void>) | undefined;
 			awsAuth({ on: (_name: string, handler: typeof onAgentEnd) => { onAgentEnd = handler; }, retryLastTurn() {} } as never);
-			await onAgentEnd!({ messages: [{ role: "assistant", errorMessage: "ExpiredToken" }] }, { ui: { notify() {} } });
+			await onAgentEnd!({ messages: [{ role: "assistant", errorMessage: "ExpiredToken" }] }, { ui: { notify() {} }, isProjectTrusted: () => true });
 			return readFileSync(out, "utf8");
 		},
 		"Claude Code turn": async () => {

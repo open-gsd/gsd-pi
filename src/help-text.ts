@@ -266,6 +266,8 @@ export function printHelp(version: string): void {
   process.stdout.write('  --allowed-origins <csv>  Additional allowed web origins\n')
   process.stdout.write('  --no-auth                Disable web token auth; requires external access control\n')
   process.stdout.write('  --extension <path>       Load additional extension\n')
+  process.stdout.write('  --approve                Load project settings, packages and prompts in this run\n')
+  process.stdout.write('  --no-approve             Skip project settings, packages and prompts in this run\n')
   process.stdout.write('  --tools <a,b,c>          Restrict available tools\n')
   process.stdout.write('  --list-models [search]   List available models and exit\n')
   process.stdout.write('  --version, -v            Print version and exit\n')

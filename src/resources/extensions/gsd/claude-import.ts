@@ -511,7 +511,7 @@ export async function runClaudeImportFlow(
   writePrefs: (prefs: Record<string, unknown>) => Promise<void>,
 ): Promise<void> {
   const cwd = process.cwd();
-  const settingsManager = SettingsManager.create(cwd, getAgentDir());
+  const settingsManager = SettingsManager.create(cwd, getAgentDir(), { projectTrusted: ctx.isProjectTrusted() });
   const { skillRoots, pluginRoots } = getClaudeSearchRoots(cwd);
 
   // Categorize plugin roots into marketplaces vs flat paths

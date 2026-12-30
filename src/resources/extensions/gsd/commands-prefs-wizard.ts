@@ -326,6 +326,11 @@ export async function handlePrefsInspect(ctx: ExtensionCommandContext): Promise<
 }
 
 export async function handleImportClaude(ctx: ExtensionCommandContext, scope: "global" | "project"): Promise<void> {
+  // The import writes two project files. Refuse before the first one.
+  if (scope === "project" && !ctx.isProjectTrusted()) {
+    ctx.ui.notify("Project is not trusted. Nothing was imported.", "warning");
+    return;
+  }
   const path = scope === "project" ? getProjectGSDPreferencesPath() : getGlobalGSDPreferencesPath();
   if (!existsSync(path)) {
     await ensurePreferencesFile(path, ctx, scope);

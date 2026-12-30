@@ -122,6 +122,18 @@ describe("applySecurityOverrides — env var and settings precedence", () => {
     assert.deepEqual([...getFetchAllowedUrls()].sort(), ["192.168.1.50", "internal.co"]);
   });
 
+  it("reads the fetch allowed URLs of a project only when the project is trusted", () => {
+    for (const [projectTrusted, expected] of [[true, "project.internal"], [false, "global.internal"]] as const) {
+      const sm = SettingsManager.fromStorage({
+        withLock(scope, read) {
+          read(JSON.stringify({ fetchAllowedUrls: [`${scope}.internal`] }));
+        },
+      }, { projectTrusted });
+      applySecurityOverrides(sm);
+      assert.deepEqual([...getFetchAllowedUrls()], [expected]);
+    }
+  });
+
   it("env var overrides settings for fetch allowed URLs", () => {
     process.env.GSD_FETCH_ALLOWED_URLS = "my-docs.internal";
     const sm = SettingsManager.inMemory({ fetchAllowedUrls: ["other.internal"] });

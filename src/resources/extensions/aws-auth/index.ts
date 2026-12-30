@@ -56,12 +56,13 @@ const AWS_AUTH_ERROR_RE =
 
 /**
  * Reads the `awsAuthRefresh` command from settings.json.
- * Checks project-level first, then global (~/.gsd/agent/settings.json).
+ * Checks project-level first when the project is trusted, then global
+ * (~/.gsd/agent/settings.json).
  */
-function getAwsAuthRefreshCommand(): string | undefined {
+function getAwsAuthRefreshCommand(projectTrusted: boolean): string | undefined {
 	const configDir = process.env.PI_CONFIG_DIR || ".gsd";
 	const paths = [
-		join(process.cwd(), configDir, "settings.json"),
+		...(projectTrusted ? [join(process.cwd(), configDir, "settings.json")] : []),
 		join(homedir(), configDir, "agent", "settings.json"),
 	];
 	for (const settingsPath of paths) {
@@ -122,7 +123,7 @@ async function runRefresh(
 
 export default function (pi: ExtensionAPI) {
 	pi.on("agent_end", async (event, ctx) => {
-		const refreshCommand = getAwsAuthRefreshCommand();
+		const refreshCommand = getAwsAuthRefreshCommand(ctx.isProjectTrusted());
 		if (!refreshCommand) return;
 
 		const messages = event.messages;

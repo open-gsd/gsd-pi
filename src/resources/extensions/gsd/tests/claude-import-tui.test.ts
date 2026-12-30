@@ -91,6 +91,7 @@ function createMockContext(selections: string[]): {
 		modelRegistry: {} as unknown,
 		model: undefined,
 		isIdle: () => true,
+		isProjectTrusted: () => true,
 		abort: () => {},
 		hasPendingMessages: () => false,
 		shutdown: () => {},

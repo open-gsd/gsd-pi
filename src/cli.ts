@@ -422,16 +422,47 @@ if (!process.stdin.isTTY && !isPrintMode && !isSubcommandExemptFromEarlyTtyCheck
   printNonTtyErrorAndExit(undefined, false)
 }
 
+/**
+ * Settings of `folder` and the global settings. The project part is read only
+ * after the decision about the project. Every start uses this function, and
+ * passes the result on instead of reading the settings again.
+ */
+async function openSettings(folder: string): Promise<SettingsManagerInstance> {
+  const { SettingsManager } = await loadPiCodingAgentModule()
+  const { decideProjectTrust, projectTrust, projectTrustFlag } = await import('./resources/shared/project-trust.js')
+  const settings = SettingsManager.create(folder, agentDir, { projectTrusted: false })
+  let decision = projectTrust(folder)
+  if (!decision) {
+    decision = decideProjectTrust({
+      folder,
+      agentDir,
+      flag: projectTrustFlag({ ...cliFlags, noApprove: cliFlags.approve === false }),
+      defaultProjectTrust: settings.getDefaultProjectTrust(),
+    })
+    if (decision.error) {
+      process.stderr.write(`[gsd] Project settings skipped: cannot read the saved trust answers: ${decision.error.replace(/\s+/g, ' ')}\n`)
+    }
+  }
+  // Without an answer nothing changes yet, also when there is no project that an
+  // answer could belong to (`none`). This is the only place that says so; to
+  // change it, use `decision.trusted` alone.
+  settings.setProjectTrusted(decision.trusted || decision.source === 'undecided' || decision.source === 'none')
+  return settings
+}
+
 const packageCommandNames: ReadonlySet<PackageCommand> = new Set(['install', 'remove', 'list'])
-if (packageCommandNames.has(cliFlags.messages[0] as PackageCommand)) {
+if (cliFlags.startsWithCommand && packageCommandNames.has(cliFlags.messages[0] as PackageCommand)) {
   const piCodingAgent = await loadPiCodingAgentModule()
-  const parsedPackageCommand = piCodingAgent.parsePackageCommand(process.argv.slice(2), packageCommandNames)
+  const packageArgs = cliFlags.messages
+  const parsedPackageCommand = piCodingAgent.parsePackageCommand(packageArgs, packageCommandNames)
+  const settingsManager = await openSettings(process.cwd())
   const { runPackageCommand } = piCodingAgent
   const packageCommand = await runPackageCommand({
     appName: 'gsd',
-    args: process.argv.slice(2),
+    args: packageArgs,
     cwd: process.cwd(),
     agentDir,
+    settingsManager,
     stdout: process.stdout,
     stderr: process.stderr,
     allowedCommands: packageCommandNames,
@@ -452,7 +483,6 @@ if (packageCommandNames.has(cliFlags.messages[0] as PackageCommand)) {
     },
   })
   if (packageCommand.exitCode === 0 && parsedPackageCommand?.command === 'install' && parsedPackageCommand.source) {
-    const settingsManager = piCodingAgent.SettingsManager.create(process.cwd(), agentDir)
     const packageManager = new piCodingAgent.DefaultPackageManager({ cwd: process.cwd(), agentDir, settingsManager })
     const scope = parsedPackageCommand.local ? 'project' : 'user'
     const installedPath = packageManager.getInstalledPath(parsedPackageCommand.source, scope)
@@ -467,10 +497,10 @@ if (packageCommandNames.has(cliFlags.messages[0] as PackageCommand)) {
 
 // `gsd config` — replay the setup wizard and exit
 if (cliFlags.messages[0] === 'config') {
-  const { AuthStorage, SettingsManager } = await loadPiCodingAgentModule()
+  const { AuthStorage } = await loadPiCodingAgentModule()
   const authStorage = AuthStorage.create(authFilePath)
   loadStoredEnvKeys(authStorage)
-  await runOnboarding(authStorage, { defaultProvider: SettingsManager.create(process.cwd(), agentDir).getDefaultProvider() })
+  await runOnboarding(authStorage, { defaultProvider: (await openSettings(process.cwd())).getDefaultProvider() })
   process.exit(0)
 }
 
@@ -673,7 +703,6 @@ if (
 const {
   AuthStorage,
   ModelRegistry,
-  SettingsManager,
   SessionManager,
 } = await loadPiCodingAgentModule()
 const { createAgentSession } = await loadAgentCoreModule()
@@ -694,7 +723,8 @@ migratePiCredentials(authStorage)
 const { resolveModelsJsonPath } = await import('./models-resolver.js')
 const modelsJsonPath = resolveModelsJsonPath()
 
-const settingsManager = SettingsManager.create(process.cwd(), agentDir)
+const settingsFolder = process.cwd()
+const settingsManager = await openSettings(settingsFolder)
 applySecurityOverrides(settingsManager)
 markStartup('SettingsManager.create')
 const modelRegistry = await ModelRegistry.create(authStorage, modelsJsonPath)
@@ -744,6 +774,7 @@ if (cliFlags.listModels !== undefined) {
   await prepareModelRegistryForListing(modelRegistry, {
     agentDir,
     cwd: process.cwd(),
+    settingsManager,
     additionalExtensionPaths: cliFlags.extensions.length > 0 ? cliFlags.extensions : undefined,
     afterLoad: async (registry) => {
       await probeDeferredProvidersForListModels(registry)
@@ -802,6 +833,7 @@ if (isPrintMode) {
     additionalExtensionPaths: cliFlags.extensions,
     appendSystemPrompt: appendSystemPrompt ? [appendSystemPrompt] : undefined,
     bare: cliFlags.bare,
+    settingsManager,
   })
   await resourceLoader.reload()
   markStartup('resourceLoader.reload')
@@ -959,6 +991,8 @@ markStartup('initResources')
 const resourceLoader: DefaultResourceLoaderInstance = await buildResourceLoader(agentDir, {
   additionalExtensionPaths: cliFlags.extensions.length > 0 ? cliFlags.extensions : undefined,
   bare: cliFlags.bare,
+  // -w moved this process into a worktree, which can have its own settings file.
+  settingsManager: cwd === settingsFolder ? settingsManager : await openSettings(cwd),
   extensionFactories: vaultOwner ? [createCmuxVaultExtension({
     home: resolve(appRoot),
     launcher: [process.execPath, process.env.GSD_BIN_PATH ?? process.argv[1]],
