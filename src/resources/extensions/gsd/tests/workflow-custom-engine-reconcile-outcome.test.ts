@@ -15,8 +15,8 @@ function makeDeps(): {
 } {
   const calls: unknown[] = [];
   const deps: HandleCustomEngineReconcileOutcomeDeps = {
-    stopAuto: async reason => {
-      calls.push(["stopAuto", reason]);
+    stopAuto: async (...args) => {
+      calls.push(["stopAuto", ...args]);
     },
     pauseAuto: async () => {
       calls.push(["pauseAuto"]);
@@ -42,7 +42,7 @@ test("handleCustomEngineReconcileOutcome stops completed workflow", async () => 
 
   assert.deepEqual(flow, { action: "break" });
   assert.deepEqual(calls, [
-    ["stopAuto", "Workflow complete"],
+    ["stopAuto", "Workflow complete", { desktopNotification: "complete" }],
     ["report", "milestone-complete", { unitType: "execute-task", unitId: "T01" }],
     ["finishTurn", "completed", "none", undefined, null, undefined],
   ]);

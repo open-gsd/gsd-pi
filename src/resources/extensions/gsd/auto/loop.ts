@@ -913,7 +913,7 @@ export async function autoLoop(
         if (engineState.isComplete) {
           finishTurn("completed", "none", undefined, null);
           emitIterationEnd({ status: "completed", reason: "custom-engine-complete" });
-          await deferStopAuto(ctx, pi, "Workflow complete");
+          await deferStopAuto(ctx, pi, "Workflow complete", { desktopNotification: "complete" });
           break;
         }
 
@@ -1282,7 +1282,7 @@ export async function autoLoop(
           unitType: iterData.unitType,
           unitId: iterData.unitId,
           deps: {
-            stopAuto: reason => deferStopAuto(ctx, pi, reason),
+            stopAuto: (reason, options) => deferStopAuto(ctx, pi, reason, options),
             pauseAuto: () => deps.pauseAuto(ctx, pi, "machine_fixable"),
             report: (action, details) => phaseReporter.report("custom-engine", action, details),
             finishTurn,

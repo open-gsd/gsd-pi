@@ -12,6 +12,7 @@ import test, { type TestContext } from "node:test";
 import type { ExtensionAPI, ExtensionCommandContext } from "@gsd/pi-coding-agent";
 import { _queueApprovedAutoRecoveryForTest, startAutoDetached } from "../auto.ts";
 import { autoSession } from "../auto-runtime-state.ts";
+import { remoteNotificationDispatcher } from "../notifications.ts";
 import { drainProjectionWork, preserveProjectionChanges, rebuildMarkdownProjectionsFromDb } from "../projection-worker.ts";
 import { readCompatMarker } from "../compat/compat-marker.ts";
 import { listProjectionWorkHeads } from "../db/writers/projection-work-delivery.ts";
@@ -481,6 +482,21 @@ test("host schedules one normal resume and forwards the persisted milestone lock
   assert.deepEqual(protectedState(), before, "scheduling is not a Task or Blocker transition");
   assert.equal(_queueApprovedAutoRecoveryForTest({} as ExtensionAPI, RETRY, resume), false,
     "same pause receipt cannot schedule a second resume");
+});
+
+test("an automatic retry notifies the user only when it cannot start", async (t) => {
+  for (const [accepted, expected] of [
+    [true, []],
+    [false, ["Automatic retry could not start; manual resume is required."]],
+  ] as const) {
+    await t.test(accepted ? "accepted" : "refused", async (t) => {
+      fixture(t); approve(); pause(); attachHost(t);
+      const send = t.mock.method(remoteNotificationDispatcher, "send", async () => {});
+      assert.equal(_queueApprovedAutoRecoveryForTest({} as ExtensionAPI, RETRY, () => Promise.resolve(accepted)), true);
+      await new Promise<void>((resolve) => setTimeout(resolve, 20));
+      assert.deepEqual(send.mock.calls.map((call) => (call.arguments as unknown[])[1]), expected);
+    });
+  }
 });
 
 test("operator stop wins between retry reservation and scheduled callback", async (t) => {

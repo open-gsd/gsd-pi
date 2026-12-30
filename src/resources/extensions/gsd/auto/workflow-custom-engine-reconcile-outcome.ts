@@ -2,9 +2,10 @@
 // File Purpose: Applies custom-engine reconcile outcomes to auto-mode loop side effects.
 
 import type { CustomEngineReconcileOutcome } from "./workflow-custom-engine-reconcile.js";
+import type { StopAutoOptions } from "./loop-deps.js";
 
 export interface HandleCustomEngineReconcileOutcomeDeps {
-  stopAuto: (reason: string) => Promise<void>;
+  stopAuto: (reason: string, options?: StopAutoOptions) => Promise<void>;
   pauseAuto: () => Promise<void>;
   report: (
     action: "milestone-complete" | "pause" | "stop" | "continue",
@@ -33,7 +34,7 @@ export async function handleCustomEngineReconcileOutcome(input: {
   };
   const decision = input.outcome.decision;
   if (decision.action === "complete-workflow") {
-    await input.deps.stopAuto(decision.stopReason);
+    await input.deps.stopAuto(decision.stopReason, { desktopNotification: "complete" });
     input.deps.report("milestone-complete", details);
     input.deps.finishTurn("completed", "none", undefined, null);
     return { action: "break" };

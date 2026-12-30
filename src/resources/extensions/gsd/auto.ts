@@ -93,7 +93,8 @@ import {
   resolveEffectiveUnitIsolationMode,
 } from "./preferences.js";
 import { fallbackEntryThinking, fallbackModelId } from "./preferences-types.js";
-import { playNotificationBell, sendDesktopNotification } from "./notifications.js";
+import { playNotificationBell, sendDesktopNotification, settleNotifications,
+  type NotificationKind, type NotifyLevel } from "./notifications.js";
 import type { GSDPreferences } from "./preferences.js";
 import {
   type BudgetAlertLevel,
@@ -167,7 +168,7 @@ import { readUnitSpend } from "./db/unit-metrics.js";
 import { stateName } from "./state-name.js";
 import { setLogBasePath, logWarning, logError } from "./workflow-logger.js";
 import { preflightCleanRoot, postflightPopStash } from "./clean-root-preflight.js";
-import { isAbsolute, join } from "node:path";
+import { basename, isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { readFileSync, existsSync, mkdirSync, writeFileSync, unlinkSync, realpathSync } from "node:fs";
 import { atomicWriteSync } from "./atomic-write.js";
@@ -1955,6 +1956,40 @@ export async function stopAuto(
   }
 }
 
+/** Tell the user, who can be away from the terminal, how auto-mode ended. */
+async function notifyAutoOutcome(
+  message: string,
+  level: NotifyLevel,
+  kind: NotificationKind,
+  projectRoot: string,
+): Promise<void> {
+  sendDesktopNotification("GSD", message, level, kind, basename(projectRoot));
+  // The headless host ends this process on the outcome event that follows.
+  if (process.env.GSD_HEADLESS === "1") await settleNotifications();
+}
+
+async function notifyAutoStop(
+  reason: string | undefined,
+  options: StopAutoOptions,
+  worktreeExitError: string | null,
+  projectRoot: string,
+): Promise<void> {
+  // A stop without a reason is a request: from the coordinator of a parallel
+  // run, or a session that the user cancelled.
+  if (options.desktopNotification === "none" || !reason) return;
+  if (worktreeExitError) {
+    await notifyAutoOutcome(`${formatStopNoticePrefix(reason)}. Worktree cleanup failed: ${worktreeExitError}`, "warning", "attention", projectRoot);
+  } else if (options.completionWidget) {
+    await notifyAutoOutcome(stopNoticeDisplayReason(reason), "success", "milestone", projectRoot);
+  } else if (options.desktopNotification === "complete") {
+    await notifyAutoOutcome(stopNoticeDisplayReason(reason), "success", "complete", projectRoot);
+  } else if (isBlockedStopReason(reason)) {
+    await notifyAutoOutcome(formatStopNoticePrefix(reason), "warning", "attention", projectRoot);
+  } else {
+    await notifyAutoOutcome(formatStopNoticePrefix(reason), "error", "error", projectRoot);
+  }
+}
+
 async function stopAutoSession(
   ctx: ExtensionContext | undefined,
   pi: ExtensionAPI | undefined,
@@ -1975,6 +2010,7 @@ async function stopAutoSession(
   const installTerminalCloseoutOutcome = completionStopRequested && preserveCloseoutTranscript;
   const preserveCompletionSurface = completionStopRequested || preserveCloseoutTranscript;
   s.completionStopInProgress = preserveCompletionSurface;
+  let worktreeExitError: string | null = null;
   try {
     checkpointWorkflowDatabase();
   } catch (e) {
@@ -2156,6 +2192,7 @@ async function stopAutoSession(
         }
       }
     } catch (e) {
+      worktreeExitError = getErrorMessage(e);
       ctx?.ui.notify(
         `Worktree cleanup failed for ${s.currentMilestoneId ?? "current milestone"}: ${e instanceof Error ? e.message : String(e)}. Resolve the preserved branch/worktree and run /gsd auto to resume.`,
         "warning",
@@ -2400,6 +2437,8 @@ async function stopAutoSession(
     } catch (e) {
       debugLog("stop-cleanup-pending-resolve", { error: e instanceof Error ? e.message : String(e) });
     }
+
+    await notifyAutoStop(reason, options, worktreeExitError, s.originalBasePath || s.basePath);
 
     // The typed outcome event: hosts read the run's terminal state from it and
     // keep the notification-text classification as a fallback (ADR-046). A
@@ -2792,8 +2831,13 @@ export async function pauseAuto(
       canAutomaticallyRecover(blockerKind, automaticRecoveryClassification, s.stepMode) &&
       queueApprovedAutoRecovery(_pi, automaticRecoveryClassification)) return;
   if (s.autoRecoveryPending) s.autoRecoveryPending.outcomeEmitted = true;
+  const nonBlockingPause = isNonBlockingPauseNotice(pauseMessage.toLowerCase());
+  // The user knows about a pause they asked for.
+  if (blockerKind !== "user_request" && options.desktopNotification !== "none" && !nonBlockingPause) {
+    await notifyAutoOutcome(pauseMessage, "warning", "attention", s.originalBasePath || s.basePath);
+  }
   emitWorkflowOutcomeEvent(_pi, {
-    status: isNonBlockingPauseNotice(pauseMessage.toLowerCase()) ? "completed" : "blocked",
+    status: nonBlockingPause ? "completed" : "blocked",
     reason: _errorContext?.message ?? lifecycle.notifyPrefix,
     unitType: pausedUnitType,
     unitId: pausedUnitId,
@@ -3096,8 +3140,10 @@ function queueApprovedAutoRecovery(pi: ExtensionAPI, classification: RecoveryCla
         if (s.autoRecoveryPending === request) s.autoRecoveryPending = null;
         if (!accepted && !request.cancelled && !request.outcomeEmitted) {
           request.outcomeEmitted = true;
+          const reason = "Automatic retry could not start; manual resume is required.";
+          await notifyAutoOutcome(reason, "warning", "attention", s.originalBasePath || s.basePath);
           emitWorkflowOutcomeEvent(pi, { status: "blocked",
-            reason: "Automatic retry could not start; manual resume is required.",
+            reason,
             unitType: pause.unitType, unitId: pause.unitId });
         }
       }

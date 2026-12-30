@@ -1,6 +1,7 @@
 // Project/App: gsd-pi
 // File Purpose: Auto-loop finalize phase — post-unit verification and UAT pause.
 
+import { basename } from "node:path";
 import type { SidecarItem } from "./session.js";
 import { setBeforeAgentStartContext } from "@gsd/pi-coding-agent";
 import {
@@ -658,6 +659,15 @@ export async function runFinalize(
         }),
         startedAt: s.autoStartTime,
       });
+      // The remote channel carries only significant events, not each unit.
+      deps.sendDesktopNotification(
+        "GSD",
+        `Completed ${preUnitSnapshot.type} ${preUnitSnapshot.id}`,
+        "success",
+        "complete",
+        basename(s.originalBasePath || s.basePath),
+        { remote: false },
+      );
     }
   }
   clearFinalizingUnit();

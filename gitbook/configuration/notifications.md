@@ -42,3 +42,7 @@ brew install terminal-notifier
    ```
 
 If your terminal app doesn't appear in Notification settings, it may need to send at least one notification first to register. See [Troubleshooting](../reference/troubleshooting.md) for more details.
+
+## Windows
+
+GSD shows a toast through Windows PowerShell. Nothing needs to be installed. Windows lists the notifications under the name **Windows PowerShell** in **Settings → System → Notifications**. If none appear, turn that entry on and turn off **Do not disturb**.
