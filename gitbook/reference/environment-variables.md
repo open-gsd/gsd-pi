@@ -12,7 +12,7 @@ For `GSD_WEB_*` variables, see the authoritative [configuration reference](https
 | `GSD_CODING_AGENT_DIR` | `$GSD_HOME/agent` | Agent directory for extensions, auth, and managed resources. |
 | `GSD_FETCH_ALLOWED_URLS` | (none) | Comma-separated hostnames exempt from internal URL blocking. |
 | `GSD_ALLOWED_COMMAND_PREFIXES` | (built-in) | Comma-separated command prefixes allowed for value resolution. |
-| `GSD_WORKFLOW_PROJECT_ROOT` | current working directory | Canonical project root for the packaged `gsd-workflow` MCP server. Used by workflow tools and by the stale-process registry key in `$GSD_HOME/mcp-instances.json`. |
+| `GSD_WORKFLOW_PROJECT_ROOT` | (unset, no folder limit) | Canonical project root for the packaged `gsd-workflow` MCP server. When set, the tools accept only project folders inside it. A workflow tool call without `projectDir` uses the server's current working directory. The root is also the stale-process registry key in `$GSD_HOME/mcp-instances.json`, which defaults to the current working directory. |
 | `GSD_WORKFLOW_EXECUTORS_MODULE` | auto-discovered when possible | Optional absolute path or `file:` URL for the shared workflow executor module used by `gsd-workflow` mutation tools. |
 | `GSD_WORKFLOW_WRITE_GATE_MODULE` | auto-discovered when possible | Optional absolute path or `file:` URL for the shared write-gate module used by `gsd-workflow` mutation tools. |
 | `GSD_STREAM_IDLE_TIMEOUT_MS` | `600000` | How long GSD waits for the next data of a model answer, in milliseconds. `0` turns the limit off. |

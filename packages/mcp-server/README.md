@@ -58,6 +58,8 @@ Or if installed globally:
 }
 ```
 
+If the server handles one project, also set `GSD_WORKFLOW_PROJECT_ROOT` in `env` to the absolute path of that project. Without it, the server does not limit which project folders the tools accept. GSD sets it in the server entries that it creates itself. See [Environment Variables](#environment-variables).
+
 ### Cursor
 
 Add to `.cursor/mcp.json`:
@@ -203,7 +205,8 @@ Poll the current status of a running GSD session.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `sessionId` | `string` | ✅ | Session ID from `gsd_execute` |
+| `sessionId` | `string` | | Session ID from `gsd_execute`. Optional when `projectDir` is given or the server tracks exactly one session |
+| `projectDir` | `string` | | Absolute path to the project directory. Used when `sessionId` is not given |
 
 **Returns:**
 
@@ -323,7 +326,7 @@ Use `/gsd blocker inspect <id>` for read-only inspection. To clear a user-owned 
 | `GSD_CLI_PATH` | Absolute path to the GSD CLI binary. If not set, the server resolves `gsd` via `which`. |
 | `GSD_WORKFLOW_EXECUTORS_MODULE` | Optional absolute path or `file:` URL for the shared GSD workflow executor module used by workflow mutation tools. |
 | `GSD_WORKFLOW_WRITE_GATE_MODULE` | Optional absolute path or `file:` URL for the shared write-gate module used by workflow mutation tools. |
-| `GSD_WORKFLOW_PROJECT_ROOT` | Canonical project root for workflow tools and the per-project MCP PID registry key. Defaults to the server's current working directory. |
+| `GSD_WORKFLOW_PROJECT_ROOT` | Canonical project root. When set, the tools accept only project folders inside it. When not set, there is no such limit. A workflow tool call without `projectDir` uses the server's current working directory in both cases. The root is also the per-project MCP PID registry key, which defaults to the current working directory. |
 | `GSD_MCP_CLIENT_MANAGED` | Set to literal `1` to keep this server out of the per-project PID registry: startup skips the orphan sweep, registration, and unregister-on-shutdown. Use this when the MCP client manages server lifetimes itself and may run more than one server for the same project; it is also the way to start a second server for a project whose registry slot is held by another process. |
 | `GSD_MCP_ADVERTISE_ALIASES` | Set to literal `1` to include legacy workflow aliases in the packaged MCP server's `tools/list`. When workflow bridges are enabled, leaving it unset exposes canonical workflow names only. |
 | `GSD_MCP_HIDE_ALIASES` | Legacy force-hide switch. Set to literal `1` to keep packaged MCP aliases hidden even when `GSD_MCP_ADVERTISE_ALIASES=1`. |
