@@ -530,8 +530,10 @@ variable to return to preference control.
   Shutdown drains bounded pending work.
   Foreign bindings are not replaced; cleanup is guarded by checkpoint,
   source **and exact binding generation**, including same-session replacements.
-  cmux has no compare-and-swap set API, so independent processes must not be
-  deliberately launched concurrently on the same surface.
+  The bridge requires the host to advertise `surface.resume.conditional_set.v1`
+  before publishing a guarded resume binding. Older hosts without this
+  capability do not receive new GSD bindings; independent processes must not
+  be deliberately launched concurrently on the same surface.
 
 #### Ordinary prompts, auto, quick and debug
 
