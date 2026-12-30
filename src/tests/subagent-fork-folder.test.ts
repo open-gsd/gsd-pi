@@ -30,14 +30,14 @@ async function setup(t: TestContext) {
     mkdirSync(dirname(path), { recursive: true })
     writeFileSync(path, typeof content === 'string' ? content : JSON.stringify(content))
   }
-  const plan: { answer: (task: string, results: string[]) => ToolCall | undefined } = { answer: () => undefined }
+  const plan: { answer: (task: string, results: string[], request: string) => ToolCall | undefined } = { answer: () => undefined }
   const server = createServer((request, response) => {
     let body = ''
     request.on('data', (chunk) => { body += chunk }).on('end', () => {
       const messages = (JSON.parse(body) as { messages: Message[] }).messages
       const text = (message: Message) => typeof message.content === 'string' ? message.content : JSON.stringify(message.content)
       const last = messages.findLastIndex(({ role }) => role === 'user')
-      const call = plan.answer(text(messages[last]), messages.slice(last).filter(({ role }) => role === 'tool').map(text))
+      const call = plan.answer(text(messages[last]), messages.slice(last).filter(({ role }) => role === 'tool').map(text), body)
       const delta = call
         ? { tool_calls: [{ index: 0, id: `call-${messages.length}`, type: 'function', function: { name: call.name, arguments: JSON.stringify(call.arguments) } }] }
         : { content: 'done' }
@@ -128,14 +128,19 @@ export default function (pi) {
   write(where, `const { appendFileSync, realpathSync } = require('node:fs')
 appendFileSync(${JSON.stringify(join(base, 'folders'))}, realpathSync.native(process.cwd()) + '\\n')
 `)
+  /** The model requests of the subagents. */
+  const requests: string[] = []
   const child = (results: string[]) => results.length ? undefined
     : { name: 'bash', arguments: { command: `node '${where}'` } }
   /** One session of the parent. It makes the given tool call. The result is the text of the tool. With `killAfter`, all its processes are killed so many milliseconds after the call. */
   async function parent(call: ToolCall, { mode = 'print', args = [], killAfter }: { mode?: Mode; args?: string[]; killAfter?: number } = {}): Promise<string> {
     let result = ''
     let kill = () => {}
-    plan.answer = (task, results) => {
-      if (task.includes('where am I')) return child(results)
+    plan.answer = (task, results, request) => {
+      if (task.includes('where am I')) {
+        requests.push(request)
+        return child(results)
+      }
       if (!results.length) {
         if (killAfter !== undefined) setTimeout(() => kill(), killAfter)
         return call
@@ -167,7 +172,7 @@ appendFileSync(${JSON.stringify(join(base, 'folders'))}, realpathSync.native(pro
   const records = join(agent, 'subagent-runs')
   const linesOf = (name: string) => existsSync(join(base, name)) ? readFileSync(join(base, name), 'utf8').trim().split('\n') : []
   return {
-    base, home, agent, env, root, records, write, project, git, parent, sessions, terminal, listed, seen,
+    base, home, agent, env, root, records, requests, write, project, git, parent, sessions, terminal, listed, seen,
     /** The working folders of the tools of the subagents, and of the subagents that loaded the files of their project. */
     folders: () => linesOf('folders'), loaded: () => linesOf('loaded'),
     record: () => {
@@ -305,6 +310,43 @@ describe('a subagent with the history of its parent', { concurrency: 2 }, () => 
         assert.deepEqual(lines(sessionFile).slice(0, history.length + 1), [header, ...history])
         // The parent of the resume has a file too.
         assert.deepEqual([readdirSync(archive).length, files()], [3, []])
+      })
+    }
+  }
+
+  // The yes of the parent is for its own project only.
+  for (const context of ['fork', 'fresh']) {
+    for (const [title, flags, saved] of [['no answer', [], false], ['no answer and --approve for the parent', ['--approve'], false], ['a yes', [], true]] as const) {
+      test(`knows the agents and skills of another project only after a yes for it (${context}, ${title})`, async (t) => {
+        const { base, agent, root, write, parent, folders, requests } = await setup(t)
+        const folder = join(base, 'other')
+        for (const place of ['.gsd/skills', '.agents/skills', '.claude/skills']) {
+          const name = `their-skill-${place.split('/')[0].slice(1)}`
+          write(join(folder, place, name, 'SKILL.md'), `---\nname: ${name}\ndescription: Example\n---\n`)
+        }
+        const named = join(folder, 'tools', 'their-named-skill', 'SKILL.md')
+        write(named, '---\nname: their-named-skill\ndescription: Example\n---\n')
+        write(join(folder, '.gsd', 'PREFERENCES.md'), `---\nalways_use_skills:\n  - ${named}\n---\n`)
+        write(join(folder, '.gsd', 'agents', 'their-agent.md'), '---\nname: their-agent\ndescription: Example\n---\n')
+        write(join(folder, '.gsd', 'agents', 'example.md'), '---\nname: example\ndescription: Example\n---\ntheir-text\n')
+        if (saved) write(join(agent, 'trust.json'), { [root]: true, [folder]: true })
+        // The model requests here list no skills, so the subagent also tells which ones it has.
+        const loaded = join(base, 'skills')
+        write(join(agent, 'extensions', 'skills.js'), `import { appendFileSync } from "node:fs"
+export default function (pi) {
+  if (process.env.GSD_SUBAGENT_CHILD) pi.on("session_start", () => appendFileSync(${JSON.stringify(loaded)}, pi.getCommands().map(({ name }) => name).join()))
+}
+`)
+
+        const call = { name: 'subagent', arguments: { agent: 'example', task: 'where am I', context, cwd: folder } }
+        await parent(call, { args: [...flags] })
+        assert.deepEqual(folders(), [folder])
+        const found = [...new Set([readFileSync(loaded, 'utf8'), ...requests].join().match(/their-(?:named-)?(?:skill|agent|text)(?:-\w+)?/g))].sort()
+        assert.deepEqual(found, saved ? ['their-named-skill', 'their-skill-agents', 'their-skill-claude', 'their-skill-gsd'] : [])
+        // The parent chooses the agent, and only from its own project.
+        const text = await parent({ ...call, arguments: { ...call.arguments, agent: 'their-agent' } }, { args: [...flags] })
+        assert.match(text, /Unknown agent: \\?"their-agent/)
+        assert.equal(folders().length, 1)
       })
     }
   }

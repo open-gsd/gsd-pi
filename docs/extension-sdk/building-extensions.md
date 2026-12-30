@@ -784,6 +784,31 @@ pi.setThinkingLevel("high");  // "off", "minimal", "low", "medium", "high", "xhi
 
 ---
 
+## Starting Another Session
+
+`createAgentSession()` from `@gsd/agent-core` starts a session inside your extension. Without a `settingsManager` and a `resourceLoader` the project counts as not trusted, whatever the user answered: the new session does not use the project's settings, extensions, skills, prompts or themes. `createAgentSessionServices()` has the same default.
+
+To use them when the user trusts the project, pass the answer of the current session:
+
+```typescript
+import { createAgentSession } from "@gsd/agent-core";
+import { getAgentDir, SettingsManager } from "@gsd/pi-coding-agent";
+
+const settingsManager = SettingsManager.create(ctx.cwd, getAgentDir(), {
+  projectTrusted: ctx.isProjectTrusted(),
+});
+const { session } = await createAgentSession({ cwd: ctx.cwd, settingsManager });
+```
+
+`SettingsManager.create()` without the third argument trusts the project, so always pass `projectTrusted`. `new DefaultResourceLoader()` without a `settingsManager` also trusts it.
+
+A `resourceLoader` that you pass keeps what it loaded, so the default above does not limit it:
+
+- For a `DefaultResourceLoader`, the session uses the settings manager of that loader. If you also pass a `settingsManager`, it must have the same trust answer, or `createAgentSession()` throws. The simplest way is to give the same `settingsManager` to both.
+- For a loader of your own class, you decide what it loads. Without a `settingsManager` the session does not use the project's settings, but it does use everything that your loader returns.
+
+---
+
 ## Key Rules and Gotchas
 
 1. **Use `StringEnum` for string enums** — `Type.Union`/`Type.Literal` breaks Google's API.
@@ -852,3 +877,4 @@ The `ctx` object is passed to event handlers, command handlers, and tool execute
 | `ctx.getContextUsage()` | Token usage |
 | `ctx.compact()` | Trigger compaction |
 | `ctx.getSystemPrompt()` | Current system prompt |
+| `ctx.isProjectTrusted()` | Whether the user trusts the project |

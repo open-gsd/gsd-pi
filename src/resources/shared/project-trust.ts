@@ -130,23 +130,52 @@ function owningProject(folder: string): string | null {
 }
 
 /**
- * The folder that `folder` is a copy of, when `folder` is in the worktree of an
- * isolated subagent: `<GSD home>/wt/<encoded start folder>/<task>`. The worktree
- * holds the whole repository of the start folder. Null when that repository does
- * not confirm it, and for the overlay backend, which leaves no record.
+ * The overlay of an isolated subagent has this record in its task folder, beside
+ * the merged folder, so the project in the overlay does not contain it. `folder`
+ * is the start folder, `mount` the merged folder, both as real paths.
+ */
+export const OVERLAY_RECORD = 'overlay.json'
+export interface OverlayRecord {
+  folder: string
+  mount: string
+}
+
+/** True when the record in `taskFolder` says that its merged folder is the overlay of `startFolder`. */
+function isOverlayOf(startFolder: string, taskFolder: string): boolean {
+  try {
+    const { folder, mount } = JSON.parse(readFileSync(join(taskFolder, OVERLAY_RECORD), 'utf8')) as OverlayRecord
+    return folder === startFolder && pathKey(mount) === pathKey(join(taskFolder, 'merged'))
+  } catch {
+    return false
+  }
+}
+
+/**
+ * The folder that `folder` is a copy of, when `folder` belongs to an isolated
+ * subagent. `<GSD home>/wt/<encoded start folder>/<task>` is a worktree with the
+ * whole repository of the start folder, or it has the overlay of the start
+ * folder in `merged`. Null when neither that repository nor the record of the
+ * overlay confirms it.
  */
 function isolatedOriginal(folder: string): string | null {
   const home = realPathOrNull(gsdHome())
   const [area, encoded, task, ...rest] = home ? relative(home, folder).split(sep) : []
   if (!home || area !== 'wt' || !encoded || !task) return null
+  const taskFolder = join(home, area, encoded, task)
   const started = Buffer.from(encoded, 'base64url').toString('utf8')
-  let repository = realPathOrNull(resolve(started))
-  while (repository && !realPathOrNull(join(repository, '.git'))) {
-    repository = dirname(repository) === repository ? null : dirname(repository)
+  let source: string | null
+  if (rest[0] === 'merged' && isOverlayOf(started, taskFolder)) {
+    source = started
+    rest.shift()
+  } else {
+    source = realPathOrNull(resolve(started))
+    while (source && !realPathOrNull(join(source, '.git'))) {
+      source = dirname(source) === source ? null : dirname(source)
+    }
+    if (!source || !repositoryListsWorktree(source, taskFolder)) return null
   }
-  if (!repository || !repositoryListsWorktree(repository, join(home, area, encoded, task))) return null
   // The folder in the project must be a real folder at this place, not a link.
-  const original = join(repository, ...rest)
+  const original = join(source, ...rest)
   const real = realPathOrNull(original)
   if (!real || pathKey(real) !== pathKey(original)) return null
   return realPathOrNull(started) === real ? started : real

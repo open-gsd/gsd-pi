@@ -12,6 +12,7 @@ import type { ExtensionCommandContext } from "@gsd/pi-coding-agent";
 import { handlePrefs } from "../commands-prefs-wizard.ts";
 import { loadEffectiveGSDPreferences } from "../preferences.ts";
 import { KNOWN_PREFERENCE_KEYS, type GSDPreferences } from "../preferences-types.ts";
+import { decideProjectTrust } from "../../../shared/project-trust.ts";
 import { isolate } from "./helpers/local-edits-fixture.ts";
 
 type DeepRequired<T> = T extends readonly (infer Item)[]
@@ -290,6 +291,8 @@ for (const [key, sample] of Object.entries(SAMPLES)) {
     const project = join(process.env.HOME!, "project");
     mkdirSync(join(project, ".gsd"), { recursive: true });
     process.chdir(project);
+    // Skills that a project names count only when the user trusts the project.
+    decideProjectTrust({ folder: project, agentDir: join(process.env.HOME!, "agent"), flag: true });
     writeFileSync(join(".gsd", "PREFERENCES.md"), `---\n${stringify({ [key]: sample })}---\n`);
     const lost = () => {
       const loaded = loadEffectiveGSDPreferences(project);

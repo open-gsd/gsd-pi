@@ -10,6 +10,7 @@ import { describe, it, type TestContext } from "node:test";
 
 import subagentExtension from "../index.js";
 import { SubagentRunStore } from "../run-store.js";
+import { decideProjectTrust } from "../../../shared/project-trust.js";
 
 interface SentMessage {
 	message: { customType: string; content: string; display: boolean; details?: unknown };
@@ -131,6 +132,8 @@ describe("detached subagent completion wake", () => {
 		it(`only wakes the owning session after a real detached child completes: ${mode}`, async t => {
 			const cwd = freshAgentDir(t, true);
 			const harness = makeHarness({ hasUI: true });
+			// GSD uses the agents of a project only when the user trusts it.
+			decideProjectTrust({ folder: cwd, agentDir: cwd, flag: true });
 			const agentsDir = join(cwd, ".gsd", "agents");
 			mkdirSync(agentsDir, { recursive: true });
 			writeFileSync(join(agentsDir, "gated.md"), "---\nname: gated\ndescription: gated synthetic wake fixture\n---\n");

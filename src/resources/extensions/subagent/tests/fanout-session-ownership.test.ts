@@ -8,6 +8,7 @@ import { SessionManager } from "../../../../../packages/pi-coding-agent/src/core
 import subagentExtension from "../index.js";
 import { SubagentRunStore } from "../run-store.js";
 import { resetWorkerRegistry } from "../worker-registry.js";
+import { decideProjectTrust } from "../../../shared/project-trust.js";
 
 const fixture = fileURLToPath(new URL("./fixtures/emits-usage.cjs", import.meta.url));
 const envKeys = ["GSD_CODING_AGENT_DIR", "GSD_BIN_PATH", "FIXTURE_GATE_DIR", "FIXTURE_FAIL_ONCE_DIR"] as const;
@@ -49,6 +50,8 @@ for (const mode of ["queued-after-switch", "retry-after-switch", "same-session-r
       process.env.FIXTURE_FAIL_ONCE_DIR = join(cwd, "retry");
       mkdirSync(process.env.FIXTURE_FAIL_ONCE_DIR);
     } else delete process.env.FIXTURE_FAIL_ONCE_DIR;
+    // GSD uses the agents of a project only when the user trusts it.
+    decideProjectTrust({ folder: cwd, agentDir: cwd, flag: true });
     mkdirSync(join(cwd, ".gsd", "agents"), { recursive: true });
     writeFileSync(join(cwd, ".gsd", "agents", "fixture.md"), "---\nname: fixture\ndescription: controlled usage fixture\n---\n");
     resetWorkerRegistry();

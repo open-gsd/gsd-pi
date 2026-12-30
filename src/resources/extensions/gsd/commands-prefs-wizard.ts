@@ -271,12 +271,13 @@ export async function handlePrefs(args: string, ctx: ExtensionCommandContext): P
     if (effective) {
       const report = resolveAllSkillReferences(effective.preferences, process.cwd());
       const resolved = [...report.resolutions.values()].filter(r => r.method !== "unresolved");
-      hasUnresolved = report.warnings.length > 0;
+      const unresolved = [...report.warnings, ...(effective.unusedSkills ?? [])];
+      hasUnresolved = unresolved.length > 0;
       if (resolved.length > 0 || hasUnresolved) {
-        lines.push(`Skills: ${resolved.length} resolved, ${report.warnings.length} unresolved`);
+        lines.push(`Skills: ${resolved.length} resolved, ${unresolved.length} unresolved`);
       }
       if (hasUnresolved) {
-        lines.push(`Unresolved: ${report.warnings.join(", ")}`);
+        lines.push(`Unresolved: ${unresolved.join(", ")}`);
       }
     }
 

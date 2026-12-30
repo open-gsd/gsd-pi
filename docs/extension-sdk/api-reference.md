@@ -137,6 +137,7 @@ pi.on("session_start", (event, ctx) => {
 | `ctx.getContextUsage()` | `getContextUsage(): ContextUsage \| undefined` | Token usage: `{ tokens, contextWindow, percent }` |
 | `ctx.compact(options?)` | `compact(options?: CompactOptions): void` | Trigger compaction without awaiting |
 | `ctx.getSystemPrompt()` | `getSystemPrompt(): string` | Get current effective system prompt |
+| `ctx.isProjectTrusted()` | `isProjectTrusted(): boolean` | Whether the user trusts the project. Check it before you read configuration of the project. See [Starting Another Session](building-extensions.md#starting-another-session) |
 
 ### ctx.ui — User Interaction
 

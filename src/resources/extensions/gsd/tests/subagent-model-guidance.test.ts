@@ -24,6 +24,7 @@ import {
 import { clearGSDPreferencesCache } from "../preferences.ts";
 import { closeDatabase, isDbAvailable } from "../gsd-db.ts";
 import { invalidateStateCache } from "../state.ts";
+import { decideProjectTrust } from "../../../shared/project-trust.ts";
 
 const HARD_ALWAYS_PASS_PIN = 'always pass `model: "';
 
@@ -65,6 +66,8 @@ function makeHarness(t: TestContext, opts: { agentFrontmatter?: string }): Harne
     );
   }
 
+  // GSD uses the agents of a project only when the user trusts it.
+  decideProjectTrust({ folder: base, agentDir: base, flag: true });
   process.chdir(base);
   process.env.GSD_HOME = join(base, ".gsd-home");
   // Isolate user-scope agent discovery from the developer machine.
@@ -156,6 +159,8 @@ test("#2245 no models.subagent configured: no block is injected (behavior preser
   mkdirSync(join(base, ".gsd-home"), { recursive: true });
   execFileSync("git", ["init", "-q"], { cwd: base, stdio: "ignore" });
 
+  // GSD uses the agents of a project only when the user trusts it.
+  decideProjectTrust({ folder: base, agentDir: base, flag: true });
   process.chdir(base);
   process.env.GSD_HOME = join(base, ".gsd-home");
 

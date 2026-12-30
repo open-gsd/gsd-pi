@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 
 import subagentExtension from "../index.js";
 import { createInitialRunRecord, isProcessAlive, SubagentRunStore } from "../run-store.js";
+import { decideProjectTrust } from "../../../shared/project-trust.js";
 
 const FIXTURE_PATH = fileURLToPath(new URL("./fixtures/dies-holding-stdout.cjs", import.meta.url));
 
@@ -69,6 +70,8 @@ describe("subagent child liveness", () => {
 	it("resolves the spawn wait when a child dies holding its stdout pipe", async () => {
 		const cwd = freshEnv();
 		process.env.GSD_BIN_PATH = FIXTURE_PATH;
+		// GSD uses the agents of a project only when the user trusts it.
+		decideProjectTrust({ folder: cwd, agentDir: cwd, flag: true });
 		mkdirSync(join(cwd, ".gsd", "agents"), { recursive: true });
 		writeFileSync(
 			join(cwd, ".gsd", "agents", "dies-silently.md"),

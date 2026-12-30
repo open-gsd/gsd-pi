@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { afterEach, describe, it } from "node:test";
 
 import subagentExtension from "../index.js";
+import { decideProjectTrust } from "../../../shared/project-trust.js";
 
 interface RegisteredTool {
 	name: string;
@@ -77,6 +78,8 @@ describe("subagent tool contract disclosure", () => {
 		// A real fixture agent: a guard regression that ignored tasks/chain would
 		// actually launch this agent instead of rejecting, so the assertions below
 		// discriminate the contract rather than an agent-lookup failure.
+		// GSD uses the agents of a project only when the user trusts it.
+		decideProjectTrust({ folder: dir, agentDir: dir, flag: true });
 		const agentsDir = join(dir, ".gsd", "agents");
 		mkdirSync(agentsDir, { recursive: true });
 		writeFileSync(

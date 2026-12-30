@@ -17,6 +17,8 @@ GSD checks these directories in order. If two skills have the same name, the fir
 | `~/.agents/skills/` | User | Skills shared across compatible agents |
 | `~/.claude/skills/` | User | Personal Claude Code skills |
 
+GSD uses the project locations only when you [trust the project](./configuration.md#project-trust). Otherwise a skill name in your preferences does not find a project skill, and auto mode does not pick up new ones. GSD then also ignores every skill that the preferences of the project name, by name or by path, and tells you which. Your own global preferences always count, also a path that points into the project.
+
 Only `.agents/skills/` is discovered in ancestor directories. GSD searches from the working directory up to the nearest directory containing a `.git` entry, or the filesystem root if there is none. Home directories in the table use user settings even when the session starts at home. Subagents search from their own working directory. See [Skills in child sessions](./subagents.md#skills-in-child-sessions).
 
 > **Bundled vs user skills:** GSD bundled skills are managed in `~/.gsd/agent/skills/`. Install your own shared skills into `~/.agents/skills/`, or commit project-specific skills under `.agents/skills/`.

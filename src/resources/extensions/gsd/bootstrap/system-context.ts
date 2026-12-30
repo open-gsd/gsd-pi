@@ -382,9 +382,10 @@ export async function buildBeforeAgentStartResult(
   if (loadedPreferences) {
     const report = resolveAllSkillReferences(loadedPreferences.preferences, basePath);
     preferenceBlock = `\n\n${renderPreferencesForSystemPrompt(loadedPreferences.preferences, report.resolutions, { includeResolvedPaths: false })}`;
-    if (report.warnings.length > 0) {
+    const unresolved = [...report.warnings, ...(loadedPreferences.unusedSkills ?? [])];
+    if (unresolved.length > 0) {
       ctx.ui.notify(
-        `GSD skill preferences: ${report.warnings.length} unresolved skill${report.warnings.length === 1 ? "" : "s"}: ${report.warnings.join(", ")}`,
+        `GSD skill preferences: ${unresolved.length} unresolved skill${unresolved.length === 1 ? "" : "s"}: ${unresolved.join(", ")}`,
         "warning",
       );
     }

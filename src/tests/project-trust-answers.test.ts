@@ -51,6 +51,8 @@ test('each kind of project file alone is in the list with its name', (t) => {
   const files: Array<[string, string]> = [
     ['.gsd/settings.json', '.gsd/settings.json'],
     ['.gsd/extensions/a.js', '.gsd/extensions'],
+    ['.gsd/agents/a.md', '.gsd/agents'],
+    ['.pi/agents/a.md', '.pi/agents'],
     ['.gsd/skills/a/SKILL.md', '.gsd/skills'],
     ['.gsd/prompts/a.md', '.gsd/prompts'],
     ['.gsd/themes/a.json', '.gsd/themes'],
@@ -76,7 +78,7 @@ test('files that need no yes are not in the list', (t) => {
   write(join(root, '.gsd', 'PREFERENCES.md'), '---\nversion: 1\n---\n')
   assert.deepEqual(protectedProjectFiles(root), [])
   // The files of the user, seen from the home folder.
-  for (const file of ['.gsd/skills/a/SKILL.md', '.gsd/extensions/a.js', '.agents/skills/a/SKILL.md', '.claude/skills/a/SKILL.md']) write(join(home, file))
+  for (const file of ['.gsd/skills/a/SKILL.md', '.gsd/extensions/a.js', '.gsd/agents/a.md', '.pi/agents/a.md', '.agents/skills/a/SKILL.md', '.claude/skills/a/SKILL.md']) write(join(home, file))
   assert.deepEqual(protectedProjectFiles(home), [])
 })
 
@@ -85,6 +87,23 @@ test('skills of a parent folder in the same repository are in the list', (t) => 
   write(join(root, '.agents', 'skills', 'a', 'SKILL.md'))
   mkdirSync(join(root, 'packages', 'a'), { recursive: true })
   assert.deepEqual(protectedProjectFiles(join(root, 'packages', 'a')), ['.agents/skills'])
+})
+
+test('agents of every parent folder are in the list, except those of the user', (t) => {
+  const { home, root, git, write } = setup(t)
+  const inner = join(root, 'packages', 'a')
+  mkdirSync(inner, { recursive: true })
+  write(join(root, '.gsd', 'agents', 'a.md'))
+  assert.deepEqual(protectedProjectFiles(inner), ['.gsd/agents'])
+  // The subagent tool also looks above the repository.
+  git('init', '-q', inner)
+  write(join(root, '.pi', 'agents', 'a.md'))
+  assert.deepEqual(protectedProjectFiles(inner), ['.gsd/agents', '.pi/agents'])
+
+  const below = join(home, 'work')
+  mkdirSync(below)
+  for (const file of ['.gsd/agents/a.md', '.pi/agents/a.md']) write(join(home, file))
+  assert.deepEqual(protectedProjectFiles(below), [])
 })
 
 test('a path that cannot be read and a link to nothing are in the list', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, (t) => {

@@ -305,13 +305,25 @@ test("the parent reports an unmatched list alongside the child answer", async (t
   const dir = join(fixture.cwd, ".gsd", "agents");
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "limited.md"), '---\nname: limited\ndescription: test\ntools: "Bash(git:*), missing_tool"\n---\n');
-  const result = await fixture.run(["--no-session", "-p", prompt]);
+  const result = await fixture.run(["--approve", "--no-session", "-p", prompt]);
   assert.equal(result.code, 0, result.stderr);
   assert.deepEqual(fixture.toolLists[1], []);
   assert.match(fixture.toolResults[0], /missing_tool, 1 name that is not valid/);
   assert.doesNotMatch(fixture.toolResults[0], /Bash/);
   assert.match(fixture.toolResults[0], /OK/);
 });
+
+for (const flags of [[], ["--no-approve"]]) {
+  test(`a project agent does not start with ${flags[0] ?? "no answer about the project"}`, async (t) => {
+    const fixture = await setup(t, "local");
+    const dir = join(fixture.cwd, ".gsd", "agents");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "local.md"), "---\nname: local\ndescription: test\n---\n");
+    const result = await fixture.run([...flags, "--no-session", "-p", prompt]);
+    assert.equal(result.code, 0, result.stderr);
+    assert.match(fixture.toolResults[0], /Unknown agent: "local"/);
+  });
+}
 
 test("tool warnings bound names and omit controls on stderr and in the parent result", async (t) => {
   const shown = ["A_0.:-".padEnd(64, "x"), ...Array.from({ length: 9 }, (_, i) => `missing_${i}`)];
@@ -328,7 +340,7 @@ test("tool warnings bound names and omit controls on stderr and in the parent re
   const dir = join(parent.cwd, ".gsd", "agents");
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "limited.md"), `---\nname: limited\ndescription: test\ntools: ${JSON.stringify(list)}\n---\n`);
-  const result = await parent.run(["--no-session", "-p", prompt]);
+  const result = await parent.run(["--approve", "--no-session", "-p", prompt]);
   assert.equal(result.code, 0);
   assert.deepEqual(parent.toolLists[1], []);
   for (const text of [direct.stderr, parent.toolResults[0]]) {

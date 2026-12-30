@@ -819,6 +819,8 @@ export interface LoadedGSDPreferences {
   warnings?: string[];
   /** Structured parse/validation diagnostics for user-visible reporting. */
   diagnostics?: PreferenceDiagnostic[];
+  /** Skills that only the project names and that are left out, because the user does not trust the project. */
+  unusedSkills?: string[];
 }
 
 export interface PreferenceDiagnostic {

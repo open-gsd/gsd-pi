@@ -41,6 +41,8 @@ import {
 } from "./preferences-types.js";
 import { crossAxisPreferenceWarnings, validatePreferences } from "./preferences-validation.js";
 import { gsdHome } from "./gsd-home.js";
+import { namedSkills } from "./preferences-skills.js";
+import { isProjectTrusted } from "../../shared/project-trust.js";
 
 // ─── Re-exports: types ──────────────────────────────────────────────────────
 // Every type/interface that was previously exported from this file is
@@ -268,7 +270,11 @@ export function normalizePreferencesShape(
 // ─── Loading ────────────────────────────────────────────────────────────────
 
 const EFFECTIVE_PREFERENCES_CACHE_MAX = 64;
-const effectivePreferencesCache = new Map<string, LoadedGSDPreferences | null>();
+/**
+ * `trusted`: the answer that the entry was made with, because the start can read
+ * preferences before it has the answer. Only set when the project names a skill.
+ */
+const effectivePreferencesCache = new Map<string, { loaded: LoadedGSDPreferences | null; trusted?: boolean }>();
 
 type EffectivePreferencesLoadOptions = {
   availableModelIds?: string[];
@@ -328,11 +334,12 @@ function cloneLoadedPreferences(
 function cacheEffectivePreferences(
   key: string,
   loaded: LoadedGSDPreferences | null,
+  trusted?: boolean,
 ): void {
   if (!effectivePreferencesCache.has(key) && effectivePreferencesCache.size >= EFFECTIVE_PREFERENCES_CACHE_MAX) {
     effectivePreferencesCache.clear();
   }
-  effectivePreferencesCache.set(key, cloneLoadedPreferences(loaded));
+  effectivePreferencesCache.set(key, { loaded: cloneLoadedPreferences(loaded), trusted });
 }
 
 export function loadGlobalGSDPreferences(): LoadedGSDPreferences | null {
@@ -354,14 +361,24 @@ export function loadEffectiveGSDPreferences(
   opts?: EffectivePreferencesLoadOptions,
 ): LoadedGSDPreferences | null {
   const cacheKey = effectivePreferencesCacheKey(basePath, opts);
-  if (effectivePreferencesCache.has(cacheKey)) {
-    return cloneLoadedPreferences(effectivePreferencesCache.get(cacheKey)!);
+  const projectTrusted = () => isProjectTrusted(basePath ?? process.cwd());
+  const cached = effectivePreferencesCache.get(cacheKey);
+  if (cached && (cached.trusted === undefined || cached.trusted === projectTrusted())) {
+    return cloneLoadedPreferences(cached.loaded);
   }
 
   const globalPreferences = loadGlobalGSDPreferences();
   const projectPreferences = loadProjectGSDPreferences(basePath);
   const effectiveGlobalPreferences = globalPreferences?.ignored ? null : globalPreferences;
-  const effectiveProjectPreferences = projectPreferences?.ignored ? null : projectPreferences;
+  let effectiveProjectPreferences = projectPreferences?.ignored ? null : projectPreferences;
+  // Skills that the project names count only when the user trusts the project.
+  const projectSkills = effectiveProjectPreferences ? namedSkills(effectiveProjectPreferences.preferences) : [];
+  const trusted = projectSkills.length > 0 ? projectTrusted() : undefined;
+  if (effectiveProjectPreferences && trusted === false) {
+    const { always_use_skills: _always, prefer_skills: _prefer, avoid_skills: _avoid, skill_rules: _rules, ...preferences } =
+      effectiveProjectPreferences.preferences;
+    effectiveProjectPreferences = { ...effectiveProjectPreferences, preferences };
+  }
   const projectHasPlanningDepth = effectiveProjectPreferences?.preferences.planning_depth !== undefined;
   const projectHasRuntimeContract = effectiveProjectPreferences?.preferences.runtime?.contract !== undefined;
 
@@ -431,8 +448,12 @@ export function loadEffectiveGSDPreferences(
   result = stripInheritedPlanningDepth(result, projectHasPlanningDepth);
   result = stripInheritedRuntimeContract(result, projectHasRuntimeContract);
   result = appendCrossAxisPreferenceWarnings(result);
+  if (trusted === false) {
+    const ofUser = effectiveGlobalPreferences ? namedSkills(effectiveGlobalPreferences.preferences) : [];
+    result = { ...result, unusedSkills: projectSkills.filter((skill) => !ofUser.includes(skill)) };
+  }
 
-  cacheEffectivePreferences(cacheKey, result);
+  cacheEffectivePreferences(cacheKey, result, trusted);
   return result;
 }
 

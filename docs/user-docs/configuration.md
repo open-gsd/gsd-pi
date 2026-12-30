@@ -59,7 +59,7 @@ planning_depth: deep
 
 ### Project trust
 
-A project can bring its own GSD files: settings, extensions, skills, prompts, themes, system prompt files in `.gsd/`, and a `git.worktree_post_create` hook. A bare Git repository that you start GSD in counts too. They can run programs on your computer, so GSD uses them only after you say yes.
+A project can bring its own GSD files: settings, extensions, agents, skills, prompts, themes, system prompt files in `.gsd/`, and a `git.worktree_post_create` hook. A bare Git repository that you start GSD in counts too. They can run programs on your computer, so GSD uses them only after you say yes.
 
 When you start `gsd` in a terminal in such a project, it asks once:
 
@@ -79,7 +79,7 @@ GSD also asks when your provider is Claude Code, Cursor, Gemini CLI or Antigravi
 - The answers are by default in `~/.gsd/agent/trust.json`. With `"defaultProjectTrust": "never"` in `~/.gsd/agent/settings.json`, GSD does not ask. It uses the files only of projects with a saved yes, or with `--approve`.
 - Until you say yes, GSD starts Git with `core.fsmonitor=false`. When you start GSD inside a bare Git repository, it also sets `safe.bareRepository=explicit`, so Git does not use that repository. Both settings also count for the Git commands that you or the model run in the session. A yes for the project files that GSD has at its start removes both settings; your own `GIT_CONFIG_*` entries stay as they are. Git older than 2.31 ignores both settings, older than 2.38 the second one.
 - Git itself runs the hooks and filters of a repository, for example Git LFS. The answer does not change that.
-- `PREFERENCES.md` of a project needs no answer, except for its `git.worktree_post_create` hook.
+- `PREFERENCES.md` of a project needs no answer, except for its `git.worktree_post_create` hook and the skills that it names.
 
 ### Invalid or malformed preferences
 
@@ -1236,7 +1236,7 @@ prefer_skills:
 avoid_skills: []
 ```
 
-Skills can be bare names (looked up in priority order from `~/.gsd/agent/skills/`, `~/.agents/skills/`, `.agents/skills/`, then Claude compatibility skill directories) or absolute paths.
+Skills can be bare names (looked up in priority order from `~/.gsd/agent/skills/`, `~/.agents/skills/`, `.agents/skills/`, then Claude compatibility skill directories) or absolute paths. The skills that a project names in its preferences count only when you [trust the project](#project-trust). Your own global preferences always count, wherever a path points.
 
 ### `skill_rules`
 

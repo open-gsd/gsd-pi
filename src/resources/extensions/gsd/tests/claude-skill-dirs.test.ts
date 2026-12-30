@@ -6,15 +6,21 @@
  * and .agents/skills/.
  */
 
-import { describe, test } from "node:test";
+import { after, describe, test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { getSkillSearchDirs } from "../preferences-skills.ts";
 import { gsdHome } from "../gsd-home.ts";
+import { decideProjectTrust } from "../../../shared/project-trust.ts";
 
 describe("getSkillSearchDirs — Claude Code directory support", () => {
-  const cwd = "/tmp/test-project";
+  // The dirs of a project count only when one exists and the user trusts it.
+  const cwd = mkdtempSync(join(tmpdir(), "gsd-skill-dirs-"));
+  after(() => rmSync(cwd, { recursive: true, force: true }));
+  mkdirSync(join(cwd, ".agents", "skills"), { recursive: true });
+  decideProjectTrust({ folder: cwd, agentDir: cwd, flag: true });
 
   test("includes ~/.gsd/agent/skills/ as bundled user-skill", () => {
     const dirs = getSkillSearchDirs(cwd);

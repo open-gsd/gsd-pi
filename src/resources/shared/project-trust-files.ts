@@ -33,6 +33,21 @@ function hasAgentsSkills(folder: string): boolean {
   }
 }
 
+/** The user's own agents folders, in the home folder and in the home of GSD. They need no yes, also when a project is below them. */
+export function isOwnAgentsFolder(path: string): boolean {
+  return [join(gsdHome(), 'agents'), join(homedir(), '.gsd', 'agents'), join(homedir(), '.pi', 'agents')].some((own) => isSameFolder(path, own))
+}
+
+/** `.gsd/agents` and `.pi/agents` count in `folder` and all its parents, because the subagent tool looks there too. */
+function agentsFolders(folder: string): string[] {
+  const parents = [folder]
+  while (dirname(parents[0]) !== parents[0]) parents.unshift(dirname(parents[0]))
+  return ['.gsd/agents', '.pi/agents'].filter((name) => parents.some((parent) => {
+    const agents = join(parent, name)
+    return isPresent(agents) && !isOwnAgentsFolder(agents)
+  }))
+}
+
 function hasProjectHook(folder: string): boolean {
   try {
     return configuredWorktreeHook(folder)?.needsTrust === true
@@ -44,13 +59,14 @@ function hasProjectHook(folder: string): boolean {
 /**
  * Files and settings of the project that need a yes, as fixed names. Empty when
  * there are none. `folder` is the folder whose files GSD reads. Starts no program
- * of the project. The files of the user (`~/.gsd`, `~/.agents/skills`,
+ * of the project. The files of the user (`~/.gsd`, `~/.pi/agents`, `~/.agents/skills`,
  * `~/.claude/skills`) never count.
  */
 export function protectedProjectFiles(folder: string): string[] {
   const start = resolve(folder)
   const inHome = isSameFolder(join(start, '.gsd'), gsdHome())
   const found = GSD_FOLDER_FILES.filter((name) => !inHome && isPresent(join(start, '.gsd', name))).map((name) => `.gsd/${name}`)
+  found.push(...agentsFolders(start))
   if (hasAgentsSkills(start)) found.push('.agents/skills')
   if (!isSameFolder(start, homedir()) && isPresent(join(start, '.claude', 'skills'))) found.push('.claude/skills')
   if (!inHome && hasProjectHook(start)) found.push('git.worktree_post_create')

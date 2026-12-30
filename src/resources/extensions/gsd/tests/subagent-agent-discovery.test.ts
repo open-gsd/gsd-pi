@@ -9,10 +9,13 @@ import { buildParallelResearchSlicesPrompt, buildResearchProjectPrompt } from ".
 import { registerSearchTool } from "../../search-the-web/tool-search.js";
 import { buildSubagentProcessArgs } from "../../subagent/launch.js";
 import { discoverAgents } from "../../subagent/agents.ts";
+import { decideProjectTrust } from "../../../shared/project-trust.ts";
 
 function makeProjectRoot(t: test.TestContext): string {
 	const root = mkdtempSync(join(tmpdir(), "gsd-subagent-agents-"));
 	t.after(() => rmSync(root, { recursive: true, force: true }));
+	// GSD uses the agents of a project only when the user trusts it.
+	decideProjectTrust({ folder: root, agentDir: root, flag: true });
 	return root;
 }
 

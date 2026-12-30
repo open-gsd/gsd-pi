@@ -19,6 +19,8 @@ Agents are Markdown files loaded from:
 | `~/.gsd/agent/agents/` | User-wide agents |
 | `.gsd/agents/` | Project-local agents |
 
+GSD uses project-local agents only when you [trust the project](./configuration.md#project-trust). Otherwise they neither replace nor add to your own agents. A subagent that works in another project follows the answer for that project.
+
 Project-local agents are repository-controlled. For trusted-repo prompts, the parent can set `confirmProjectAgents: true` so GSD asks before running project-local agents.
 
 ## Invocation Modes

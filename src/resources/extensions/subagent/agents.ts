@@ -5,6 +5,8 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { getAgentDir, parseFrontmatter } from "@gsd/pi-coding-agent";
+import { isProjectTrusted } from "../../shared/project-trust.js";
+import { isOwnAgentsFolder } from "../../shared/project-trust-files.js";
 
 const PROJECT_AGENT_DIR_CANDIDATES = [".gsd", ".pi"] as const;
 
@@ -110,14 +112,20 @@ function isDirectory(p: string): boolean {
 	}
 }
 
+/**
+ * The nearest agents folder of the project around `cwd`. Without a yes for the
+ * project only the user's own folders count.
+ */
 function findNearestProjectAgentsDir(cwd: string): string | null {
+	let trusted: boolean | undefined;
+	const mayUse = (dir: string) => isOwnAgentsFolder(dir) || (trusted ??= isProjectTrusted(cwd));
 	let currentDir = cwd;
 	while (true) {
 		// Prefer the documented project-local location while preserving support
 		// for older workarounds that placed agents under .pi/agents.
 		for (const configDir of PROJECT_AGENT_DIR_CANDIDATES) {
 			const candidate = path.join(currentDir, configDir, "agents");
-			if (isDirectory(candidate)) return candidate;
+			if (isDirectory(candidate) && mayUse(candidate)) return candidate;
 		}
 
 		const parentDir = path.dirname(currentDir);

@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 
 import { SessionManager } from "../../../../../packages/pi-coding-agent/src/core/session-manager.ts";
 import subagentExtension from "../index.js";
+import { decideProjectTrust } from "../../../shared/project-trust.js";
 
 const ECHO_FIXTURE = fileURLToPath(new URL("./fixtures/echo-task.cjs", import.meta.url));
 
@@ -81,6 +82,8 @@ describe("background batch dispatch", () => {
 
 	function freshEnv(): string {
 		dir = mkdtempSync(join(tmpdir(), "gsd-subagent-bg-batch-"));
+		// GSD uses the agents of a project only when the user trusts it.
+		decideProjectTrust({ folder: dir, agentDir: dir, flag: true });
 		const agentsDir = join(dir, ".gsd", "agents");
 		mkdirSync(agentsDir, { recursive: true });
 		for (const name of ["echo-a", "echo-b"]) {
