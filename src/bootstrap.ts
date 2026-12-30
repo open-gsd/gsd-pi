@@ -114,7 +114,18 @@ const invokedDirectly = (() => {
   }
 })();
 
-if (invokedDirectly && process.argv.slice(2).some(arg =>
+if (invokedDirectly && process.argv[2] === "vault-checkpoints") {
+  // Explicit read-only native checkpoint command. No workspace link repair,
+  // ordinary loader, extension loading or model startup; malformed arguments
+  // cannot fall through to an ordinary session.
+  try {
+    const { runVaultCheckpointsCli } = await import("./vault-checkpoints-cli.js");
+    process.exitCode = await runVaultCheckpointsCli(process.argv.slice(2));
+  } catch {
+    process.stdout.write('{"protocol":1,"agent":"gsd","requestId":null,"ok":false,"error":"checkpoint_request_rejected"}\n');
+    process.exitCode = 2;
+  }
+} else if (invokedDirectly && process.argv.slice(2).some(arg =>
   arg === "coordination-maintenance" || arg.startsWith("coordination-maintenance=") ||
   arg === "--coordination-maintenance" || arg.startsWith("--coordination-maintenance="),
 )) {
