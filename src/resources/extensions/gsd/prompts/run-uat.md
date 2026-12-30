@@ -48,6 +48,10 @@ In short:
   - Use `uat-service-start` as `intent` only when starting or connecting to an app/service that the UAT checks will not start themselves.
   - Do not start a dev/static server separately when a runtime test script owns server lifecycle — run the script directly instead.
   - When you do start a service, capture the URL from its stdout (for example `Ready at http://127.0.0.1:PORT`) and pass it to downstream checks via `UAT_BASE_URL` rather than assuming a fixed port.
+  - Before you reuse a local server that already answers, check which process owns the port. Reuse it only when that process belongs to this project. Otherwise start your own on a free port, but only when the check can use any local server and the rules above let you start one.
+  - Never replace a target that the UAT names, such as a fixed URL or a browser or live target. If you cannot verify that it is the right target, report the check as inconclusive.
+  - Wait until a service you started answers before you run the next check against it. Do not rely on a fixed sleep.
+  - Before `gsd_uat_result_save`, stop each service you started and check that its port no longer answers. Never stop a process you did not start.
   - Use `uat-log-inspection` as `intent` for checking logs or captured output files.
   - The result-table evidence mode is separate; do not use `artifact`, `runtime`, or `human-follow-up` as `intent`.
 - Run `grep` / `rg` checks against files
@@ -69,7 +73,7 @@ After running all checks, compute the **overall verdict**:
 
 - `PASS` — all automatable checks passed. Any remaining checks that honestly require human judgment are marked `NEEDS-HUMAN` with clear instructions for the human reviewer. (This is the correct verdict for mixed/human-experience/live-runtime modes when all automatable checks succeed.)
 - `FAIL` — one or more automatable checks failed
-- `PARTIAL` — one or more automatable checks were skipped or returned inconclusive results (not the same as `NEEDS-HUMAN` — use PARTIAL only when the agent itself could not determine pass/fail for a check it was supposed to automate)
+- `PARTIAL` — no check failed, but one or more automatable checks were skipped or returned inconclusive results (not the same as `NEEDS-HUMAN` — use PARTIAL only when the agent itself could not determine pass/fail for a check it was supposed to automate)
 
 Call `gsd_uat_result_save` once after all checks are complete. The tool computes the assessment path, persists to DB/disk, saves attempt history, and saves the aggregate UAT gate.
 

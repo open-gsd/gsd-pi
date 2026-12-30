@@ -962,3 +962,36 @@ test("task and slice instructions distinguish native capture from workflow MCP",
   const surface = composeToolSurfaceInstructions("complete-slice", { renderMode: "standalone" });
   assert.ok(surface.includes(`Capture learnings through ${capture}`));
 });
+
+test("run-uat prompt covers owner, readiness and stop of a service", () => {
+  const prompt = readPrompt("run-uat");
+  assert.match(prompt, /before you reuse a local server[^.]*which process owns the port/i);
+  assert.match(prompt, /only when that process belongs to this project/i);
+  assert.match(prompt, /wait until a service you started answers/i);
+  assert.match(prompt, /before `gsd_uat_result_save`, stop each service you started and check that its port no longer answers/i);
+  assert.match(prompt, /never stop a process you did not start/i);
+});
+
+test("run-uat prompt never replaces a target that the UAT names", () => {
+  const prompt = readPrompt("run-uat");
+  assert.match(prompt, /start your own on a free port, but only when the check can use any local server and the rules above let you start one/i);
+  assert.match(prompt, /never replace a target that the UAT names, such as a fixed URL or a browser or live target/i);
+  assert.match(prompt, /cannot verify that it is the right target, report the check as inconclusive/i);
+  assert.match(prompt, /`PARTIAL` — no check failed, but one or more automatable checks were skipped or returned inconclusive results/);
+});
+
+test("execute-task prompt covers owner, readiness and stop of a temporary service", () => {
+  const prompt = readPrompt("execute-task");
+  assert.match(prompt, /before you reuse a server[^.]*owner of its port belongs to this project/i);
+  assert.match(prompt, /wait until a service you started answers/i);
+  assert.match(prompt, /before the task ends, stop temporary services you started for your own work/i);
+  assert.match(prompt, /never stop a process you did not start/i);
+});
+
+test("execute-task prompt keeps a service that a later step or the Verify command needs", () => {
+  const prompt = readPrompt("execute-task");
+  assert.match(prompt, /leave running any service that the plan hands to a later step/i);
+  assert.match(prompt, /a Verify command should start and stop its own server; if it does not, leave the service it needs running/i);
+  assert.match(prompt, /because GSD may repeat the command/i);
+  assert.match(prompt, /if you leave a service running, name in `narrative` who stops it and how; GSD does not stop it/i);
+});
