@@ -778,25 +778,23 @@ context_management:
 
 ### `service_tier`
 
-OpenAI 支持模型的 service tier 偏好。可通过 `/gsd fast` 切换。
-
-| 值 | 行为 |
-|----|------|
-| `"priority"` | Priority tier：2 倍成本，更快响应 |
-| `"flex"` | Flex tier：0.5 倍成本，更慢响应 |
-| （未设置） | 默认 tier |
-
-```yaml
-service_tier: priority
-```
+此版本会忽略该设置。如果偏好文件中包含它，GSD 会给出警告。用 `/gsd prefs` 保存该文件时，除非重新输入，否则该设置会被删除。其他会保存偏好的命令（例如 `/gsd language`）也会删除它。`/gsd fast` 仍可写入该设置，但不会生效，请求使用默认 tier。
 
 ### `forensics_dedup`
 
-可选启用：在 `/gsd forensics` 提交 issue 之前，先搜索现有 issues 和 PRs。会额外消耗一些 AI tokens。
+决定 `/gsd forensics` 在提交 issue 之前是否先搜索现有 issues 和 PRs。
+
+| 值 | 行为 |
+|----|------|
+| `true` | 要求先搜索，会额外消耗一些 AI tokens |
+| `false` | 跳过搜索，也不询问 |
+| （未设置） | 在交互式会话中询问，否则跳过搜索 |
 
 ```yaml
-forensics_dedup: true    # 默认：false
+forensics_dedup: true
 ```
+
+1.24.3 版本会忽略该设置，并在保存偏好时将其从文件中删除。如果文件中缺少它，请重新设置。
 
 ### `show_token_cost`
 
@@ -890,9 +888,6 @@ notifications:
 
 # Visualizer
 auto_visualize: true
-
-# Service tier
-service_tier: priority         # "priority" or "flex" (for /gsd fast)
 
 # Diagnostics
 forensics_dedup: true          # deduplicate before filing forensics issues

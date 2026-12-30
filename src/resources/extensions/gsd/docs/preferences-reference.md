@@ -312,6 +312,12 @@ In `"parent"` mode, slice/task `targetRepositories` default to the declared chil
 
 - `context_selection`: `"full"` or `"smart"` — controls how files are inlined into context. `"full"` inlines entire files; `"smart"` uses semantic chunking to include only the most relevant sections. Default is derived from `token_profile`.
 
+- `forensics_dedup`: boolean — `true` makes `/gsd forensics` request a search of existing issues and PRs before it files a new one, which uses additional AI tokens. `false` skips the search. Default: unset (asks in an interactive session, otherwise skips the search).
+
+- `widget_mode`: `"full"`, `"small"`, `"min"`, or `"off"` — size of the auto-mode dashboard widget. GSD reads the value from the file once; restart GSD to be sure that a changed value is used. Default: `"small"`.
+
+- `context_window_override`, `service_tier` and `safety_harness`: this version ignores these settings. GSD gives a warning for each one that a file contains. Saving that file with `/gsd prefs` removes the setting unless you enter it again.
+
 - `parallel`: configures parallel orchestration for running multiple slices concurrently. Keys:
   - `enabled`: boolean — enable parallel execution. Default: `false`.
   - `max_workers`: number — maximum concurrent workers (1-4). Default: `2`.
