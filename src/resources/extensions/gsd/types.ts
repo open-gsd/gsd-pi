@@ -105,7 +105,7 @@ export interface VerificationCheck {
   stderr: string;
   durationMs: number;
   /** Infrastructure/execution faults that prevented the command from producing a requirement verdict. */
-  failureClass?: "timeout" | "command-not-found" | "shell-parse";
+  failureClass?: "timeout" | "command-not-found" | "shell-parse" | "interpreter-path";
   /** Set when the check is a reused exec run instead of a fresh spawn (#2982). */
   reusedRun?: VerificationCheckReusedRun;
 }

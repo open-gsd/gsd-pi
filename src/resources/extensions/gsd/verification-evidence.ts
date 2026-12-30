@@ -20,7 +20,7 @@ export interface EvidenceCheckJSON {
   exitCode: number;
   durationMs: number;
   verdict: "pass" | "fail" | "inconclusive";
-  failureClass?: "timeout" | "command-not-found" | "shell-parse";
+  failureClass?: "timeout" | "command-not-found" | "shell-parse" | "interpreter-path";
   stdoutExcerpt?: string;
   stderrExcerpt?: string;
   /** Set when the check is a reused exec run instead of a fresh spawn (#2982). */
@@ -140,6 +140,7 @@ export function evidenceChecks(result: VerificationResult): EvidenceCheckJSON[] 
       exitCode: check.exitCode,
       durationMs: check.durationMs,
       verdict: check.failureClass === "command-not-found" || check.failureClass === "shell-parse"
+        || check.failureClass === "interpreter-path"
         ? "inconclusive"
         : check.exitCode === 0
           ? "pass"

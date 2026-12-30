@@ -90,6 +90,16 @@ export function decideVerificationVerdict(
   result: VerificationGateResult,
   options?: DecideVerificationVerdictOptions,
 ): VerificationVerdict {
+  const interpreterPathFailure = result.checks.find((check) => check.failureClass === "interpreter-path");
+  if (interpreterPathFailure) {
+    return {
+      passed: false,
+      reason: "execution-fault",
+      retryable: false,
+      failureContext: interpreterPathFailure.stderr,
+    };
+  }
+
   const unrunnableCheck = result.checks.find((check) => check.failureClass === "command-not-found");
   if (unrunnableCheck) {
     // Only bypass the pause when the unrunnable command is the sole failure —

@@ -27,9 +27,12 @@ import {
   execRunContractStorage,
   execRunOutputHash,
   runnableTaskPlanCommands,
+  taskPlanVerifyCandidates,
   verificationCommandInvocation,
+  verificationShellKind,
   type VerificationCommandInvocation,
 } from "../verification-gate.js";
+import { assertPlannedInterpreterPaths, InterpreterPathError } from "../python-resolver.js";
 import { contextModeDisabledResult, type ToolExecutionResult } from "./context-mode-tool-result.js";
 
 export interface ExecToolParams {
@@ -380,7 +383,8 @@ function readVerificationTaskRef(baseDir: string): VerificationExecTaskRef | nul
  * calling Task's Verify field, with the Attempt it was resolved against
  * (#2982). Anything else — no open Attempt, no Task, prose verify, a
  * non-Verify script, a host without an invocation contract — keeps the
- * sandboxed allowlist run.
+ * sandboxed allowlist run. Throws `InterpreterPathError` for a Verify command
+ * that the gate does not run.
  */
 function resolveVerificationExecInvocation(
   deps: ExecToolDeps,
@@ -392,6 +396,8 @@ function resolveVerificationExecInvocation(
   if (!taskRef) return null;
   const task = getTask(taskRef.milestoneId, taskRef.sliceId, taskRef.taskId);
   if (!task?.verify) return null;
+  const planned = [task.verify, ...task.verify.split("\n"), ...taskPlanVerifyCandidates(task.verify)];
+  if (planned.some((command) => command.trim() === script.trim())) assertPlannedInterpreterPaths(script, verificationShellKind);
   for (const command of runnableTaskPlanCommands(task.verify)) {
     if (command !== script) continue;
     const invocation = verificationCommandInvocation(command, deps.baseDir);
@@ -537,12 +543,23 @@ export async function executeGsdExec(
   // its invocation contract, so a newer failed run is never skipped in favor
   // of an older passing one; the source revision is kept only when equal and
   // the run succeeded.
-  const matchedVerification = !uat
-    && deps.verificationRunContract === true
-    && deps.preferences?.verification_reuse_exec_evidence === true
-    && runtime === "bash"
-    ? resolveVerificationExecInvocation(deps, script)
-    : null;
+  let matchedVerification: ReturnType<typeof resolveVerificationExecInvocation> = null;
+  try {
+    if (!uat
+      && deps.verificationRunContract === true
+      && deps.preferences?.verification_reuse_exec_evidence === true
+      && runtime === "bash") {
+      matchedVerification = resolveVerificationExecInvocation(deps, script);
+    }
+  } catch (err) {
+    // The gate does not run this command either.
+    if (!(err instanceof InterpreterPathError)) throw err;
+    return {
+      content: [{ type: "text", text: `Error: gsd_exec did not run this Verify command — ${err.message}` }],
+      details: { operation: "gsd_exec", error: err.message },
+      isError: true,
+    };
+  }
   const verificationPrefs = matchedVerification
     ? loadEffectiveGSDPreferences(deps.baseDir)?.preferences
     : undefined;
