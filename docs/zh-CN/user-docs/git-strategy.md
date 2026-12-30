@@ -139,14 +139,13 @@ GSD-Task: M001/S01/T02
 
 ```yaml
 mode: solo    # 个人项目：自动推送、squash、简单 ID
-mode: team    # 共享仓库：唯一 ID、推送分支、预合并检查
+mode: team    # 共享仓库：唯一 ID、推送分支
 ```
 
 | 设置 | `solo` | `team` |
 |---|---|---|
 | `git.auto_push` | `true` | `false` |
 | `git.push_branches` | `false` | `true` |
-| `git.pre_merge_check` | `false` | `true` |
 | `git.merge_strategy` | `"squash"` | `"squash"` |
 | `git.isolation` | `"none"` | `"none"` |
 | `unique_milestone_ids` | `false` | `true` |
@@ -165,13 +164,13 @@ git:
   push_branches: false        # 推送 milestone 分支
   remote: origin
   snapshots: false            # WIP 快照提交
-  pre_merge_check: false      # 合并前校验
-  commit_type: feat           # 覆盖提交类型前缀
   main_branch: main           # 主分支名称
   isolation: none             # "none"（默认）、"worktree" 或 "branch"
   auto_pr: false              # milestone 完成时自动创建 PR
   pr_target_branch: develop   # PR 目标分支（默认 main）
 ```
+
+`git.pre_merge_check` 和 `git.commit_type` 没有任何作用，详见[配置](./configuration.md#git)。
 
 ### 自动创建 Pull Request
 

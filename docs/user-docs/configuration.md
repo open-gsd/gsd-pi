@@ -898,8 +898,6 @@ git:
   push_branches: false        # push milestone branch to remote
   remote: origin              # git remote name
   snapshots: true             # WIP snapshot commits during long tasks
-  pre_merge_check: auto       # run checks before worktree merge (true/false/"auto")
-  commit_type: feat           # override conventional commit prefix
   main_branch: main           # primary branch name
   merge_strategy: squash      # how worktree branches merge: "squash" or "merge"
   isolation: none             # git isolation: "none" (default), "worktree", or "branch"
@@ -916,8 +914,6 @@ git:
 | `push_branches` | boolean | `false` | Push milestone branch to remote |
 | `remote` | string | `"origin"` | Git remote name |
 | `snapshots` | boolean | `true` | WIP snapshot commits during long tasks |
-| `pre_merge_check` | bool/string | `"auto"` | Run checks before merge (`true`/`false`/`"auto"`) |
-| `commit_type` | string | (inferred) | Override conventional commit prefix (`feat`, `fix`, `refactor`, `docs`, `test`, `chore`, `perf`, `ci`, `build`, `style`) |
 | `main_branch` | string | `"main"` | Primary branch name |
 | `merge_strategy` | string | `"squash"` | How worktree branches merge: `"squash"` (combine all commits) or `"merge"` (preserve individual commits) |
 | `isolation` | string | `"none"` | Auto-mode isolation: `"none"` (no isolation — commits on current branch, no worktree or milestone branch), `"worktree"` (separate directory), or `"branch"` (work in project root — useful for submodule-heavy repos). `worktree` requires a committed `HEAD`; zero-commit repos temporarily run as `none` until the first commit exists |
@@ -926,6 +922,8 @@ git:
 | `preserve_worktree_on_stop` | boolean | `false` | When `true`, a stop with an in-progress milestone keeps the milestone worktree directory on disk alongside the preserved branch instead of removing it. Covers attempt-death teardown (liveness backstop, recovery abort) and manual stops. `/gsd auto` re-enters an existing worktree on resume |
 | `auto_pr` | boolean | `false` | Automatically create a pull request when a milestone completes. Requires `auto_push: true` and `gh` CLI installed and authenticated |
 | `pr_target_branch` | string | (main branch) | Target branch for auto-created PRs (e.g. `develop`, `qa`). Defaults to `main_branch` if not set |
+
+`git.pre_merge_check` and `git.commit_type` have no effect. GSD never ran the check, not even in team mode, and always infers the commit type. If your preferences file still has them, GSD keeps the values and shows a message at start. You can remove them. Use CI or branch protection to check changes before a merge; `verification_commands` run after tasks, not before the merge.
 
 #### `git.worktree_post_create`
 

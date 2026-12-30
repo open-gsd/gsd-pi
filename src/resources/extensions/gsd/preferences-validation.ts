@@ -1580,6 +1580,10 @@ export function validatePreferences(preferences: GSDPreferences): {
       } else {
         errors.push("git.pre_merge_check must be a boolean or a non-empty string command");
       }
+      // Retired, but keep the value: the wizard saves what validation returns.
+      if (g.pre_merge_check !== null && g.pre_merge_check !== false) {
+        warnings.push("git.pre_merge_check has no effect — GSD never runs this check. You can remove this setting.");
+      }
     }
     if (g.commit_type !== undefined) {
       const validCommitTypes = new Set([
@@ -1589,6 +1593,9 @@ export function validatePreferences(preferences: GSDPreferences): {
         git.commit_type = g.commit_type;
       } else {
         errors.push(`git.commit_type must be one of: feat, fix, refactor, docs, test, chore, perf, ci, build, style`);
+      }
+      if (g.commit_type !== null) {
+        warnings.push("git.commit_type has no effect — GSD always infers the commit type. You can remove this setting.");
       }
     }
     if (g.merge_strategy !== undefined) {

@@ -159,14 +159,13 @@ Instead of configuring each git setting individually, set `mode` to get sensible
 
 ```yaml
 mode: solo    # personal projects — auto-push, squash, simple IDs
-mode: team    # shared repos — unique IDs, push branches, pre-merge checks
+mode: team    # shared repos — unique IDs, push branches
 ```
 
 | Setting | `solo` | `team` |
 |---|---|---|
 | `git.auto_push` | `true` | `false` |
 | `git.push_branches` | `false` | `true` |
-| `git.pre_merge_check` | `false` | `true` |
 | `git.merge_strategy` | `"squash"` | `"squash"` |
 | `git.isolation` | `"none"` | `"none"` |
 | `unique_milestone_ids` | `false` | `true` |
@@ -185,13 +184,13 @@ git:
   push_branches: false        # push milestone branch
   remote: origin
   snapshots: false            # WIP snapshot commits
-  pre_merge_check: false      # pre-merge validation
-  commit_type: feat           # override commit type prefix
   main_branch: main           # primary branch name
   isolation: none             # "none" (default), "worktree", or "branch"
   auto_pr: false              # create PR on milestone completion
   pr_target_branch: develop   # PR target branch (default: main)
 ```
+
+`git.pre_merge_check` and `git.commit_type` have no effect. See [Configuration](./configuration.md#git).
 
 ### Automatic Pull Requests
 

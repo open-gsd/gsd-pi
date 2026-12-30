@@ -63,7 +63,9 @@ export interface GitPreferences {
   snapshots?: boolean;
   /** Deprecated. .gsd/ is managed externally; retained for compatibility. */
   commit_docs?: boolean;
+  /** Retired. Has no effect; retained so that saved files keep it. */
   pre_merge_check?: boolean | string;
+  /** Retired. Has no effect; retained so that saved files keep it. */
   commit_type?: string;
   main_branch?: string;
   merge_strategy?: "squash" | "merge";

@@ -152,7 +152,6 @@ export const MODE_DEFAULTS: Record<WorkflowMode, Partial<GSDPreferences>> = {
     git: {
       auto_push: true,
       push_branches: false,
-      pre_merge_check: "auto",
       merge_strategy: "squash",
       isolation: "none",
     },
@@ -162,7 +161,6 @@ export const MODE_DEFAULTS: Record<WorkflowMode, Partial<GSDPreferences>> = {
     git: {
       auto_push: false,
       push_branches: true,
-      pre_merge_check: true,
       merge_strategy: "squash",
       isolation: "none",
     },

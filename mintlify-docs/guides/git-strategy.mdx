@@ -88,7 +88,6 @@ mode: team    # shared repos
 |---|---|---|
 | `git.auto_push` | `true` | `false` |
 | `git.push_branches` | `false` | `true` |
-| `git.pre_merge_check` | `auto` | `auto` |
 | `git.merge_strategy` | `"squash"` | `"squash"` |
 | `unique_milestone_ids` | `false` | `true` |
 
@@ -102,14 +101,14 @@ git:
   push_branches: false
   remote: origin
   snapshots: false
-  pre_merge_check: auto      # auto-detects package test/typecheck scripts when available
-  commit_type: feat
   main_branch: main
   merge_strategy: squash    # "squash" or "merge"
   isolation: none           # "none" (default), "worktree", or "branch"
   auto_pr: false
   pr_target_branch: develop
 ```
+
+`git.pre_merge_check` and `git.commit_type` have no effect. GSD never ran the check, not even in team mode, and always infers the commit type. If your preferences file still has them, GSD keeps the values and shows a message at start. You can remove them. Use CI or branch protection to check changes before a merge; `verification_commands` run after tasks, not before the merge.
 
 ### Automatic pull requests
 
