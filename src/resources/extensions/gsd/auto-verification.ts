@@ -1133,8 +1133,9 @@ async function verifyCurrentUnit(
         ctx.ui.notify(formatPostUnitStatusCard("⚠ Verification Gate", verdict.failureContext), "warning");
       } else {
         const failures = result.checks.filter((c) => c.exitCode !== 0);
-        const failNames = [...failures.map((f) => f.command), ...blockingErrors].join(", ");
-        ctx.ui.notify(formatPostUnitStatusCard("✕ Verification Gate", `FAILED — ${failNames}`));
+        const failNames = failures.map((f) => f.command);
+        if (blockingErrors.length > 0) failNames.push(verificationFailureSummary(blockingErrors, null));
+        ctx.ui.notify(formatPostUnitStatusCard("✕ Verification Gate", `FAILED — ${failNames.join(", ")}`));
         process.stderr.write(
           `verification-gate: ${total - passCount}/${total} checks failed\n`,
         );

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -9,6 +9,7 @@ import {
 } from "../auto-verification.ts";
 import { AutoSession } from "../auto/session.ts";
 import type { RecordTaskTechnicalVerdictInput } from "../task-verification-domain-operation.ts";
+import type { RuntimeError } from "../types.ts";
 import { DEFAULT_COMMAND_TIMEOUT_MS } from "../constants.ts";
 import { closeDatabase, insertMilestone, insertSlice, insertTask, openDatabase } from "../gsd-db.ts";
 import { describeHostVerificationRationale } from "../verification-verdict.ts";
@@ -319,7 +320,7 @@ test("non-blocker failed attempt still throws at the verify gate (#2148)", async
 	);
 });
 
-test("a blocking runtime error fails verification even when the command passed", async (t) => {
+async function verifyWithRuntimeErrors(t: TestContext, runtimeErrors: RuntimeError[]) {
 	const basePath = makeTempRepo("gsd-verify-runtime-");
 	t.after(() => cleanup(basePath));
 	openDatabase(":memory:");
@@ -348,10 +349,7 @@ test("a blocking runtime error fails verification even when the command passed",
 		runVerificationGate: () => ({
 			passed: false,
 			checks: [{ command: "npm test", exitCode: 0, stdout: "", stderr: "", durationMs: 1 }],
-			runtimeErrors: [
-				{ source: "browser", severity: "warning", blocking: false, message: "deprecated API" },
-				{ source: "bg-shell", severity: "crash", blocking: true, message: "[pre\x1b[2Jview] exitCode=23 errors: port\n\tbusy\x07" },
-			],
+			runtimeErrors,
 			discoverySource: "task-plan",
 			timestamp: Date.now(),
 		}),
@@ -361,6 +359,14 @@ test("a blocking runtime error fails verification even when the command passed",
 	assert.equal(s.pendingVerificationRetry?.attempt, 1);
 	const input = record.mock.calls[0].arguments[0];
 	assert.equal(input.verdict, "fail");
+	return { notices, stderr, input };
+}
+
+test("a blocking runtime error fails verification even when the command passed", async (t) => {
+	const { notices, stderr, input } = await verifyWithRuntimeErrors(t, [
+		{ source: "browser", severity: "warning", blocking: false, message: "deprecated API" },
+		{ source: "bg-shell", severity: "crash", blocking: true, message: "[pre\x1b[2Jview] exitCode=23 errors: port\n\tbusy\x07" },
+	]);
 	for (const marker of ["FAILED —", "auto-fix attempt 1/2"]) {
 		await t.test(`the ${marker} notice names the job and its error`, () => {
 			const notice = notices.find((message) => message.includes(marker)) ?? "";
@@ -377,6 +383,22 @@ test("a blocking runtime error fails verification even when the command passed",
 			{ command: "npm test", exitCode: 0, durationMs: 1, verdict: "pass" },
 		]);
 	});
+});
+
+test("the gate card and retry notice summarize a flood of blocking runtime errors", async (t) => {
+	const errors: RuntimeError[] = Array.from({ length: 1000 }, (_, i) => ({
+		source: "browser",
+		severity: "crash",
+		blocking: true,
+		message: `Unhandled error ${i + 1}: ${"x".repeat(200)}`,
+	}));
+	const { notices } = await verifyWithRuntimeErrors(t, errors);
+	for (const marker of ["FAILED —", "auto-fix attempt 1/2"]) {
+		const notice = notices.find((message) => message.includes(marker)) ?? "";
+		assert.ok(notice.length < 900, `${marker} notice was ${notice.length} characters`);
+		assert.deepEqual(notice.match(/Unhandled error \d+/g), ["Unhandled error 1", "Unhandled error 2", "Unhandled error 3"]);
+		assert.match(notice, /and 997 more/);
+	}
 });
 
 test("identical gate failures count 1/2, then 2/2, then exhaust into a durable abort (#1971)", async (t) => {
