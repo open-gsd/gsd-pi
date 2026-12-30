@@ -1860,7 +1860,12 @@ export class AutoOrchestrator implements AutoOrchestrationModule {
   private async recordRetryCloseout(unit: UnitRef, retryReason?: string): Promise<void> {
     const scopeId = this.backstopScopeId();
     if (scopeId) {
-      const ledgerError = lookupLatestLedgerError(unit.unitType, unit.unitId);
+      // A succeeded Attempt closes its dispatch before host verification can
+      // record an error. Git commit signatures include a changing attempt number.
+      const retry = this.s.pendingVerificationRetry;
+      const verificationSignature = unit.unitType === "execute-task" && retry?.unitId === unit.unitId
+        && !retry.signature?.startsWith("git-commit:") ? retry.signature : undefined;
+      const cause = lookupLatestLedgerError(unit.unitType, unit.unitId) ?? verificationSignature;
       // #3249: the replan that the stored limit allowed is not a repeat of an
       // earlier retry. It has its own counter, so a loop on the same replan
       // still stops and the finalize-retry counter stays as it is.
@@ -1876,14 +1881,14 @@ export class AutoOrchestrator implements AutoOrchestrationModule {
         guardId: replanId ? "task-recovery-replan" : "finalize-retry",
         unitType: unit.unitType,
         unitId: unit.unitId,
-        inputPayload: replanId ?? ledgerError ?? "finalize-retry",
+        inputPayload: replanId ?? cause ?? "finalize-retry",
       });
       if ('error' in outcome) {
         this.pendingBackstopFailure = outcome.error;
       } else if (outcome.recurred) {
         // A plain /gsd auto must see the validation blocker after this pause.
         if (unit.unitType === "validate-milestone") releaseUnitRetry(unit.unitType, unit.unitId);
-        const detail = ledgerError && ledgerError !== "finalize-retry" ? `: ${ledgerError}` : "";
+        const detail = cause && cause !== "finalize-retry" ? `: ${cause}` : "";
         const reason =
           `${unit.unitType} ${unit.unitId} failed finalize twice with identical inputs${detail}. ` +
           `Retrying unchanged inputs cannot resolve this failure — fix the finalize failure ` +

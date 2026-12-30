@@ -1548,6 +1548,66 @@ async function closeRetry(f: Fixture, dispatchId: number | null, reason: string)
   );
 }
 
+// A succeeded Attempt closes its dispatch before host verification. Run the real
+// recovery policy and closeout, varying only the checks reported by the gate.
+for (const { scenario, second, third } of [
+  { scenario: "the same command and exit code pause with the cause despite changing output", second: ["npm test", 1], third: undefined },
+  { scenario: "different commands allow the second retry", second: ["npm run lint", 1], third: ["npm test", 1] },
+  { scenario: "a changed exit code allows the second retry", second: ["npm test", 2], third: ["npm test", 2] },
+  { scenario: "even three distinct failures exhaust the two retries", second: ["npm run lint", 2], third: ["npm run build", 3] },
+] as const) {
+  test(`host verification retry: ${scenario}`, async (t) => {
+    const f = makeFixture();
+    t.after(() => f.cleanup());
+    const errors: string[] = [];
+    f.ctx.ctx.ui.notify = (message, level) => { if (level === "error") errors.push(message); };
+    let retryOfAttemptId: string | undefined;
+
+    async function failCheck([command, exitCode]: readonly [string, number]) {
+      const next = await f.orchestrator.advance();
+      assert.equal(next.kind, "advanced", JSON.stringify(next));
+      const attempt = claimTaskAttempt({
+        invocation: internalExecutionInvocation(`test:verify:${next.dispatchId}:claim`),
+        task: { milestoneId: "M001", sliceId: "S01", taskId: "T01" },
+        workerId: f.session.workerId!,
+        milestoneLeaseToken: f.session.milestoneLeaseToken!,
+        coordinationDispatchId: next.dispatchId,
+        retryOfAttemptId,
+      });
+      retryOfAttemptId = attempt.attemptId;
+      settleTaskAttempt({
+        invocation: internalExecutionInvocation(`test:verify:${next.dispatchId}:settle`),
+        attemptId: attempt.attemptId, outcome: "succeeded", failureClass: "none", summary: "ready", output: {},
+      });
+      assert.equal(getDispatchById(next.dispatchId)?.error_summary, null);
+      f.session.currentUnit = { type: next.unit.unitType, id: next.unit.unitId, startedAt: Date.now() };
+      f.session.pendingVerificationRetry = null; // consumed at dispatch
+      const result = await runPostUnitVerification({
+        s: f.session, ctx: f.ctx.ctx, pi: f.ctx.pi,
+        runVerificationGate: () => ({
+          passed: false, discoverySource: "task-plan", timestamp: Date.now(),
+          checks: [{ command, exitCode, stdout: "", stderr: `pid ${next.dispatchId}`, durationMs: next.dispatchId }],
+        }),
+      }, async () => assert.fail("unexpected verification pause"));
+      if (result === "retry") await closeRetry(f, next.dispatchId, "finalize-retry");
+      return result;
+    }
+
+    assert.equal(await failCheck(["npm test", 1]), "retry");
+    assert.notEqual(f.orchestrator.getStatus().phase, "stopped");
+    assert.equal(await failCheck(second), "retry");
+    if (!third) {
+      assert.equal(f.orchestrator.getStatus().phase, "stopped");
+      assert.match(errors.join("\n"), /failed finalize twice with identical inputs: npm test#1/);
+      return;
+    }
+    assert.doesNotMatch(errors.join("\n"), /identical inputs/);
+    assert.notEqual(f.orchestrator.getStatus().phase, "stopped");
+    assert.equal(await failCheck(third), "abort");
+    assert.ok(f.session.lastTaskRecoveryAbortId);
+  });
+}
+
 test("#3249: the stored one-time replan after an earlier retry does not stop auto-mode, but its repeat does", async (t) => {
   const f = makeFixture();
   t.after(() => f.cleanup());
