@@ -1768,10 +1768,10 @@ function InlineConfirm({
 
   return (
     <div className="space-y-2.5">
-      <p className="text-sm text-foreground leading-relaxed">{request.message}</p>
+      <p className="whitespace-pre-wrap text-sm text-foreground leading-relaxed">{request.message}</p>
       <div className="flex gap-2">
         <button
-          onClick={() => { setResolved(true); onSubmit({ value: true }) }}
+          onClick={() => { setResolved(true); onSubmit({ confirmed: true }) }}
           disabled={disabled}
           className="flex-1 rounded-lg bg-primary px-3 py-2 text-xs font-medium text-primary-foreground shadow-sm transition-[background-color,box-shadow,transform] hover:bg-primary/90 active:scale-[0.96]"
         >
