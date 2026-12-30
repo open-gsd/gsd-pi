@@ -1061,7 +1061,7 @@ export async function bootstrapAutoSession(
       ctx.ui.notify(`External state migration warning: ${migration.error}`, severity);
     }
     // Ensure symlink exists (handles fresh projects and post-migration)
-    ensureGsdSymlink(base);
+    ensureGsdSymlink(base, (message) => ctx.ui.notify(message, "warning"));
 
     // Acquisition starts before migration so bootstrap is serialized. Once
     // .gsd points at external state, hand ownership to that physical target

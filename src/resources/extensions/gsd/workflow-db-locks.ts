@@ -2,7 +2,7 @@
 // File Purpose: Diagnose and safely terminate dormant GSD processes holding workflow SQLite files.
 
 import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, renameSync } from "node:fs";
 import { processStartIdentity } from "./process-start-identity.js";
 
 const DORMANT_HOLDER_SECONDS = 5 * 60;
@@ -113,6 +113,7 @@ function inspectProcess(
 
 function findWorkflowDbLockHolders(
   databasePath: string,
+  includeThisProcess = false,
 ): Array<{ pid: number; command: string; uid: number | null }> {
   if (process.platform === "win32") return [];
   const paths = [databasePath, `${databasePath}-wal`, `${databasePath}-shm`].filter(existsSync);
@@ -129,7 +130,22 @@ function findWorkflowDbLockHolders(
     }));
   }
 
-  return holders.filter((holder) => holder.pid !== process.pid);
+  return includeThisProcess ? holders : holders.filter((holder) => holder.pid !== process.pid);
+}
+
+/**
+ * Whether any process, this one included, has the database open, even an idle one. A caller that is
+ * about to move the file must close its own connection first.
+ */
+export function isWorkflowDatabaseInUse(databasePath: string): boolean {
+  if (!existsSync(databasePath)) return false;
+  if (process.platform !== "win32") return findWorkflowDbLockHolders(databasePath, true).length > 0;
+  try {
+    renameSync(databasePath, databasePath); // Windows refuses this while any connection is open.
+    return false;
+  } catch {
+    return true;
+  }
 }
 
 export function listWorkflowDbLockHolderPids(databasePath: string): number[] {

@@ -6,7 +6,7 @@
  * `<project>/.gsd → external` symlink.
  */
 
-import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { gsdHome } from "./gsd-home.js";
 import {
@@ -27,6 +27,7 @@ import {
   resolveGitRoot,
   type RepoMeta,
 } from "./state-folder.js";
+import { isWorkflowDatabaseInUse } from "./workflow-db-locks.js";
 import { logWarning } from "./workflow-logger.js";
 
 export { externalProjectsRoot, readRepoMeta, type RepoMeta } from "./state-folder.js";
@@ -333,27 +334,75 @@ function hasProjectState(externalPath: string): boolean {
   }
 }
 
+/** The entries of a directory, or null when there is no such directory. */
+function listDirectory(path: string): string[] | null {
+  try {
+    return readdirSync(path);
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Move a state directory as a whole. The source is deleted only after every
- * entry reached the destination; a copy failure throws with the source
- * intact, so gsd.db is never separated from its -wal/-shm sidecars or lost.
- * Once the copy is complete the destination is the state directory, so a
- * failed source cleanup is logged, not thrown.
+ * Move a state directory as a whole, or throw with the source intact. A
+ * directory whose database is open is not moved: the process that has it open
+ * would lose its database or go on writing to an abandoned copy (#3636).
+ *
+ * The source is deleted only after every entry reached the destination, so
+ * gsd.db is never separated from its -wal/-shm sidecars or lost. Once gsd.db is
+ * gone from the source, the destination is the state directory, so a failed
+ * cleanup of the rest is logged, not thrown.
  */
 export function moveStateDirectory(from: string, to: string): void {
+  const database = join(from, "gsd.db");
+  if (isWorkflowDatabaseInUse(database)) {
+    throw new Error("another program has the project database open; close all other GSD windows of this project");
+  }
   mkdirSync(dirname(to), { recursive: true });
+  let present = listDirectory(to);
+  if (process.platform === "win32" && present?.length === 0) {
+    rmdirSync(to); // Windows does not rename onto a directory, not even an empty one.
+    present = null;
+  }
   try {
     renameSync(from, to); // atomic when the destination is absent or empty
     return;
-  } catch {
+  } catch (err) {
+    // Windows also refuses while any file in the source is open. A copy would
+    // then be followed by a delete that stops part-way.
+    const code = (err as NodeJS.ErrnoException).code;
+    if (process.platform === "win32" && present === null && (code === "EPERM" || code === "EACCES" || code === "EBUSY")) {
+      throw err;
+    }
     // Cross-device or non-empty destination: copy everything, then delete.
   }
-  cpSync(from, to, { recursive: true, force: true });
+  try {
+    cpSync(from, to, { recursive: true, force: true });
+    // First, because Windows refuses it when the database was opened during the copy.
+    rmSync(database, { force: true });
+  } catch (err) {
+    // A partial or outdated copy must not be taken for the state directory.
+    for (const name of listDirectory(to) ?? []) {
+      if (present?.includes(name)) continue;
+      try {
+        rmSync(join(to, name), { recursive: true, force: true });
+      } catch (cleanupErr) {
+        logWarning("migration", `the incomplete copy ${join(to, name)} could not be removed: ${(cleanupErr as Error).message}`);
+      }
+    }
+    throw err;
+  }
   try {
     rmSync(from, { recursive: true, force: true });
   } catch (err) {
     logWarning("migration", `state moved to ${to}, but the old directory ${from} could not be removed: ${(err as Error).message}`);
   }
+}
+
+function reportKeptStateDirectory(path: string, err: unknown, onKept?: (message: string) => void): void {
+  const message = `The project identity changed, but its state folder ${path} stays in use: ${err instanceof Error ? err.message : String(err)}. GSD tries to move it at the next start.`;
+  logWarning("migration", message);
+  onKept?.(message);
 }
 
 /**
@@ -363,9 +412,13 @@ export function moveStateDirectory(from: string, to: string): void {
  * checks the `.gsd-id` marker for the original identity hash and recovers
  * the old state directory if it still exists and contains data (#2750).
  *
- * Returns the resolved external path (may differ from the computed identity).
+ * Returns the resolved external path (may differ from the computed identity),
+ * and the old directory when this call moved the state out of it.
  */
-function resolveExternalPathWithRecovery(projectPath: string): { path: string; identity: string } {
+function resolveExternalPathWithRecovery(
+  projectPath: string,
+  onKept?: (message: string) => void,
+): { path: string; identity: string; movedFrom?: string } {
   // External-state worktrees (`~/.gsd/projects/<hash>/worktrees/<MID>/`) are
   // often standalone git repos with a `.git` directory, not a `gitdir:` file.
   // repoIdentity() would hash the worktree path and create a split-brain store.
@@ -415,11 +468,13 @@ function resolveExternalPathWithRecovery(projectPath: string): { path: string; i
       // without the marker.
       try {
         moveStateDirectory(markerPath, computedPath);
-        writeGsdIdMarker(projectPath, computedId);
-      } catch {
-        // If migration fails, just point at the old directory.
+      } catch (err) {
+        // If migration fails, just point at the old directory. The next call tries again.
+        reportKeptStateDirectory(markerPath, err, onKept);
         return { path: markerPath, identity: markerId };
       }
+      writeGsdIdMarker(projectPath, computedId);
+      return { path: computedPath, identity: computedId, movedFrom: markerPath };
     }
   }
 
@@ -439,10 +494,13 @@ function resolveExternalPathWithRecovery(projectPath: string): { path: string; i
  * 6. If `<project>/.gsd` is a real directory → return as-is (migration handles later)
  * 7. Write `.gsd-id` marker for future relocation recovery
  *
+ * `onKept` gets a message for the user when the state had to stay in its old
+ * directory, for example because another session has the database open.
+ *
  * Returns the resolved external path.
  */
-export function ensureGsdSymlink(projectPath: string): string {
-  const { path: result, identity } = ensureGsdSymlinkCore(projectPath);
+export function ensureGsdSymlink(projectPath: string, onKept?: (message: string) => void): string {
+  const { path: result, identity } = ensureGsdSymlinkCore(projectPath, onKept);
 
   // Write .gsd-id marker so future relocations can recover this state (#2750).
   // Only write for the project root (not subdirectories or worktrees that
@@ -454,12 +512,15 @@ export function ensureGsdSymlink(projectPath: string): string {
   return result;
 }
 
-function ensureGsdSymlinkCore(projectPath: string): { path: string; identity: string } {
+function ensureGsdSymlinkCore(
+  projectPath: string,
+  onKept?: (message: string) => void,
+): { path: string; identity: string } {
   const localGsd = join(projectPath, ".gsd");
   const inWorktree = isInsideWorktree(projectPath) || isGsdWorktreePath(projectPath);
   // First the look at `.gsd`: the recovery can move the state folder that it leads to.
   const { problem, yesOf } = inWorktree ? {} : checkStatePlace(localGsd);
-  const resolved = resolveExternalPathWithRecovery(projectPath);
+  const resolved = resolveExternalPathWithRecovery(projectPath, onKept);
   const externalPath = resolved.path;
 
   // Guard: Never create a symlink at ~/.gsd — that's the user-level GSD home,
@@ -565,7 +626,9 @@ function ensureGsdSymlinkCore(projectPath: string): { path: string; identity: st
       }
       // In a worktree, mismatched symlinks are always stale. Heal them so
       // the worktree points at the same external state dir as the main repo.
-      if (inWorktree) {
+      // So is a link to the directory that the state was just moved out of,
+      // which is still there when its cleanup was incomplete.
+      if (inWorktree || (resolved.movedFrom && target === realpathSync(resolved.movedFrom))) {
         return replaceWithSymlink();
       }
       // After identity hash change (e.g. upgrade from path-based to remote-only
@@ -575,8 +638,9 @@ function ensureGsdSymlinkCore(projectPath: string): { path: string; identity: st
         try {
           moveStateDirectory(target, externalPath);
           return replaceWithSymlink();
-        } catch {
+        } catch (err) {
           // Migration failed — preserve old symlink
+          reportKeptStateDirectory(target, err, onKept);
           return { path: target, identity: resolved.identity };
         }
       }

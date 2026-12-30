@@ -10,6 +10,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, renameSync, cpSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { externalGsdRoot, externalStateAlreadyExistsForProject, isInsideWorktree } from "./repo-identity.js";
+import { isWorkflowDatabaseInUse } from "./workflow-db-locks.js";
 import { getErrorMessage } from "./error-utils.js";
 import { hasGitTrackedGsdFiles } from "./gitignore.js";
 import { GIT_NO_PROMPT_ENV } from "./git-constants.js";
@@ -106,6 +107,15 @@ export function migrateToExternalState(basePath: string): MigrationResult {
     };
   }
 
+  // A session that has the database open would lose it, or go on writing to an
+  // abandoned copy (#3636). The next start tries again.
+  if (isWorkflowDatabaseInUse(join(localGsd, "gsd.db"))) {
+    return {
+      migrated: false,
+      error: "The project database is in use by another program; .gsd stays in the project until all other GSD windows of this project are closed",
+    };
+  }
+
   const externalPath = externalGsdRoot(basePath);
   const migratingPath = join(basePath, ".gsd.migrating");
 
@@ -125,9 +135,15 @@ export function migrateToExternalState(basePath: string): MigrationResult {
           cpSync(localGsd, migratingPath, { recursive: true, force: true });
           rmSync(localGsd, { recursive: true, force: true });
         } catch (copyErr) {
-          // If copy succeeded but delete failed (e.g. EPERM file lock), remove
-          // the migrated copy so we don't leave an orphaned .gsd.migrating.
+          // If copy succeeded but delete failed (e.g. EPERM file lock), put back
+          // what the delete already removed. Only then remove the migrated copy,
+          // so we don't leave an orphaned .gsd.migrating.
           if (existsSync(localGsd) && existsSync(migratingPath)) {
+            try {
+              cpSync(migratingPath, localGsd, { recursive: true, force: false });
+            } catch (restoreErr) {
+              return { migrated: false, error: `Migration rename/copy failed: ${getErrorMessage(copyErr)}. Files are missing from ${localGsd} and could not be put back: ${getErrorMessage(restoreErr)}. The complete copy is ${migratingPath}` };
+            }
             try { rmSync(migratingPath, { recursive: true, force: true }); } catch { /* best-effort cleanup */ }
           }
           return { migrated: false, error: `Migration rename/copy failed: ${copyErr instanceof Error ? copyErr.message : String(copyErr)}` };
