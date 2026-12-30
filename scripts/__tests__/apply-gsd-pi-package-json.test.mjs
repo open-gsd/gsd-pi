@@ -45,6 +45,8 @@ test("apply-gsd-pi-package-json writes GSD runtime config for pi-coding-agent", 
     assert.equal(pkg.dependencies.minimatch, "11.0.10");
     assert.equal(pkg.dependencies.semver, "7.8.6");
     assert.deepEqual(pkg.piConfig, { name: "gsd", configDir: ".gsd" });
+    const ai = JSON.parse(readFileSync(join(root, "packages", "pi-ai", "package.json"), "utf8"));
+    assert.equal(ai.dependencies.jose, "6.2.13");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

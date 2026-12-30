@@ -155,6 +155,15 @@ export class FileAuthStorageBackend implements AuthStorageBackend {
 		}
 	}
 
+	/** Extension point for protected stores using a stable separate lock anchor. */
+	protected readCurrent(): string | undefined {
+		return existsSync(this.authPath) ? readFileSync(this.authPath, "utf-8") : undefined;
+	}
+
+	protected writeCurrent(content: string): void {
+		writeFileSync(this.authPath, content, AUTH_FILE_WRITE_OPTIONS);
+	}
+
 	private acquireLockSyncWithRetry(path: string): () => void {
 		const maxAttempts = 10;
 		const delayMs = 20;
@@ -179,10 +188,10 @@ export class FileAuthStorageBackend implements AuthStorageBackend {
 		let release: (() => void) | undefined;
 		try {
 			release = this.acquireLockSyncWithRetry(this.authPath);
-			const current = existsSync(this.authPath) ? readFileSync(this.authPath, "utf-8") : undefined;
+			const current = this.readCurrent();
 			const { result, next } = fn(current);
 			if (next !== undefined) {
-				writeFileSync(this.authPath, next, AUTH_FILE_WRITE_OPTIONS);
+				this.writeCurrent(next);
 			}
 			return result;
 		} finally {
@@ -258,12 +267,12 @@ export class FileAuthStorageBackend implements AuthStorageBackend {
 
 			throwIfCompromised();
 			options?.signal?.throwIfAborted();
-			const current = existsSync(this.authPath) ? readFileSync(this.authPath, "utf-8") : undefined;
+			const current = this.readCurrent();
 			const { result, next } = await fn(current);
 			throwIfCompromised();
 			options?.signal?.throwIfAborted();
 			if (next !== undefined) {
-				writeFileSync(this.authPath, next, AUTH_FILE_WRITE_OPTIONS);
+				this.writeCurrent(next);
 			}
 			throwIfCompromised();
 			return result;

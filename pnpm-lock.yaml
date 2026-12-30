@@ -113,6 +113,9 @@ importers:
       jiti:
         specifier: 2.7.0
         version: 2.7.0
+      jose:
+        specifier: 6.2.13
+        version: 6.2.13
       lovely-mermaid:
         specifier: 0.3.3
         version: 0.3.3
@@ -380,6 +383,9 @@ importers:
       https-proxy-agent:
         specifier: 9.1.0
         version: 9.1.0
+      jose:
+        specifier: 6.2.13
+        version: 6.2.13
       openai:
         specifier: 7.59.0
         version: 7.59.0(@aws-sdk/credential-provider-node@3.972.82)(@smithy/signature-v4@5.7.5)(google-auth-library@10.6.2)(undici@8.12.4)(ws@8.23.4)(zod@4.6.7)

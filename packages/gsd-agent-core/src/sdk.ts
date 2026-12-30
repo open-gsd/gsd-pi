@@ -94,6 +94,12 @@ export interface CreateAgentSessionResult {
 // Re-exports
 
 export * from "./agent-session-runtime.js";
+// Private explicit plan mode; not registered with any CLI or provider selector.
+export type { ChatGPTAgentSession, CreateChatGPTAgentSessionOptions } from "./siwc-agent-session.js";
+import type { ChatGPTAgentSession, CreateChatGPTAgentSessionOptions } from "./siwc-agent-session.js";
+export async function createExplicitChatGPTAgentSession(options: CreateChatGPTAgentSessionOptions): Promise<ChatGPTAgentSession> {
+	return (await import("./siwc-agent-session.js")).createExplicitChatGPTAgentSession(options);
+}
 export type {
 	ExtensionAPI,
 	ExtensionCommandContext,

@@ -17,6 +17,8 @@ const GSD_BASE = {
     build: 'node ../../scripts/clean-package-dist.cjs && tsc -p tsconfig.json --incremental false',
   },
   'pi-ai': {
+    // OIDC verification for the gated ChatGPT preview; remove when upstream supplies jose.
+    pins: { jose: '6.2.13' },
     name: '@gsd/pi-ai',
     description: 'Unified LLM API (vendored from earendil-works/pi)',
     exports: {

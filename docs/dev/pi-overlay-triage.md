@@ -19,7 +19,7 @@ Overlay inventory for Pi v1.10.0. The v1.6.1 labels identify the migration that 
 | `packages/pi-ai/src/api/google-shared.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
 | `packages/pi-ai/src/api/mistral-conversations.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
 | `packages/pi-ai/src/api/azure-openai-responses.ts` | keep-overlay | Apply the decoded event idle deadline to Azure Responses | no |
-| `packages/pi-ai/src/api/openai-responses.ts` | keep-overlay | Apply the decoded event idle deadline to OpenAI Responses | no |
+| `packages/pi-ai/src/api/openai-responses.ts` | keep-overlay | Apply the decoded event idle deadline and restore machine-readable SDK-consumed SSE errors to the event observer | no |
 | `packages/pi-ai/src/api/openai-codex-responses.ts` | keep-overlay | Codex stream error formatting for GSD diagnostics | no |
 | `packages/pi-ai/src/api/openai-completions.ts` | keep-overlay | Restore the GSD stream idle deadline for OpenAI-compatible responses (#2644) | no |
 | `packages/pi-ai/src/auth/oauth/github-copilot.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
@@ -162,7 +162,7 @@ Overlay inventory for Pi v1.10.0. The v1.6.1 labels identify the migration that 
 | `packages/pi-coding-agent/install-lock/package-lock.json` | keep-overlay | Security update: `ws` 8.23.4 instead of 8.21.0. Remove only when the upstream lock resolves `ws` 8.23.4 or a later patched version (Pi v1.11.0 locks 8.23.1). Otherwise regenerate the overlay against the new pin | no |
 | `packages/pi-coding-agent/src/config.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
 | `packages/pi-coding-agent/src/core/artifact-manager.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
-| `packages/pi-coding-agent/src/core/auth-storage.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
+| `packages/pi-coding-agent/src/core/auth-storage.ts` | keep-overlay | Allow separate credential storage backend without changing generic auth behavior | pending RFC |
 | `packages/pi-coding-agent/src/core/blob-store.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
 | `packages/pi-coding-agent/src/core/bug-report.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
 | `packages/pi-coding-agent/src/core/capability-patches.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
@@ -261,4 +261,12 @@ Overlay inventory for Pi v1.10.0. The v1.6.1 labels identify the migration that 
 | `packages/pi-tui/src/tui-main-screen-alignment.ts` | keep-overlay | GSD shrink/seam alignment helpers for differential render | no |
 | `packages/pi-tui/src/tui-main-screen.ts` | keep-overlay | GSD differential main-screen render port | no |
 | `packages/pi-tui/src/tui.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
-
+| `packages/pi-ai/src/auth/oauth/load.ts` | keep-overlay | Typed lazy plan-auth flow loading | pending RFC |
+| `packages/pi-ai/src/auth/oauth/openai-chatgpt.ts` | keep-overlay | Verify user-owned OAuth registration and returning identity; explicit plan consent | pending RFC |
+| `packages/pi-ai/src/auth/types.ts` | keep-overlay | Typed verified account registration and plan consent lifecycle | pending RFC |
+| `packages/pi-ai/src/providers/openai.ts` | keep-overlay | Dedicated explicit returning-account flow | pending RFC |
+| `packages/pi-ai/test/openai-chatgpt-oauth.test.ts` | keep-overlay | Synthetic signed OIDC, registration and consent regression coverage | pending RFC |
+| `packages/pi-coding-agent/src/core/siwc-accounts.ts` | keep-overlay | Gated explicit account-bound lifecycle, catalog and responses adapter | pending RFC |
+| `packages/pi-coding-agent/src/core/siwc-browser.ts` | keep-overlay | Protected explicit local browser handoff | pending RFC |
+| `packages/pi-coding-agent/src/core/siwc-storage.ts` | keep-overlay | Separate atomic account credential storage | pending RFC |
+| `packages/pi-coding-agent/test/siwc-accounts.test.ts` | keep-overlay | Synthetic explicit account, consent, session and fail-closed preview tests | pending RFC |

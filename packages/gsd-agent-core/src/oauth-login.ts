@@ -1,4 +1,4 @@
-import type { AuthInteraction, OAuthLoginCallbacks, OAuthPrompt, OAuthSelectPrompt } from "@gsd/pi-ai";
+import type { AuthInteraction, LoginOptions, OAuthLoginCallbacks, OAuthPrompt, OAuthSelectPrompt } from "@gsd/pi-ai";
 import type { ModelRuntime } from "@gsd/pi-coding-agent/core/model-runtime.js";
 
 type LoginErrorKind = "cancelled" | "refused" | "timeout" | "network" | "store" | "blocked" | "failed";
@@ -117,10 +117,32 @@ function safeFailure(provider: string, error: unknown): OAuthLoginError {
 	return new OAuthLoginError("failed", "Sign-in failed. Start again.");
 }
 
+/** The existing OpenAI provider needs an app-owned, persisted host ID. Do not
+ * create a device ID for other providers or allow project settings to supply it. */
+export async function createOpenAIHostLoginOptions(
+	providerId: string,
+	createSettings: () => Promise<{
+		getOrCreateDeviceId(): string;
+		flush(): Promise<void>;
+		drainErrors(): { scope: string }[];
+	}>,
+): Promise<LoginOptions | undefined> {
+	if (providerId !== "openai") return undefined;
+	const settings = await createSettings();
+	const deviceId = settings.getOrCreateDeviceId();
+	await settings.flush();
+	if (settings.drainErrors().some(({ scope }) => scope === "global") ||
+		!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(deviceId)) {
+		throw new OAuthLoginError("store", "Could not save this installation's sign-in identity. Check that settings.json can be written.");
+	}
+	return { getDeviceId: () => deviceId, agentName: "GSD Pi" };
+}
+
 export async function loginWithBrowser(
 	runtime: ModelRuntime,
 	providerId: string,
 	ui: LoginUI,
+	options?: LoginOptions,
 ): Promise<{ status: "ok" | "saved_needs_restart" }> {
 	if (providerId === "anthropic") {
 		throw new OAuthLoginError("blocked", "Browser sign-in is unavailable for Anthropic. Use the Claude CLI or an API key.");
@@ -130,7 +152,7 @@ export async function loginWithBrowser(
 	const signal = ui.signal ? AbortSignal.any([ui.signal, timeout.signal]) : timeout.signal;
 	try {
 		signal.throwIfAborted();
-		await runtime.login(providerId, "oauth", interaction(ui, signal));
+		await runtime.login(providerId, "oauth", interaction(ui, signal), options);
 		return { status: "ok" };
 	} catch (error) {
 		if (error instanceof Error && error.name === "CredentialSynchronizationError" &&

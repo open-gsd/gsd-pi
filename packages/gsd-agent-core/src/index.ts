@@ -79,6 +79,9 @@ export {
 	type CreateAgentSessionOptions,
 	type CreateAgentSessionResult,
 	createAgentSession,
+	createExplicitChatGPTAgentSession,
+	type ChatGPTAgentSession,
+	type CreateChatGPTAgentSessionOptions,
 } from "./sdk.js";
 export { ContextualTips } from "./contextual-tips.js";
 export * from "./agent-session-runtime.js";

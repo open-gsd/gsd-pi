@@ -87,6 +87,8 @@ const ALLOWED_FILES: Record<string, string> = {
     "openrouter-only cost accounting gate",
   "packages/pi-ai/catalog/families/deepseek.ts":
     "DeepSeek catalog family branches on serving transport (openrouter/azure/native)",
+  "packages/pi-coding-agent/src/core/siwc-accounts.ts":
+    "account-issued ChatGPT plan catalog binds metadata to the direct OpenAI transport and resource, not API shape alone",
 
   // Model-registry canonical-provider tiebreakers (prefer plain `anthropic` /
   // `claude-code` when multiple transports serve the same model).

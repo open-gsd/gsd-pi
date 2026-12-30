@@ -192,6 +192,14 @@ async function resolveCliTools(names: string[] | undefined): Promise<string[] | 
   })
 }
 
+// Reserve the private ChatGPT subscription preview route before generic parsing.
+// It remains build-gated OFF; a recognized command must never fall through to
+// ordinary GSD routing, even when passed other arguments or unavailable.
+if (process.argv[2] === 'siwc-preview') {
+  const { runPrivateSiwcCli } = await import('./siwc-preview-cli.js')
+  process.exit((await runPrivateSiwcCli(process.argv.slice(2))) ?? 2)
+}
+
 let cliFlags: ReturnType<typeof parseCliArgs>
 try {
   cliFlags = parseCliArgs(process.argv)
@@ -207,6 +215,12 @@ try {
   const message = err instanceof Error ? err.message : String(err)
   process.stderr.write(`[gsd] Error: ${message}\n`)
   process.exit(1)
+}
+// A reserved preview positional preceded by generic flags is invalid; it
+// cannot be interpreted as a paid/generic prompt.
+if (cliFlags.messages[0] === 'siwc-preview') {
+  const { runPrivateSiwcCli } = await import('./siwc-preview-cli.js')
+  process.exit((await runPrivateSiwcCli(['siwc-preview', ...process.argv.slice(2)])) ?? 2)
 }
 const isPrintMode = cliFlags.print || cliFlags.mode !== undefined
 

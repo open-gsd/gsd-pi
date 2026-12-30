@@ -1,6 +1,7 @@
+import { dirname } from "node:path";
 import { createInterface } from "node:readline";
 import { ModelRuntime } from "@gsd/pi-coding-agent/core/model-runtime.js";
-import { loginWithBrowser, OAuthLoginError } from "./oauth-login.js";
+import { createOpenAIHostLoginOptions, loginWithBrowser, OAuthLoginError } from "./oauth-login.js";
 
 // This entry point runs from the installed package, outside the Next bundle.
 // Only UI events go to stdout. ModelRuntime owns the credential and its file lock.
@@ -54,6 +55,10 @@ async function ask(kind: string, fields: object, signal: AbortSignal): Promise<s
 try {
 	if (!authPath || !provider) throw new Error();
 	const runtime = await ModelRuntime.create({ authPath, modelsPath: null, allowModelNetwork: false });
+	const loginOptions = await createOpenAIHostLoginOptions(provider, async () => {
+		const { SettingsManager } = await import("@gsd/pi-coding-agent/core/settings-manager.js");
+		return SettingsManager.create(process.cwd(), dirname(authPath), { projectTrusted: false });
+	});
 	const { status } = await loginWithBrowser(runtime, provider, {
 		signal: controller.signal,
 		onAuth: ({ url, instructions }) => send({ type: "auth", url, instructions }),
@@ -62,7 +67,7 @@ try {
 		onPrompt: (prompt, signal) => ask("text", prompt, signal),
 		onManualCodeInput: (signal) => ask("manual_code", { message: "Paste the full address from the browser here." }, signal),
 		onSelect: ({ options }, signal) => ask("select", { options: options.map(({ id }) => id) }, signal),
-	});
+	}, loginOptions);
 	send({ type: "done", status });
 } catch (error) {
 	if (error instanceof OAuthLoginError) {
