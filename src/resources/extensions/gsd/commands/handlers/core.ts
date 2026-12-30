@@ -62,6 +62,7 @@ export function showHelp(ctx: ExtensionCommandContext, args = ""): void {
     "  /gsd init           Project init wizard",
     "  /gsd model          Switch active session model",
     "  /gsd prefs          Manage preferences (alias for /gsd setup prefs)",
+    "  /gsd routing       Inspect dynamic model routing (read-only)",
     "  /gsd keys           API key manager (LLM + tool keys)",
     "  /gsd doctor         Diagnose and repair .gsd/ state",
     "  /gsd closeout       Recover failed git closeout actions",
@@ -159,6 +160,7 @@ export function showHelp(ctx: ExtensionCommandContext, args = ""): void {
     "  /gsd keys           API key manager (LLM + tool keys)  [list|add|remove|test|rotate|doctor]",
     "  /gsd config         (deprecated) Set tool API keys — use /gsd keys instead",
     "  /gsd show-config    Show effective configuration (models, routing, toggles)",
+    "  /gsd routing        Inspect routing preferences, tier candidates and adaptive history",
     "  /gsd hooks          Show post-unit hook configuration",
     "  /gsd run-hook       Manually trigger a specific hook",
     "  /gsd skill-health   Skill lifecycle dashboard",
@@ -619,6 +621,11 @@ export async function handleCoreCommand(
   if (trimmed === "context" || trimmed.startsWith("context ")) {
     const { handleContext } = await import("../../commands-context.js");
     await handleContext(trimmed.replace(/^context\s*/, "").trim(), ctx, projectRoot());
+    return true;
+  }
+  if (trimmed === "routing") {
+    const { handleRoutingInspection } = await import("../../routing-inspect.js");
+    await handleRoutingInspection(ctx, projectRoot());
     return true;
   }
   if (trimmed === "show-config") {

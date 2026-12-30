@@ -111,6 +111,7 @@ After writing the file, GSD attempts to open it in a browser using the local pla
 | `/gsd doctor rescue` | Repair a project that is stuck between the old and the new file layout. The first run changes no project file and prints a plan and a command with `--consent=`; that exact command does the repair. In headless mode use `gsd headless doctor rescue` with the same option. See [Troubleshooting](./troubleshooting.md#project-is-stuck-between-two-file-layouts) |
 | `/gsd inspect` | See the schema version after opening the database, row counts, recent decisions and requirements. |
 | `/gsd show-config` | Show effective configuration, including models, routing, and toggles |
+| `/gsd routing` | Read-only routing preferences, source attribution, live profile-tier candidates, and project adaptive history |
 | `/gsd init` | Project init wizard — detect, configure, bootstrap `.gsd/`; if `.gsd/` already exists, opens an "Already Initialized" menu with `Re-configure preferences`, `Suggest & install skills`, or `Cancel` |
 | `/gsd setup` | Global setup status and configuration |
 | `/gsd onboarding` | Re-run the setup wizard (`--resume`, `--reset`, `--step <name>`) |

@@ -205,6 +205,12 @@ export function getRoutingHistory(): RoutingHistoryData | null {
   return history;
 }
 
+/** Read the currently open project DB without initializing or replacing in-memory history. */
+export function readRoutingHistorySnapshot(): RoutingHistoryData | null {
+  const stored = getRuntimeKv("global", "", HISTORY_KV_KEY);
+  return isRoutingHistoryData(stored) ? stored : null;
+}
+
 // ─── Internal ────────────────────────────────────────────────────────────────
 
 function checkPatternFailureRate(
