@@ -217,6 +217,8 @@ Recommended verification order:
 
 The first `mcp_discover` or `mcp_call` for a `stdio` server asks you to approve it. GSD saves the approval for this project folder in `~/.gsd/mcp-stdio-trust.json` (or `$GSD_HOME/mcp-stdio-trust.json`); delete an entry there to be asked again. The approval covers the command, arguments, working folder and environment entries of the server; if one of them changes, GSD asks again. Headless runs, with or without `--supervised`, and connection tests (`/gsd mcp test`, `/gsd mcp discover`, `/gsd mcp status`, web settings) use only servers you approved, so approve each server once in a terminal session first. `/gsd mcp status` shows other servers as "not approved". Connection tests need no approval for the servers GSD sets up itself.
 
+An HTTP server from `.mcp.json` or `.gsd/mcp.json` follows the same rule: GSD contacts it only after you approved it once in a terminal session. The question shows the scheme, host and port, the names of your environment variables that are sent, the header names, and the config file. Values are not shown. The approval covers the address, the headers and the `oauth` entry as they are written in the file; if one of them changes, GSD asks again. HTTP servers in your own `~/.gsd/mcp.json` need no approval.
+
 ### Notes
 
 - Use absolute paths for local executables and scripts when possible.

@@ -1,5 +1,8 @@
 import { homedir } from 'os'
-import { join } from 'path'
+import { join, resolve } from 'path'
+
+// Before the first change of folder: a relative GSD_HOME then means one folder here and in every child process.
+if (process.env.GSD_HOME) process.env.GSD_HOME = resolve(process.env.GSD_HOME)
 
 export const appRoot = process.env.GSD_HOME || join(homedir(), '.gsd')
 export const agentDir = join(appRoot, 'agent')

@@ -6,6 +6,7 @@
  * Cursor, and other MCP-compatible clients.
  */
 
+import './absolute-gsd-home.js';
 import { installGlobalErrorHandlers } from './cli-errors.js';
 import { runMcpServerCli } from './cli-runner.js';
 

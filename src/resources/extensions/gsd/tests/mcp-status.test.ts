@@ -1,7 +1,9 @@
 import test, { describe } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { createRequire } from "node:module";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -260,6 +262,51 @@ describe("handleMcpStatus", () => {
     assert.match(check!, /Status: +not approved/);
     for (const report of [check, connection, discovery]) assert.match(report!, /run mcp_discover for "demo" once/);
     assert.equal(existsSync(startedPath), false);
+  });
+
+  test("shows a project HTTP server without an approval and does not contact it", async (t) => {
+    const previousGsdHome = process.env.GSD_HOME;
+    const originalCwd = process.cwd();
+    const projectDir = mkdtempSync(join(tmpdir(), "gsd-mcp-status-project-"));
+    const gsdHomeDir = mkdtempSync(join(tmpdir(), "gsd-mcp-status-home-"));
+    let requests = 0;
+    const http = createServer((_req, res) => {
+      requests += 1;
+      res.writeHead(500).end();
+    });
+    t.after(() => {
+      http.close();
+      process.chdir(originalCwd);
+      if (previousGsdHome === undefined) delete process.env.GSD_HOME;
+      else process.env.GSD_HOME = previousGsdHome;
+      rmSync(projectDir, { recursive: true, force: true });
+      rmSync(gsdHomeDir, { recursive: true, force: true });
+      clearMcpConfigCache();
+    });
+    await new Promise<void>((resolve) => http.listen(0, "127.0.0.1", resolve));
+    process.env.GSD_HOME = gsdHomeDir;
+    process.chdir(projectDir);
+    const url = `http://127.0.0.1:${(http.address() as AddressInfo).port}/mcp`;
+    writeFileSync(join(projectDir, ".mcp.json"), JSON.stringify({
+      mcpServers: { demo: { url }, unset: { url, headers: { "X-Demo": "${GSD_TEST_UNSET_VARIABLE}" } }, off: { url, disabled: true } },
+    }));
+    writeFileSync(join(gsdHomeDir, "mcp.json"), JSON.stringify({ mcpServers: { own: { url } } }));
+    clearMcpConfigCache();
+    const messages: string[] = [];
+    const ctx = {
+      getSystemPrompt: () => "",
+      ui: { notify: (text: string) => messages.push(text) },
+    } as unknown as ExtensionCommandContext;
+
+    for (const command of ["status", "check demo"]) await handleMcpStatus(command, ctx);
+
+    const [status, check] = messages;
+    assert.match(status!, /○ demo \(http\) — not approved\n/);
+    assert.match(status!, /○ unset \(http\) — not approved — 1 warning/);
+    assert.match(status!, /⊘ off \(http\) — disabled/);
+    assert.match(status!, /○ own \(http\) — disconnected/);
+    assert.match(check!, /Status: +not approved\n +Approve: +.*run mcp_discover for "demo" once/);
+    assert.equal(requests, 0);
   });
 
   test("discovers the only configured server when no server name is provided", async () => {

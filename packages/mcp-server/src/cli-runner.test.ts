@@ -1,7 +1,7 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn, type ChildProcess, type ChildProcessByStdio, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { spawn, spawnSync, type ChildProcess, type ChildProcessByStdio, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough, type Readable, Writable } from 'node:stream';
@@ -1449,5 +1449,22 @@ describe('runMcpServerCli', () => {
       rmSync(projectDir, { recursive: true, force: true });
       rmSync(gsdHome, { recursive: true, force: true });
     }
+  });
+
+  test('the CLI makes a relative GSD_HOME absolute before the working folder can change', (t) => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'mcp-relative-home-')));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const code = `
+      await import(${JSON.stringify(new URL('./cli.js', import.meta.url).href)});
+      process.chdir('/');
+      process.stderr.write('home:' + process.env.GSD_HOME);
+      process.exit(0);
+    `;
+    const { stderr } = spawnSync(process.execPath, ['--input-type=module', '--eval', code], {
+      cwd: dir,
+      env: { ...process.env, GSD_HOME: 'relative-home', GSD_MCP_PROBE: '1' },
+      encoding: 'utf8',
+    });
+    assert.ok(stderr.endsWith(`home:${join(dir, 'relative-home')}`), stderr);
   });
 });

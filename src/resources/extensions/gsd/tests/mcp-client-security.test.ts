@@ -239,7 +239,7 @@ test("MCP stdio trust approval hard timeout rejects and releases the queue", asy
       25,
     );
     await waitForCondition("hanging trust prompt", () => hangingPromptCount === 1);
-    await assert.rejects(timedOut, /Timed out waiting for stdio MCP trust approval for "timeout-a"/);
+    await assert.rejects(timedOut, /Timed out waiting for MCP trust approval for "timeout-a"/);
 
     const harness = createConfirmHarness();
     const next = _assertTrustedStdioServerForTest(makeStdioConfig("timeout-b"), harness.ctx as any);

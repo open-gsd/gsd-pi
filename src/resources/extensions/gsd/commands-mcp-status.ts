@@ -21,13 +21,16 @@ import { resolve } from "node:path";
 import { ensureProjectWorkflowMcpConfig } from "./mcp-project-config.js";
 import {
   deleteProjectLocalMcpServer,
+  isHttpServerApproved,
   readMcpManagementStatus,
   setProjectLocalMcpServerDisabled,
   testMcpServerConnection,
   upsertProjectLocalMcpServer,
   type ManagedMcpConnectionTestResult,
+  type ManagedMcpServerConfig,
   type ManagedMcpTransport,
 } from "../mcp-client/manager.js";
+import { trustRequiredMessage } from "../mcp-client/stdio-trust-store.js";
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
@@ -39,7 +42,7 @@ export interface McpServerStatus {
   toolCount: number;
   error: string | undefined;
   disabled?: boolean;
-  /** GSD does not start the server until the user approves it; `error` says how to. */
+  /** GSD does not start or contact the server until the user approves it; `error` says how to. */
   notApproved?: boolean;
   sourcePath?: string;
   envWarnings?: string[];
@@ -230,12 +233,7 @@ function shouldProbeConfiguredServer(config: { disabled?: boolean; transport: Ma
 }
 
 async function resolveMcpRuntimeStatus(
-  config: {
-    name: string;
-    transport: ManagedMcpTransport;
-    disabled?: boolean;
-    envWarnings?: string[];
-  },
+  config: ManagedMcpServerConfig,
   systemPrompt: string,
 ): Promise<{
   connected: boolean;
@@ -244,6 +242,9 @@ async function resolveMcpRuntimeStatus(
   error?: string;
   notApproved?: boolean;
 }> {
+  if (config.transport === "http" && !isHttpServerApproved(config)) {
+    return { connected: false, available: false, tools: [], error: trustRequiredMessage(config), notApproved: true };
+  }
   const live = await readLiveConnectionStatus(config.name);
   let connected = live.connected;
   let tools = live.tools;

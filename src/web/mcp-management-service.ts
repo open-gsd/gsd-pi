@@ -3,7 +3,7 @@
 
 import { execFile } from "node:child_process"
 import { existsSync } from "node:fs"
-import { join } from "node:path"
+import { join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 
 import { resolveBridgeRuntimeConfig } from "./bridge-service.ts"
@@ -146,6 +146,7 @@ async function runMcpManagementSubprocess(
         cwd: packageRoot,
         env: {
           ...process.env,
+          ...(process.env.GSD_HOME ? { GSD_HOME: resolve(process.env.GSD_HOME) } : {}),
           GSD_MCP_MANAGER_MODULE: managerResolution.modulePath,
           GSD_MCP_DISCOVERY_MODULE: discoveryResolution.modulePath,
           GSD_MCP_PROJECT_CWD: projectCwd,

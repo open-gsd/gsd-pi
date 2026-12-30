@@ -3,17 +3,17 @@
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import type { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 
-import { buildHttpTransportOpts } from "../mcp-client/auth.js";
 import {
   buildMcpChildEnv,
   collectMcpEnvWarnings,
   detectTransport,
   GSD_MCP_PROBE_ENV,
-  resolveMcpString,
+  openHttpTransport,
   type ManagedMcpServerConfig,
 } from "../mcp-client/manager.js";
+import { httpTrustKey } from "../mcp-client/stdio-trust-store.js";
 import { mcpToolMatchesBaseName } from "./mcp-tool-name.js";
 import { getRequiredWorkflowToolsForUnit } from "./unit-tool-contracts.js";
 import {
@@ -260,11 +260,7 @@ export async function awaitWorkflowMcpToolRegistration(input: {
           });
           readReusableStderr = captureReusableStderr(transport);
         } else {
-          const resolvedUrl = resolveMcpString(config.url ?? "");
-          transport = new StreamableHTTPClientTransport(
-            new URL(resolvedUrl),
-            buildHttpTransportOpts({ headers: config.headers, oauth: config.oauth }),
-          );
+          transport = openHttpTransport(config, httpTrustKey(config, projectRoot));
         }
         reusableTransport = transport;
         await reusableClient.connect(transport, {
