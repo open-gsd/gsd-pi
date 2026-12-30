@@ -28,16 +28,16 @@ See [CHANGELOG.md](./CHANGELOG.md) for release-by-release fixes and [Legacy Rele
 ## Latest Release Highlights
 
 <!-- release-highlights:start -->
-Latest release: **v1.24.2**
+Latest release: **v1.24.3**
 
-- **gsd:** Report projection journal wedges in doctor + addon identity log (report-only split of #3283) (#3427).
-- **gsd:** Stop a command tree on Windows only while its shell runs (#3539).
-- **native:** List child processes by start time on Windows (#3535).
-- **gsd:** Keep tool limits in print children and closed auto units (#3533).
-- **setup:** Stop offering Claude through Google Cloud without models (#3529).
-- **gsd:** End the turn after three refusals of the same tool call (#3525).
-- **loader:** Restore installed extensions and Claude skills across session modes (#3523).
-- **session:** Preserve compaction boundary when branching omits usage (#3509).
+- **session:** Return the whole continued answer for /copy and RPC (#3578).
+- **gsd:** Show the recorded PID for stale workers on other hosts (#3581).
+- **cli:** Apply the --tools list in the terminal interface (#3576).
+- **agent-core:** Keep the current session when a switch fails (#3574).
+- **cli:** Apply the --tools list in RPC and MCP mode (#3572).
+- **agent-core:** Emit agent_settled after automatic work finishes (#3570).
+- **mcp-server:** Use the shared process check when cancelling by project (#3568).
+- **agent-core:** Continue cut text answers up to three times per request (#3566).
 
 <!-- release-highlights:end -->
 
