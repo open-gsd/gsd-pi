@@ -131,6 +131,21 @@ export async function raceRemoteAndLocal(
 }
 
 export const OTHER_OPTION_LABEL = "None of the above";
+export const DESTRUCTIVE_CONFIRM_GATE_MARKER = "destructive_confirm";
+
+export function isDestructiveConfirmGateId(questionId: unknown): boolean {
+	return typeof questionId === "string" && questionId.includes(DESTRUCTIVE_CONFIRM_GATE_MARKER);
+}
+
+// The headless responder sees only the dialog, not the original question.
+// Carry the exact id through RPC so neither titles nor labels decide consent.
+export function questionSelectOptions(question: Question, signal?: AbortSignal) {
+	return {
+		signal,
+		...(question.allowMultiple ? { allowMultiple: true } : {}),
+		...(isDestructiveConfirmGateId(question.id) ? { explicitAnswerId: question.id } : {}),
+	};
+}
 
 /**
  * Sequential ctx.ui.select fallback for callers whose ctx.ui.custom() cannot
@@ -152,7 +167,7 @@ export async function sequentialSelectFallback(
 		const selected = await ctx.ui.select(
 			`${q.header}: ${q.question}`,
 			options,
-			{ signal, ...(q.allowMultiple ? { allowMultiple: true } : {}) },
+			questionSelectOptions(q, signal),
 		);
 		if (selected === undefined) {
 			return null;

@@ -7,11 +7,16 @@ export function destructiveCommandGuard(basePath: string, questionTool: string |
 	return {
 		matcher: "Bash|PowerShell|Monitor",
 		hooks: [async (input) => {
-			if (input.hook_event_name !== "PreToolUse") return {};
-			const command = (input.tool_input as { command?: unknown } | null)?.command;
-			if (typeof command !== "string") return {};
-			const reason = gateDestructiveCommand(command, basePath, questionTool);
-			if (!reason) return {};
+			let reason: string | null;
+			try {
+				if (input.hook_event_name !== "PreToolUse") return {};
+				const command = (input.tool_input as { command?: unknown } | null)?.command;
+				if (typeof command !== "string") return {};
+				reason = gateDestructiveCommand(command, basePath, questionTool);
+				if (!reason) return {};
+			} catch {
+				reason = "Destructive command guard failed. Command denied.";
+			}
 			return {
 				hookSpecificOutput: {
 					hookEventName: "PreToolUse",

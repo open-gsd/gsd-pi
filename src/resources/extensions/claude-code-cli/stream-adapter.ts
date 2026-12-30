@@ -96,6 +96,7 @@ import {
 } from "../gsd/milestone-status-observation-context.js";
 import { resolveUokFlags } from "../gsd/uok/flags.js";
 import { hasBrowserContractPrefix } from "../shared/browser-contract.js";
+import { OTHER_OPTION_LABEL, questionSelectOptions } from "../shared/question-routing.js";
 import { showInterviewRound, type Question, type RoundResult } from "../shared/tui.js";
 import type {
 	SDKAssistantMessage,
@@ -346,8 +347,6 @@ interface SDKInputUserMessage {
 	parent_tool_use_id: null;
 }
 
-/** Label used for the free-text fallback option in single-choice elicitation questions. */
-const OTHER_OPTION_LABEL = "None of the above";
 /** Regex pattern that identifies field names and descriptions that should be treated as sensitive/secure inputs. */
 const SENSITIVE_FIELD_PATTERN = /(password|passphrase|secret|token|api[_\s-]*key|private[_\s-]*key|credential)/i;
 /** Mirrors @opengsd/mcp-server's ask_user_questions host elicitation timeout. */
@@ -1367,12 +1366,9 @@ async function promptElicitationWithDialogs(
 
 	for (const question of questions) {
 		const title = buildElicitationPromptTitle(request, question);
-
+		const options = questionSelectOptions(question, signal);
 		if (question.allowMultiple) {
-			const selected = await ui.select(title, question.options.map((option) => option.label), {
-				allowMultiple: true,
-				signal,
-			});
+			const selected = await ui.select(title, question.options.map((option) => option.label), options);
 			if (Array.isArray(selected)) {
 				if (selected.length === 0) return { action: "cancel" };
 				content[question.id] = selected;
@@ -1385,7 +1381,7 @@ async function promptElicitationWithDialogs(
 			return { action: "cancel" };
 		}
 
-		const selected = await ui.select(title, [...question.options.map((option) => option.label), OTHER_OPTION_LABEL], { signal });
+		const selected = await ui.select(title, [...question.options.map((option) => option.label), OTHER_OPTION_LABEL], options);
 		if (typeof selected !== "string" || selected.length === 0) {
 			return { action: "cancel" };
 		}

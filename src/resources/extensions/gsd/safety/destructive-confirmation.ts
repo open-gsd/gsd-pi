@@ -16,17 +16,14 @@
  * Copyright (c) 2026 Jeremy McSpadden <jeremy@fluxlabs.net>
  */
 
+import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { isDepthConfirmationAnswer, type VerdictQuestionShape } from "../consent-verdict.js";
 import { logWarning } from "../workflow-logger.js";
 import { classifyCommand } from "./destructive-guard.js";
+import { DESTRUCTIVE_CONFIRM_GATE_MARKER, isDestructiveConfirmGateId } from "../../shared/question-routing.js";
 
-/**
- * Question-id substring that marks an ask_user_questions call as a
- * destructive-command confirmation. An affirmative answer promotes the
- * pending command to a confirmed token.
- */
-export const DESTRUCTIVE_CONFIRM_GATE_MARKER = "destructive_confirm";
+export { DESTRUCTIVE_CONFIRM_GATE_MARKER, isDestructiveConfirmGateId };
 
 interface DestructiveConfirmationState {
   /** Command awaiting confirmation, captured when the guard blocked it. */
@@ -43,7 +40,11 @@ const shared = globalThis as { [stateSymbol]?: Map<string, DestructiveConfirmati
 const statesByBasePath = shared[stateSymbol] ??= new Map<string, DestructiveConfirmationState>();
 
 function stateKey(basePath: string): string {
-  return resolve(basePath);
+  try {
+    return realpathSync(basePath);
+  } catch {
+    return resolve(basePath);
+  }
 }
 
 function getState(basePath: string): DestructiveConfirmationState {
@@ -63,13 +64,6 @@ function getState(basePath: string): DestructiveConfirmationState {
  */
 export function normalizeDestructiveCommand(command: string): string {
   return command.replace(/\s+/g, " ").trim();
-}
-
-/**
- * Whether an ask_user_questions question id is a destructive-confirm gate.
- */
-export function isDestructiveConfirmGateId(questionId: unknown): boolean {
-  return typeof questionId === "string" && questionId.includes(DESTRUCTIVE_CONFIRM_GATE_MARKER);
 }
 
 /**
