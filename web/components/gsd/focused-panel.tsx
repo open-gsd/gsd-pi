@@ -205,11 +205,11 @@ function ConfirmRenderer({
 }) {
   return (
     <div className="space-y-4">
-      <div className="rounded-lg border border-border bg-background px-4 py-3 text-sm leading-relaxed">
+      <div className="whitespace-pre-wrap rounded-lg border border-border bg-background px-4 py-3 text-sm leading-relaxed">
         {request.message}
       </div>
       <div className="flex gap-3">
-        <Button onClick={() => onSubmit({ value: true })} disabled={disabled} className="flex-1">
+        <Button onClick={() => onSubmit({ confirmed: true })} disabled={disabled} className="flex-1">
           Confirm
         </Button>
         <Button onClick={onCancel} disabled={disabled} variant="outline" className="flex-1">
