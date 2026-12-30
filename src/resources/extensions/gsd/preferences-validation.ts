@@ -1789,20 +1789,20 @@ export function validatePreferences(preferences: GSDPreferences): {
 
   if (isSet(preferences.forensics_dedup)) {
     if (typeof preferences.forensics_dedup === "boolean") validated.forensics_dedup = preferences.forensics_dedup;
-    else errors.push("forensics_dedup must be a boolean");
+    else errors.push('"forensics_dedup" must be a boolean');
   }
 
   if (isSet(preferences.widget_mode)) {
     if (["full", "small", "min", "off"].includes(preferences.widget_mode as string)) {
       validated.widget_mode = preferences.widget_mode;
     } else {
-      errors.push("widget_mode must be one of: full, small, min, off");
+      errors.push('"widget_mode" must be one of: full, small, min, off');
     }
   }
 
   for (const key of ["context_window_override", "service_tier", "safety_harness"] as const) {
     if (isSet(preferences[key])) {
-      warnings.push(`This version ignores \`${key}\`. Saving this file with /gsd prefs removes the setting unless you enter it again.`);
+      warnings.push(`This version ignores "${key}". Saving this file with /gsd prefs removes the setting unless you enter it again.`);
     }
   }
 

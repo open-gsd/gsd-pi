@@ -1302,23 +1302,25 @@ Leave `context_management.superseded_injections` at `keep` (default) to preserve
 
 ### `service_tier`, `context_window_override` and `safety_harness`
 
-This version ignores these three settings. GSD gives a warning for each one that a preferences file contains. Saving that file with `/gsd prefs` removes the setting unless you enter it again. Other commands that save preferences, such as `/gsd language`, also remove it.
+This version ignores these three settings. GSD gives a warning for each one that has a nonempty value in a preferences file. The warnings appear when a session starts, when auto mode starts, and in `/gsd doctor audit` and `/gsd doctor --json`. Plain `/gsd doctor` does not show them. Saving that file with `/gsd prefs` removes the setting unless you enter it again. Other commands that save preferences, such as `/gsd language`, also remove it.
 
 The `/gsd prefs` wizard, `/gsd fast` and the auto-mode message about large context windows still name these settings. Setting them there has no effect either: requests use the default service tier, prompt sizes do not change, and the safety checks keep their defaults.
 
 ### `forensics_dedup`
 
-Whether `/gsd forensics` searches existing issues and PRs before it files a new one.
+Whether `/gsd forensics` requests a search of existing issues and PRs before it starts the investigation.
 
 | Value | Behavior |
 |-------|----------|
 | `true` | Requests the search. Uses additional AI tokens |
-| `false` | Skips the search and does not ask |
-| (unset) | Asks in an interactive session, otherwise skips the search |
+| `false` | Skips that request and does not ask |
+| (unset) | Asks in an interactive session, otherwise skips that request |
 
 ```yaml
 forensics_dedup: true
 ```
+
+The setting does not change the filing step. Its instructions can still include a duplicate search.
 
 Version 1.24.3 ignored this setting and deleted it from the file when preferences were saved. If it is missing from your file, set it again.
 
@@ -1427,7 +1429,7 @@ notifications:
 auto_visualize: true
 
 # Diagnostics
-forensics_dedup: true          # deduplicate before filing forensics issues
+forensics_dedup: true          # search for duplicates before a forensics investigation
 show_token_cost: true          # show per-prompt cost in footer
 
 # Hooks

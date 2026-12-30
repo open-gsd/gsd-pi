@@ -776,23 +776,27 @@ context_management:
 
 保留 `context_management.superseded_injections` 的默认值 `keep` 有助于复用缓存的提示前缀。设为 `drop` 可在发送模型请求时省略已更新上下文的旧副本，节省输入 token，但可能降低缓存复用率。
 
-### `service_tier`
+### `service_tier`、`context_window_override` 和 `safety_harness`
 
-此版本会忽略该设置。如果偏好文件中包含它，GSD 会给出警告。用 `/gsd prefs` 保存该文件时，除非重新输入，否则该设置会被删除。其他会保存偏好的命令（例如 `/gsd language`）也会删除它。`/gsd fast` 仍可写入该设置，但不会生效，请求使用默认 tier。
+此版本会忽略这三个设置。如果其中某个设置在偏好文件中有非空值，GSD 会给出警告。警告会在会话启动时、自动模式启动时，以及 `/gsd doctor audit` 和 `/gsd doctor --json` 中显示。不带参数的 `/gsd doctor` 不会显示这些警告。用 `/gsd prefs` 保存该文件时，除非重新输入，否则该设置会被删除。其他会保存偏好的命令（例如 `/gsd language`）也会删除它。
+
+`/gsd prefs` 向导、`/gsd fast` 以及自动模式中关于大上下文窗口的提示仍会提到这些设置。在那里设置它们同样不会生效：请求使用默认 service tier，提示大小不变，安全检查保持默认值。
 
 ### `forensics_dedup`
 
-决定 `/gsd forensics` 在提交 issue 之前是否先搜索现有 issues 和 PRs。
+决定 `/gsd forensics` 在开始调查之前是否要求先搜索现有 issues 和 PRs。
 
 | 值 | 行为 |
 |----|------|
 | `true` | 要求先搜索，会额外消耗一些 AI tokens |
-| `false` | 跳过搜索，也不询问 |
-| （未设置） | 在交互式会话中询问，否则跳过搜索 |
+| `false` | 跳过该要求，也不询问 |
+| （未设置） | 在交互式会话中询问，否则跳过该要求 |
 
 ```yaml
 forensics_dedup: true
 ```
+
+该设置不影响提交 issue 的步骤，该步骤的说明中仍可能包含重复项搜索。
 
 1.24.3 版本会忽略该设置，并在保存偏好时将其从文件中删除。如果文件中缺少它，请重新设置。
 
@@ -803,6 +807,16 @@ forensics_dedup: true
 ```yaml
 show_token_cost: true    # 默认：false
 ```
+
+### `widget_mode`
+
+自动模式仪表板组件的大小：`full`、`small`、`min` 或 `off`。
+
+```yaml
+widget_mode: min    # 默认：small
+```
+
+GSD 只从文件中读取一次该值。如果在文件中或用 `/gsd prefs` 更改了它，请重启 GSD，以确保使用新的大小。1.24.3 版本会在保存偏好时删除该设置。如果文件中缺少它，请重新设置。
 
 ### `auto_visualize`
 
@@ -890,7 +904,7 @@ notifications:
 auto_visualize: true
 
 # Diagnostics
-forensics_dedup: true          # deduplicate before filing forensics issues
+forensics_dedup: true          # search for duplicates before a forensics investigation
 show_token_cost: true          # show per-prompt cost in footer
 
 # Hooks

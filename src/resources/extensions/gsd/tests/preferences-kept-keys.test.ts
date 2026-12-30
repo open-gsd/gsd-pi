@@ -118,7 +118,7 @@ for (const [key, values] of [
       const loaded = loadEffectiveGSDPreferences()!;
       assert.equal(loaded.preferences[key], undefined);
       assert.deepEqual(loaded.diagnostics?.map(({ severity }) => severity), ["error"]);
-      assert.ok(loaded.diagnostics![0]!.message.startsWith(`${key} must be`));
+      assert.ok(loaded.diagnostics![0]!.message.startsWith(`"${key}" must be`));
     });
   }
 }
@@ -147,7 +147,7 @@ test("each setting that is not applied gives one warning per file without its va
   const messages = start();
   assert.equal(messages.length, 2 * NOT_APPLIED.length);
   for (const key of NOT_APPLIED) {
-    const warning = `This version ignores \`${key}\`. Saving this file with /gsd prefs removes the setting unless you enter it again.`;
+    const warning = `This version ignores "${key}". Saving this file with /gsd prefs removes the setting unless you enter it again.`;
     assert.equal(messages.filter((message) => message.includes(warning)).length, 2);
     assert.equal(loadEffectiveGSDPreferences()!.preferences[key], undefined);
   }
@@ -159,6 +159,36 @@ test("each setting that is not applied gives one warning per file without its va
     for (const key of NOT_APPLIED) assert.equal(key in onDisk(scope), false);
   }
   assert.equal(loadEffectiveGSDPreferences()!.diagnostics, undefined);
+});
+
+test("/gsd prefs inspect shows the message of the selected setting", async (t) => {
+  const settings = {
+    forensics_dedup: "1",
+    widget_mode: "tiny",
+    context_window_override: "31999",
+    service_tier: "flex",
+    safety_harness: "{ enabled: false }",
+  };
+  enterProject(t, { project: Object.entries(settings).map(([key, value]) => `${key}: ${value}`).join("\n") });
+  const messages = loadEffectiveGSDPreferences()!.diagnostics!.map(({ message }) => message);
+
+  for (const key of Object.keys(settings)) {
+    const shown: string[] = [];
+    let picked = false;
+    await handlePrefs("inspect", {
+      ui: {
+        notify: (message: string) => shown.push(message),
+        select: async (_title: string, lines: string[]) => {
+          if (picked) return undefined;
+          picked = true;
+          return lines.find((line) => line.startsWith(`${key} `));
+        },
+      },
+    } as unknown as ExtensionCommandContext);
+    const detail = shown.at(-1)!;
+    assert.ok(detail.startsWith(`key: ${key}\n`));
+    assert.ok(detail.includes(messages.find((message) => message.includes(key))!), detail);
+  }
 });
 
 test("/gsd language keeps both settings in the global file", async (t) => {
