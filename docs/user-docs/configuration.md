@@ -155,6 +155,10 @@ If both files exist, server names are merged and the first definition found wins
 
 For existing GSD projects, GSD also auto-prepares the repo-shared `.mcp.json` on session startup. The auto-prep runs regardless of the selected model provider, but only when the project root already contains `.gsd/`; non-GSD repositories and projects that you have not trusted are left untouched. It writes the managed `gsd-workflow` entry and, unless `GSD_BROWSER_MCP_ENABLED=0`, the managed `gsd-browser` entry for external MCP clients such as Claude Code.
 
+GSD keeps one entry for each of its own servers in `.mcp.json`. When it writes the file, it removes an entry whose name differs only in letter case from the name of a server that it writes: `gsd-workflow` and `gsd-browser`, or the names in `GSD_WORKFLOW_MCP_NAME` and `GSD_BROWSER_MCP_NAME`. It does not do this for the browser server when `GSD_BROWSER_MCP_ENABLED=0`. To keep a server of your own, give it another name.
+
+To use your own program as the workflow server, set `GSD_WORKFLOW_MCP_COMMAND`, and `GSD_WORKFLOW_MCP_ARGS` for its arguments as a JSON array. When GSD starts this program for Claude Code, it can add the [answer for the project](#project-trust) at the end: `--no-approve`, or `--approve-for <value>`. The value is the project folder, sometimes with `commands:` or `empty:` before it. Your program must accept these arguments. It can ignore them when it starts no GSD sessions.
+
 With Claude Code as the provider, a guided or automatic GSD phase uses the workflow and browser servers of the GSD installation. It does not use a workflow or browser server that the project configures itself. In a trusted project, a chat outside a phase still does, and so do automatic steps that run with the chat options, such as quick tasks and parallel task runs.
 
 In a project that you have not trusted, a chat with Claude Code and these automatic steps start with your own Claude Code settings only:
@@ -255,6 +259,8 @@ Recommended verification order:
 The first `mcp_discover` or `mcp_call` for a `stdio` server asks you to approve it. GSD saves the approval for this project folder in `~/.gsd/mcp-stdio-trust.json` (or `$GSD_HOME/mcp-stdio-trust.json`); delete an entry there to be asked again. The approval covers the command, arguments, working folder and environment entries of the server; if one of them changes, GSD asks again. Headless runs, with or without `--supervised`, and connection tests (`/gsd mcp test`, `/gsd mcp discover`, `/gsd mcp status`, web settings) use only servers you approved, so approve each server once first: in a terminal session, or in the chat of the web interface. `/gsd mcp status` shows other servers as "not approved". Connection tests need no approval for the servers GSD sets up itself.
 
 An HTTP server from `.mcp.json` or `.gsd/mcp.json` follows the same rule: GSD contacts it only after you approved it once in a terminal session or in the chat of the web interface. The question shows the scheme, host and port, the names of your environment variables that are sent, the header names, and the config file. Values are not shown. The approval covers the address, the headers and the `oauth` entry as they are written in the file; if one of them changes, GSD asks again. HTTP servers in your own `~/.gsd/mcp.json` need no approval.
+
+In a run that cannot ask and has no saved approvals, there is no way to approve a `stdio` server that you configured or an HTTP server from a project file: this is so in CI with a new GSD home, in headless auto mode with `git.isolation: worktree`, and in parallel workers. An HTTP server in your own `~/.gsd/mcp.json` needs no approval, so it works there too.
 
 ### Notes
 

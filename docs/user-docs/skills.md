@@ -60,6 +60,8 @@ npx skills update
 
 During `gsd init`, GSD detects the project's tech stack and recommends relevant skill packs. For brownfield projects, detection is automatic; for greenfield projects, the user picks a tech stack. If the project is already initialized, run `gsd init` again and choose **Suggest & install skills** from the "Already Initialized" menu.
 
+GSD installs skill packs with your own npm settings. When the `.npmrc` of the project leads to another registry for the `skills` package, GSD installs nothing and asks you to check the registry. A registry for another scope does not stop it. The skills go into the project, so GSD uses them there after a [yes for the project](./configuration.md#project-trust).
+
 The curated catalog is maintained in `src/resources/extensions/gsd/skill-catalog.ts`. Each entry maps a tech stack to a skills.sh repo and specific skill names.
 
 #### Available Skill Packs

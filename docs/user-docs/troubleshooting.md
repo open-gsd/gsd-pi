@@ -792,6 +792,22 @@ For non-TTY environments (CI, cron, scripted automation), `gsd headless recover`
 
 **Fix:** Updated recently to use `where.exe` on Windows. Upgrade to the latest version.
 
+### GSD does not find a program or script on Windows
+
+**Symptoms:** GSD says that a helper program is missing, or a script of the project folder does not start by its bare name.
+
+**Cause:** When GSD itself looks for a helper program by its bare name, it uses only the entries of `PATH` with a full path such as `C:\Tools`, and starts the program by its full path. A program that you set with a full path still counts, and so does a shell in its usual installation folder. In turns of Cursor, Gemini CLI and Antigravity, in an editor that GSD opens and in commands of extensions, `cmd.exe` looks for a bare name in `PATH` only too. A program can have its own search.
+
+**Fix:** Put the folder of the program into `PATH` with its full path. For a script of the project folder, write `.\` before the name, for example `.\build.cmd`.
+
+### A Cursor turn stops because its command line is too long
+
+**Symptoms:** A Cursor turn on Windows ends at once with a message about the length of the command line.
+
+**Cause:** When Cursor is a `.cmd` program, GSD starts it through `cmd.exe`, which reads at most 8,191 characters. The whole command line counts, not only the prompt.
+
+**Fix:** Use a shorter prompt or another provider.
+
 ### EBUSY errors during WXT/extension builds
 
 **Symptoms:** `EBUSY: resource busy or locked, rmdir .output/chrome-mv3` when building browser extensions.
@@ -835,6 +851,22 @@ For non-TTY environments (CI, cron, scripted automation), `gsd headless recover`
 **Cause:** Auto mode runs check commands in the project folder, and it needs your yes for that. Only a new, empty folder starts without one. This start could not ask, or the answer is no.
 
 **Fix:** Follow the end of the message. Start gsd in the named folder in a terminal on the same computer, type `/trust` and answer yes. Then start gsd again and repeat your command. For CI, put `--approve` before the command word, for example `gsd --approve headless auto`. A web interface or VS Code session that already runs must start again to see the answer. See [Commands Need Your Yes](./auto-mode.md#commands-need-your-yes).
+
+### A check stops because of the path of the Python environment
+
+**Symptoms:** The message says that the path of the project's Python environment has characters that GSD cannot put into the command.
+
+**Cause:** GSD writes the path of the environment into Verify commands that start Python. It does this only when the shell reads the path as plain text.
+
+**Fix:** Rename the folder, or write the Verify command without Python from this environment. On Windows, Git for Windows can help too, because more paths work with its shell.
+
+### The health check reports an unknown package manager
+
+**Symptoms:** The report says that the `packageManager` field in `package.json` names an unknown package manager.
+
+**Cause:** GSD knows npm, pnpm, yarn and bun.
+
+**Fix:** Correct the name in `packageManager`. With another package manager, you can ignore this warning.
 
 ## LSP (Language Server Protocol)
 

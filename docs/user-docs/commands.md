@@ -364,6 +364,10 @@ Plugins are plain YAML (`.yaml`) or markdown (`.md`) files. See
 
 Install sources are auto-detected: starts with `http(s)://` or ends with `.git` → git clone; contains `/` or `.` and exists on disk → local copy; otherwise → `npm pack`. Installed extensions land in `~/.gsd/extensions/<id>/` and the registry records the source so `update` can re-fetch.
 
+`/gsd extensions install` takes npm packages with your own npm settings, not with the `.npmrc` of the project. When that file names another registry for the package, GSD installs nothing and asks you to check the registry. This also applies to [skill packs](./skills.md#onboarding-catalog).
+
+`gsd install --local` and `gsd remove --local` change the project, so they need a [yes for the project](./configuration.md#project-trust): a saved one, or `gsd --approve install --local <source>`.
+
 Shell package commands use the same extension registry. A successful `gsd install <source>` registers extension manifests from that package as user entries; adding `--local` registers them as project entries for the current project. `gsd remove` unregisters the matching entries from the same scope. This keeps `gsd list` and `/gsd extensions list` in sync regardless of which install route you use.
 
 Use a local interactive terminal for Mac desktop tools. They’re unavailable in headless, RPC, print and child processes.

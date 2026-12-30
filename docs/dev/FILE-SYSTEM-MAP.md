@@ -94,6 +94,7 @@
 | src/models-resolver.ts | Config, Auth/OAuth | Resolves models.json with fallback from Pi to GSD |
 | src/onboarding.ts | Onboarding | First-run wizard — LLM auth, OAuth, API keys, tool setup |
 | src/pi-migration.ts | Config, Auth/OAuth | Migrates provider credentials from Pi auth.json to GSD |
+| src/project-trust-prompt.ts | CLI, Permissions | The question at the start whether the user trusts a project |
 | src/project-sessions.ts | State Machine, CLI | Session-per-project directory paths from project CWD |
 | src/remote-questions-config.ts | Config, Onboarding | Saves remote questions (Discord, Slack, Telegram) config |
 | src/resource-loader.ts | Loader/Bootstrap, Extension Registry | Initializes, syncs, validates bundled resources |
@@ -106,6 +107,18 @@
 | src/wizard.ts | Onboarding, Config | Loads env keys from auth.json → hydrates process.env |
 | src/worktree-cli.ts | Worktree, CLI | Worktree lifecycle: create, list, merge, clean, remove |
 | src/worktree-name-gen.ts | Worktree | Generates random worktree names (adjective-verbing-noun) |
+
+### src/resources/shared/ — Shared by the CLI and the Extensions
+
+| File | System Label(s) | Description |
+|------|-----------------|-------------|
+| src/resources/shared/project-trust.ts | Permissions | Project trust: the one decision of a process, the saved answers, and the arguments for child processes (ADR-052) |
+| src/resources/shared/project-trust-files.ts | Permissions | Which project files need a yes, what an answer does, and the project of this process |
+| src/resources/shared/project-notice.ts | Permissions | The one text about skipped project files |
+| src/resources/shared/git-limits.ts | Permissions, Config | Git settings until the project has a yes: `core.fsmonitor`, and a second one when the start is in a bare repository or GSD cannot tell |
+| src/resources/shared/cli-check-folder.ts | Permissions, AI Providers | Folder in which GSD checks other agent programs |
+| src/resources/shared/windows-program-lookup.ts | CLI | Finds helper programs in PATH on Windows and builds the command, with the full path, that the callers start |
+| src/resources/shared/plain-text.ts | Text Processing | Text for a terminal without control and direction characters |
 
 ### src/web/ — Web Service Layer
 
@@ -314,7 +327,7 @@
 | core/extensions/loader.ts | Extensions | Extension discovery and loading |
 | core/extensions/runner.ts | Extensions, Event System | Extension event dispatch and execution |
 | core/extensions/wrapper.ts | Extensions, Tool System | Tool wrapping for extension monitoring |
-| core/extensions/project-trust.ts | Extensions, Permissions | Project trust management for local extensions |
+| core/project-trust.ts | Extensions, Permissions | Project trust management for local extensions |
 | core/skills.ts | Skills, Tool System | Skill tool registration and management |
 
 ### Core — Compaction
@@ -535,6 +548,7 @@
 | gsd/commands-extensions.ts | Commands, Extensions | Extension discovery and management |
 | gsd/commands-inspect.ts | Commands, Doctor/Diagnostics | Database and state inspection tools |
 | gsd/commands-logs.ts | Commands | Log viewing and filtering |
+| gsd/commands-trust.ts | Commands, Permissions | `/trust`, and the message about skipped project files in a session |
 | gsd/commands-workflow-templates.ts | Commands, GSD Workflow | Workflow template management |
 | gsd/commands-cmux.ts | Commands, CMux | Tmux/cmux integration commands |
 | gsd/exit-command.ts | Commands | Exit and cleanup commands |
@@ -568,6 +582,10 @@
 | gsd/plugin-importer.ts | GSD Workflow, Extensions | Custom plugin/extension importing |
 | gsd/verification-gate.ts | GSD Workflow | Pre-execution verification checks |
 | gsd/preference-models.ts | Config, Model System | Model preference configuration |
+| gsd/project-commands.ts | Permissions, Auto Engine | Decides whether check commands may run in a project |
+| gsd/project-commands-start.ts | Permissions, Auto Engine | Lists the check commands, asks the user, and gives the automatic yes for an empty project |
+| gsd/worker-project-notice.ts | Permissions, Auto Engine | Tells a parent session which project files its workers skipped |
+| gsd/npm-registry-check.ts | Extensions, Skills | Compares the npm registry of the project with the one of the user before an install |
 | gsd/preferences-skills.ts | Config, Skills | Skill preference configuration |
 | gsd/post-unit-hooks.ts | GSD Workflow | Post-unit execution hooks |
 | gsd/skill-telemetry.ts | Skills | Skill usage and performance telemetry |
@@ -638,7 +656,9 @@
 | remote-questions/slack-adapter.ts | Remote Questions | Slack messaging adapter |
 | remote-questions/discord-adapter.ts | Remote Questions | Discord messaging adapter |
 | remote-questions/telegram-adapter.ts | Remote Questions | Telegram messaging adapter |
+| claude-code-cli/untrusted-project.ts | Permissions, AI Providers | Claude Code in a project without a yes: rules of the session and texts |
 | mcp-client/index.ts | MCP Server/Client | Model Context Protocol client integration |
+| mcp-client/http-approval-question.ts | MCP Server/Client, Permissions | The question before GSD connects to an HTTP server of a project |
 | subagent/index.ts | Subagent, Agent Core | Parallel/serial subagent delegation extension |
 | subagent/agents.ts | Subagent, Agent Core | Agent registry and discovery |
 | subagent/launch.ts | Subagent, Agent Core | Child-process launch planning, session arguments, and owning runtime-contract authority propagation |
@@ -660,6 +680,7 @@
 | mac-tools/index.ts | Mac Tools | macOS-specific utilities extension |
 | mac-tools/swift-cli/Sources/main.swift | Mac Tools | macOS native tools Swift implementation |
 | aws-auth/index.ts | Auth/OAuth | AWS authentication and credential handling |
+| shared/untrusted-project.ts | Permissions, AI Providers | Refuses a turn of a program that needs a trusted project |
 | shared/ui.ts | TUI Components | Generic UI components and utilities |
 | shared/tui.ts | TUI Components | Terminal UI helpers |
 | shared/interview-ui.ts | TUI Components | Interview-style questionnaire UI |
@@ -739,6 +760,7 @@ package and refreshes stale or incomplete managed copies.
 
 | File | System Label(s) | Description |
 |------|-----------------|-------------|
+| web/components/gsd/project-notice-banner.tsx | Web UI, Permissions | Shows which project files the session skipped |
 | web/components/gsd/shell-terminal.tsx | Web UI | Shell terminal with PTY integration |
 | web/components/gsd/main-session-terminal.tsx | Web UI | Main session terminal display |
 | web/components/gsd/dual-terminal.tsx | Web UI | Side-by-side terminal layout |
@@ -1020,7 +1042,7 @@ Quick lookup: which files are part of each system?
 | **Native / Rust Tools** | native/crates/engine/src/* |
 | **Node.js Bindings** | packages/native/src/* |
 | **Onboarding** | src/onboarding.ts, src/wizard.ts, web/components/gsd/onboarding/*, web/app/api/onboarding/* |
-| **Permissions** | core/extensions/project-trust.ts, core/auth-storage.ts |
+| **Permissions** | src/project-trust-prompt.ts, src/resources/shared/project-*.ts, src/resources/shared/git-limits.ts, gsd/project-commands*.ts, gsd/commands-trust.ts, core/project-trust.ts, core/auth-storage.ts |
 | **Remote Questions** | src/resources/extensions/remote-questions/* |
 | **Search the Web** | src/resources/extensions/search-the-web/* |
 | **Session Management** | pi-coding-agent/src/core/session-manager*.ts, core/settings-manager.ts, web/app/api/session/* |
