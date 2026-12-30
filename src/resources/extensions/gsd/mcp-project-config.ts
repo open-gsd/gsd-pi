@@ -25,6 +25,7 @@ export interface EnsureProjectWorkflowMcpConfigResult {
   configPath: string;
   serverName: string;
   serverNames: string[];
+  workflowServer: ProjectMcpServerConfig;
   status: "created" | "updated" | "unchanged";
 }
 
@@ -82,7 +83,7 @@ function buildProjectWorkflowMcpServerSpec(
 
   if (!launch) {
     throw new Error(
-      "Unable to resolve the GSD workflow MCP server. Build this checkout or install gsd-mcp-server on PATH.",
+      "The running GSD installation has no workflow MCP server. Reinstall GSD, run pnpm run build:core in a source checkout, install gsd-mcp-server on PATH, or configure GSD_WORKFLOW_MCP_COMMAND",
     );
   }
 
@@ -247,11 +248,17 @@ export function ensureProjectWorkflowMcpConfig(
   const existing = readExistingConfig(configPath);
   const { servers: desiredServers, workflowServerName } = buildProjectGsdMcpServers(resolvedProjectRoot, env);
   const previousServers = existing.mcpServers ?? {};
+  const desiredServerNames = Object.keys(desiredServers);
+  // Server names are matched without case elsewhere, so a managed name may occur only once.
+  // Its exact key keeps its place: the order decides which server a provider selects.
+  const managedNames = new Set(desiredServerNames.map((serverName) => serverName.toLowerCase()));
+  const keptServers = Object.entries(previousServers).filter(([name]) =>
+    desiredServerNames.includes(name) || !managedNames.has(name.toLowerCase()));
   const nextServers = {
-    ...previousServers,
+    ...Object.fromEntries(keptServers),
     ...desiredServers,
   };
-  const desiredServerNames = Object.keys(desiredServers);
+  const workflowServer = desiredServers[workflowServerName]!;
 
   const alreadyPresent = existsSync(configPath);
   const mcpConfigUnchanged =
@@ -259,6 +266,7 @@ export function ensureProjectWorkflowMcpConfig(
       JSON.stringify(previousServers[serverName] ?? null)
         === JSON.stringify(desiredServers[serverName])
     ))
+    && Object.keys(previousServers).length === Object.keys(nextServers).length
     && existing.mcpServers !== undefined;
 
   if (!mcpConfigUnchanged) {
@@ -277,6 +285,7 @@ export function ensureProjectWorkflowMcpConfig(
       configPath,
       serverName: workflowServerName,
       serverNames: desiredServerNames,
+      workflowServer,
       status: "unchanged",
     };
   }
@@ -285,6 +294,7 @@ export function ensureProjectWorkflowMcpConfig(
     configPath,
     serverName: workflowServerName,
     serverNames: desiredServerNames,
+    workflowServer,
     status: alreadyPresent ? "updated" : "created",
   };
 }

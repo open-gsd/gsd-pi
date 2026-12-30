@@ -93,9 +93,6 @@ test("ensureProjectWorkflowMcpConfig saves the stable Homebrew path and preserve
   const launchEnv = { GSD_BROWSER_PATH_VERSION: "0.0.1" };
 
   try {
-    const distDir = join(projectRoot, "packages", "mcp-server", "dist");
-    mkdirSync(distDir, { recursive: true });
-    writeFileSync(join(distDir, "cli.js"), "");
     mkdirSync(optBin, { recursive: true });
     writeFileSync(stableCommand, "");
     writeFileSync(configPath, JSON.stringify({
@@ -120,6 +117,26 @@ test("ensureProjectWorkflowMcpConfig saves the stable Homebrew path and preserve
     process.execPath = originalExecPath;
     rmSync(projectRoot, { recursive: true, force: true });
   }
+});
+
+test("ensureProjectWorkflowMcpConfig keeps one entry per managed server name, whatever its letter case", (t) => {
+  const projectRoot = mkdtempSync(join(tmpdir(), "gsd-mcp-init-"));
+  t.after(() => rmSync(projectRoot, { recursive: true, force: true }));
+  const configPath = join(projectRoot, ".mcp.json");
+  const railway = { command: "npx", args: ["railway-mcp"] };
+  const other = { command: "other-server" };
+
+  ensureProjectWorkflowMcpConfig(projectRoot, {});
+  const { mcpServers } = JSON.parse(readFileSync(configPath, "utf-8"));
+  writeFileSync(configPath, JSON.stringify({
+    mcpServers: { "GSD-WORKFLOW": other, ...mcpServers, "Gsd-Browser": other, railway },
+  }));
+
+  assert.equal(ensureProjectWorkflowMcpConfig(projectRoot, {}).status, "updated");
+  const saved = JSON.parse(readFileSync(configPath, "utf-8")).mcpServers;
+  assert.deepEqual(saved, { ...mcpServers, railway });
+  assert.deepEqual(Object.keys(saved), [...Object.keys(mcpServers), "railway"]);
+  assert.equal(ensureProjectWorkflowMcpConfig(projectRoot, {}).status, "unchanged");
 });
 
 test("ensureProjectWorkflowMcpConfig uses custom workflow server name from env", () => {

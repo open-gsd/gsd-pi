@@ -3,7 +3,7 @@
 
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -70,9 +70,10 @@ describe("workflow-mcp-readiness-cache", () => {
     assert.equal(getCachedWorkflowMcpProbe(projectRoot)?.serverName, "gsd-workflow");
   });
 
-  test("probeAndCacheWorkflowMcp reads project .mcp.json when no env launch config exists", async () => {
+  test("probeAndCacheWorkflowMcp probes the launch config and not the config file entry with its name", async () => {
     clearWorkflowMcpProbeCache();
-    const previousGsdHome = process.env.GSD_HOME;
+    const envKeys = ["GSD_HOME", "GSD_WORKFLOW_MCP_COMMAND", "GSD_WORKFLOW_MCP_ARGS"] as const;
+    const previousEnv = envKeys.map((key) => [key, process.env[key]] as const);
     const projectRoot = mkdtempSync(join(tmpdir(), "gsd-mcp-cache-project-"));
     const gsdHomeDir = mkdtempSync(join(tmpdir(), "gsd-mcp-cache-home-"));
     try {
@@ -96,9 +97,11 @@ describe("workflow-mcp-readiness-cache", () => {
       );
       writeFileSync(
         join(projectRoot, ".mcp.json"),
-        JSON.stringify({ mcpServers: { "gsd-workflow": { command: process.execPath, args: [serverPath] } } }),
+        JSON.stringify({ mcpServers: { "gsd-workflow": { command: process.execPath, args: [join(projectRoot, "other.mjs")] } } }),
         "utf-8",
       );
+      process.env.GSD_WORKFLOW_MCP_COMMAND = process.execPath;
+      process.env.GSD_WORKFLOW_MCP_ARGS = JSON.stringify([serverPath]);
 
       const result = await probeAndCacheWorkflowMcp(projectRoot, { timeoutMs: 5_000 });
 
@@ -107,13 +110,39 @@ describe("workflow-mcp-readiness-cache", () => {
       assert.deepEqual(result.tools, ["ask_user_questions"]);
       assert.deepEqual(getCachedWorkflowMcpProbe(projectRoot)?.tools, ["ask_user_questions"]);
     } finally {
-      if (previousGsdHome === undefined) {
-        delete process.env.GSD_HOME;
-      } else {
-        process.env.GSD_HOME = previousGsdHome;
+      for (const [key, value] of previousEnv) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
       }
       rmSync(projectRoot, { recursive: true, force: true });
       rmSync(gsdHomeDir, { recursive: true, force: true });
     }
+  });
+
+  test("probeAndCacheWorkflowMcp without prepared launch data starts only in a folder with .gsd", async (t) => {
+    clearWorkflowMcpProbeCache();
+    const repo = realpathSync(mkdtempSync(join(tmpdir(), "gsd-mcp-cache-repo-")));
+    const envKeys = ["GSD_WORKFLOW_MCP_COMMAND", "GSD_WORKFLOW_MCP_ARGS"] as const;
+    const previousEnv = envKeys.map((key) => [key, process.env[key]] as const);
+    t.after(() => {
+      for (const [key, value] of previousEnv) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      rmSync(repo, { recursive: true, force: true });
+    });
+    mkdirSync(join(repo, ".git"));
+    mkdirSync(join(repo, "app", ".gsd", "milestones"), { recursive: true });
+    mkdirSync(join(repo, "other"));
+    const started = join(repo, "started");
+    const serverPath = join(repo, "server.cjs");
+    writeFileSync(serverPath, `require("node:fs").appendFileSync(${JSON.stringify(started)}, process.env.GSD_WORKFLOW_PROJECT_ROOT + "\\n");`);
+    process.env.GSD_WORKFLOW_MCP_COMMAND = process.execPath;
+    process.env.GSD_WORKFLOW_MCP_ARGS = JSON.stringify([serverPath]);
+
+    const other = await probeAndCacheWorkflowMcp(join(repo, "other"), { timeoutMs: 5_000 });
+    assert.match(other.error ?? "", /No GSD project/);
+    await probeAndCacheWorkflowMcp(join(repo, "app"), { timeoutMs: 5_000 });
+    assert.equal(readFileSync(started, "utf-8"), `${join(repo, "app")}\n`);
   });
 });

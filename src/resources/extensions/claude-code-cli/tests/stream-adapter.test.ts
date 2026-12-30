@@ -5,7 +5,7 @@ import { stableNodeExecPath } from "../../shared/stable-node-exec-path.ts";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
 import {
@@ -3025,10 +3025,6 @@ describe("stream-adapter — session persistence (#2859)", () => {
 			delete process.env.GSD_WORKFLOW_MCP_ENV;
 			delete process.env.GSD_WORKFLOW_MCP_CWD;
 
-			const distDir = join(explicitCwd, "packages", "mcp-server", "dist");
-			mkdirSync(distDir, { recursive: true });
-			writeFileSync(join(distDir, "cli.js"), "#!/usr/bin/env node\n");
-
 			const options = buildSdkOptions("claude-sonnet-4-20250514", "hello world", undefined, { cwd: explicitCwd });
 			const mcpServers = options.mcpServers as Record<string, any>;
 			assert.equal(mcpServers["gsd-workflow"].cwd, explicitCwd);
@@ -3715,7 +3711,7 @@ describe("stream-adapter — session persistence (#2859)", () => {
 		}
 	});
 
-	test("buildSdkOptions auto-detects local workflow MCP dist CLI when present", () => {
+	test("buildSdkOptions takes the workflow MCP server from the installed package", () => {
 		// GSD_CLI_PATH isn't in WORKFLOW_MCP_ENV_KEYS, so save+restore it
 		// manually around setWorkflowMcpEnv which handles the MCP keys.
 		const prevCliPath = process.env.GSD_CLI_PATH;
@@ -3742,7 +3738,8 @@ describe("stream-adapter — session persistence (#2859)", () => {
 			assert.ok(mcpServers?.["gsd-browser"], "expected gsd-browser server config");
 			const srv = mcpServers["gsd-workflow"];
 			assert.equal(srv.command, stableNodeExecPath());
-			assert.deepEqual(srv.args, [realpathSync(resolve(repoDir, "packages", "mcp-server", "dist", "cli.js"))]);
+			assert.match(srv.args[0], /packages[\/\\]mcp-server[\/\\](dist[\/\\]cli\.js|src[\/\\]cli\.ts)$/);
+			assert.notEqual(realpathSync(srv.args[0]), realpathSync(join(distDir, "cli.js")));
 			assert.equal(srv.cwd, resolvedRepoDir);
 			assert.equal(srv.env.GSD_CLI_PATH, "/tmp/gsd");
 			assert.equal(srv.env.GSD_PERSIST_WRITE_GATE_STATE, "1");

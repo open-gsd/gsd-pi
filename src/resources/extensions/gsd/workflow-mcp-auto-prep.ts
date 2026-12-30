@@ -43,7 +43,7 @@ export function prepareWorkflowMcpForProject(
     if (result.status !== "unchanged") {
       ctx.ui?.notify?.(`GSD MCP Server Prepared at ${result.configPath}`, "info");
     }
-    warmWorkflowMcpProbeInBackground(projectRoot);
+    warmWorkflowMcpProbeInBackground(projectRoot, { ...result.workflowServer, name: result.serverName });
     return result;
   } catch (err) {
     ctx.ui?.notify?.(

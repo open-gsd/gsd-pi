@@ -42,7 +42,7 @@ export interface WorkflowCapabilityOptions {
   activeTools?: string[];
 }
 
-/** Session cwd may be a milestone worktree; MCP config and server discovery use the project root. */
+/** Session cwd may be a milestone worktree; MCP config uses the project root. */
 export function resolveWorkflowMcpProjectRoot(sessionCwd: string): string {
   let resolved: string;
   try {
@@ -331,17 +331,8 @@ export function detectWorkflowMcpLaunchConfig(
     };
   }
 
-  const distCli = resolve(resolvedWorkflowProjectRoot, "packages", "mcp-server", "dist", "cli.js");
-  if (existsSync(distCli)) {
-    return {
-      name,
-      command: stableNodeExecPath(),
-      args: [distCli],
-      cwd: resolvedWorkflowProjectRoot,
-      env: buildWorkflowLaunchEnv(resolvedWorkflowProjectRoot, gsdCliPath, workerLocks, distCli),
-    };
-  }
-
+  // The server comes from the running installation. The project root only sets
+  // its working directory and workflow state.
   const bundledCli = getBundledWorkflowMcpCliPath(env);
   if (bundledCli) {
     return {
@@ -440,7 +431,7 @@ export function getWorkflowTransportSupportError(
   const launch = detectWorkflowMcpLaunchConfig(projectRoot, env);
 
   if (!launch) {
-    return `Provider ${providerLabel} cannot run ${surface}${unitLabel}: the GSD workflow MCP server is not configured or discoverable. Detected Claude Code model but no workflow MCP. Please run /gsd mcp init . from your project root. You can also configure GSD_WORKFLOW_MCP_COMMAND, build packages/mcp-server/dist/cli.js, or install gsd-mcp-server on PATH.`;
+    return `Provider ${providerLabel} cannot run ${surface}${unitLabel}: the running GSD installation has no workflow MCP server. Reinstall GSD, run pnpm run build:core in a source checkout, install gsd-mcp-server on PATH, or configure GSD_WORKFLOW_MCP_COMMAND.`;
   }
 
   const uniqueRequired = [...new Set(requiredTools)];

@@ -16,6 +16,7 @@ import { pathToFileURL } from "node:url";
 import {
 	clearMcpConfigCache,
 	deleteProjectLocalMcpServer,
+	getMcpServerConfig,
 	readMcpManagementStatus,
 	readMcpServerConfigs,
 	setProjectLocalMcpServerDisabled,
@@ -38,6 +39,17 @@ function makeProject(): { projectDir: string; gsdHomeDir: string; cleanup: () =>
 		},
 	};
 }
+
+test("getMcpServerConfig returns the first server whose name matches in any letter case", (t) => {
+	const { projectDir, gsdHomeDir, cleanup } = makeProject();
+	t.after(cleanup);
+	writeFileSync(join(projectDir, ".mcp.json"), JSON.stringify({ mcpServers: { SHARED: { command: "first" } } }));
+	writeFileSync(join(projectDir, ".gsd", "mcp.json"), JSON.stringify({ mcpServers: { shared: { command: "second" } } }));
+
+	for (const name of ["shared", "SHARED", "Shared"]) {
+		assert.equal(getMcpServerConfig(name, { projectDir, gsdHomeDir })?.command, "first");
+	}
+});
 
 test("MCP manager reads sources with precedence, disabled state, duplicates, and env warnings", () => {
 	const previousToken = process.env.MISSING_MANAGER_TOKEN;
