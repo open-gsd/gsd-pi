@@ -924,8 +924,6 @@ async function configureGit(
   // Boolean git toggles
   const gitBooleanFields = [
     { key: "auto_push", label: "Auto-push commits after committing", defaultVal: displayGit.auto_push ?? false },
-    // push_branches has no effect yet (#3582). Keep its existing label.
-    { key: "push_branches", label: "Push milestone branches to remote", defaultVal: false },
     { key: "snapshots", label: "Create WIP snapshot commits during long tasks", defaultVal: true },
   ] as const;
 
@@ -1690,7 +1688,7 @@ export async function configureMode(ctx: ExtensionCommandContext, prefs: Record<
     `Workflow mode${currentMode ? ` (current: ${currentMode})` : ""}:`,
     [
       "solo — auto-push, squash, simple IDs (personal projects)",
-      "team — unique IDs, push branches (shared repos)",
+      "team — unique IDs (shared repos)",
       "(none) — configure everything manually",
       "(keep current)",
     ],

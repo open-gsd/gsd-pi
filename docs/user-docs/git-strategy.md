@@ -159,13 +159,12 @@ Instead of configuring each git setting individually, set `mode` to get sensible
 
 ```yaml
 mode: solo    # personal projects — auto-push, squash, simple IDs
-mode: team    # shared repos — unique IDs, push branches
+mode: team    # shared repos — unique IDs
 ```
 
 | Setting | `solo` | `team` |
 |---|---|---|
 | `git.auto_push` | `true` | `false` |
-| `git.push_branches` | `false` | `true` |
 | `git.merge_strategy` | `"squash"` | `"squash"` |
 | `git.isolation` | `"none"` | `"none"` |
 | `unique_milestone_ids` | `false` | `true` |
@@ -181,7 +180,6 @@ Configure git behavior in preferences:
 ```yaml
 git:
   auto_push: false            # push after commits
-  push_branches: false        # push milestone branch
   remote: origin
   snapshots: false            # WIP snapshot commits
   main_branch: main           # primary branch name
@@ -190,7 +188,7 @@ git:
   pr_target_branch: develop   # PR target branch (default: main)
 ```
 
-`git.pre_merge_check` and `git.commit_type` have no effect. See [Configuration](./configuration.md#git).
+`git.push_branches`, `git.pre_merge_check` and `git.commit_type` have no effect. See [Configuration](./configuration.md#git).
 
 ### Automatic Pull Requests
 
@@ -198,12 +196,12 @@ For teams using Gitflow or branch-based workflows, GSD can automatically create 
 
 ```yaml
 git:
-  auto_push: true
+  isolation: worktree    # or branch
   auto_pr: true
   pr_target_branch: develop
 ```
 
-This pushes the milestone branch and creates a PR targeting `develop` (or whichever branch you specify). Requires `gh` CLI installed and authenticated. See [git.auto_pr](./configuration.md#gitauto_pr) for details.
+This pushes the milestone branch and creates a draft PR targeting `develop` (or whichever branch you specify). Requires a configured remote and `gh` CLI installed and authenticated. It does not need `auto_push`. See [git.auto_pr](./configuration.md#gitauto_pr) for details.
 
 ## Self-Healing
 

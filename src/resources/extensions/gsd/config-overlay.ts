@@ -151,7 +151,6 @@ function collectConfigSections(options?: CollectConfigOptions): ConfigSection[] 
     const gitRows: ConfigSection["rows"] = [];
     if (g.isolation !== undefined) gitRows.push({ label: "Isolation", value: String(g.isolation) });
     if (g.auto_push !== undefined) gitRows.push({ label: "Auto push", value: String(g.auto_push) });
-    if (g.push_branches !== undefined) gitRows.push({ label: "Push branches", value: String(g.push_branches) });
     if (g.merge_strategy) gitRows.push({ label: "Merge strategy", value: g.merge_strategy });
     if (g.main_branch) gitRows.push({ label: "Main branch", value: g.main_branch });
     if (g.remote) gitRows.push({ label: "Remote", value: g.remote });

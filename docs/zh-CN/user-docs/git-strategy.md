@@ -139,13 +139,12 @@ GSD-Task: M001/S01/T02
 
 ```yaml
 mode: solo    # 个人项目：自动推送、squash、简单 ID
-mode: team    # 共享仓库：唯一 ID、推送分支
+mode: team    # 共享仓库：唯一 ID
 ```
 
 | 设置 | `solo` | `team` |
 |---|---|---|
 | `git.auto_push` | `true` | `false` |
-| `git.push_branches` | `false` | `true` |
 | `git.merge_strategy` | `"squash"` | `"squash"` |
 | `git.isolation` | `"none"` | `"none"` |
 | `unique_milestone_ids` | `false` | `true` |
@@ -161,7 +160,6 @@ Mode 默认值的优先级最低，任何显式偏好设置都会覆盖它们。
 ```yaml
 git:
   auto_push: false            # 提交后推送
-  push_branches: false        # 推送 milestone 分支
   remote: origin
   snapshots: false            # WIP 快照提交
   main_branch: main           # 主分支名称
@@ -170,7 +168,7 @@ git:
   pr_target_branch: develop   # PR 目标分支（默认 main）
 ```
 
-`git.pre_merge_check` 和 `git.commit_type` 没有任何作用，详见[配置](./configuration.md#git)。
+`git.push_branches`、`git.pre_merge_check` 和 `git.commit_type` 没有任何作用，详见[配置](./configuration.md#git)。
 
 ### 自动创建 Pull Request
 
@@ -178,12 +176,12 @@ git:
 
 ```yaml
 git:
-  auto_push: true
+  isolation: worktree    # 或 branch
   auto_pr: true
   pr_target_branch: develop
 ```
 
-这样会把 milestone 分支推送到远程，并创建一个目标分支为 `develop`（或你指定的其它分支）的 PR。要求已安装并认证 `gh` CLI。详见 [git.auto_pr](./configuration.md#gitauto_pr)。
+这样会把 milestone 分支推送到远程，并创建一个目标分支为 `develop`（或你指定的其它分支）的草稿 PR。要求已配置远程，并已安装并认证 `gh` CLI。不需要 `auto_push`。详见 [git.auto_pr](./configuration.md#gitauto_pr)。
 
 ## 自愈能力
 

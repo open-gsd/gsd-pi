@@ -468,7 +468,6 @@ Git 行为配置。所有字段都是可选的：
 ```yaml
 git:
   auto_push: false            # 提交后推送到远程
-  push_branches: false        # 推送 milestone 分支到远程
   remote: origin              # git remote 名称
   snapshots: true             # 长 task 执行期间做 WIP snapshot commits
   main_branch: main           # 主分支名称
@@ -476,14 +475,13 @@ git:
   isolation: none             # git isolation："none"（默认）、"worktree" 或 "branch"
   manage_gitignore: true      # 设为 false 时，GSD 不再修改 .gitignore
   worktree_post_create: .gsd/hooks/post-worktree-create  # worktree 创建后执行的脚本
-  auto_pr: false              # milestone 完成时自动创建 PR（要求 push_branches）
+  auto_pr: false              # milestone 完成时自动创建草稿 PR
   pr_target_branch: develop   # 自动创建 PR 的目标分支（默认：main branch）
 ```
 
 | 字段 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
 | `auto_push` | boolean | `false` | 提交后推送到远程 |
-| `push_branches` | boolean | `false` | 把 milestone 分支推送到远程 |
 | `remote` | string | `"origin"` | Git remote 名称 |
 | `snapshots` | boolean | `true` | 长 task 期间做 WIP snapshot commits |
 | `main_branch` | string | `"main"` | 主分支名称 |
@@ -491,10 +489,12 @@ git:
 | `isolation` | string | `"none"` | 自动模式隔离方式：`"none"`（无隔离，直接提交到当前分支）、`"worktree"`（独立目录）或 `"branch"`（直接在项目根目录工作，适合子模块多的仓库）。`worktree` 要求有已提交的 `HEAD`；零提交仓库会临时按 `none` 运行，直到第一次提交存在 |
 | `manage_gitignore` | boolean | `true` | 设为 `false` 后，GSD 将完全不修改 `.gitignore`，不会添加基础规则，也不会做自愈 |
 | `worktree_post_create` | string | （无） | worktree 创建后执行的脚本。环境变量中会传入 `SOURCE_DIR` 和 `WORKTREE_DIR` |
-| `auto_pr` | boolean | `false` | milestone 完成时自动创建 pull request。要求 `auto_push: true` 且已安装认证 `gh` CLI |
+| `auto_pr` | boolean | `false` | milestone 完成时自动推送 milestone 分支并创建草稿 pull request。要求 `isolation: worktree` 或 `branch`、已配置远程，且已安装并认证 `gh` CLI。不需要 `auto_push` |
 | `pr_target_branch` | string | （main branch） | 自动创建 PR 的目标分支，例如 `develop`、`qa`。未设置时默认回退到 `main_branch` |
 
 `git.pre_merge_check` 和 `git.commit_type` 没有任何作用。GSD 从未运行过该检查，team 模式下也没有。GSD 根据标题和可选的摘要推断 task 提交的类型。如果偏好文件设置了其中一项，GSD 会在启动时显示警告。布尔值 `pre_merge_check: false` 例外：它本来就表示“关闭”，因此不会显示警告。用 `/gsd prefs` 保存时会保留普通的值，例如 `true`、`auto`、命令或有效的提交类型。你可以删除这两项设置。如需在合并前检查更改，请使用 CI 或分支保护；`verification_commands` 在 task 完成后运行，而不是在合并前。
+
+`git.push_branches` 没有任何作用。GSD 从未在提交后推送 milestone 分支，team 模式下也没有。如果偏好文件将其设为 `true`，GSD 会在启动时显示警告；`false` 和空值不会显示警告。用 `/gsd prefs` 保存时会保留该值。你可以删除这项设置。如需在 milestone 完成时发布工作，请使用 `auto_push` 推送集成分支，或使用 `auto_pr` 推送 milestone 分支并创建草稿 PR。
 
 #### `git.worktree_post_create`
 
@@ -530,22 +530,24 @@ ln -sf "$SOURCE_DIR/assets" "$WORKTREE_DIR/assets"
 
 ```yaml
 git:
-  auto_push: true
+  isolation: worktree        # 或 branch
   auto_pr: true
   pr_target_branch: develop  # 或 qa、staging 等
 ```
 
 **要求：**
 
-- `auto_push: true`：创建 PR 前必须先把 milestone 分支推送到远程
+- `isolation: worktree` 或 `isolation: branch`：使用 `none` 时没有可推送的 milestone 分支
+- 已配置 git 远程（`origin`，或 `git.remote` 指定的远程）
 - 已安装并认证 [`gh` CLI](https://cli.github.com/)（`gh auth login`）
 
 **工作方式：**
 
 1. milestone 完成后，GSD 先把 worktree squash merge 回主分支
-2. 如果 `auto_push: true`，把主分支推送到远程
-3. 把 milestone 分支推送到远程
-4. 通过 `gh pr create` 从 milestone 分支向 `pr_target_branch` 创建 PR
+2. 把 milestone 分支推送到远程
+3. 通过 `gh pr create` 从 milestone 分支向 `pr_target_branch` 创建草稿 PR
+
+不需要 `auto_push`。启用 `auto_pr` 时，即使设置了 `auto_push: true`，GSD 也不会推送主分支。
 
 如果没有设置 `pr_target_branch`，PR 会默认指向 `main_branch`（或者自动检测出的主分支）。PR 创建失败不会中断流程，GSD 会记录日志后继续。
 

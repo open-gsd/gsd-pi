@@ -52,7 +52,6 @@ mode: team    # shared repos
 | Setting | `solo` | `team` |
 |---------|--------|--------|
 | `git.auto_push` | `true` | `false` |
-| `git.push_branches` | `false` | `true` |
 | `unique_milestone_ids` | `false` | `true` |
 
 Mode defaults are the lowest priority — any explicit preference overrides them.
@@ -62,7 +61,6 @@ Mode defaults are the lowest priority — any explicit preference overrides them
 ```yaml
 git:
   auto_push: false            # push after commits
-  push_branches: false        # push milestone branch to remote
   remote: origin              # git remote name
   snapshots: true             # WIP snapshot commits during long tasks
   main_branch: main           # primary branch name
@@ -76,6 +74,8 @@ git:
 ```
 
 `git.pre_merge_check` and `git.commit_type` have no effect. GSD never ran the check, not even in team mode. GSD infers task commit types from the title and optional summary. If your preferences file sets one of them, GSD shows a warning at start. The exception is the boolean `pre_merge_check: false`: it gives no warning, because it already meant "off". Saving with `/gsd prefs` keeps ordinary values, such as `true`, `auto`, a command or a valid commit type. You can delete both settings. Use CI or branch protection to check changes before a merge; `verification_commands` run after tasks, not before the merge.
+
+`git.push_branches` has no effect. GSD never pushed the milestone branch after commits, not even in team mode. If your preferences file sets it to `true`, GSD shows a warning at start; `false` and an empty value give no warning. Saving with `/gsd prefs` keeps the value. You can delete the setting. To publish work when a milestone completes, use `auto_push` to push the integration branch, or `auto_pr` to push the milestone branch and create a draft pull request.
 
 ## Collapse Cadence
 
