@@ -516,7 +516,8 @@ test('the main() of agent-modes uses one settings manager for the session and it
   const child = spawnSync(process.execPath, [
     ...process.execArgv.filter((arg) => !arg.startsWith('--test')),
     '--input-type=module', '-e', `const { main } = await import('@gsd/agent-modes'); process.chdir(${JSON.stringify(root)}); await main(['--mode', 'rpc'])`,
-  ], { cwd: originalCwd, encoding: 'utf8', timeout: 60_000, input: '{"id":"state","type":"get_state"}\n{"id":"commands","type":"get_commands"}\n' })
+    // The catalog also has remote models. PI_OFFLINE of the test run would stop this start.
+  ], { cwd: originalCwd, env: { ...process.env, PI_OFFLINE: undefined }, encoding: 'utf8', timeout: 60_000, input: '{"id":"state","type":"get_state"}\n{"id":"commands","type":"get_commands"}\n' })
   assert.ok(existsSync(seen), child.stderr + child.stdout)
   const { trusted, prompt } = JSON.parse(readFileSync(seen, 'utf8'))
   const answers = child.stdout.split('\n').filter((line) => line.startsWith('{')).map((line) => JSON.parse(line))

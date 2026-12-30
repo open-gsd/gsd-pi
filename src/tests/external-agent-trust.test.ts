@@ -6,6 +6,7 @@ import { spawn } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join, resolve } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 import { after, afterEach, beforeEach, test, type TestContext } from 'node:test'
 import type { Api, Context, Model } from '@gsd/pi-ai'
@@ -143,7 +144,8 @@ after(() => {
 
 const refusal = (program: string) =>
   `${program} does not start in a folder that you have not trusted. ` +
-  'To allow it for one run, put --approve before the command: gsd --approve, or gsd --approve headless ...'
+  'To trust it, answer /trust in a terminal and start gsd again. ' +
+  'For one run, put --approve before the command: gsd --approve, or gsd --approve headless ...'
 
 // ─── The turn ───────────────────────────────────────────────────────────────
 
@@ -370,10 +372,11 @@ test('the environment of a check does not name the project', async () => {
 
 // ─── The built gsd ──────────────────────────────────────────────────────────
 
+const gsdEnv = () => ({ ...process.env, NODE_OPTIONS: `--import ${pathToFileURL(onlyStandIn).href}` })
 /** Runs the built gsd in the project. `until` ends a program that does not end by itself. */
 function gsd(args: string[], options: { input?: string; until?: string; env?: object; cwd?: string } = {}): Promise<{ code: number | null; stdout: string; stderr: string }> {
   return new Promise((done, reject) => {
-    const child = spawn(process.execPath, [loader, ...args], { cwd: options.cwd ?? project, env: { ...process.env, NODE_OPTIONS: `--import ${pathToFileURL(onlyStandIn).href}`, ...options.env }, stdio: ['pipe', 'pipe', 'pipe'] })
+    const child = spawn(process.execPath, [loader, ...args], { cwd: options.cwd ?? project, env: { ...gsdEnv(), ...options.env }, stdio: ['pipe', 'pipe', 'pipe'] })
     const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error(`no end: ${stdout}${stderr}`)) }, 60_000)
     let stdout = ''
     let stderr = ''
@@ -421,7 +424,10 @@ test('RPC mode: the run ends with status error and the refusal as reason', async
   assert.deepEqual(startFolders(), [checkFolder])
 })
 
-test('with a yes the built gsd starts Cursor in the project', async () => {
+const cursorWithYes = windows
+  ? 'with a yes the request for Cursor reaches the length stop of Windows, and no turn starts'
+  : 'with a yes the built gsd starts Cursor in the project'
+test(cursorWithYes, async () => {
   useCursor()
   const { code, stdout, stderr } = await gsd(['--approve', '-p', 'hello'])
   const started = starts().filter(({ name }) => name === 'cursor-agent').map(({ args }) => args[0])
@@ -577,6 +583,78 @@ for (const { name, unclear, end } of [
   })
 }
 
+// Two rules meet here. Without the project's settings, a repair of the saved model counts
+// for this run only. And when the check of its own program is unclear, the saved model stays.
+const checkLine = '[gsd] Could not check the sign-in of Cursor: no clear answer from the program. At this start GSD does not offer the models of a program that it could not check.'
+for (const { name, provider, model, line } of [
+  { name: 'a removed model of Claude Code', provider: 'claude-code', model: 'claude-removed', line: checkLine },
+  { name: 'the model of Cursor', provider: 'cursor-agent', model: 'composer-2.5',
+    line: `${checkLine} Your saved choice cursor-agent/composer-2.5 is unchanged; this start uses claude-code/claude-opus-4-6.` },
+]) {
+  for (const start of ['print', 'terminal']) {
+    // util-linux `script` gives the CLI a terminal; other systems have no such command.
+    const skip = start === 'terminal' && process.platform !== 'linux' && 'needs the Linux script command'
+    test(`skipped project settings, an unclear check of Cursor and ${name}: a ${start} start saves nothing`, { skip }, async () => {
+      const files = [join(agentDir, 'settings.json'), join(project, '.gsd', 'settings.json')]
+      const saved = saveSettings({ defaultProvider: provider, defaultModel: model, defaultThinkingLevel: 'high' })
+      const ofProject = saveSettings({ defaultProvider: 'google-antigravity', defaultModel: 'default' }, join(project, '.gsd'))
+      install('cursor-agent', UNCLEAR)
+      install('claude', CLAUDE_TURN)
+      const { output, turns } = start === 'print' ? await printStart() : await terminalStart()
+      // The notice about the skipped files is a separate one.
+      const lines = output.split(/\r?\n/).filter((text) => text.startsWith('[gsd]') && !text.startsWith('[gsd] Project files skipped'))
+      assert.deepEqual(lines, [line], output)
+      assert.doesNotMatch(output, /rewritten/)
+      assert.deepEqual(files.map((file) => readFileSync(file, 'utf8')), [saved, ofProject])
+      assert.equal(turns, 1)
+      const { args } = starts().find(({ name, args }) => name === 'claude' && args.includes('--model'))!
+      assert.equal(args[args.indexOf('--model') + 1], 'claude-opus-4-6')
+      assert.deepEqual(starts().filter(({ name, args }) => name === 'cursor-agent' && args[0] === '-p'), [])
+    })
+  }
+}
+async function printStart(): Promise<{ output: string; turns: number }> {
+  const { code, stdout, stderr } = await gsd(['--no-approve', '-p', 'hello'])
+  assert.deepEqual([code, stdout], [0, 'answer\n'], stderr)
+  return { output: stderr, turns: claudeTurns() }
+}
+/** Types a prompt into a terminal session, waits for the answer and leaves the session. */
+async function terminalStart(): Promise<{ output: string; turns: number }> {
+  const child = spawn('script', ['-qfec', `stty cols 120 rows 40; "${process.execPath}" "${loader}" --no-approve`, '/dev/null'], {
+    cwd: project, env: { ...gsdEnv(), TERM: 'xterm-256color' }, stdio: ['pipe', 'pipe', 'inherit'],
+  })
+  const closed = new Promise((done) => child.once('close', done))
+  let output = ''
+  let turns = 0
+  child.stdout.on('data', (data) => { output += data })
+  const shows = async (text: string, from = 0) => {
+    for (const end = Date.now() + 30_000; !output.includes(text, from); await delay(50)) {
+      assert.ok(Date.now() < end && child.exitCode === null, `no "${text}" in the terminal: ${output}`)
+    }
+  }
+  try {
+    // Bracketed paste goes on with the input line. The start message has the same words before it.
+    await shows('\x1b[?2004h')
+    const session = output.indexOf('\x1b[?2004h')
+    await shows('claude-opus-4-6', session)
+    child.stdin.write('hello')
+    await shows('hello', session)
+    const sent = output.length
+    child.stdin.write('\r')
+    await shows('answer', sent)
+    // Count now: a session that ends right after a turn can send one more, empty message.
+    turns = claudeTurns()
+    // Ctrl+D leaves the session.
+    child.stdin.write('\x04')
+    await Promise.race([closed, delay(10_000, undefined, { ref: false })])
+    assert.equal(child.exitCode, 0, output)
+  } finally {
+    child.kill('SIGKILL')
+    await closed
+  }
+  return { output, turns }
+}
+
 /** Starts the RPC mode, gives the commands in this order and then runs one turn. Returns the answers and the end of the turn. */
 async function rpc(args: string[], commands: object[]): Promise<Array<{ type: string; command?: string; status?: string; data?: any }>> {
   const lines = [{ type: 'init', protocolVersion: 2, clientId: 'test' }, ...commands, { type: 'prompt', message: 'hello' }]
@@ -620,6 +698,7 @@ test('after a replacement for one start, an explicit choice is compared with the
   useCursor()
   await rpc([], [{ type: 'set_model', provider: 'claude-code', modelId: 'claude-opus-4-6' }])
   assert.deepEqual(savedChoice(), { defaultProvider: 'claude-code', defaultModel: 'claude-opus-4-6', defaultThinkingLevel: 'off' })
+  assert.equal(claudeTurns(), 6)
 })
 
 test('with --model nothing is replaced, and the line names no replacement', async () => {

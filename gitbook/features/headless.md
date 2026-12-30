@@ -39,7 +39,7 @@ gsd headless new-milestone --context-text "Build a REST API with auth"
 echo "Build a CLI tool" | gsd headless new-milestone --context -
 ```
 
-Auto mode needs your yes for the commands of the project, except in a new, empty folder. Save it with `/trust` in a terminal, or put `--approve` before `headless` for one run. Without a yes the run ends with exit code `10`.
+Auto mode needs your yes for the commands of the project, except in a new, empty folder. Save it with `/trust` in a terminal, or put `--approve` before `headless` for one run. `--approve` is a yes for the whole project for this run, with its settings and extensions. Without a yes the run ends with exit code `10`.
 
 ## CLI Flags
 

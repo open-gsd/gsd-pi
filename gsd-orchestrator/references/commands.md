@@ -69,14 +69,14 @@ Create a milestone from a specification document.
 gsd headless new-milestone --context spec.md
 gsd --approve headless new-milestone --context spec.md --auto
 gsd headless new-milestone --context-text "Build a REST API" --auto
-cat spec.md | gsd headless new-milestone --context - --auto
+cat spec.md | gsd --approve headless new-milestone --context - --auto
 ```
 
 Extra flags:
 
 - `--context <path>` — path to spec/PRD file (use `-` for stdin)
 - `--context-text <text>` — inline specification text
-- `--auto` — start auto-mode after milestone creation. This needs a yes for the commands of the project, except in a new, empty folder. A folder that already holds the spec is not empty: put `--approve` before `headless`
+- `--auto` — start auto-mode after milestone creation. This needs a yes for the commands of the project, except in a new, empty folder. A folder that already holds the spec is not empty: put `--approve` before `headless`. This flag is a yes for the whole project for this run, with its settings and extensions
 
 ### `dispatch <phase>`
 

@@ -9,6 +9,8 @@ gsd headless --answers answers.json auto
 gsd --approve headless --answers answers.json new-milestone --context brief.md --auto  # files in the folder: it needs a yes
 ```
 
+`--approve` is a yes for the whole project for this run, with its settings and extensions.
+
 The `--answers` flag takes a path to a JSON file containing pre-supplied answers and secrets.
 
 ## Answer File Schema

@@ -802,7 +802,7 @@ There is no separate `autonomous` alias: `/gsd auto` is the autonomous entry poi
 | `gsd` | Start a new interactive session |
 | `gsd --continue` (`-c`) | Resume the most recent session for the current directory |
 | `gsd --session <path\|id>` | Resume a specific session file or session ID |
-| `gsd --session-dir <dir>` | Store and look up sessions in a custom directory |
+| `gsd --session-dir <dir>` | Store and look up sessions in a custom directory. Use an absolute path outside GSD's own session folders ([why](./subagents.md#run-state)) |
 | `gsd --model <id>` | Override the model for this session without changing the saved default |
 | `gsd --thinking <level>` | Override the thinking level for this session without changing the saved default. Valid levels: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. On the `claude-code` provider, Claude Opus 5.6 and Sonnet 5.6 always think, so `off` runs them at `low`. |
 | `gsd --print "msg"` (`-p`) | Single-shot prompt mode (no TUI) |
@@ -840,6 +840,8 @@ GSD checks a local ownership record created by the original run. Use the same ho
 ## Headless Mode
 
 Use `gsd headless` to run commands without a TUI. Session commands such as `status` and `auto` start an RPC child process. The direct commands `migrate`, `query`, `discard-milestone`, `recover`, `doctor` and `doctor rescue` skip the session timer and model check. For those, read the command’s own output and exit code.
+
+A headless run cannot ask whether you trust the project, and no answer counts as no yes. See [Project trust](./configuration.md#project-trust).
 
 ```bash
 # Run auto mode (default)
@@ -887,7 +889,7 @@ echo "Build a CLI tool" | gsd headless new-milestone --context -
 
 **Session exit codes:** `0` = complete, `1` = refusal, error or timeout, `10` = blocked, `11` = cancelled.
 
-`auto`, `new-milestone --auto`, `workflow run` and `parallel start` need your yes for the [commands of the project](./auto-mode.md#commands-need-your-yes), except in a new, empty folder. A folder that already holds the brief, such as `brief.md` above, is not empty. Without a yes they stop with `10` before the first model request and are not restarted. For a scheduled run or CI, put the flag before the command: `gsd --approve headless auto`.
+`auto`, `new-milestone --auto`, `parallel start` and workflows with shell checks need your yes for the commands of the project. Auto mode and a parallel start can start without one in a new, empty project, under [these conditions](./auto-mode.md#commands-need-your-yes). A folder that already holds the brief, such as `brief.md` above, is not empty. Without a yes they stop with `10` before the first model request and are not restarted. For a scheduled run or CI, put the flag before the command: `gsd --approve headless auto`. `--approve` is a yes for the whole project for this run, with its settings and extensions.
 
 With `--json` or `--output-format stream-json`, the session event stream ends with a
 `headless_result` object. Its `status` and `exitCode` are the authoritative
@@ -989,7 +991,7 @@ MCP mode also exposes the GSD workflow adapter tools used by headless runtimes:
 
 `gsd_graph` in this list is the project workflow graph from the standalone MCP package. With the GSD extension loaded, `gsd --mode mcp` merges session tools by name first, so the native memory-graph `gsd_graph` wins and this adapter tool is skipped. See [Graph Surfaces](#graph-surfaces) for the full boundary map.
 
-For an auto-mode run, call `gsd_execute` first with an absolute `projectDir`. It returns a `sessionId`; poll `gsd_status` with that `sessionId` until the run finishes, then call `gsd_result` for accumulated output or `gsd_cancel` to stop it. If a client loses the `sessionId`, `gsd_status` can fall back to `projectDir`, or omit both fields only when this MCP server tracks exactly one session. Read-only project tools do not require an active session. With the GSD runtime bridge available, `gsd_progress` reads the project-root database and may run pending migrations and synchronize milestone queue order, matching `gsd headless status`. It uses the `STATE.md` projection only when the database is missing or cannot be opened; failures after a successful open are returned as errors. Without the bridge, the standalone MCP package keeps its projection-reader behavior. `gsd_query`, `gsd_roadmap`, `gsd_doctor`, `gsd_captures`, `gsd_knowledge`, `gsd_history` and the `gsd_graph` build follow the same database-first rule, and a result from the projection fallback says so in `readMetadata`. The graph build still reads LEARNINGS files for learning nodes.
+For an auto-mode run, call `gsd_execute` first with an absolute `projectDir`. The project needs your yes for its commands (only a new, empty project can start without one, under [these conditions](./auto-mode.md#commands-need-your-yes)): a saved yes, or start the server in that project with `gsd --approve --mode mcp`. The call returns a `sessionId`; poll `gsd_status` with that `sessionId` until the run finishes, then call `gsd_result` for accumulated output or `gsd_cancel` to stop it. If a client loses the `sessionId`, `gsd_status` can fall back to `projectDir`, or omit both fields only when this MCP server tracks exactly one session. Read-only project tools do not require an active session. With the GSD runtime bridge available, `gsd_progress` reads the project-root database and may run pending migrations and synchronize milestone queue order, matching `gsd headless status`. It uses the `STATE.md` projection only when the database is missing or cannot be opened; failures after a successful open are returned as errors. Without the bridge, the standalone MCP package keeps its projection-reader behavior. `gsd_query`, `gsd_roadmap`, `gsd_doctor`, `gsd_captures`, `gsd_knowledge`, `gsd_history` and the `gsd_graph` build follow the same database-first rule, and a result from the projection fallback says so in `readMetadata`. The graph build still reads LEARNINGS files for learning nodes.
 
 The integration CLI commands `gsd read progress --json --project <path>` and `gsd read roadmap --json --project <path>` follow the same database-first and projection-fallback contract as `gsd_progress` and `gsd_roadmap`.
 

@@ -371,13 +371,41 @@ describe("the automatic yes for a new, empty project", () => {
     });
   }
 
-  for (const lines of [["verification_commands:", "  - npm run mine"], ["workspace:", "  mode: project"]]) {
-    test(`is not given when the preferences of the user have ${lines[0]}`, () => {
+  const commands = ["verification_commands:", "  - npm run mine"];
+  const workspace = ["workspace:", "  mode: project"];
+  for (const [title, text, why, asks] of [
+    ["name commands", preferences(...commands), "your global preferences set verification_commands", "npm run mine   yours (global preferences)"],
+    ["set a workspace", preferences(...workspace), "your global preferences set workspace",
+      "No check commands yet. GSD asks once, also in a new, empty folder, because your global preferences set workspace. Auto mode will run the commands of its plan."],
+    ["do both", preferences(...commands, ...workspace), "your global preferences set verification_commands and workspace", "npm run mine   yours (global preferences)"],
+    ["cannot be used", "---\nworkspace: [\n---\n", "GSD cannot use your global preferences", "GSD could not read every file that can name commands, so there can be others."],
+  ] as const) {
+    test(`is not given when the preferences of the user ${title}, and GSD says so`, async () => {
       decide();
-      writeOwn(preferences(...lines));
+      writeOwn(text);
       refuses();
+      const { ctx, questions } = context();
+      assert.equal(await allowProjectCommands(ctx, root), false);
+      const lines = questions[0].text.split("\n").map((line) => line.trim());
+      assert.ok(lines.includes(asks), questions[0].text);
+      assert.doesNotMatch(questions[0].text, /not a new, empty folder/);
+      const { ctx: remote, messages } = context(undefined, false);
+      assert.equal(await allowProjectCommands(remote, root), false);
+      assert.ok(messages[0].includes(`Folder: ${root}. Every folder needs a yes, also a new, empty one, because ${why}. On this computer, `), messages[0]);
+      assert.doesNotMatch(messages[0], /already has files/);
     });
   }
+
+  test("a folder with files is the reason when the user has no such preferences", async () => {
+    write(join(root, "README.md"), "# Example\n");
+    decide();
+    const { ctx, questions } = context();
+    await allowProjectCommands(ctx, root);
+    assert.match(questions[0].text, /GSD asks once, because this is not a new, empty folder\./);
+    const { ctx: remote, messages } = context(undefined, false);
+    await allowProjectCommands(remote, root);
+    assert.match(messages[0], /\. A folder that already has files needs a yes\. On this computer, /);
+  });
 
   test("is given before a command of GSD writes its own files", async () => {
     decide();

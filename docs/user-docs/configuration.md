@@ -74,6 +74,7 @@ GSD also asks when your provider is Claude Code, Cursor, Gemini CLI or Antigravi
 - GSD's own MCP client needs separate approval to use each project MCP server ([Verifying a server](#verifying-a-server)). A yes for the project does not approve a server. A no also stops the servers from `.mcp.json` and `.gsd/mcp.json`, even one that you approved before. That approval stays saved and counts again after a yes for the project. Servers from your own `~/.gsd/mcp.json` are not affected. A project server with the same name as one of yours hides yours, also after a no. Give yours another name then.
 - An answer counts for one project. It does not count for its subfolders that are projects of their own.
 - Without an answer the project is not trusted. Print mode, `gsd headless`, `--mode rpc`, `--mode mcp`, the web interface and pipes cannot ask. They skip the files and say so in one line. When they skip settings or extensions, the line can also say which model they use.
+- For runs without a terminal, such as headless and CI runs, no answer counts as no yes. In a project without a saved yes, they do not write or refresh `.mcp.json` and `.claude/settings.local.json`, and they do not start Cursor, Gemini CLI or Antigravity for a turn. To get this back, put `--approve` before the command word, for example `gsd --approve headless auto`, or save a yes in a terminal. A saved yes counts only for the same user account and the same project folder. For CI under another account or in another checkout, use `--approve`. `/gsd mcp init` still writes the two files.
 - `--approve` trusts the project for one run, `--no-approve` skips its files for one run. Put them before a command: `gsd --approve headless status`.
 - One run of GSD works for one project. GSD stops with a message when `--session` names a session of another project, when the folder of that session does not exist any more, and when you start `gsd -w` in a subfolder that is a project of its own. Worktrees and other subfolders belong to the same project. In a running session you cannot switch to a session of another project.
 - `/trust` in a terminal session shows the answer and changes it for the next start. The running session keeps what it loaded, also after `/reload`. After you take back a yes, that still includes project commands and the worktree hook until you start `gsd` again, and `/reload` loads nothing more.
@@ -412,6 +413,7 @@ Set `PI_TOKEN_TELEMETRY=1` when you need raw per-call token and cache data for c
 
 ```bash
 # Capture telemetry separately from headless JSONL events
+# (auto mode needs your yes for the project, see Project trust)
 PI_TOKEN_TELEMETRY=1 gsd headless --json auto \
   > gsd-events.jsonl \
   2> token-telemetry.jsonl

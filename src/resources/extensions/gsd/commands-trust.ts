@@ -18,11 +18,11 @@ export const TRUST_NO = "No";
 export const TRUST_FORGET = "Forget the answer";
 
 function answerText({ trusted, source, error, commandsOnly }: ProjectTrust): string {
-  const late = commandsOnly ? ". You gave it after the start, so this session runs the commands, but loads no project files" : "";
+  const late = commandsOnly ? ". It is only for the commands: this session uses none of the project files that need a yes" : "";
   switch (source) {
     case "run": return trusted ? `yes, for this run only${late}` : "no, for this run only (--no-approve)";
     case "saved": return trusted ? `yes, your saved answer${late}` : "no, your saved answer";
-    case "empty": return "no answer yet. The project was empty, so GSD runs its commands in this run, but uses none of its files";
+    case "empty": return "no answer yet. The project was empty, so GSD runs its commands in this run, but uses none of its files that need a yes";
     case "never": return 'no answer, and your setting defaultProjectTrust is "never"';
     case "unreadable": return `no, the saved answers cannot be read: ${plainText(error ?? "")}`;
     case "none": return "no, GSD found no project here that an answer could belong to";

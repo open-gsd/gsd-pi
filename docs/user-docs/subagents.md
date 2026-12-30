@@ -204,7 +204,7 @@ The persisted record is the operational source for `status` and `resume`. The ch
 A child with `context: "fork"` keeps the history of its parent. Where it works depends on the project:
 
 - **In the project of the parent**, its tools start in the folder of the parent, also when `cwd` names another folder of this project. Its session belongs to the folder of the parent. Use full paths in such a task.
-- **In another project**, its tools start in its `cwd`, and its session belongs to that folder. The child is then the newest session there: `gsd --continue` opens it, and your earlier session is in the list of `gsd sessions`.
+- **In another project**, its tools start in its `cwd`, and its session belongs to that folder. With default storage, the child is then the newest session there: `gsd --continue` opens it, and your earlier session is in the list of `gsd sessions`.
 
 Where you find the session of such a child depends on where the parent keeps its sessions:
 
@@ -215,6 +215,8 @@ Where you find the session of such a child depends on where the parent keeps its
 | Started with `--session-dir <dir>` | In `<dir>`, with the parent | In `<dir>`, with the parent |
 
 `gsd sessions` and `gsd --continue` do not look in a directory from `--session-dir`. To choose such a session, start `gsd --session-dir <dir>` in the folder that the session belongs to and type `/resume`.
+
+For an archive, give `--session-dir` the absolute path of a folder outside the session folders of GSD (`~/.gsd/sessions` and `~/.gsd/agent/sessions`). A `<dir>` that is GSD's own storage of another folder, for example `~/.gsd/sessions/--home-me-app--`, counts as default storage: a child in another project then uses the default directory of its own project. A child in another folder can lose the history of the parent if a relative session path resolves somewhere else.
 
 If the path of the folder in another project is too long for the name of a session directory (more than 252 bytes on most systems), the child is in no list. In these cases the `resume` action of the tool still finds the child, by its run record.
 

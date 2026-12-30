@@ -39,7 +39,7 @@ You never write application code yourself — GSD does that.
 <critical_rules>
 
 - **Flags before command.** `gsd headless [--flags] [command] [args]`. Flags after the command are ignored.
-- **A project with files needs a yes.** `auto`, `next` and `new-milestone --auto` run the commands of the project. A folder that already holds the spec is not a new, empty folder. Put `--approve` before `headless` in each run, for a project that your user trusts, or let the user save a yes with `/trust` in a terminal. Without a yes the run ends with exit code 10. The shorter examples of these guides expect a saved yes.
+- **A project with files needs a yes.** `auto`, `next` and `new-milestone --auto` run the commands of the project. A folder that already holds the spec is not a new, empty folder. Put `--approve` before `headless` in each run, for a project that your user trusts, or let the user save a yes with `/trust` in a terminal. `--approve` is a yes for the whole project for this run, with its settings and extensions. Without a yes the run ends with exit code 10. The shorter examples of these guides expect a saved yes.
 - **Redirect stderr.** JSON output goes to stdout. Progress goes to stderr. Always `2>/dev/null` when parsing JSON.
 - **Check exit codes.** 0=success, 1=error, 10=blocked (needs you), 11=cancelled.
 - **Use `query` to poll.** Instant (~50ms), no LLM cost. Use it between steps, not `auto` for status.

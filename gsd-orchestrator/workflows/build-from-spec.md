@@ -61,7 +61,7 @@ RESULT=$(gsd --approve headless --output-format json --timeout 0 --context spec.
 EXIT=$?
 ```
 
-`--approve` is the yes for the commands of this project, for this run: the folder already holds the spec, so it is not a new, empty folder. `--timeout 0` disables the timeout for long builds. `--auto` chains milestone creation into execution.
+`--approve` is a yes for the whole project for this run, with its settings and extensions. It is needed here because the folder already holds the spec, so it is not a new, empty folder. `--timeout 0` disables the timeout for long builds. `--auto` chains milestone creation into execution.
 
 **With budget limit:**
 

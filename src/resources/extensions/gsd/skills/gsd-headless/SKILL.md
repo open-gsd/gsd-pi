@@ -38,7 +38,7 @@ gsd headless [flags] [command] [args...]
 gsd --approve headless new-milestone --context brief.md --auto
 ```
 
-`--approve` is your yes for the commands of this project, for this run. A folder that already holds the brief is not a new, empty folder, so without a yes the run stops with exit code 10. Put the flag before `headless`, and use it only for a project that the user trusts.
+`--approve` is a yes for the whole project for this run, with its settings and extensions. A folder that already holds the brief is not a new, empty folder, so without a yes the run stops with exit code 10. Put the flag before `headless`, and use it only for a project that the user trusts.
 
 Reads the brief, bootstraps `.gsd/`, creates milestone, then chains into auto-mode executing all phases (discuss → research → plan → execute → summarize → complete).
 

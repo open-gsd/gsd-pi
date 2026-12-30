@@ -178,6 +178,7 @@ steps:
 
 const howToAnswer = `On this computer, start gsd in that folder in a terminal, type /trust and answer yes. ${again}`
 const howToStart = `A folder that already has files needs a yes. ${howToAnswer}`
+const everyFolder = `Every folder needs a yes, also a new, empty one, because your global preferences set verification_commands. ${howToAnswer}`
 const inside = (repository: string, folder: string) => `Inside the Git repository ${repository} every folder needs a yes, also ${folder}. ${howToAnswer}`
 
 function assertRefused(project: Setup, { code, output }: { code: number | null; output: string }, ending: string, folder = project.root) {
@@ -193,7 +194,7 @@ describe('gsd headless auto', { concurrency: 2 }, () => {
     test(`needs a yes when ${source} names a command`, async (t) => {
       const project = await setup(t)
       add(project)
-      assertRefused(project, await project.run(['headless', 'auto']), howToStart)
+      assertRefused(project, await project.run(['headless', 'auto']), source === 'the global preferences' ? everyFolder : howToStart)
     })
   }
 

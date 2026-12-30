@@ -38,7 +38,7 @@ export function trustReason({ root, source, error, commandsOnly }: ProjectTrust)
   const folder = plainText(root)
   // The flag stands before a command word, as in `gsd --approve headless status`.
   const once = 'use gsd --approve ... for one run.'
-  if (commandsOnly && source !== 'empty') return `your yes for ${folder} came after the start and counts here only for its commands. Start gsd there again, or ${once}`
+  if (commandsOnly && source !== 'empty') return `this run has a yes only for the commands of ${folder}. To use its files that need a yes, answer yes with /trust in gsd there and start gsd again, or ${once}`
   switch (source) {
     case 'run':
       // `gsd headless`, subagents and the MCP server also pass a saved no on as this flag.
@@ -49,7 +49,7 @@ export function trustReason({ root, source, error, commandsOnly }: ProjectTrust)
     case 'never': return `there is no answer for ${folder}, and your setting defaultProjectTrust is "never". Type /trust in gsd there, or ${once}`
     case 'unreadable': return `cannot read the saved trust answers: ${plainText((error ?? '').replace(/\s+/g, ' '))}.`
     case 'none': return `GSD found no project that a yes for ${folder} could belong to, so --approve has no effect here.`
-    case 'empty': return `${folder} was empty when this run started, so GSD runs its commands, but uses none of its files. Run gsd there and type /trust, or ${once}`
+    case 'empty': return `${folder} was empty when this run started, so GSD runs its commands, but uses none of its files that need a yes. Run gsd there and type /trust, or ${once}`
     case 'undecided': return `${folder} is not trusted. Run gsd there once and answer yes, or ${once}`
   }
 }

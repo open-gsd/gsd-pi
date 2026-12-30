@@ -417,8 +417,8 @@ describe('a program that connects after the start', { concurrency: 2 }, () => {
     ['no answer', [], undefined, [], ' is not trusted.'],
     ['--approve', ['--approve'], undefined, ['--approve-for', 'ROOT'], undefined],
     // Neither is a yes for the files of the project: the session says that it skips them.
-    ['a yes for commands only', ['--approve-for', 'commands:ROOT'], undefined, ['--approve-for', 'commands:ROOT'], 'counts here only for its commands.'],
-    ['the automatic yes of an empty project', ['--approve-for', 'empty:ROOT'], undefined, ['--approve-for', 'empty:ROOT'], 'uses none of its files.'],
+    ['a yes for commands only', ['--approve-for', 'commands:ROOT'], undefined, ['--approve-for', 'commands:ROOT'], 'has a yes only for the commands of '],
+    ['the automatic yes of an empty project', ['--approve-for', 'empty:ROOT'], undefined, ['--approve-for', 'empty:ROOT'], 'uses none of its files that need a yes.'],
     ['--no-approve', ['--no-approve'], true, ['--no-approve'], ': This session inherited a no from the run that started it.'],
     ['a saved no', [], false, ['--no-approve'], ': This session inherited a no from the run that started it.'],
   ] as const) {

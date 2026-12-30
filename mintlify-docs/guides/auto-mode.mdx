@@ -100,7 +100,7 @@ See [git strategy](/guides/git-strategy) for details.
 
 Auto mode persists worker state, unit-dispatch state, and paused-session metadata in the project-root SQLite database. If the session dies, the next `/gsd auto` reconstructs the interrupted unit from DB-backed runtime state, synthesizes a recovery briefing from the conversation history written to disk, and resumes with full context. If the project-root database is unavailable, crash recovery degrades gracefully to a clean start instead of reconstructing interrupted work from disk.
 
-**Headless auto-restart:** When running `gsd headless auto`, crashes trigger automatic restart with exponential backoff (5s → 10s → 30s cap, default 3 attempts). Combined with crash recovery, this enables overnight "run until done" execution.
+**Headless auto-restart:** When running `gsd headless auto`, crashes trigger automatic restart with exponential backoff (5s → 10s → 30s cap, default 3 attempts). Combined with crash recovery, this enables overnight "run until done" execution. The project needs your yes first: save it with `/trust` in a terminal, or the run stops with exit code `10`. See [headless mode](/guides/commands#headless-mode).
 
 ### Provider error recovery
 

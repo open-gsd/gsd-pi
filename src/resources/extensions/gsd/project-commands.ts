@@ -117,10 +117,13 @@ export function whyAsked(root: string): { reason: string; sentence: string } {
   return { reason: "this is not a new, empty folder", sentence: "A folder that already has files needs a yes." };
 }
 
-/** Why GSD does not run the commands of the project of `folder`, and how the user can allow it. */
-export function projectYesMissingText(folder: string): string {
+/**
+ * Why GSD does not run the commands of the project of `folder`, and how the user can allow it.
+ * `reason` is a sentence that takes the place of the one from `whyAsked`.
+ */
+export function projectYesMissingText(folder: string, reason?: string): string {
   const { trust, root = trust?.root ?? folder } = commandsDecision(folder);
-  const why = trust?.source === "undecided" ? `${whyAsked(trust.root).sentence} ` : "";
+  const why = trust?.source === "undecided" ? `${reason ?? whyAsked(trust.root).sentence} ` : "";
   return `${PROJECT_YES_REFUSAL} Folder: ${plainText(root)}. ${why}${howToAllow(trust)}`;
 }
 

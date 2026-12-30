@@ -96,7 +96,8 @@ fi
 
 echo "Milestone created. Starting execution..."
 
-# 4. Execute step-by-step (--approve: the folder has files, so each run needs a yes for its commands)
+# 4. Execute step-by-step (the folder has files, so each run needs a yes for its commands.
+#    --approve is a yes for the whole project for that run, with its settings and extensions)
 STEP=0
 while true; do
   STEP=$((STEP + 1))

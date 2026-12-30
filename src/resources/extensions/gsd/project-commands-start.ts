@@ -164,12 +164,23 @@ function isNewProject(folder: string, known: Entries): boolean {
 }
 
 /**
- * Whether the global preferences prevent the automatic yes: they set `verification_commands`
- * (at least one) or `workspace`, or GSD ignored them. An error while they load goes to the caller.
+ * Why the global preferences prevent the automatic yes, for the user: they set
+ * `verification_commands` (at least one) or `workspace`, or GSD ignored them or could not load
+ * them. Undefined when none of this is so.
  */
-function hasOwnCommands(): boolean {
-  const own = loadGlobalGSDPreferences();
-  return own !== null && (own.ignored === true || Boolean(own.preferences.verification_commands?.length) || own.preferences.workspace !== undefined);
+function whyEveryFolder(): string | undefined {
+  const unusable = "GSD cannot use your global preferences";
+  try {
+    const own = loadGlobalGSDPreferences();
+    if (own?.ignored) return unusable;
+    const names = [
+      ...(own?.preferences.verification_commands?.length ? ["verification_commands"] : []),
+      ...(own?.preferences.workspace !== undefined ? ["workspace"] : []),
+    ];
+    return names.length > 0 ? `your global preferences set ${names.join(" and ")}` : undefined;
+  } catch {
+    return unusable;
+  }
 }
 
 /**
@@ -186,7 +197,7 @@ export function settleEmptyProject(base: string, { wroteBrief = false } = {}): b
   try {
     // `base` can be another folder than the root that the yes is for.
     const known = wroteBrief ? NEW_MILESTONE : NEW_PROJECT;
-    if (!isNewProject(base, known) || !isNewProject(trust.root, known) || hasOwnCommands()) return false;
+    if (!isNewProject(base, known) || !isNewProject(trust.root, known) || whyEveryFolder()) return false;
   } catch {
     return false; // What cannot be read counts as content.
   }
@@ -203,8 +214,10 @@ export function commandsQuestion(root: string, { commands, unreadable }: Project
   const shown = commands.slice(0, MAX_COMMANDS).map(({ command, source }) => ({ command: shorten(command), source: shorten(source) }));
   const width = Math.min(40, Math.max(0, ...shown.map(({ command }) => command.length)));
   const more = commands.length - shown.length;
+  const every = whyEveryFolder();
+  const why = every ? `also in a new, empty folder, because ${every}` : `because ${whyAsked(root).reason}`;
   const none = who === "Auto mode"
-    ? `No check commands yet. GSD asks once, because ${whyAsked(root).reason}. Auto mode will run the commands of its plan.`
+    ? `No check commands yet. GSD asks once, ${why}. Auto mode will run the commands of its plan.`
     : "No check commands found.";
   return [
     `Run the check commands in this project?   ${plainText(root)}`,
@@ -261,6 +274,7 @@ export async function allowProjectCommands(
     if (!workflow && !found && settleEmptyProject(base)) return true;
     if (ctx.isLocalInteractiveDesktop) return askForCommands(ctx, base, trust.root, found ?? listProjectCommands(base, workflow), who);
   }
-  ctx.ui.notify(projectYesMissingText(base), "error");
+  const every = whyEveryFolder();
+  ctx.ui.notify(projectYesMissingText(base, every && `Every folder needs a yes, also a new, empty one, because ${every}.`), "error");
   return false;
 }

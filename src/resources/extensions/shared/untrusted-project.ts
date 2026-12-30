@@ -14,6 +14,7 @@ export function requireTrustedProject(program: string, options: ProjectTrustOpti
 	if (options?.projectTrusted === true) return;
 	throw new Error(
 		`${program} does not start ${FOLDER_NOT_TRUSTED}. ` +
-		"To allow it for one run, put --approve before the command: gsd --approve, or gsd --approve headless ...",
+		"To trust it, answer /trust in a terminal and start gsd again. " +
+		"For one run, put --approve before the command: gsd --approve, or gsd --approve headless ...",
 	);
 }
