@@ -1784,6 +1784,47 @@ export function validatePreferences(preferences: GSDPreferences): {
     }
   }
 
+  // ─── Safety Harness ───────────────────────────────────────────────
+  if (preferences.safety_harness !== undefined) {
+    const raw = preferences.safety_harness;
+    if (typeof raw === "object" && raw !== null && !Array.isArray(raw)) {
+      const harness: NonNullable<GSDPreferences["safety_harness"]> = {};
+      const booleanKeys = [
+        "enabled", "evidence_collection", "file_change_validation",
+        "evidence_cross_reference", "destructive_command_warnings",
+        "content_validation", "checkpoints", "auto_rollback",
+      ] as const;
+      for (const key of booleanKeys) {
+        const value = raw[key];
+        if (value !== undefined) {
+          if (typeof value === "boolean") harness[key] = value;
+          else errors.push(`safety_harness.${key} must be a boolean`);
+        }
+      }
+      if (raw.timeout_scale_cap !== undefined) {
+        if (typeof raw.timeout_scale_cap === "number" && Number.isFinite(raw.timeout_scale_cap)) {
+          harness.timeout_scale_cap = raw.timeout_scale_cap;
+        } else {
+          errors.push("safety_harness.timeout_scale_cap must be a finite number");
+        }
+      }
+      if (raw.file_change_allowlist !== undefined) {
+        if (Array.isArray(raw.file_change_allowlist) && raw.file_change_allowlist.every((value) => typeof value === "string")) {
+          harness.file_change_allowlist = [...raw.file_change_allowlist];
+        } else {
+          errors.push("safety_harness.file_change_allowlist must be an array of strings");
+        }
+      }
+      const knownKeys = new Set<string>([...booleanKeys, "timeout_scale_cap", "file_change_allowlist"]);
+      for (const key of Object.keys(raw)) {
+        if (!knownKeys.has(key)) warnings.push(`unknown safety_harness key "${key}" — ignored`);
+      }
+      if (Object.keys(harness).length > 0) validated.safety_harness = harness;
+    } else {
+      errors.push("safety_harness must be an object");
+    }
+  }
+
   // ─── Experimental Features ────────────────────────────────────────
   if (preferences.experimental !== undefined) {
     if (typeof preferences.experimental === "object" && preferences.experimental !== null) {
