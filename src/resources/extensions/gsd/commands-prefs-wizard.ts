@@ -22,7 +22,8 @@ import {
   clearGSDPreferencesCache,
 } from "./preferences.js";
 import { toPersistedModelId } from "./preferences-models.js";
-import { GSD_MODEL_PHASE_KEYS } from "./preferences-types.js";
+import { GSD_MODEL_PHASE_KEYS, MODE_DEFAULTS, type GSDPreferences } from "./preferences-types.js";
+import type { GitPreferences } from "./git-service.js";
 import { defaultRoutingConfig } from "./model-router.js";
 import {
   formatInspectDetail,
@@ -377,8 +378,17 @@ export async function handlePrefsMode(ctx: ExtensionCommandContext, scope: "glob
   ctx.ui.notify(`Saved ${scope} preferences to ${path}`, "info");
 }
 
+/** Keep inherited values and mode defaults out of the preferences we save. */
+function gitForDisplay(prefs: GSDPreferences, inherited?: GSDPreferences): GitPreferences {
+  const mode = prefs.mode ?? inherited?.mode;
+  return { ...(mode && MODE_DEFAULTS[mode]?.git), ...inherited?.git, ...prefs.git };
+}
+
 /** Build short summary strings for each preference category. */
-export function buildCategorySummaries(prefs: Record<string, unknown>): Record<string, string> {
+export function buildCategorySummaries(
+  prefs: Record<string, unknown>,
+  displayGit = gitForDisplay(prefs),
+): Record<string, string> {
   // Mode
   const mode = prefs.mode as string | undefined;
   const modeSummary = mode ?? "(not set)";
@@ -421,7 +431,7 @@ export function buildCategorySummaries(prefs: Record<string, unknown>): Record<s
     const parts: string[] = [];
     if (git && Object.keys(git).length > 0) {
       const branch = git.main_branch ?? "main";
-      const push = git.auto_push ? "on" : "off";
+      const push = displayGit.auto_push ? "on" : "off";
       parts.push(`main: ${branch}, push: ${push}`);
     }
     if (staleThreshold !== undefined) {
@@ -889,7 +899,11 @@ async function configureTimeouts(ctx: ExtensionCommandContext, prefs: Record<str
   }
 }
 
-async function configureGit(ctx: ExtensionCommandContext, prefs: Record<string, unknown>): Promise<void> {
+async function configureGit(
+  ctx: ExtensionCommandContext,
+  prefs: Record<string, unknown>,
+  displayGit: GitPreferences,
+): Promise<void> {
   const git: Record<string, unknown> = (prefs.git as Record<string, unknown>) ?? {};
 
   // main_branch
@@ -909,7 +923,8 @@ async function configureGit(ctx: ExtensionCommandContext, prefs: Record<string, 
 
   // Boolean git toggles
   const gitBooleanFields = [
-    { key: "auto_push", label: "Auto-push commits after committing", defaultVal: false },
+    { key: "auto_push", label: "Auto-push commits after committing", defaultVal: displayGit.auto_push ?? false },
+    // push_branches has no effect yet (#3582). Keep its existing label.
     { key: "push_branches", label: "Push milestone branches to remote", defaultVal: false },
     { key: "snapshots", label: "Create WIP snapshot commits during long tasks", defaultVal: true },
   ] as const;
@@ -981,14 +996,10 @@ async function configureGit(ctx: ExtensionCommandContext, prefs: Record<string, 
   }
 
   // isolation
-  const currentIsolation = git.isolation ? String(git.isolation) : "";
-  const isolationChoice = await ctx.ui.select(
-    `Git isolation strategy${currentIsolation ? ` (current: ${currentIsolation})` : " (default: worktree)"}:`,
-    ["worktree", "branch", "none", "(keep current)"],
+  const isolationChoice = await promptEnum(
+    ctx, "Git isolation strategy", git.isolation, ["worktree", "branch", "none"], displayGit.isolation ?? "none",
   );
-  if (isolationChoice && isolationChoice !== "(keep current)") {
-    git.isolation = isolationChoice;
-  }
+  if (isolationChoice) git.isolation = isolationChoice;
 
   // absorb_snapshot_commits (git sub-key)
   const currentAbsorb = git.absorb_snapshot_commits;
@@ -1715,18 +1726,13 @@ export async function configureMode(ctx: ExtensionCommandContext, prefs: Record<
   );
   const modeStr = typeof modeChoice === "string" ? modeChoice : "";
   if (modeStr && modeStr !== "(keep current)") {
-    if (modeStr.startsWith("solo")) {
-      prefs.mode = "solo";
-      ctx.ui.notify(
-        "Mode: solo — defaults: auto_push=true, push_branches=false, pre_merge_check=auto, merge_strategy=squash, isolation=worktree, unique_milestone_ids=false",
-        "info",
-      );
-    } else if (modeStr.startsWith("team")) {
-      prefs.mode = "team";
-      ctx.ui.notify(
-        "Mode: team — defaults: auto_push=false, push_branches=true, pre_merge_check=true, merge_strategy=squash, isolation=worktree, unique_milestone_ids=true",
-        "info",
-      );
+    const mode = modeStr.startsWith("solo") ? "solo" : modeStr.startsWith("team") ? "team" : undefined;
+    if (mode) {
+      prefs.mode = mode;
+      const defaults = MODE_DEFAULTS[mode];
+      const fields = Object.entries(defaults.git ?? {}).map(([key, value]) => `${key}=${value}`);
+      fields.push(`unique_milestone_ids=${defaults.unique_milestone_ids}`);
+      ctx.ui.notify(`Mode: ${mode} — defaults: ${fields.join(", ")}`, "info");
     } else {
       delete prefs.mode;
     }
@@ -1797,10 +1803,13 @@ export async function handlePrefsWizard(
     ...(prefill ?? {}),
   };
 
+  const global = scope === "project" ? loadGlobalGSDPreferences() : null;
+  const inherited = global?.ignored ? undefined : global?.preferences;
   ctx.ui.notify(`GSD preferences (${scope}) — pick a category to configure.`, "info");
 
   while (true) {
-    const summaries = buildCategorySummaries(prefs);
+    const displayGit = gitForDisplay(prefs, inherited);
+    const summaries = buildCategorySummaries(prefs, displayGit);
     const options = [
       `Workflow Mode   ${summaries.mode}`,
       `Models          ${summaries.models}`,
@@ -1829,7 +1838,7 @@ export async function handlePrefsWizard(
     if (choice.startsWith("Workflow Mode"))      await configureMode(ctx, prefs);
     else if (choice.startsWith("Models"))        await configureModels(ctx, prefs);
     else if (choice.startsWith("Timeouts"))      await configureTimeouts(ctx, prefs);
-    else if (choice.startsWith("Git"))           await configureGit(ctx, prefs);
+    else if (choice.startsWith("Git"))           await configureGit(ctx, prefs, displayGit);
     else if (choice.startsWith("Skills"))        await configureSkills(ctx, prefs);
     else if (choice.startsWith("Budget"))        await configureBudget(ctx, prefs);
     else if (choice.startsWith("Notifications")) await configureNotifications(ctx, prefs);
