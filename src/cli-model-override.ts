@@ -18,6 +18,13 @@ export function findModelOverride<T extends { provider: string; id: string }>(
   return available.find(m => m.id === modelFlag) ?? bedrockProfile(provider, id, available)?.model
 }
 
+/** The available model that --model names, or undefined. */
+export function findRequestedModel(modelRegistry: ModelRegistryInstance, modelFlag: string) {
+  return findModelOverride(modelRegistry.getAvailable(), modelFlag, provider =>
+    modelRegistry.getModelRuntime().getProviders().some(entry => sameProvider(entry.id, provider)),
+  )
+}
+
 /**
  * Apply the --model CLI flag override to the active session.
  * Searches available models by exact id or provider/id pattern and warns
@@ -32,13 +39,10 @@ export function applyModelOverride(
   modelFlag: string | undefined,
 ): void {
   if (!modelFlag) return
-  const available = modelRegistry.getAvailable()
-  const match = findModelOverride(available, modelFlag, provider =>
-    modelRegistry.getModelRuntime().getProviders().some(entry => sameProvider(entry.id, provider)),
-  )
+  const match = findRequestedModel(modelRegistry, modelFlag)
   if (match) {
     void session.setModel(match, { persist: false })
   } else {
-    process.stderr.write(`[gsd] Warning: Model "${modelFlag}" not found. Using configured default.${otherRoutesHint(modelFlag, available)}\n`)
+    process.stderr.write(`[gsd] Warning: Model "${modelFlag}" not found. Using configured default.${otherRoutesHint(modelFlag, modelRegistry.getAvailable())}\n`)
   }
 }

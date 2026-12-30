@@ -1,6 +1,7 @@
 import { execFileSync as nodeExecFileSync } from 'node:child_process'
 import { existsSync as nodeExistsSync, realpathSync as nodeRealpathSync, readFileSync as nodeReadFileSync } from 'node:fs'
 import { delimiter, dirname, join, resolve as resolvePath } from 'node:path'
+import { cliCheckOptions, cliCheckProblem } from './cli-check-folder.js'
 import {
   buildProgramInvocation,
   findWindowsProgram,
@@ -168,6 +169,7 @@ export function probeClaudeRuntime(options: Omit<ClaudeRuntimeFloorOptions, 'age
         ...invocationOptions,
         encoding: 'utf-8',
         env,
+        ...cliCheckOptions(env),
         stdio: ['ignore', 'pipe', 'ignore'],
         timeout: VERSION_TIMEOUT_MS,
       })
@@ -240,6 +242,9 @@ export function formatClaudeRuntimeFloorAdvisory(
 export function buildClaudeRuntimeFloorAdvisory(options: ClaudeRuntimeFloorOptions): string | null {
   const settings = loadClaudeRuntimeSettings(options)
   if (!isClaudeCodeConfigured(settings)) return null
+
+  const problem = cliCheckProblem()
+  if (problem) return problem
 
   const probe = probeClaudeRuntime(options)
   if (!probe) return null

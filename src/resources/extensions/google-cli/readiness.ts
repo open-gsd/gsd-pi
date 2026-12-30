@@ -12,16 +12,24 @@
  */
 
 import { createReadinessCache, READINESS_CHECK_INTERVAL_MS, runCliProbe } from "../shared/cli-readiness.js";
+import { resolveExecutablePath } from "../../shared/claude-runtime-floor.js";
+import { cliCheckProblem, noteCheck } from "../../shared/cli-check-folder.js";
 import { isWindowsProgramOnPath } from "../../shared/windows-program-lookup.js";
 
 const RESOLVE_TIMEOUT_MS = 5_000;
 
 async function isCommandInPath(command: string): Promise<boolean> {
 	if (process.platform === "win32") return isWindowsProgramOnPath(command);
+	const note = (answered: boolean) =>
+		command === "gemini" ? noteCheck("google-gemini-cli", "Gemini CLI", answered) : noteCheck("google-antigravity", "Antigravity", answered);
 	try {
 		await runCliProbe("which", [command], RESOLVE_TIMEOUT_MS);
+		note(true);
 		return true;
-	} catch {
+	} catch (error) {
+		// No answer: `which` ended by its time limit, or did not run because of the check folder.
+		const noAnswer = (error as { killed?: boolean }).killed === true || cliCheckProblem() !== undefined;
+		note(!noAnswer || resolveExecutablePath(command) === null);
 		return false;
 	}
 }

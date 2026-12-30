@@ -110,6 +110,7 @@ for (const { provider, mode } of [
         const stdout = [...lines, { type: "assistant", message: { content: [{ type: "text", text: "done" }] } }]
           .map(line => JSON.stringify(line)).join("\n") + "\n";
         return streamViaCursorAgent(model, context, {
+          projectTrusted: true,
           cwd: dir,
           _cursorAgentLookupForTest: { env: { PATH: "C:\\cursor" }, isFile: () => true },
           _cursorAgentRunnerForTest: async () => ({ stdout, stderr: "", code: 0, signal: null }),

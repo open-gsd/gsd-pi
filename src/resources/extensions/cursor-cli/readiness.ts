@@ -11,6 +11,7 @@
 
 import {
 	createReadinessCache,
+	failedProbeOutput,
 	keepEventLoopAlive,
 	READINESS_CHECK_INTERVAL_MS,
 	runCliProbe,
@@ -20,6 +21,8 @@ import {
 	type ProgramInvocation,
 	type WindowsProgramLookup,
 } from "../../shared/windows-program-lookup.js";
+import { resolveExecutablePath } from "../../shared/claude-runtime-floor.js";
+import { noteCheck } from "../../shared/cli-check-folder.js";
 
 const VERSION_TIMEOUT_MS = 5_000;
 const STATUS_TIMEOUT_MS = 10_000;
@@ -97,14 +100,21 @@ function hasCursorApiKey(): boolean {
 	return isCursorAgentApiKeyValue(process.env.CURSOR_API_KEY);
 }
 
+const note = (answered: boolean) => noteCheck("cursor-agent", "Cursor", answered);
+
 async function probeAuth(command: string): Promise<boolean | null> {
+	note(true);
 	if (hasCursorApiKey()) return true;
 
 	try {
 		const out = await spawnCursorAgent(command, ["status"], STATUS_TIMEOUT_MS);
 		debugLog("status output", out.slice(0, 200));
-		return parseCursorAgentStatus(out);
+		const authed = parseCursorAgentStatus(out);
+		note(authed !== null);
+		return authed;
 	} catch (error) {
+		// A program can say "not logged in" and end with an error.
+		note(parseCursorAgentStatus(failedProbeOutput(error)) === false);
 		debugLog("status failed", (error as Error).message?.slice(0, 200));
 	}
 
@@ -130,6 +140,7 @@ interface CursorAgentReadiness {
 async function probeReadiness(previous: CursorAgentReadiness | null): Promise<CursorAgentReadiness> {
 	const command = await findWorkingCommand();
 	if (!command) {
+		note(getCursorAgentCommandCandidates().every((candidate) => resolveExecutablePath(candidate) === null));
 		return { binaryPresent: false, authed: false };
 	}
 

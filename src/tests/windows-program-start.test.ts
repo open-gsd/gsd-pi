@@ -159,7 +159,7 @@ describe("programs that GSD starts on Windows", () => {
 		install("cursor-agent.cmd");
 		const turn = (prompt: string) => {
 			const model = { id: "auto", api: "cursor-stream-json", provider: "cursor-agent" } as never;
-			return streamViaCursorAgent(model, { messages: [{ role: "user", content: prompt }] } as never, { cwd: folder }).result();
+			return streamViaCursorAgent(model, { messages: [{ role: "user", content: prompt }] } as never, { cwd: folder, projectTrusted: true }).result();
 		};
 		await turn("Task 042 is 42% ok ".repeat(200));
 		assert.equal(started.length, 1);

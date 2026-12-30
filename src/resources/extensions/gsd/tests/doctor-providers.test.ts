@@ -1131,7 +1131,7 @@ test("runProviderChecksAsync reports error for required cursor-agent when binary
   rmSync(tmpHome, { recursive: true, force: true });
 });
 
-test("runProviderChecksAsync does not route OpenAI via unauthenticated cursor-agent binary in PATH", async () => {
+for (const answer of ["Not logged in", "try again later"]) test(`runProviderChecksAsync does not route OpenAI via cursor-agent that answers "${answer}"`, async () => {
   clearCursorAgentReadinessCache();
   const repo = realpathSync(mkdtempSync(join(tmpdir(), "gsd-providers-cursor-route-repo-")));
   mkdirSync(join(repo, ".gsd"), { recursive: true });
@@ -1149,7 +1149,7 @@ test("runProviderChecksAsync does not route OpenAI via unauthenticated cursor-ag
   const tmpHome = realpathSync(mkdtempSync(join(tmpdir(), "gsd-providers-cursor-route-home-")));
   const binDir = join(tmpHome, "bin");
   mkdirSync(binDir, { recursive: true });
-  writeFakeCursorAgent(binDir, "Not logged in");
+  writeFakeCursorAgent(binDir, answer);
 
   await withEnvAsync({
     HOME: tmpHome,

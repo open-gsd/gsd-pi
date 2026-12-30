@@ -27,12 +27,14 @@
  * failures (Issue #4997).
  */
 
-import { createReadinessCache, READINESS_CHECK_INTERVAL_MS, runCliProbe } from "../shared/cli-readiness.js";
+import { createReadinessCache, failedProbeOutput, READINESS_CHECK_INTERVAL_MS, runCliProbe } from "../shared/cli-readiness.js";
 import {
 	buildProgramInvocation,
 	type ProgramInvocation,
 	type WindowsProgramLookup,
 } from "../../shared/windows-program-lookup.js";
+import { resolveExecutablePath } from "../../shared/claude-runtime-floor.js";
+import { noteCheck } from "../../shared/cli-check-folder.js";
 
 /**
  * How to start the Claude CLI. On Windows the name is resolved from PATH and
@@ -146,7 +148,12 @@ export function parseAuthStatus(output: string): boolean | null {
 	return null;
 }
 
+const note = (answered: boolean) => noteCheck("claude-code", "Claude Code", answered);
+
 async function probeAuth(command: string): Promise<boolean | null> {
+	note(true);
+	// A program can say "not logged in" and end with an error.
+	let denied = false;
 	// Try --json first (newer CLIs).
 	try {
 		const out = await spawnClaude(command, ["auth", "status", "--json"], AUTH_TIMEOUT_MS);
@@ -154,6 +161,7 @@ async function probeAuth(command: string): Promise<boolean | null> {
 		const parsed = parseAuthStatus(out);
 		if (parsed !== null) return parsed;
 	} catch (error) {
+		denied = parseAuthStatus(failedProbeOutput(error)) === false;
 		debugLog("auth status --json threw:", (error as Error).message?.slice(0, 200));
 	}
 
@@ -161,8 +169,11 @@ async function probeAuth(command: string): Promise<boolean | null> {
 	try {
 		const out = await spawnClaude(command, ["auth", "status"], AUTH_TIMEOUT_MS);
 		debugLog("auth status output:", out.slice(0, 200));
-		return parseAuthStatus(out);
+		const authed = parseAuthStatus(out);
+		note(authed !== null || denied);
+		return authed;
 	} catch (error) {
+		note(denied || parseAuthStatus(failedProbeOutput(error)) === false);
 		debugLog("auth status threw:", (error as Error).message?.slice(0, 200));
 		return null;
 	}
@@ -180,6 +191,7 @@ interface ClaudeReadiness {
 async function probeReadiness(previous: ClaudeReadiness | null): Promise<ClaudeReadiness> {
 	const command = await findWorkingCommand();
 	if (!command) {
+		note(CLAUDE_COMMAND_CANDIDATES.every((candidate) => resolveExecutablePath(candidate) === null));
 		return { binaryPresent: false, authed: false };
 	}
 

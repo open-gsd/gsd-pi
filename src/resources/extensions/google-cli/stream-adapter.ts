@@ -11,6 +11,7 @@ import type {
 	TextContent,
 } from "@gsd/pi-ai";
 import { createAssistantMessageEventStream } from "@gsd/pi-ai";
+import { type ProjectTrustOption, requireTrustedProject } from "../shared/untrusted-project.js";
 import {
 	buildProgramInvocation,
 	type ProgramInvocation,
@@ -334,13 +335,14 @@ function emitError(stream: AssistantMessageEventStream, model: Model<Api>, error
 export function streamViaGoogleCli(
 	model: Model<Api>,
 	context: Context,
-	options?: SimpleStreamOptions,
+	options?: SimpleStreamOptions & ProjectTrustOption,
 ): AssistantMessageEventStream {
 	const stream = createAssistantMessageEventStream();
 	const provider = model.provider as GoogleCliProviderId;
 
 	queueMicrotask(async () => {
 		try {
+			requireTrustedProject(provider === "google-gemini-cli" ? "Gemini CLI" : "Antigravity CLI", options);
 			const prompt = buildGoogleCliPrompt(context);
 			const result = await runCli(buildGoogleCliRunPlan(provider, model.id, prompt), options);
 

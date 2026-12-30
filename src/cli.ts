@@ -1,5 +1,6 @@
 import type {
   DefaultResourceLoader as DefaultResourceLoaderInstance,
+  AuthStorage as AuthStorageInstance,
   ModelRegistry as ModelRegistryInstance,
   PackageCommand,
   SessionManager as SessionManagerInstance,
@@ -21,8 +22,13 @@ import { resolvePrintModeExitCode } from './print-mode-exit.js'
 import { printHelp, printSubcommandHelp } from './help-text.js'
 import { applySecurityOverrides } from './security-overrides.js'
 import { formatModelFallbackNotice, validateConfiguredModel } from './startup-model-validation.js'
-import { migrateAnthropicDefaultToClaudeCode, migrateGeminiCliDefaultToAntigravity } from './provider-migrations.js'
-import { applyModelOverride } from './cli-model-override.js'
+import {
+  migrateAnthropicDefaultToClaudeCode,
+  migrateGeminiCliDefaultToAntigravity,
+  shouldMigrateAnthropicToClaudeCode,
+  shouldMigrateGeminiCliToAntigravity,
+} from './provider-migrations.js'
+import { applyModelOverride, findRequestedModel } from './cli-model-override.js'
 import { savedBedrockProfile } from '@gsd/agent-core/bedrock-profile.js'
 import {
   buildHeadlessCommandArgs,
@@ -757,6 +763,58 @@ async function runHeadlessCommand(headlessArgs: string[]): Promise<never> {
   process.exit(process.exitCode ?? 1)
 }
 
+/** `noModel`: with --model nothing is replaced, and neither that model nor the saved one can run. */
+type StartChoice = { model?: string; thinking?: typeof cliFlags.thinking; noModel?: boolean }
+
+/**
+ * Checks the saved model and says when it was replaced. When a program that could not
+ * be checked is the reason, the settings stay as they are. The replacement is then
+ * returned, to be used for this session like --model and --thinking.
+ */
+async function validateSavedModel(
+  session: Pick<import('@gsd/agent-core').AgentSession, 'model' | 'supportsThinking'>,
+  authStorage: AuthStorageInstance,
+  modelRegistry: ModelRegistryInstance,
+  { settings: settingsManager, saves }: ReturnType<typeof startupModelSettings>,
+  fallbackMessage: string | undefined,
+): Promise<StartChoice> {
+  const { uncheckedProviders, uncheckedProvidersText } = await import('./resources/shared/cli-check-folder.js')
+  const unchecked = uncheckedProviders()
+  const problem = uncheckedProvidersText()
+  const defaultProvider = settingsManager.getDefaultProvider()
+  // Also when the saved model would have moved to that program.
+  const isReason = unchecked.has(defaultProvider ?? '')
+    || (unchecked.has('claude-code') && shouldMigrateAnthropicToClaudeCode({ authStorage, isClaudeCodeReady: true, defaultProvider }))
+    || (unchecked.has('google-antigravity') && shouldMigrateGeminiCliToAntigravity({ authStorage, isAntigravityReady: true, defaultProvider }))
+  if (!isReason) {
+    if (problem) process.stderr.write(`[gsd] ${problem}\n`)
+    const notice = formatModelFallbackNotice(validateConfiguredModel(modelRegistry, settingsManager))
+    if (notice && saves) process.stderr.write(`${notice}\n`)
+    return {}
+  }
+
+  const choice: StartChoice = {}
+  // A session that has its model, or gets it from --model, needs no replacement.
+  if (fallbackMessage && !cliFlags.model) {
+    validateConfiguredModel(modelRegistry, {
+      getDefaultProvider: () => settingsManager.getDefaultProvider(),
+      getDefaultModel: () => settingsManager.getDefaultModel(),
+      getDefaultThinkingLevel: () => settingsManager.getDefaultThinkingLevel(),
+      setDefaultModelAndProvider: (provider, model) => { choice.model = `${provider}/${model}` },
+      // A session that already has a thinking level keeps it.
+      setDefaultThinkingLevel: (level) => { if (!session.supportsThinking()) choice.thinking = level },
+    })
+  }
+  const saved = [defaultProvider, settingsManager.getDefaultModel()].filter(Boolean).join('/')
+  if (cliFlags.model && !findRequestedModel(modelRegistry, cliFlags.model)) {
+    const { provider, id } = session.model ?? {}
+    choice.noModel = !modelRegistry.getAvailable().some((model) => model.provider === provider && model.id === id)
+  }
+  process.stderr.write(`[gsd] ${problem} Your saved choice ${saved} is unchanged${choice.model ? `; this start uses ${choice.model}` : ''}.`
+    + `${choice.noModel ? ` Neither the requested model "${cliFlags.model}" nor the saved one is available.` : ''}\n`)
+  return choice
+}
+
 function flushPendingProviderRegistrations(resourceLoader: DefaultResourceLoaderInstance, modelRegistry: ModelRegistryInstance): void {
   const { runtime } = resourceLoader.getExtensions()
   for (const { name, config } of runtime.pendingProviderRegistrations) {
@@ -901,6 +959,9 @@ if (cliFlags.listModels !== undefined) {
       }
     },
   })
+  const { uncheckedProvidersText } = await import('./resources/shared/cli-check-folder.js')
+  const uncheckedText = uncheckedProvidersText()
+  if (uncheckedText) process.stderr.write(`[gsd] ${uncheckedText}\n`)
   const searchPattern = typeof cliFlags.listModels === 'string' ? cliFlags.listModels : undefined
   await listModels(modelRegistry, { searchPattern })
   process.exit(0)
@@ -992,15 +1053,14 @@ if (isPrintMode) {
   // Validate configured model AFTER extensions have registered their models (#2626).
   // Before this, extension-provided models (e.g. claude-code/*) were not yet in the
   // registry, causing the user's valid choice to be silently overwritten.
-  const modelValidation = validateConfiguredModel(modelRegistry, modelSettings.settings)
-  const modelFallbackNotice = formatModelFallbackNotice(modelValidation)
-  if (modelFallbackNotice && modelSettings.saves) process.stderr.write(`${modelFallbackNotice}\n`)
+  const startChoice = await validateSavedModel(session, authStorage, modelRegistry, modelSettings, modelFallbackMessage)
   await reapplyValidatedModelOnFallback(session, modelRegistry, settingsManager, modelFallbackMessage)
   printExtensionErrors(extensionsResult.errors)
   printExtensionWarnings(extensionsResult.warnings)
 
-  applyModelOverride(session, modelRegistry, cliFlags.model)
-  if (cliFlags.thinking) session.setThinkingLevel(cliFlags.thinking, { persist: false })
+  if (!startChoice.noModel) applyModelOverride(session, modelRegistry, cliFlags.model ?? startChoice.model)
+  const thinking = cliFlags.thinking ?? startChoice.thinking
+  if (thinking) session.setThinkingLevel(thinking, { persist: false })
 
   if (mode === 'rpc') {
     const { runRpcMode } = await loadRpcModeModule()
@@ -1042,11 +1102,18 @@ if (isPrintMode) {
 
   const { runPrintMode } = await loadPrintModeModule()
   printStartupTimings()
-  await runPrintMode(session, {
-    mode: mode as 'text' | 'json',
-    messages: cliFlags.messages,
-    tools,
-  })
+  try {
+    await runPrintMode(session, {
+      mode: mode as 'text' | 'json',
+      messages: cliFlags.messages,
+      tools,
+    })
+  } catch (error) {
+    // The start has said why there is no model. An API key is not what is missing.
+    const { formatNoApiKeyFoundMessage } = await import('@gsd/pi-coding-agent/core/auth-guidance.js')
+    if (startChoice.noModel && (error as Error).message === formatNoApiKeyFoundMessage('unknown')) process.exit(1)
+    throw error
+  }
   // Honor any exit code a slash command or extension handler set during the
   // turn (e.g. a machine-readable verdict for headless orchestrators); default
   // to 0 when none was set.
@@ -1182,15 +1249,14 @@ markStartup('createAgentSession')
 // Validate configured model AFTER extensions have registered their models (#2626).
 // Before this, extension-provided models (e.g. claude-code/*) were not yet in the
 // registry, causing the user's valid choice to be silently overwritten.
-const modelValidation = validateConfiguredModel(modelRegistry, modelSettings.settings)
-const interactiveModelFallbackNotice = formatModelFallbackNotice(modelValidation)
-if (interactiveModelFallbackNotice && modelSettings.saves) process.stderr.write(`${interactiveModelFallbackNotice}\n`)
+const startChoice = await validateSavedModel(session, authStorage, modelRegistry, modelSettings, interactiveFallbackMsg)
 await reapplyValidatedModelOnFallback(session, modelRegistry, settingsManager, interactiveFallbackMsg)
 printExtensionErrors(extensionsResult.errors)
 printExtensionWarnings(extensionsResult.warnings)
 
-applyModelOverride(session, modelRegistry, cliFlags.model)
-if (cliFlags.thinking) session.setThinkingLevel(cliFlags.thinking, { persist: false })
+if (!startChoice.noModel) applyModelOverride(session, modelRegistry, cliFlags.model ?? startChoice.model)
+const startThinking = cliFlags.thinking ?? startChoice.thinking
+if (startThinking) session.setThinkingLevel(startThinking, { persist: false })
 
 // Restore scoped models from settings on startup.
 // The upstream InteractiveMode reads enabledModels from settings when /scoped-models is opened,

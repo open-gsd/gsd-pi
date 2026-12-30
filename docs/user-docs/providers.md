@@ -182,6 +182,22 @@ The setup wizard shows the Cursor Agent option only after GSD can run the CLI an
 
 Built-in Cursor Agent models include `composer-2.5`, `claude-sonnet-4-6`, `claude-opus-4-7`, `gpt-5.5`, `gemini-2.5-pro`, and `grok-4`.
 
+### Cursor, Gemini CLI and Antigravity need a trusted project
+
+`cursor-agent`, `gemini` and `agy` read the files of the project folder by themselves, for example their own settings, and GSD cannot turn that off. So GSD starts them for a turn only in a project that you have trusted. In any other project the turn ends with this error, and `gsd -p`, JSON, RPC and headless runs report a failure:
+
+```text
+Cursor does not start in a folder that you have not trusted. To allow it for one run, put --approve before the command: gsd --approve, or gsd --approve headless ...
+```
+
+This error does not change your saved model. The models of a program that GSD can confirm is ready stay in the list. To use one of these programs, trust the project, or choose another provider with `/model`.
+
+GSD also asks these programs and Claude Code for their version and sign-in. In a project that you have not trusted, and in `gsd update`, it does this in its own folder `~/.gsd/cli-checks`, which is only for your user. GSD does not use that folder when it is a link, when GSD cannot write to it, or when it is inside the project where you started `gsd`. Your home folder and the folders above it do not count as a project here.
+
+When a check cannot run or gives no clear answer, GSD says so in one line. That program then counts as not signed in: its models are not offered at this start. If your saved model needs that program, GSD uses another available model for this session, as if you had given it with `--model`. This automatic replacement of the model and the thinking level is not saved, so GSD uses your saved choice again when the check works. What you choose yourself in that session is saved as always. If you give a model with `--model`, GSD does not use such a replacement: your model runs. If that model is not available either, GSD says so, and `gsd -p` ends with exit code 1. Other repairs of a saved model, for example of a model that was removed, are made and saved as always, also with `--model`.
+
+For these checks GSD sets the variable `PWD` to its own folder and removes `OLDPWD`, `INIT_CWD` and `GSD_PROJECT_ROOT`.
+
 ### OpenAI
 
 ```bash

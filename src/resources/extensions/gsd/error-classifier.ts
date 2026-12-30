@@ -10,6 +10,7 @@
  * @see https://github.com/open-gsd/gsd-pi/issues/2577
  */
 
+import { FOLDER_NOT_TRUSTED } from "@opengsd/contracts";
 import { TOOL_SURFACE_NOT_READY, isTerminalToolSurfaceError } from "./tool-surface-readiness.js";
 
 // ── ErrorClass discriminated union ──────────────────────────────────────────
@@ -157,6 +158,9 @@ const UNSUPPORTED_MODEL_SCOPE_RE = /\b(?:account|plan|tier|subscription)\b/i;
  *  8. Unknown
  */
 export function classifyError(errorMsg: string, retryAfterMs?: number): ErrorClass {
+  // GSD did not start the program. A retry or another model does not change the answer.
+  if (errorMsg.includes(FOLDER_NOT_TRUSTED)) return { kind: "permanent" };
+
   // Tool-schema overload from repeated invalid tool args in preparation phase.
   // Checked early to prevent misclassification as unknown/provider error.
   if (TOOL_SCHEMA_RE.test(errorMsg)) {

@@ -19,7 +19,7 @@ import { resolve } from 'node:path'
 import { ChildProcess } from 'node:child_process'
 
 import { RpcClient } from '@gsd/agent-modes/modes/rpc/rpc-client.js'
-import { REFUSED_CALL_REASON } from '@opengsd/contracts'
+import { FOLDER_NOT_TRUSTED, REFUSED_CALL_REASON } from '@opengsd/contracts'
 import { SessionManager } from '@gsd/pi-coding-agent'
 import type { SessionInfo } from '@gsd/pi-coding-agent'
 import { otherRoutesHint } from '@gsd/agent-core/named-provider.js'
@@ -416,6 +416,26 @@ export async function runHeadless(options: HeadlessOptions, trustFlags: TrustFla
   }
 }
 
+/** How long a multi-turn command may report its own outcome after a refused turn. */
+const REFUSAL_OUTCOME_WAIT_MS = 10_000
+
+/**
+ * The error text of a turn that GSD refused because the project has no yes: the
+ * turn ended as an error, and the text has the mark. The failed message comes
+ * first. `agent_end` and, with protocol v2, `execution_complete` repeat it.
+ */
+function folderRefusal(event: Record<string, unknown>): string | undefined {
+  let reason: unknown
+  if (event.type === 'execution_complete') {
+    if (event.status === 'error') reason = event.reason
+  } else {
+    const messages = event.type === 'message_end' ? [event.message] : event.type === 'agent_end' && Array.isArray(event.messages) ? event.messages : []
+    const last = [...messages].reverse().find((message) => message?.role === 'assistant')
+    if (last?.stopReason === 'error') reason = last.errorMessage
+  }
+  return typeof reason === 'string' && reason.includes(FOLDER_NOT_TRUSTED) ? reason : undefined
+}
+
 async function runHeadlessOnce(options: HeadlessOptions, restartCount: number, trustFlags: TrustFlags): Promise<{ exitCode: number; interrupted: boolean; refusedCallStop?: boolean; totalEvents: number; toolCallCount: number; recentEvents: TrackedEvent[]; status: string }> {
   let interrupted = false
   const startTime = Date.now()
@@ -625,6 +645,9 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number, t
   let blocked = false
   let completed = false
   let refusedCallStop = false
+  // The error text of a turn that GSD refused because the project has no yes.
+  let refusedFolder: string | undefined
+  let refusalTimer: ReturnType<typeof setTimeout> | undefined
   let exitCode = 0
   let milestoneReady = false  // tracks "Milestone X ready." for auto-chaining
   const recentEvents: TrackedEvent[] = []
@@ -816,6 +839,13 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number, t
     }
     trackEvent(eventObj)
 
+    // Say it once, as soon as it is known.
+    const refusal = folderRefusal(eventObj)
+    if (refusal && !refusedFolder) {
+      refusedFolder = refusal
+      process.stderr.write(`[headless] ${refusal}\n`)
+    }
+
     const eventType = String(eventObj.type ?? '')
     if (isQuickTask && !quickTaskMetadata && eventType === 'extension_ui_request' && eventObj.method === 'notify') {
       quickTaskMetadata = parseQuickTaskNotification(String(eventObj.message ?? ''))
@@ -980,7 +1010,9 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number, t
       }
 
       const streamOpen = !!options.verbose && (inTextBlock || inThinkingBlock)
-      const output = formatProgressOutput(eventObj, ctx, streamOpen)
+      let output = formatProgressOutput(eventObj, ctx, streamOpen)
+      // The pause notice of auto mode repeats the text.
+      if (output && refusedFolder) output = output.replaceAll(refusedFolder, 'see the reason above')
       if (output) {
         process.stderr.write(output)
         if (streamOpen) {
@@ -988,6 +1020,22 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number, t
           inThinkingBlock = false
         }
       }
+    }
+
+    // Later turns are refused too, so no other result can follow. A command with
+    // several turns still saves its state and reports a typed outcome: give it time
+    // for that. Its pause notice comes before that and does not end the run then.
+    const waitsForOutcome = refusedFolder !== undefined && isMultiTurnCommand
+    if (refusedFolder && !completed) {
+      const end = () => {
+        if (completed) return
+        refusedCallStop = true
+        completed = true
+        exitCode = blocked ? EXIT_BLOCKED : EXIT_ERROR
+        resolveCompletion()
+      }
+      if (waitsForOutcome) refusalTimer ??= setTimeout(end, REFUSAL_OUTCOME_WAIT_MS)
+      else if (refusal && eventType !== 'message_end') return end()
     }
 
     // Multi-turn commands normally wait for a workflow outcome. A repeated
@@ -1029,7 +1077,7 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number, t
       if (isBlockedNotification(eventObj)) {
         blocked = true
       }
-      if (isTerminalNotification(eventObj)) {
+      if (isTerminalNotification(eventObj) && !waitsForOutcome) {
         const reason = getCommandBlockContent(eventObj)
         if (reason && !completed && !options.json) process.stderr.write(`${reason}\n`)
         completed = true
@@ -1053,7 +1101,7 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number, t
         milestoneReady = true
       }
 
-      if (isTerminalNotification(eventObj)) {
+      if (isTerminalNotification(eventObj) && !waitsForOutcome) {
         completed = true
       }
 
@@ -1171,10 +1219,11 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number, t
     process.stderr.write('[headless] Warning: v2 init failed, falling back to v1 string-matching\n')
   }
 
-  // The RPC child chose the startup profile. Its stderr is otherwise buffered.
+  // The RPC child chose the startup profile and checked the providers. Its stderr is otherwise buffered.
   for (const line of client.getStderr().split(/\r?\n/)) {
-    if (line.startsWith('[gsd] Bedrock profile for ') || line.startsWith('[gsd] Bedrock: ')) {
-      process.stderr.write(`${line}\n`)
+    if (line.startsWith('[gsd] Bedrock profile for ') || line.startsWith('[gsd] Bedrock: ') || line.startsWith('[gsd] Could not check ')) {
+      // --model is applied below, so the child's own replacement is not what runs.
+      process.stderr.write(`${options.model ? line.replace(/; this start uses .*$/, '.') : line}\n`)
     }
   }
   clientStarted = true
@@ -1344,7 +1393,7 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number, t
     ? isMilestoneExecutableInDb(process.cwd(), { changedSince: preRunMilestoneSnapshot })
     : false
   const shouldChainAuto =
-    isNewMilestone && options.auto && !blocked && exitCode === EXIT_SUCCESS &&
+    isNewMilestone && options.auto && !blocked && !refusedFolder && exitCode === EXIT_SUCCESS &&
     (milestoneReady || dbMilestoneReady)
   if (shouldChainAuto) {
     if (!options.json) {
@@ -1379,9 +1428,13 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number, t
     }
   }
 
+  // Whatever ended the run, a refused turn is a failure.
+  if (refusedFolder && exitCode === EXIT_SUCCESS) exitCode = EXIT_ERROR
+
   // Cleanup
   if (timeoutTimer) clearTimeout(timeoutTimer)
   if (idleTimer) clearTimeout(idleTimer)
+  if (refusalTimer) clearTimeout(refusalTimer)
   pendingResponseTimers.forEach((timer) => clearTimeout(timer))
   pendingResponseTimers.clear()
   stopSupervisedReader?.()
@@ -1438,7 +1491,9 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number, t
   const duration = ((Date.now() - startTime) / 1000).toFixed(1)
   const status = classifyHeadlessFinalStatus({ blocked, exitCode, timedOut, recentEvents })
 
-  if (refusedCallStop) process.stderr.write(`[headless] ${REFUSED_CALL_REASON}\n`)
+  if (refusedCallStop && !refusedFolder) {
+    process.stderr.write(`[headless] ${REFUSED_CALL_REASON}\n`)
+  }
   process.stderr.write(`[headless] Status: ${status}\n`)
   process.stderr.write(`[headless] Duration: ${duration}s\n`)
   process.stderr.write(`[headless] Events: ${totalEvents} total, ${toolCallCount} tool calls\n`)
@@ -1458,8 +1513,8 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number, t
     }
   }
 
-  // On failure, print last 5 events for diagnostics
-  if (exitCode !== 0) {
+  // On failure, print last 5 events for diagnostics. A refused turn has its reason already.
+  if (exitCode !== 0 && !refusedFolder) {
     const lastFive = recentEvents.slice(-5)
     if (lastFive.length > 0) {
       process.stderr.write('[headless] Last events:\n')
@@ -1476,5 +1531,5 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number, t
     process.stderr.write('', () => { clearTimeout(deadline); resolve() })
   })
 
-  return { exitCode, interrupted, refusedCallStop, totalEvents, toolCallCount, recentEvents: [...recentEvents], status }
+  return { exitCode, interrupted, refusedCallStop: refusedCallStop || refusedFolder !== undefined, totalEvents, toolCallCount, recentEvents: [...recentEvents], status }
 }

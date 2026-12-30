@@ -5,6 +5,7 @@
  * answer of the process, the permissions of the session and the texts for the user.
  */
 import { existsSync } from "node:fs";
+import { FOLDER_NOT_TRUSTED } from "@opengsd/contracts";
 
 let projectTrusted = false;
 
@@ -125,7 +126,7 @@ export function managedMcpRefusal(gsdPhase: string | undefined, sentence?: strin
 	return [
 		"Claude Code does not start here.",
 		...(sentence ? [`It says: "${sentence}".`] : []),
-		"The managed Claude setup of this computer cannot run with the limits that GSD uses in a folder that you have not trusted.",
+		`The managed Claude setup of this computer cannot run with the limits that GSD uses ${FOLDER_NOT_TRUSTED}.`,
 		gsdPhase
 			? "GSD workflow steps cannot use Claude Code on this computer. Choose another provider with /gsd model."
 			: HOW_TO_TRUST,

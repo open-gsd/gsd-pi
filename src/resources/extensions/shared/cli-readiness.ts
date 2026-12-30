@@ -20,6 +20,7 @@
  */
 
 import { execFile } from "node:child_process";
+import { cliCheckOptions } from "../../shared/cli-check-folder.js";
 
 export const READINESS_CHECK_INTERVAL_MS = 30_000;
 
@@ -29,6 +30,9 @@ export const READINESS_CHECK_INTERVAL_MS = 30_000;
  * Mirrors the `execFileSync(command, args, { timeout, stdio: "pipe" })` calls
  * it replaces: resolves with stdout, rejects on spawn failure, non-zero exit
  * or timeout. No shell is involved, so DEP0190 cannot fire.
+ *
+ * Without a yes for the project the child starts in GSD's check folder. When that
+ * folder cannot be used, no child starts and the promise rejects.
  *
  * The child is unref'd: a background refresh must never keep the process
  * alive on exit. Code that awaits a probe wraps it in keepEventLoopAlive().
@@ -41,8 +45,8 @@ export function runCliProbe(
 ): Promise<string> {
 	return new Promise((resolve, reject) => {
 		try {
-			const child = execFile(command, args, { ...options, timeout: timeoutMs, encoding: "utf8" }, (error, stdout) => {
-				if (error) reject(error);
+			const child = execFile(command, args, { ...options, ...cliCheckOptions(), timeout: timeoutMs, encoding: "utf8" }, (error, stdout, stderr) => {
+				if (error) reject(Object.assign(error, { output: `${stdout}\n${stderr}` }));
 				else resolve(stdout);
 			});
 			// execFileSync handed the child an already-closed stdin; keep that so
@@ -55,6 +59,11 @@ export function runCliProbe(
 			reject(error);
 		}
 	});
+}
+
+/** What a program printed before its check failed. A program can say "not logged in" and end with an error. */
+export function failedProbeOutput(error: unknown): string {
+	return (error as { output?: string }).output ?? "";
 }
 
 /**

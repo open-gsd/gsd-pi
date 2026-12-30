@@ -15,6 +15,7 @@ import { createAssistantMessageEventStream } from "@gsd/pi-ai";
 import { blockedBashWriteReason, blockedWriteReason } from "../gsd/write-intercept.js";
 import { gsdToolBaseName, isCursorBridgedGsdTool } from "./bridged-tools.js";
 import type { ProgramInvocation, WindowsProgramLookup } from "../../shared/windows-program-lookup.js";
+import { type ProjectTrustOption, requireTrustedProject } from "../shared/untrusted-project.js";
 import { buildCursorAgentSpawnInvocation } from "./readiness.js";
 
 interface CursorAgentRunResult {
@@ -28,7 +29,7 @@ export type CursorAgentLineHandler = (line: string) => void;
 
 export type CursorAgentRunPlan = ProgramInvocation;
 
-export interface CursorAgentStreamOptions extends SimpleStreamOptions {
+export interface CursorAgentStreamOptions extends SimpleStreamOptions, ProjectTrustOption {
 	_cursorAgentRunnerForTest?: (
 		plan: CursorAgentRunPlan,
 		options: SimpleStreamOptions | undefined,
@@ -459,6 +460,7 @@ export function streamViaCursorAgent(
 
 	queueMicrotask(async () => {
 		try {
+			requireTrustedProject("Cursor", options);
 			const cwd = options?.cwd || process.cwd();
 			const prompt = buildCursorPrompt(context);
 			const plan = buildCursorAgentRunPlan(model.id, prompt, cwd, process.platform, options?._cursorAgentLookupForTest);

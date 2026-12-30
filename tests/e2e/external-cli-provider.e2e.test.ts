@@ -85,7 +85,7 @@ Verification:
 if (linux) test("Cursor Agent text consumes an already completed Bash call once", async t => {
 	const { project, run, check } = await externalCli(t);
 	t.after(() => removeFixture(t, project));
-	const result = await run(["--model", "cursor-agent/composer-2.5", "-p", prompt]);
+	const result = await run(["--approve", "--model", "cursor-agent/composer-2.5", "-p", prompt]);
 	check("Cursor");
 	assert.equal(result.code, 0, result.stderr.slice(-800));
 	assert.equal(result.stdout.trim(), answer);

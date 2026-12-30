@@ -55,6 +55,7 @@ test("streamViaCursorAgent gives the runner the program that the lookup found on
 	simulateWindows(t);
 	const commands: string[] = [];
 	const stream = streamViaCursorAgent(model, context, {
+		projectTrusted: true,
 		cwd: "/tmp/project",
 		_cursorAgentLookupForTest: { ...installedOnWindows, isFile: (path) => path.endsWith(".exe") },
 		_cursorAgentRunnerForTest: async (plan) => {
@@ -69,6 +70,7 @@ test("streamViaCursorAgent gives the runner the program that the lookup found on
 test("streamViaCursorAgent looks on PATH when no lookup is given", async (t) => {
 	simulateWindows(t);
 	const result = await streamViaCursorAgent(model, context, {
+		projectTrusted: true,
 		cwd: "/tmp/project",
 		_cursorAgentRunnerForTest: async () => assert.fail("nothing to run"),
 	}).result();
@@ -163,6 +165,7 @@ test("streamViaCursorAgent does not prepend the prompt echo to assistant text", 
 		'{"type":"result","subtype":"success","is_error":false,"result":"hi","session_id":"s1","usage":{"inputTokens":3,"outputTokens":4}}',
 	];
 	const stream = streamViaCursorAgent(model, context, {
+		projectTrusted: true,
 		_cursorAgentLookupForTest: installedOnWindows,
 		_cursorAgentRunnerForTest: async () => ({ stdout: `${lines.join("\n")}\n`, stderr: "", code: 0, signal: null }),
 	});
@@ -199,6 +202,7 @@ test("RPC v2 message_update/message_end expose only assistant text from cursor-a
 		undefined,
 		(_model, llmContext) =>
 			streamViaCursorAgent(model, llmContext, {
+				projectTrusted: true,
 				_cursorAgentLookupForTest: installedOnWindows,
 				_cursorAgentRunnerForTest: async () => ({
 					stdout: `${lines.join("\n")}\n`,
@@ -261,6 +265,7 @@ test("streamViaCursorAgent does not surface Cursor-owned nested tool events as l
 		'{"type":"assistant","message":{"content":[{"type":"text","text":"Done."}]}}',
 	];
 	const stream = streamViaCursorAgent(model, context, {
+		projectTrusted: true,
 		_cursorAgentLookupForTest: installedOnWindows,
 		_cursorAgentRunnerForTest: async () => ({ stdout: `${lines.join("\n")}\n`, stderr: "", code: 0, signal: null }),
 	});
@@ -280,6 +285,7 @@ test("streamViaCursorAgent does not surface Cursor-owned nested tool events as l
 test("streamViaCursorAgent emits complete stdout lines before cursor-agent exits", async () => {
 	let releaseRunner: (() => void) | undefined;
 	const stream = streamViaCursorAgent(model, context, {
+		projectTrusted: true,
 		_cursorAgentLookupForTest: installedOnWindows,
 		_cursorAgentRunnerForTest: async (_plan, _options, onLine) => {
 			onLine('{"type":"assistant","message":{"content":[{"type":"text","text":"Live"}]}}');
@@ -320,6 +326,7 @@ test("streamViaCursorAgent turns NDJSON into assistant events with external tool
 		'{"type":"result","usage":{"input_tokens":3,"output_tokens":4}}',
 	];
 	const stream = streamViaCursorAgent(model, context, {
+		projectTrusted: true,
 		_cursorAgentLookupForTest: installedOnWindows,
 		_cursorAgentRunnerForTest: async () => ({ stdout: `${lines.join("\n")}\n`, stderr: "", code: 0, signal: null }),
 	});
@@ -347,6 +354,7 @@ test("streamViaCursorAgent turns NDJSON into assistant events with external tool
 
 async function streamToolLines(lines: string[]) {
 	const stream = streamViaCursorAgent(model, context, {
+		projectTrusted: true,
 		_cursorAgentLookupForTest: installedOnWindows,
 		_cursorAgentRunnerForTest: async () => ({ stdout: `${lines.join("\n")}\n`, stderr: "", code: 0, signal: null }),
 	});
@@ -415,6 +423,7 @@ test("cursor adapter bridges a streamed gsd_task_complete envelope for local hos
 		'{"type":"assistant","message":{"content":[{"type":"text","text":"call>{\\"name\\":\\"gsd_task_complete\\",\\"arguments\\":{\\"milestoneId\\":\\"M001\\",\\"sliceId\\":\\"S01\\",\\"taskId\\":\\"T03\\"}}</gsd_tool_call>"}]}}',
 	];
 	const stream = streamViaCursorAgent(model, context, {
+		projectTrusted: true,
 		_cursorAgentLookupForTest: installedOnWindows,
 		_cursorAgentRunnerForTest: async () => ({ stdout: `${lines.join("\n")}\n`, stderr: "", code: 0, signal: null }),
 	});
@@ -438,6 +447,7 @@ test("cursor adapter bridges a streamed gsd_task_complete envelope for local hos
 test("cursor adapter bridges gsd_task_recovery_resume envelopes (#1764)", async () => {
 	const line = '{"type":"assistant","message":{"content":[{"type":"text","text":"<gsd_tool_call>{\\"name\\":\\"gsd_task_recovery_resume\\",\\"arguments\\":{\\"recoveryActionId\\":\\"R001\\",\\"repairSummary\\":\\"Fixed\\",\\"evidence\\":{\\"tests\\":[\\"pass\\"]}}}</gsd_tool_call>"}]}}';
 	const stream = streamViaCursorAgent(model, context, {
+		projectTrusted: true,
 		_cursorAgentLookupForTest: installedOnWindows,
 		_cursorAgentRunnerForTest: async () => ({ stdout: `${line}\n`, stderr: "", code: 0, signal: null }),
 	});
@@ -481,6 +491,7 @@ test("cursor lifecycle envelope executes gsd_task_complete through the host agen
 		{ model, convertToLlm: (messages) => messages as Message[] },
 		undefined,
 		(_model, llmContext) => streamViaCursorAgent(model, llmContext, {
+			projectTrusted: true,
 			_cursorAgentLookupForTest: installedOnWindows,
 			_cursorAgentRunnerForTest: async () => ({
 				stdout: '{"type":"assistant","message":{"content":[{"type":"text","text":"<gsd_tool_call>{\\"name\\":\\"gsd_task_complete\\",\\"arguments\\":{\\"milestoneId\\":\\"M001\\",\\"sliceId\\":\\"S01\\",\\"taskId\\":\\"T03\\"}}</gsd_tool_call>"}]}}\n',
@@ -502,6 +513,7 @@ test("cursor adapter refuses unbridged GSD tool calls (#1764)", async () => {
 		'{"type":"tool_call","id":"tool_1","name":"gsd_exec","input":{"command":"ls"}}',
 	];
 	const stream = streamViaCursorAgent(model, context, {
+		projectTrusted: true,
 		_cursorAgentLookupForTest: installedOnWindows,
 		_cursorAgentRunnerForTest: async () => ({ stdout: `${lines.join("\n")}\n`, stderr: "", code: 0, signal: null }),
 	});

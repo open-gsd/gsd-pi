@@ -336,7 +336,9 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 				if (!cli?.streamSimple || !modelRegistry.isProviderRequestReady(model.provider)) {
 					throw new Error(`CLI provider is unavailable: ${model.provider}`);
 				}
-				return cli.streamSimple(model, context, options);
+				// The provider starts a program, which can read the project by itself.
+				const cliOptions = { ...options, projectTrusted: settingsManager.isProjectTrusted() };
+				return cli.streamSimple(model, context, cliOptions);
 			}
 			const auth = await modelRegistry.getApiKeyAndHeaders(model);
 			if (!auth.ok) {

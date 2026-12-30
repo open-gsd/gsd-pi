@@ -18,6 +18,7 @@ import {
 } from "../resources/extensions/cursor-cli/readiness.ts";
 import { clearGoogleCliReadinessCache, settleGeminiCliReadiness } from "../resources/extensions/google-cli/readiness.ts";
 import { resolveGsdBrowserMcpLaunchConfig } from "../resources/extensions/shared/gsd-browser-cli.ts";
+import { decideProjectTrust } from "../resources/shared/project-trust.ts";
 
 const NAMES = ["claude.cmd", "cursor-agent.cmd", "gemini.cmd", "gsd-browser.cmd"];
 const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
@@ -26,21 +27,30 @@ const patchable = childProcess as unknown as Record<"execFile", unknown>;
 describe("helper programs on Windows", () => {
 	const originalExecFile = patchable.execFile;
 	const originalCwd = process.cwd();
-	const saved = { PATH: process.env.PATH, ComSpec: process.env.ComSpec, CURSOR_API_KEY: process.env.CURSOR_API_KEY };
+	const saved = { PATH: process.env.PATH, ComSpec: process.env.ComSpec, CURSOR_API_KEY: process.env.CURSOR_API_KEY, GSD_HOME: process.env.GSD_HOME };
 	let started: string[];
+	let folders: Set<string | undefined>;
+	let variables: Set<string>;
 	let folder: string;
+	let project: string;
 	let tools: string;
 
 	beforeEach(() => {
 		folder = realpathSync(mkdtempSync(join(tmpdir(), "helper-program-start-")));
 		tools = platform.value === "win32" ? join(folder, "tools") : "C:\\tools";
-		process.chdir(folder);
+		project = join(folder, "project");
+		mkdirSync(project);
+		process.chdir(project);
 		// Same names in the current folder: they are no PATH entry.
 		for (const name of NAMES) writeFileSync(name, "");
 
 		started = [];
-		patchable.execFile = (command: string, args: string[], _options: unknown, done: (error: Error) => void) => {
+		folders = new Set();
+		variables = new Set();
+		patchable.execFile = (command: string, args: string[], options: { cwd?: string; env?: NodeJS.ProcessEnv }, done: (error: Error) => void) => {
 			started.push([command, ...args].join(" "));
+			folders.add(options.cwd);
+			for (const [name, value] of Object.entries(options.env ?? {})) if (value === project) variables.add(name);
 			queueMicrotask(() => done(new Error("recorded")));
 			return { unref() {} };
 		};
@@ -48,6 +58,7 @@ describe("helper programs on Windows", () => {
 		Object.defineProperty(process, "platform", { ...platform, value: "win32" });
 		process.env.PATH = `;.;"${tools}"`;
 		process.env.ComSpec = "C:\\Windows\\System32\\cmd.exe";
+		process.env.GSD_HOME = join(folder, "gsd-home");
 		delete process.env.CURSOR_API_KEY;
 		clearCaches();
 	});
@@ -98,6 +109,28 @@ describe("helper programs on Windows", () => {
 		assert.ok(started.length >= 3);
 		const expected = [claude, cursor].map((path) => `C:\\Windows\\System32\\cmd.exe /d /e:on /v:off /s /c ""${path}" --version"`);
 		assert.deepEqual([...new Set(started)], expected);
+		assert.deepEqual([...folders], [join(folder, "gsd-home", "cli-checks")]);
+	});
+
+	test("the environment of a probe does not name the project, whatever the letter case", async (t) => {
+		install("claude.cmd");
+		install("cursor-agent.cmd");
+		const names = ["Pwd", "Init_Cwd", "oldpwd", "GSD_Project_Root", "INIT_CWD", "OLDPWD", "GSD_PROJECT_ROOT"];
+		t.after(() => { for (const name of names) delete process.env[name]; });
+		for (const name of names) process.env[name] = project;
+		await settleClaudeCodeReadiness();
+		await isClaudeBinaryInstalled();
+		await settleCursorAgentReadiness();
+		assert.ok(started.length >= 3);
+		assert.deepEqual([...variables], []);
+	});
+
+	test("with a yes for the project the probes start in the project", async () => {
+		install("cursor-agent.cmd");
+		mkdirSync(join(project, ".gsd"));
+		decideProjectTrust({ folder: project, agentDir: join(folder, "gsd-home", "agent"), flag: true });
+		await settleCursorAgentReadiness();
+		assert.deepEqual([...folders], [undefined]);
 	});
 
 	test("the Gemini CLI is ready when it is on PATH", async () => {

@@ -425,6 +425,10 @@ export const REFUSED_CALL_STOP = Symbol.for("gsd.refusedCallStop");
 export const REFUSED_CALL_REASON =
 	"GSD ended this turn after refusing the same tool call in at least three responses.";
 
+// Part of the error text when GSD does not start a program because the project
+// has no yes. The text itself is the mark, so it also works across RPC.
+export const FOLDER_NOT_TRUSTED = "in a folder that you have not trusted";
+
 export interface RpcExecutionCompleteEvent {
 	type: "execution_complete";
 	runId: string;
