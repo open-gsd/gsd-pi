@@ -23,6 +23,7 @@ import {
   writeFileSync,
   rmSync,
   realpathSync,
+  symlinkSync,
 } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -175,5 +176,35 @@ describe("merge cwd restore (#2929)", () => {
       !filesInSquash.includes("dirty-from-m020.txt"),
       "dirty-from-m020.txt should NOT be in the squash merge commit",
     );
+  });
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // Test 3: cwd and project root are two paths to the same folder (#3633)
+  // ─────────────────────────────────────────────────────────────────────────
+
+  test("branch mode merges when the project root is another path to cwd", (t) => {
+    run("git checkout -b milestone/M010", repo);
+    writeFileSync(join(repo, "m010.ts"), "export const m010 = true;\n");
+    run("git add .", repo);
+    run('git commit -m "M010 work"', repo);
+    run("git checkout main", repo);
+    writeFileSync(join(repo, "main.ts"), "export const main = true;\n");
+    run("git add .", repo);
+    run('git commit -m "main moves on"', repo);
+    run("git checkout milestone/M010", repo);
+    seedCanonicalMergeReadyMilestone(repo, "M010");
+
+    const link = `${repo}-link`;
+    symlinkSync(repo, link, "junction");
+    t.after(() => rmSync(link, { recursive: true, force: true }));
+    process.chdir(repo);
+
+    const result = mergeMilestoneToMain(link, "M010", makeRoadmap("M010", "Second path"));
+
+    assert.equal(result.codeFilesChanged, true);
+    assert.equal(run("git branch --show-current", repo), "main");
+    assert.equal(run("git show main:m010.ts", repo), "export const m010 = true;");
+    assert.equal(run("git show main:main.ts", repo), "export const main = true;");
+    assert.equal(run("git branch --list milestone/M010", repo), "", "the merged milestone branch is removed");
   });
 });

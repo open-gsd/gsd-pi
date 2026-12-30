@@ -12,6 +12,7 @@ import {
   nativeIsAncestor,
   nativeUpdateRef,
 } from "./native-git-bridge.js";
+import { isSamePath } from "./safe-path.js";
 
 export type MilestoneBranchHeadReconciliationResult =
   | { checked: false; updated: false; reason: "not-worktree" | "lookup-failed" }
@@ -30,7 +31,9 @@ export function reconcileMilestoneBranchHead(
 ): MilestoneBranchHeadReconciliationResult {
   const { projectRoot, worktreeCwd, milestoneBranch, previousCwd } = request;
 
-  if (worktreeCwd === projectRoot) {
+  // Compare the folders, not the strings: cwd can name the project root through
+  // a link, in another letter case or with other separators (#3633).
+  if (worktreeCwd === projectRoot || isSamePath(worktreeCwd, projectRoot)) {
     return { checked: false, updated: false, reason: "not-worktree" };
   }
 

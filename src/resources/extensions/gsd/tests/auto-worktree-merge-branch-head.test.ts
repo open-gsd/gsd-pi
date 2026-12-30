@@ -2,7 +2,7 @@
 
 import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, test } from "node:test";
@@ -50,6 +50,31 @@ function createRepoWithMilestoneWorktree(): { repo: string; worktree: string; br
   git(worktree, ["config", "user.email", "test@example.invalid"]);
   git(worktree, ["config", "user.name", "Test"]);
   return { repo, worktree, branch };
+}
+
+/** A project in branch isolation: main is checked out and has moved on since the milestone branch was cut. */
+function createBranchModeRepo(milestoneCommits: boolean): { repo: string; branch: string; branchHead: string } {
+  const repo = realpathSync(mkdtempSync(join(tmpdir(), "gsd-branch-head-")));
+  cleanupPaths.push(repo);
+  git(repo, ["init", "-b", "main"]);
+  git(repo, ["config", "user.email", "test@example.invalid"]);
+  git(repo, ["config", "user.name", "Test"]);
+  commitFile(repo, "README.md", "base\n", "initial");
+  const branch = "milestone/M001";
+  git(repo, ["checkout", "-b", branch]);
+  if (milestoneCommits) commitFile(repo, "feature.txt", "milestone\n", "milestone work");
+  const branchHead = git(repo, ["rev-parse", branch]);
+  git(repo, ["checkout", "main"]);
+  commitFile(repo, "main.txt", "main\n", "main side");
+  return { repo, branch, branchHead };
+}
+
+/** A second path to the same folder. A junction needs no extra rights on Windows. */
+function linkTo(folder: string): string {
+  const link = `${folder}-link`;
+  symlinkSync(folder, link, "junction");
+  cleanupPaths.unshift(link);
+  return link;
 }
 
 describe("reconcileMilestoneBranchHead", () => {
@@ -114,5 +139,45 @@ describe("reconcileMilestoneBranchHead", () => {
       updated: false,
       reason: "not-worktree",
     });
+  });
+
+  test("skips reconciliation when cwd is the project root under another path (#3633)", () => {
+    const { repo, branch } = createBranchModeRepo(true);
+    const link = linkTo(repo);
+
+    for (const [projectRoot, worktreeCwd] of [[link, repo], [repo, link]]) {
+      assert.deepEqual(
+        reconcileMilestoneBranchHead({ projectRoot, worktreeCwd, milestoneBranch: branch, previousCwd: worktreeCwd }),
+        { checked: false, updated: false, reason: "not-worktree" },
+      );
+    }
+  });
+
+  test("leaves the milestone branch in place when main is ahead and cwd is the project root under another path (#3633)", () => {
+    const { repo, branch, branchHead } = createBranchModeRepo(false);
+
+    reconcileMilestoneBranchHead({
+      projectRoot: linkTo(repo),
+      worktreeCwd: repo,
+      milestoneBranch: branch,
+      previousCwd: repo,
+    });
+
+    assert.equal(git(repo, ["rev-parse", branch]), branchHead, "the milestone branch must not move to main");
+  });
+
+  test("skips reconciliation for other Windows spellings of the project root (#3633)", {
+    skip: process.platform !== "win32" && "drive letters and separators are Windows-only",
+  }, () => {
+    const { repo, branch } = createBranchModeRepo(true);
+    const otherDriveCase = repo[0] === repo[0].toLowerCase() ? repo[0].toUpperCase() : repo[0].toLowerCase();
+
+    for (const projectRoot of [otherDriveCase + repo.slice(1), repo.toLowerCase(), repo.replaceAll("\\", "/"), `${repo}\\`]) {
+      assert.deepEqual(
+        reconcileMilestoneBranchHead({ projectRoot, worktreeCwd: repo, milestoneBranch: branch, previousCwd: repo }),
+        { checked: false, updated: false, reason: "not-worktree" },
+        projectRoot,
+      );
+    }
   });
 });
