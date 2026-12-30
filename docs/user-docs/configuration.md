@@ -895,7 +895,6 @@ Git behavior configuration. All fields optional:
 ```yaml
 git:
   auto_push: false            # push commits to remote after committing
-  push_branches: false        # push milestone branch to remote
   remote: origin              # git remote name
   snapshots: true             # WIP snapshot commits during long tasks
   main_branch: main           # primary branch name
@@ -904,14 +903,13 @@ git:
   manage_gitignore: true      # set false to prevent GSD from modifying .gitignore
   worktree_post_create: .gsd/hooks/post-worktree-create  # script to run after worktree creation
   preserve_worktree_on_stop: false  # keep an in-progress milestone worktree on stop instead of removing it
-  auto_pr: false              # create a PR on milestone completion (requires push_branches)
+  auto_pr: false              # create a draft PR on milestone completion
   pr_target_branch: develop   # target branch for auto-created PRs (default: main branch)
 ```
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `auto_push` | boolean | `false` | Push commits to remote after committing |
-| `push_branches` | boolean | `false` | Push milestone branch to remote |
 | `remote` | string | `"origin"` | Git remote name |
 | `snapshots` | boolean | `true` | WIP snapshot commits during long tasks |
 | `main_branch` | string | `"main"` | Primary branch name |
@@ -920,10 +918,12 @@ git:
 | `manage_gitignore` | boolean | `true` | When `false`, GSD will not modify `.gitignore` at all — no baseline patterns, no self-healing. Use if you manage your own `.gitignore` |
 | `worktree_post_create` | string | (none) | Script to run after worktree creation. Receives `SOURCE_DIR` and `WORKTREE_DIR` env vars |
 | `preserve_worktree_on_stop` | boolean | `false` | When `true`, a stop with an in-progress milestone keeps the milestone worktree directory on disk alongside the preserved branch instead of removing it. Covers attempt-death teardown (liveness backstop, recovery abort) and manual stops. `/gsd auto` re-enters an existing worktree on resume |
-| `auto_pr` | boolean | `false` | Automatically create a pull request when a milestone completes. Requires `auto_push: true` and `gh` CLI installed and authenticated |
+| `auto_pr` | boolean | `false` | Automatically push the milestone branch and create a draft pull request when a milestone completes. Requires `isolation: worktree` or `branch`, a configured remote, and `gh` CLI installed and authenticated. Does not need `auto_push` |
 | `pr_target_branch` | string | (main branch) | Target branch for auto-created PRs (e.g. `develop`, `qa`). Defaults to `main_branch` if not set |
 
 `git.pre_merge_check` and `git.commit_type` have no effect. GSD never ran the check, not even in team mode. GSD infers task commit types from the title and optional summary. If your preferences file sets one of them, GSD shows a warning at start. The exception is the boolean `pre_merge_check: false`: it gives no warning, because it already meant "off". Saving with `/gsd prefs` keeps ordinary values, such as `true`, `auto`, a command or a valid commit type. You can delete both settings. Use CI or branch protection to check changes before a merge; `verification_commands` run after tasks, not before the merge.
+
+`git.push_branches` has no effect. GSD never pushed the milestone branch after commits, not even in team mode. If your preferences file sets it to `true`, GSD shows a warning at start; `false` and an empty value give no warning. Saving with `/gsd prefs` keeps the value. You can delete the setting. To publish work when a milestone completes, use `auto_push` to push the integration branch, or `auto_pr` to push the milestone branch and create a draft pull request.
 
 #### `git.worktree_post_create`
 
@@ -969,22 +969,24 @@ Automatically create a pull request when a milestone completes. Designed for tea
 
 ```yaml
 git:
-  auto_push: true
+  isolation: worktree        # or branch
   auto_pr: true
   pr_target_branch: develop  # or qa, staging, etc.
 ```
 
 **Requirements:**
 
-- `auto_push: true` — the milestone branch must be pushed before a PR can be created
+- `isolation: worktree` or `isolation: branch` — with `none` there is no milestone branch to push
+- A configured git remote (`origin`, or the one in `git.remote`)
 - [`gh` CLI](https://cli.github.com/) installed and authenticated (`gh auth login`)
 
 **How it works:**
 
 1. Milestone completes → GSD squash-merges the worktree to the main branch
-2. Pushes the main branch to remote (if `auto_push: true`)
-3. Pushes the milestone branch to remote
-4. Creates a PR from the milestone branch to `pr_target_branch` via `gh pr create`
+2. Pushes the milestone branch to remote
+3. Creates a draft PR from the milestone branch to `pr_target_branch` via `gh pr create`
+
+`auto_push` is not needed. While `auto_pr` is on, GSD does not push the main branch, even with `auto_push: true`.
 
 If `pr_target_branch` is not set, the PR targets the `main_branch` (or auto-detected main branch). PR creation failure is non-fatal — GSD logs and continues.
 

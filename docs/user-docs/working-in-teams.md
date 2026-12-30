@@ -6,7 +6,7 @@ GSD supports multi-user workflows where several developers work on the same repo
 
 ### 1. Set Team Mode
 
-The simplest way to configure GSD for team use is to set `mode: team` in your project preferences. This enables unique milestone IDs and push branches in one setting:
+The simplest way to configure GSD for team use is to set `mode: team` in your project preferences. This enables unique milestone IDs and other team-appropriate defaults in one setting:
 
 ```yaml
 # .gsd/PREFERENCES.md (project-level, committed to git)
@@ -16,7 +16,7 @@ mode: team
 ---
 ```
 
-This is equivalent to manually setting `unique_milestone_ids: true`, `git.push_branches: true`, and other team-appropriate defaults. You can still override individual settings — for example, adding `git.auto_push: true` on top of `mode: team` if your team prefers auto-push.
+This is equivalent to manually setting `unique_milestone_ids: true`, `git.auto_push: false`, and other team-appropriate defaults. Team mode does not push branches. You can still override individual settings — for example, adding `git.auto_push: true` on top of `mode: team` if your team prefers auto-push.
 
 Alternatively, you can configure each setting individually without using a mode (see [Git Strategy](git-strategy.md) for details).
 

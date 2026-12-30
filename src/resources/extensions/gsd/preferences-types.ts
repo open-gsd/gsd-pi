@@ -151,7 +151,6 @@ export const MODE_DEFAULTS: Record<WorkflowMode, Partial<GSDPreferences>> = {
   solo: {
     git: {
       auto_push: true,
-      push_branches: false,
       merge_strategy: "squash",
       isolation: "none",
     },
@@ -160,7 +159,6 @@ export const MODE_DEFAULTS: Record<WorkflowMode, Partial<GSDPreferences>> = {
   team: {
     git: {
       auto_push: false,
-      push_branches: true,
       merge_strategy: "squash",
       isolation: "none",
     },

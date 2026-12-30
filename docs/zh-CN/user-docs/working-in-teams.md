@@ -6,7 +6,7 @@ GSD 支持多人并行工作流，让多个开发者可以同时在同一个仓�
 
 ### 1. 启用 Team Mode
 
-为团队使用配置 GSD 的最简单方法，是在项目偏好中设置 `mode: team`。这会一次性开启唯一 milestone ID 和推送分支：
+为团队使用配置 GSD 的最简单方法，是在项目偏好中设置 `mode: team`。这会一次性开启唯一 milestone ID 以及其他适合团队协作的默认值：
 
 ```yaml
 # .gsd/PREFERENCES.md（项目级，提交到 git）
@@ -16,7 +16,7 @@ mode: team
 ---
 ```
 
-这相当于手动设置 `unique_milestone_ids: true`、`git.push_branches: true` 以及其他适合团队协作的默认值。你仍然可以覆盖单个选项，例如如果团队偏好自动推送，也可以在 `mode: team` 基础上再加 `git.auto_push: true`。
+这相当于手动设置 `unique_milestone_ids: true`、`git.auto_push: false` 以及其他适合团队协作的默认值。Team 模式不会推送分支。你仍然可以覆盖单个选项，例如如果团队偏好自动推送，也可以在 `mode: team` 基础上再加 `git.auto_push: true`。
 
 你也可以不使用 mode，而是单独配置每一项设置（详见 [Git 策略](git-strategy.md)）。
 

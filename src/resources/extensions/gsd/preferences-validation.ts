@@ -1556,9 +1556,13 @@ export function validatePreferences(preferences: GSDPreferences): {
       if (typeof g.auto_push === "boolean") git.auto_push = g.auto_push;
       else errors.push("git.auto_push must be a boolean");
     }
-    if (g.push_branches !== undefined) {
+    if (g.push_branches !== undefined && g.push_branches !== null) {
+      // Retired, but keep the value: the wizard saves what validation returns.
       if (typeof g.push_branches === "boolean") git.push_branches = g.push_branches;
       else errors.push("git.push_branches must be a boolean");
+      if (g.push_branches === true) {
+        warnings.push("git.push_branches has no effect — GSD does not push the milestone branch after commits.");
+      }
     }
     if (g.remote !== undefined) {
       if (typeof g.remote === "string" && g.remote.trim() !== "") git.remote = g.remote.trim();

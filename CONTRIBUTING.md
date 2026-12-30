@@ -189,7 +189,7 @@ mode: team
 ---
 ```
 
-This enables unique milestone IDs and branch pushing — preventing milestone ID collisions when multiple contributors run auto-mode simultaneously. Each developer gets their own isolated worktree; squash merges to `main` happen independently.
+This enables unique milestone IDs — preventing milestone ID collisions when multiple contributors run auto-mode simultaneously. To work in an isolated worktree with squash merges to `main`, also set `git.isolation: worktree`; team mode does not turn it on.
 
 For full details see [docs/user-docs/working-in-teams.md](docs/user-docs/working-in-teams.md) and [docs/user-docs/git-strategy.md](docs/user-docs/git-strategy.md).
 

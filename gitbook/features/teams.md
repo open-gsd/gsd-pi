@@ -14,14 +14,14 @@ mode: team
 ---
 ```
 
-This enables unique milestone IDs, push branches, and other team-appropriate defaults in one setting.
+This enables unique milestone IDs and other team-appropriate defaults in one setting.
 
 ## What Team Mode Does
 
 | Setting | Effect |
 |---------|--------|
 | `unique_milestone_ids` | IDs like `M001-eh88as` instead of `M001` — no collisions |
-| `git.push_branches` | Milestone branches are pushed to remote |
+| `git.auto_push` | Off by default: GSD does not push the integration branch when a milestone completes |
 
 You can override individual settings on top of `mode: team`.
 

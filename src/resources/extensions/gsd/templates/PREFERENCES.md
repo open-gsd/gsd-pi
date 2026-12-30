@@ -12,7 +12,6 @@ skill_staleness_days:
 auto_supervisor: {}
 git:
   auto_push:
-  push_branches:
   remote:
   snapshots:
   main_branch:

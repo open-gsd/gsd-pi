@@ -58,6 +58,7 @@ import { isInfrastructureError } from "./auto/infra-errors.js";
 
 export interface GitPreferences {
   auto_push?: boolean;
+  /** Retired. Has no effect; retained so that saved files keep it. */
   push_branches?: boolean;
   remote?: string;
   snapshots?: boolean;
@@ -89,7 +90,7 @@ export interface GitPreferences {
   worktree_post_create?: string;
   /** When true, automatically create a pull request after milestone completion.
    *  The PR targets `pr_target_branch` (default: the main branch).
-   *  Requires `push_branches: true` and a configured remote.
+   *  Pushes the milestone branch itself; needs a milestone merge, a configured remote and `gh`.
    *  Default: false.
    */
   auto_pr?: boolean;

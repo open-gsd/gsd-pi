@@ -67,7 +67,7 @@ for (const mode of ["solo", "team"] as const) {
     });
     assert.deepEqual(saved, { version: 1, mode });
     assert.match(summary, /\(defaults\)/);
-    assert.match(prompts, /Push milestone branches to remote \(default: false\)/);
+    assert.doesNotMatch(prompts, /Push milestone branches/);
     assert.match(prompts, mode === "solo" ? /Auto-push .*\(default: true\)/ : /Auto-push .*\(default: false\)/);
     assert.match(prompts, /Git isolation strategy \(default: none\)/);
   });

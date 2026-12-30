@@ -93,7 +93,6 @@ Diagnostics record the file path, scope (global/project), severity (error/warnin
   | Setting                | `solo`       | `team`       |
   | ---------------------- | ------------ | ------------ |
   | `git.auto_push`        | `true`       | `false`      |
-  | `git.push_branches`    | `false`      | `true`       |
   | `git.merge_strategy`   | `"squash"`   | `"squash"`   |
   | `git.isolation`        | `"none"`     | `"none"`     |
   | `unique_milestone_ids` | `false`      | `true`       |
@@ -148,7 +147,6 @@ Diagnostics record the file path, scope (global/project), severity (error/warnin
 
 - `git`: configures GSD's git behavior. All fields are optional — omit any to use defaults. Keys:
   - `auto_push`: boolean — automatically push commits to the remote after committing. Default: `false`.
-  - `push_branches`: boolean — push the milestone branch to the remote after commits. Default: `false`.
   - `remote`: string — git remote name to push to. Default: `"origin"`.
   - `snapshots`: boolean — create WIP snapshot commits (e.g. pre-dispatch and stale-uncommitted-changes safety commits emitted by the doctor). Set to `false` to suppress all doctor-initiated `gsd snapshot:` commits. Default: `true`.
   - `main_branch`: string — the primary branch name for new git repos (e.g., `"main"`, `"master"`, `"trunk"`). Also used by `getMainBranch()` as the preferred branch when auto-detection is ambiguous. Default: `"main"`.
@@ -157,10 +155,11 @@ Diagnostics record the file path, scope (global/project), severity (error/warnin
   - `manage_gitignore`: boolean — when `false`, GSD will not touch `.gitignore` at all. Useful when your project has a strictly managed `.gitignore` and you don't want GSD adding entries. Default: `true`.
   - `worktree_post_create`: string — script to run after a worktree is created (both auto-mode and manual `/worktree`). Receives `SOURCE_DIR` and `WORKTREE_DIR` as environment variables. Can be absolute or relative to project root. Runs with 30-second timeout. Failure is non-fatal (logged as warning). Default: none.
   - `preserve_worktree_on_stop`: boolean — when `true`, a stop with an in-progress milestone leaves the milestone worktree directory on disk alongside the preserved branch instead of removing it (#2888). This covers attempt-death teardown (liveness backstop, recovery abort) and manual stops alike — both reach the same stop path. Use this when attempts produce uncommitted work (build caches, gitignored receipts) that must survive a stop: on the default path (`false`) the worktree is removed and git-visible uncommitted work is only quarantined under `.gsd/quarantine/worktrees/`, while gitignored content is not recoverable. `/gsd auto` re-enters an existing worktree on resume. Default: `false`.
-  - `auto_pr`: boolean — automatically create a GitHub pull request after a milestone branch is merged. Requires `gh` CLI to be installed. Default: `false`.
+  - `auto_pr`: boolean — push the milestone branch and create a draft GitHub pull request after the branch is merged. Requires `isolation: worktree` or `branch`, a configured remote, and the `gh` CLI, installed and authenticated. `auto_push` is not needed, and it does not push the integration branch while `auto_pr` is on. Default: `false`.
   - `pr_target_branch`: string — branch to target when `auto_pr` is enabled. Defaults to `main_branch` when omitted.
   - **Deprecated:** `commit_docs` — no longer valid; `.gsd/` is always gitignored. Remove this setting.
   - **Deprecated:** `merge_to_main` — no longer valid; milestone-level merge is always used. Remove this setting.
+  - **Retired:** `push_branches` — has no effect; GSD never pushed the milestone branch after commits, not even in team mode. To publish work when a milestone completes, use `auto_push` or `auto_pr`.
   - **Retired:** `pre_merge_check` — has no effect; GSD never ran this check, not even in team mode. Use CI or branch protection to check changes before a merge. `verification_commands` run after tasks, not before the merge.
   - **Retired:** `commit_type` — has no effect; GSD infers task commit types from the title and optional summary.
 
@@ -469,9 +468,9 @@ mode: solo
 ---
 ```
 
-Equivalent to setting `git.auto_push: true`, `git.push_branches: false`, `git.merge_strategy: squash`, `git.isolation: none`, `unique_milestone_ids: false`.
+Equivalent to setting `git.auto_push: true`, `git.merge_strategy: squash`, `git.isolation: none`, `unique_milestone_ids: false`.
 
-**Team — unique IDs, push branches:**
+**Team — unique IDs:**
 
 ```yaml
 ---
@@ -480,7 +479,7 @@ mode: team
 ---
 ```
 
-Equivalent to setting `git.auto_push: false`, `git.push_branches: true`, `git.merge_strategy: squash`, `git.isolation: none`, `unique_milestone_ids: true`.
+Equivalent to setting `git.auto_push: false`, `git.merge_strategy: squash`, `git.isolation: none`, `unique_milestone_ids: true`.
 
 **Mode with overrides — team mode but with auto-push:**
 
@@ -684,7 +683,6 @@ skill_rules:
 version: 1
 git:
   auto_push: true
-  push_branches: true
   remote: origin
   snapshots: true
 ---

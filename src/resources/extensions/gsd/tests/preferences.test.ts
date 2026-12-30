@@ -98,7 +98,7 @@ test("getIsolationMode defaults to none when preferences have no isolation setti
 test("solo mode applies correct defaults", () => {
   const result = applyModeDefaults("solo", { mode: "solo" });
   assert.equal(result.git?.auto_push, true);
-  assert.equal(result.git?.push_branches, false);
+  assert.equal(result.git?.push_branches, undefined);
   assert.equal(result.git?.merge_strategy, "squash");
   assert.equal(result.git?.isolation, "none");
   assert.equal(result.unique_milestone_ids, false);
@@ -107,20 +107,20 @@ test("solo mode applies correct defaults", () => {
 test("team mode applies correct defaults", () => {
   const result = applyModeDefaults("team", { mode: "team" });
   assert.equal(result.git?.auto_push, false);
-  assert.equal(result.git?.push_branches, true);
+  assert.equal(result.git?.push_branches, undefined);
   assert.equal(result.unique_milestone_ids, true);
 });
 
 test("explicit override wins over mode default", () => {
   const result = applyModeDefaults("solo", { mode: "solo", git: { auto_push: false } });
   assert.equal(result.git?.auto_push, false);
-  assert.equal(result.git?.push_branches, false); // default still applies
+  assert.equal(result.git?.merge_strategy, "squash"); // default still applies
 });
 
 test("mode: team + explicit unique_milestone_ids override", () => {
   const result = applyModeDefaults("team", { mode: "team", unique_milestone_ids: false });
   assert.equal(result.unique_milestone_ids, false);
-  assert.equal(result.git?.push_branches, true); // other defaults still apply
+  assert.equal(result.git?.auto_push, false); // other defaults still apply
 });
 
 test("invalid mode value produces error", () => {

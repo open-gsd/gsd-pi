@@ -28,7 +28,7 @@ So a contributor picking up "Gap 4" should **not** rebuild per-repo commit or ve
 The existing seam splits cleanly along the commit axis vs. the isolation/push axis:
 
 - **Per-repo commit and verification already loop.** `runPerRepositoryCommitAction` (`git-service.ts`) commits per declared repository, honoring each repo's `commit_policy` (`auto`/`skip`); `collectRepositoryDirtyStatus` probes each repo independently; verification runs with `cwd: repo.root`.
-- **Branch, worktree, and push do not.** The milestone branch is `milestone/<MID>` (single, repo-agnostic — `auto-worktree.ts:846`). The worktree is one per milestone at the project root (`worktree-placement.ts`). `publishMilestone` pushes a single `integrationBranch`/`milestoneBranch` from a single `basePath` with scalar `auto_push`/`push_branches`/`remote` preferences (`publication.ts:67`). The squash-merge transaction is constructed through `milestone-merge-transaction.ts` and remains single-root because its default adapter wraps `mergeMilestoneToMain`.
+- **Branch, worktree, and push do not.** The milestone branch is `milestone/<MID>` (single, repo-agnostic — `auto-worktree.ts:846`). The worktree is one per milestone at the project root (`worktree-placement.ts`). `publishMilestone` pushes a single `integrationBranch`/`milestoneBranch` from a single `basePath` with scalar `auto_push`/`auto_pr`/`remote` preferences (`publication.ts:67`). The squash-merge transaction is constructed through `milestone-merge-transaction.ts` and remains single-root because its default adapter wraps `mergeMilestoneToMain`.
 
 This is the basis for the Tier A / Tier B split below.
 
