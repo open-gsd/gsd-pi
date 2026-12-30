@@ -46,6 +46,7 @@ import { evidenceChecks, writeVerificationJSON, type PostExecutionCheckJSON, typ
 import { logWarning } from "./workflow-logger.js";
 import { runPostExecutionChecks, type PostExecutionResult } from "./post-execution-checks.js";
 import type { AutoSession } from "./auto/session.js";
+import { jobsEndedBeforeAttempt } from "./auto/task-execution-cutover.js";
 import type { PauseAutoFn } from "./auto/loop-deps.js";
 import type { VerificationResult as VerificationGateResult } from "./types.js";
 import { join } from "node:path";
@@ -1031,7 +1032,9 @@ async function verifyCurrentUnit(
 
     // Capture runtime errors
     if (sourceBeforeResult.ok) {
-      const runtimeErrors = await captureRuntimeErrors();
+      const runtimeErrors = await captureRuntimeErrors({
+        endedBeforeAttempt: jobsEndedBeforeAttempt(latestAttempt.attemptId),
+      });
       if (runtimeErrors.length > 0) {
         result.runtimeErrors = runtimeErrors;
         if (runtimeErrors.some((e) => e.blocking)) {

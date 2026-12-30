@@ -2094,6 +2094,8 @@ const FATAL_SIGNALS = new Set(["SIGABRT", "SIGSEGV", "SIGBUS"]);
 export interface CaptureRuntimeErrorsOptions {
   getProcesses?: () => Map<string, unknown>;
   getConsoleLogs?: () => Array<{ type: string; text: string; timestamp: number; url: string }>;
+  /** bg_shell job records that had ended before the Attempt was claimed. Their crash does not block. */
+  endedBeforeAttempt?: WeakSet<object>;
 }
 
 /**
@@ -2107,6 +2109,7 @@ export interface CaptureRuntimeErrorsOptions {
  *   - Browser console error (general) → non-blocking error
  *   - Browser console warning with deprecation text → non-blocking warning
  *   - bg-shell alive process with recentErrors → non-blocking error
+ *   - bg-shell crash of a job in `endedBeforeAttempt` → non-blocking crash
  *
  * Returns RuntimeError[] — empty when both sources are unavailable.
  */
@@ -2137,6 +2140,7 @@ export async function captureRuntimeErrors(
       };
 
       const name = proc.label || proc.id || id;
+      const blocking = !options?.endedBeforeAttempt?.has(proc);
 
       // Check for fatal signal first (applies regardless of alive/status)
       if (proc.signal && FATAL_SIGNALS.has(proc.signal)) {
@@ -2144,7 +2148,7 @@ export async function captureRuntimeErrors(
           source: "bg-shell",
           severity: "crash",
           message: buildBgShellMessage(name, proc.exitCode, proc.signal, proc.recentErrors),
-          blocking: true,
+          blocking,
         });
         continue;
       }
@@ -2155,7 +2159,7 @@ export async function captureRuntimeErrors(
           source: "bg-shell",
           severity: "crash",
           message: buildBgShellMessage(name, proc.exitCode, proc.signal, proc.recentErrors),
-          blocking: true,
+          blocking,
         });
         continue;
       }
@@ -2171,7 +2175,7 @@ export async function captureRuntimeErrors(
           source: "bg-shell",
           severity: "crash",
           message: buildBgShellMessage(name, proc.exitCode, proc.signal, proc.recentErrors),
-          blocking: true,
+          blocking,
         });
         continue;
       }
