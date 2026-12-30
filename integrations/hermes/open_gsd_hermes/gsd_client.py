@@ -219,7 +219,7 @@ class GsdMcpClient:
                 "params": {
                     "protocolVersion": "2024-11-05",
                     "capabilities": {},
-                    "clientInfo": {"name": "open-gsd-hermes", "version": "1.24.2"},
+                    "clientInfo": {"name": "open-gsd-hermes", "version": "1.24.3"},
                 },
             }
         )

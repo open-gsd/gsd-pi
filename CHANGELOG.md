@@ -8,6 +8,22 @@ This changelog starts from the `open-gsd/gsd-pi` ownership baseline. Earlier pro
 
 ## [Unreleased]
 
+## [1.24.3] - 2026-12-29
+
+### Fixed
+- **session**: return the whole continued answer for /copy and RPC (#3578)
+- **gsd**: show the recorded PID for stale workers on other hosts (#3581)
+- **cli**: apply the --tools list in the terminal interface (#3576)
+- **agent-core**: keep the current session when a switch fails (#3574)
+- **cli**: apply the --tools list in RPC and MCP mode (#3572)
+- **agent-core**: emit agent_settled after automatic work finishes (#3570)
+- **mcp-server**: use the shared process check when cancelling by project (#3568)
+- **agent-core**: continue cut text answers up to three times per request (#3566)
+- **mcp-server**: use the shared project folder check in all tools (#3564)
+- **agent-core**: normalize results from local tools (#3561)
+- **onboarding**: save the selected web search provider (#3558)
+- **gsd**: check a stored session process before stopping it (#3541)
+
 ## [1.24.2] - 2026-12-29
 
 ### Added

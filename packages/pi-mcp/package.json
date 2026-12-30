@@ -1,6 +1,6 @@
 {
   "name": "@gsd/pi-mcp",
-  "version": "1.24.2",
+  "version": "1.24.3",
   "description": "MCP helpers (vendored from earendil-works/pi)",
   "type": "module",
   "gsd": {
