@@ -1298,27 +1298,29 @@ context_management:
 
 Leave `context_management.superseded_injections` at `keep` (default) to preserve the cached prompt prefix. Use `drop` to omit older copies of updated context from model requests. This can save input tokens but reduce cache reuse.
 
-### `service_tier`
+### `service_tier`, `context_window_override` and `safety_harness`
 
-OpenAI service tier preference for supported models. Toggle with `/gsd fast`.
+This version ignores these three settings. GSD gives a warning for each one that has a nonempty value in a preferences file. The warnings appear when a session starts, when auto mode starts, and in `/gsd doctor audit` and `/gsd doctor --json`. Plain `/gsd doctor` does not show them. Saving that file with `/gsd prefs` removes the setting unless you enter it again. Other commands that save preferences, such as `/gsd language`, also remove it.
 
-| Value | Behavior |
-|-------|----------|
-| `"priority"` | Priority tier — 2x cost, faster responses |
-| `"flex"` | Flex tier — 0.5x cost, slower responses |
-| (unset) | Default tier |
-
-```yaml
-service_tier: priority
-```
+The `/gsd prefs` wizard, `/gsd fast` and the auto-mode message about large context windows still name these settings. Setting them there has no effect either: requests use the default service tier, prompt sizes do not change, and the safety checks keep their defaults.
 
 ### `forensics_dedup`
 
-Opt-in: search existing issues and PRs before filing from `/gsd forensics`. Uses additional AI tokens.
+Whether `/gsd forensics` requests a search of existing issues and PRs before it starts the investigation.
+
+| Value | Behavior |
+|-------|----------|
+| `true` | Requests the search. Uses additional AI tokens |
+| `false` | Skips that request and does not ask |
+| (unset) | Asks in an interactive session, otherwise skips that request |
 
 ```yaml
-forensics_dedup: true    # default: false
+forensics_dedup: true
 ```
+
+The setting does not change the filing step. Its instructions can still include a duplicate search.
+
+Version 1.24.3 ignored this setting and deleted it from the file when preferences were saved. If it is missing from your file, set it again.
 
 ### `show_token_cost`
 
@@ -1327,6 +1329,16 @@ Opt-in: show per-prompt and cumulative session token cost in the footer.
 ```yaml
 show_token_cost: true    # default: false
 ```
+
+### `widget_mode`
+
+Size of the auto-mode dashboard widget: `full`, `small`, `min` or `off`.
+
+```yaml
+widget_mode: min    # default: small
+```
+
+GSD reads the value from the file once. If you change it there or with `/gsd prefs`, restart GSD to be sure that the new size is used. Version 1.24.3 deleted this setting when preferences were saved. If it is missing from your file, set it again.
 
 ### `auto_visualize`
 
@@ -1414,11 +1426,8 @@ notifications:
 # Visualizer
 auto_visualize: true
 
-# Service tier
-service_tier: priority         # "priority" or "flex" (for /gsd fast)
-
 # Diagnostics
-forensics_dedup: true          # deduplicate before filing forensics issues
+forensics_dedup: true          # search for duplicates before a forensics investigation
 show_token_cost: true          # show per-prompt cost in footer
 
 # Hooks

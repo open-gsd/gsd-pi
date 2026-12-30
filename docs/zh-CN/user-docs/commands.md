@@ -33,7 +33,7 @@
 | `/gsd export --html --all` | 一次性为所有 milestones 生成回顾报告 |
 | `/gsd update` | 在会话内更新 GSD |
 | `/gsd knowledge` | 添加持久化项目知识。Rules、patterns 和 lessons 都作为带 K/P/L 编号的 memories 保存；每次捕获后以及重建时，`KNOWLEDGE.md` 会从数据库重新渲染。 |
-| `/gsd fast` | 为支持的模型切换 service tier（优先级 API 路由） |
+| `/gsd fast` | 显示或保存 service tier 偏好。此版本会忽略已保存的设置 |
 | `/gsd rate` | 评价上一个单元所用模型层级（over / ok / under）或重置路由历史（reset），帮助改进自适应路由 |
 | `/gsd changelog` | 查看分类后的发行说明 |
 | `/gsd logs` | 浏览活动日志、调试日志、执行输出日志和指标 |
