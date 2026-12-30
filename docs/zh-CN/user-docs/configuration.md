@@ -173,7 +173,7 @@ mcp_call(server="my-server", tool="<tool_name>", args={...})
 | `GSD_PROJECT_ID` | （自动哈希） | 覆盖自动生成的项目身份哈希。这样项目状态会写入 `$GSD_HOME/projects/<GSD_PROJECT_ID>/`，而不是计算出的哈希目录。适用于 CI/CD 或多个克隆共享状态。 |
 | `GSD_STATE_DIR` | `$GSD_HOME` | 项目状态根目录。控制 `projects/<repo-hash>/` 的创建位置。对项目状态的优先级高于 `GSD_HOME`。 |
 | `GSD_CODING_AGENT_DIR` | `$GSD_HOME/agent` | agent 目录，包含托管资源、扩展和 auth。对 agent 相关路径的优先级高于 `GSD_HOME`。 |
-| `GSD_WORKFLOW_PROJECT_ROOT` | （未设置，不限制目录） | 打包的 `gsd-workflow` MCP server 使用的规范项目根目录。设置后，工具接受该项目目录及其解析后的 `.gsd` 目录，包括其中的所有内容。`.gsd` 目录可以位于项目之外（外部 worktree）。未设置或为空白时，没有这一限制。workflow 工具调用未提供 `projectDir` 时，从 server 的当前工作目录开始。它也是 `$GSD_HOME/mcp-instances.json` 的 stale-process registry key，该 key 默认为当前工作目录。GSD 自己创建的 server 配置始终会设置它。 |
+| `GSD_WORKFLOW_PROJECT_ROOT` | （未设置，不限制目录） | 打包的 `gsd-workflow` MCP server 使用的规范项目根目录。设置后，只有解析后位于以下两个目录树之一的项目路径才会被工具接受：该项目目录，或其解析后的 `.gsd` 目录。`.gsd` 目录可以位于项目之外（外部 worktree）。未设置或为空白时，没有这一限制。workflow 工具调用未提供 `projectDir` 时，从 server 的当前工作目录开始。它也是 `$GSD_HOME/mcp-instances.json` 的 stale-process registry key，该 key 默认为当前工作目录。GSD 自己创建的 server 配置始终会设置它。 |
 | `GSD_WORKFLOW_EXECUTORS_MODULE` | 尽可能自动发现 | 可选的绝对路径或 `file:` URL，指向 `gsd-workflow` mutation tools 使用的共享 workflow executor module。 |
 | `GSD_WORKFLOW_WRITE_GATE_MODULE` | 尽可能自动发现 | 可选的绝对路径或 `file:` URL，指向 `gsd-workflow` mutation tools 使用的共享 write-gate module。 |
 | `GSD_MCP_ADVERTISE_ALIASES` | （未设置） | 设为字面值 `1` 时，打包的 `gsd-workflow` MCP server 会在 `tools/list` 中包含旧 workflow aliases。默认未设置时只暴露 canonical MCP surface，以避免重复 schemas。 |
