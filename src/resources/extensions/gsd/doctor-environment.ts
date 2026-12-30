@@ -9,14 +9,14 @@
  * integrate into the doctor pipeline via checkEnvironmentHealth().
  */
 
-import { existsSync, readFileSync, statSync } from "node:fs";
-import { execFile, execSync } from "node:child_process";
-import { join } from "node:path";
+import { accessSync, constants, existsSync, readFileSync, statSync } from "node:fs";
+import { execFile, spawnSync } from "node:child_process";
+import { join, posix, win32 } from "node:path";
 
 import type { DoctorIssue, DoctorIssueCode } from "./doctor-types.js";
-import { detectPythonExecutable } from "./python-resolver.js";
+import { resolveVenvInterpreter } from "./python-resolver.js";
 import { projectRootFromWorktreePath } from "./worktree-root.js";
-import { detectPackageManager, buildScriptCommand } from "./package-manager.js";
+import { detectPackageManager, buildScriptCommand, type PackageManager } from "./package-manager.js";
 
 // ── Types ──────────────────────────────────────────────────────────────────
 
@@ -38,6 +38,9 @@ const MIN_DISK_BYTES = 500 * 1024 * 1024;
 /** Timeout for external commands (ms). */
 const CMD_TIMEOUT = 5_000;
 
+/** Package managers this check knows; any other name in package.json is reported as unknown. */
+const PACKAGE_MANAGERS: readonly PackageManager[] = ["npm", "pnpm", "yarn", "bun"];
+
 // ── Helpers ────────────────────────────────────────────────────────────────
 
 /**
@@ -54,22 +57,89 @@ function resolveWorktreeProjectRoot(basePath: string): string | null {
   return projectRootFromWorktreePath(basePath);
 }
 
-function tryExec(cmd: string, cwd: string): string | null {
+function isProgramFile(path: string): boolean {
   try {
-    return execSync(cmd, {
-      cwd,
-      timeout: CMD_TIMEOUT,
-      stdio: ["ignore", "pipe", "pipe"],
-      encoding: "utf-8",
-    }).trim();
+    accessSync(path, constants.X_OK);
+    return statSync(path).isFile();
   } catch {
-    return null;
+    return false;
   }
 }
 
-function commandExists(name: string, cwd: string): boolean {
-  const whichCmd = process.platform === "win32" ? `where ${name}` : `command -v ${name}`;
-  return tryExec(whichCmd, cwd) !== null;
+function searchPath(env: NodeJS.ProcessEnv = process.env): string {
+  return env.PATH ?? env.Path ?? "";
+}
+
+/**
+ * Full path of a program from the absolute folders in PATH, or null.
+ * Relative and empty PATH entries depend on the current folder and are skipped.
+ */
+export function findProgram(
+  name: string,
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+  isProgram: (path: string) => boolean = isProgramFile,
+): string | null {
+  const windows = platform === "win32";
+  const path = windows ? win32 : posix;
+  const extensions = windows ? [".com", ".exe", ".bat", ".cmd"] : [""];
+  for (const entry of searchPath(env).split(path.delimiter)) {
+    const folder = windows ? entry.trim().replace(/^"(.*)"$/, "$1") : entry;
+    if (!path.isAbsolute(folder)) continue;
+    for (const extension of extensions) {
+      const candidate = path.join(folder, name + extension);
+      if (isProgram(candidate)) return candidate;
+    }
+  }
+  return null;
+}
+
+/**
+ * How to start a program with an argument list.
+ *
+ * Windows starts .bat and .cmd files only through cmd.exe. There the arguments
+ * become part of a command line, so only plain words are accepted, and cmd.exe
+ * reads the path of the file from the added variable.
+ */
+export function programLaunch(
+  program: string,
+  args: string[],
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): { file: string; args: string[]; addedEnv: Record<string, string>; windowsVerbatimArguments: boolean } {
+  if (platform !== "win32" || !/\.(?:bat|cmd)$/i.test(program)) {
+    return { file: program, args, addedEnv: {}, windowsVerbatimArguments: false };
+  }
+  const refused = args.find((arg) => !/^[A-Za-z0-9._{}-]+$/.test(arg));
+  if (refused !== undefined) throw new Error(`Not a plain word for a command line: ${JSON.stringify(refused)}`);
+  return {
+    file: env.ComSpec ?? win32.join(env.SystemRoot ?? "C:\\Windows", "System32", "cmd.exe"),
+    args: ["/d", "/v:off", "/s", "/c", `""%GSD_DOCTOR_PROGRAM%" ${args.join(" ")}"`],
+    addedEnv: { GSD_DOCTOR_PROGRAM: program },
+    windowsVerbatimArguments: true,
+  };
+}
+
+/** With this variable, cmd.exe also searches only PATH and not the current folder. */
+const CHECK_ENV = { NoDefaultCurrentDirectoryInExePath: "1" };
+
+function tryRun(name: string, args: string[], cwd: string, checkEnv: Record<string, string> = CHECK_ENV): string | null {
+  const program = findProgram(name);
+  if (!program) return null;
+  const launch = programLaunch(program, args);
+  const result = spawnSync(launch.file, launch.args, {
+    cwd,
+    env: { ...process.env, ...checkEnv, ...launch.addedEnv },
+    windowsVerbatimArguments: launch.windowsVerbatimArguments,
+    timeout: CMD_TIMEOUT,
+    stdio: ["ignore", "pipe", "pipe"],
+    encoding: "utf-8",
+  });
+  return !result.error && result.status === 0 ? result.stdout.trim() : null;
+}
+
+function commandExists(name: string): boolean {
+  return findProgram(name) !== null;
 }
 
 // ── Individual Checks ──────────────────────────────────────────────────────
@@ -115,7 +185,7 @@ function buildNodeVersionResult(required: string, currentVersion: string | null)
 function checkNodeVersion(basePath: string): EnvironmentCheckResult | null {
   const required = readPackageEngineNode(basePath);
   if (!required) return null;
-  return buildNodeVersionResult(required, tryExec("node --version", basePath));
+  return buildNodeVersionResult(required, tryRun("node", ["--version"], basePath));
 }
 
 /**
@@ -289,7 +359,7 @@ function checkPortConflicts(basePath: string): EnvironmentCheckResult[] {
   if (process.platform === "win32") return [];
   const portsToCheck = collectPortsToCheck(basePath);
   if (portsToCheck.size === 0) return [];
-  return buildPortConflictResults(tryExec("lsof -nP -iTCP -sTCP:LISTEN", basePath), portsToCheck);
+  return buildPortConflictResults(tryRun("lsof", ["-nP", "-iTCP", "-sTCP:LISTEN"], basePath), portsToCheck);
 }
 
 /**
@@ -298,8 +368,8 @@ function checkPortConflicts(basePath: string): EnvironmentCheckResult[] {
 function buildDiskSpaceResult(dfOutput: string | null): EnvironmentCheckResult | null {
   if (!dfOutput) return null;
   try {
-    // df output: filesystem blocks used avail capacity mount
-    const parts = dfOutput.split(/\s+/);
+    // Last line of the df output: filesystem blocks used avail capacity mount
+    const parts = dfOutput.slice(dfOutput.lastIndexOf("\n") + 1).split(/\s+/);
     const availKB = parseInt(parts[3], 10);
     if (isNaN(availKB)) return null;
 
@@ -327,7 +397,7 @@ function buildDiskSpaceResult(dfOutput: string | null): EnvironmentCheckResult |
 function checkDiskSpace(basePath: string): EnvironmentCheckResult | null {
   // Only run on macOS/Linux
   if (process.platform === "win32") return null;
-  return buildDiskSpaceResult(tryExec(`df -k "${basePath}" | tail -1`, basePath));
+  return buildDiskSpaceResult(tryRun("df", ["-k", "."], basePath));
 }
 
 /**
@@ -344,7 +414,7 @@ function hasDockerConfig(basePath: string): boolean {
 function checkDocker(basePath: string): EnvironmentCheckResult | null {
   if (!hasDockerConfig(basePath)) return null;
 
-  if (!commandExists("docker", basePath)) {
+  if (!commandExists("docker")) {
     return {
       name: "docker",
       status: "warning",
@@ -352,7 +422,7 @@ function checkDocker(basePath: string): EnvironmentCheckResult | null {
     };
   }
 
-  const info = tryExec("docker info --format '{{.ServerVersion}}'", basePath);
+  const info = tryRun("docker", ["info", "--format", "{{.ServerVersion}}"], basePath);
   if (!info) {
     return {
       name: "docker",
@@ -369,7 +439,7 @@ function checkDocker(basePath: string): EnvironmentCheckResult | null {
  * Check for common project tools that should be available.
  */
 interface ProjectToolSpec {
-  packageManager: string | null; // non-npm manager that must be on PATH, or null
+  packageManager: PackageManager | "unknown" | null; // non-npm manager that must be on PATH, or null
   needsTsc: boolean;
   needsPython: boolean;
   needsCargo: boolean;
@@ -377,18 +447,18 @@ interface ProjectToolSpec {
 }
 
 // Decide which project tools to verify from package.json + marker files (pure fs).
-// The actual `command -v` probes are left to the sync/async checkers so both share
-// this logic.
+// The actual PATH probes are left to the sync/async checkers so both share this logic.
 function readProjectToolSpec(basePath: string): ProjectToolSpec | null {
   const pkgPath = join(basePath, "package.json");
   if (!existsSync(pkgPath)) return null;
   try {
     const pkg = JSON.parse(readFileSync(pkgPath, "utf-8"));
     const allDeps = { ...(pkg.dependencies ?? {}), ...(pkg.devDependencies ?? {}) };
-    let packageManager: string | null = null;
+    let packageManager: ProjectToolSpec["packageManager"] = null;
     if (pkg.packageManager) {
-      const managerName = String(pkg.packageManager).split("@")[0];
-      if (managerName && managerName !== "npm") packageManager = managerName;
+      const managerName = typeof pkg.packageManager === "string" ? pkg.packageManager.split("@")[0] : null;
+      const known = PACKAGE_MANAGERS.find((name) => name === managerName) ?? "unknown";
+      if (known !== "npm") packageManager = known;
     }
     return {
       packageManager,
@@ -402,18 +472,58 @@ function readProjectToolSpec(basePath: string): ProjectToolSpec | null {
   }
 }
 
+function checkPackageManager(packageManager: ProjectToolSpec["packageManager"]): EnvironmentCheckResult | null {
+  if (packageManager === "unknown") {
+    return {
+      name: "package_manager",
+      status: "warning",
+      message: "The packageManager field in package.json names an unknown package manager",
+      detail: `Known names: ${PACKAGE_MANAGERS.join(", ")}`,
+    };
+  }
+  if (!packageManager || commandExists(packageManager)) return null;
+  return {
+    name: "package_manager",
+    status: "warning",
+    message: `Project requires ${packageManager} but it's not installed`,
+    detail: `Install with: npm install -g ${packageManager}`,
+  };
+}
+
+const pythonCache = new Map<string, boolean>();
+
+/** Whether Python starts. The answer is kept until PATH, the active venv or the project changes. */
+function pythonInstalled(basePath: string): boolean {
+  if (resolveVenvInterpreter() !== null) return true;
+  const key = JSON.stringify([searchPath(), process.env.VIRTUAL_ENV, basePath]);
+  let installed = pythonCache.get(key);
+  if (installed === undefined) {
+    const candidates = process.platform === "win32" ? ["py -3", "python", "python3"] : ["python3", "python"];
+    installed = candidates.some((candidate) => {
+      const [name, ...args] = candidate.split(" ");
+      const program = findProgram(name!);
+      if (!program) return false;
+      const launch = programLaunch(program, [...args, "--version"]);
+      // No time limit, like detectPythonExecutable: a slow first start is waited for once.
+      const result = spawnSync(launch.file, launch.args, {
+        cwd: basePath,
+        env: { ...process.env, ...CHECK_ENV, ...launch.addedEnv },
+        windowsVerbatimArguments: launch.windowsVerbatimArguments,
+        stdio: "ignore",
+      });
+      return !result.error && result.status === 0;
+    });
+    pythonCache.set(key, installed);
+  }
+  return installed;
+}
+
 function checkProjectTools(basePath: string): EnvironmentCheckResult[] {
   const spec = readProjectToolSpec(basePath);
   if (!spec) return [];
   const results: EnvironmentCheckResult[] = [];
-  if (spec.packageManager && !commandExists(spec.packageManager, basePath)) {
-    results.push({
-      name: "package_manager",
-      status: "warning",
-      message: `Project requires ${spec.packageManager} but it's not installed`,
-      detail: `Install with: npm install -g ${spec.packageManager}`,
-    });
-  }
+  const packageManagerCheck = checkPackageManager(spec.packageManager);
+  if (packageManagerCheck) results.push(packageManagerCheck);
   if (spec.needsTsc) {
     results.push({
       name: "typescript",
@@ -421,13 +531,13 @@ function checkProjectTools(basePath: string): EnvironmentCheckResult[] {
       message: "TypeScript is a dependency but tsc is not available (run npm install)",
     });
   }
-  if (spec.needsPython && detectPythonExecutable() === null) {
+  if (spec.needsPython && !pythonInstalled(basePath)) {
     results.push({ name: "python", status: "warning", message: "Project has Python config but python is not installed" });
   }
-  if (spec.needsCargo && !commandExists("cargo", basePath)) {
+  if (spec.needsCargo && !commandExists("cargo")) {
     results.push({ name: "cargo", status: "warning", message: "Project has Cargo.toml but cargo is not installed" });
   }
-  if (spec.needsGo && !commandExists("go", basePath)) {
+  if (spec.needsGo && !commandExists("go")) {
     results.push({ name: "go", status: "warning", message: "Project has go.mod but go is not installed" });
   }
   return results;
@@ -438,11 +548,11 @@ function checkProjectTools(basePath: string): EnvironmentCheckResult[] {
  */
 function checkGitRemote(basePath: string): EnvironmentCheckResult | null {
   // Only check if it's a git repo with a remote
-  const remote = tryExec("git remote get-url origin", basePath);
+  const remote = tryRun("git", ["remote", "get-url", "origin"], basePath);
   if (!remote) return null;
 
   // Quick connectivity check with short timeout
-  const result = tryExec("git ls-remote --exit-code origin HEAD", basePath);
+  const result = tryRun("git", ["ls-remote", "--exit-code", "origin", "HEAD"], basePath);
   if (result === null) {
     return {
       name: "git_remote",
@@ -453,6 +563,12 @@ function checkGitRemote(basePath: string): EnvironmentCheckResult | null {
   }
 
   return { name: "git_remote", status: "ok", message: "Git remote reachable" };
+}
+
+/** Run a package manager command from `buildScriptCommand`; the script gets the unchanged environment. */
+function tryRunScript(command: string, basePath: string): string | null {
+  const [name, ...args] = command.split(" ");
+  return tryRun(name!, args, basePath, {});
 }
 
 /**
@@ -470,7 +586,7 @@ function checkBuildHealth(basePath: string): EnvironmentCheckResult | null {
 
     const pm = detectPackageManager(basePath) ?? "npm";
     const buildCmd = buildScriptCommand(pm, "build");
-    const result = tryExec(`${buildCmd} 2>&1`, basePath);
+    const result = tryRunScript(buildCmd, basePath);
     if (result === null) {
       return {
         name: "build",
@@ -501,7 +617,7 @@ function checkTestHealth(basePath: string): EnvironmentCheckResult | null {
 
     const pm = detectPackageManager(basePath) ?? "npm";
     const testCmd = buildScriptCommand(pm, "test");
-    const result = tryExec(`${testCmd} 2>&1`, basePath);
+    const result = tryRunScript(testCmd, basePath);
     if (result === null) {
       return {
         name: "test",
@@ -529,28 +645,31 @@ function checkTestHealth(basePath: string): EnvironmentCheckResult | null {
 // `execFile` and fan the independent ones out concurrently, so the UI thread never
 // stalls. The sync API above is unchanged for /gsd doctor and the dashboards.
 
-function tryExecAsync(cmd: string, cwd: string): Promise<string | null> {
+function tryRunAsync(name: string, args: string[], cwd: string): Promise<string | null> {
+  const program = findProgram(name);
+  if (!program) return Promise.resolve(null);
+  const launch = programLaunch(program, args);
   return new Promise((resolve) => {
-    const isWin = process.platform === "win32";
     const child = execFile(
-      isWin ? "cmd" : "sh",
-      isWin ? ["/c", cmd] : ["-c", cmd],
-      { cwd, timeout: CMD_TIMEOUT, encoding: "utf-8" },
+      launch.file,
+      launch.args,
+      {
+        cwd,
+        env: { ...process.env, ...CHECK_ENV, ...launch.addedEnv },
+        windowsVerbatimArguments: launch.windowsVerbatimArguments,
+        timeout: CMD_TIMEOUT,
+        encoding: "utf-8",
+      },
       (err, stdout) => resolve(err ? null : String(stdout).trim()),
     );
     child.on("error", () => resolve(null));
   });
 }
 
-async function commandExistsAsync(name: string, cwd: string): Promise<boolean> {
-  const whichCmd = process.platform === "win32" ? `where ${name}` : `command -v ${name}`;
-  return (await tryExecAsync(whichCmd, cwd)) !== null;
-}
-
 async function checkNodeVersionAsync(basePath: string): Promise<EnvironmentCheckResult | null> {
   const required = readPackageEngineNode(basePath);
   if (!required) return null;
-  const currentVersion = await tryExecAsync("node --version", basePath);
+  const currentVersion = await tryRunAsync("node", ["--version"], basePath);
   return buildNodeVersionResult(required, currentVersion);
 }
 
@@ -558,21 +677,21 @@ async function checkPortConflictsAsync(basePath: string): Promise<EnvironmentChe
   if (process.platform === "win32") return [];
   const portsToCheck = collectPortsToCheck(basePath);
   if (portsToCheck.size === 0) return [];
-  const lsofOut = await tryExecAsync("lsof -nP -iTCP -sTCP:LISTEN", basePath);
+  const lsofOut = await tryRunAsync("lsof", ["-nP", "-iTCP", "-sTCP:LISTEN"], basePath);
   return buildPortConflictResults(lsofOut, portsToCheck);
 }
 
 async function checkDiskSpaceAsync(basePath: string): Promise<EnvironmentCheckResult | null> {
   if (process.platform === "win32") return null;
-  return buildDiskSpaceResult(await tryExecAsync(`df -k "${basePath}" | tail -1`, basePath));
+  return buildDiskSpaceResult(await tryRunAsync("df", ["-k", "."], basePath));
 }
 
 async function checkDockerAsync(basePath: string): Promise<EnvironmentCheckResult | null> {
   if (!hasDockerConfig(basePath)) return null;
-  if (!(await commandExistsAsync("docker", basePath))) {
+  if (!commandExists("docker")) {
     return { name: "docker", status: "warning", message: "Project has Docker files but docker is not installed" };
   }
-  const info = await tryExecAsync("docker info --format '{{.ServerVersion}}'", basePath);
+  const info = await tryRunAsync("docker", ["info", "--format", "{{.ServerVersion}}"], basePath);
   if (!info) {
     return {
       name: "docker",
@@ -588,14 +707,8 @@ async function checkProjectToolsAsync(basePath: string): Promise<EnvironmentChec
   const spec = readProjectToolSpec(basePath);
   if (!spec) return [];
   const results: EnvironmentCheckResult[] = [];
-  if (spec.packageManager && !(await commandExistsAsync(spec.packageManager, basePath))) {
-    results.push({
-      name: "package_manager",
-      status: "warning",
-      message: `Project requires ${spec.packageManager} but it's not installed`,
-      detail: `Install with: npm install -g ${spec.packageManager}`,
-    });
-  }
+  const packageManagerCheck = checkPackageManager(spec.packageManager);
+  if (packageManagerCheck) results.push(packageManagerCheck);
   if (spec.needsTsc) {
     results.push({
       name: "typescript",
@@ -603,13 +716,13 @@ async function checkProjectToolsAsync(basePath: string): Promise<EnvironmentChec
       message: "TypeScript is a dependency but tsc is not available (run npm install)",
     });
   }
-  if (spec.needsPython && detectPythonExecutable() === null) {
+  if (spec.needsPython && !pythonInstalled(basePath)) {
     results.push({ name: "python", status: "warning", message: "Project has Python config but python is not installed" });
   }
-  if (spec.needsCargo && !(await commandExistsAsync("cargo", basePath))) {
+  if (spec.needsCargo && !commandExists("cargo")) {
     results.push({ name: "cargo", status: "warning", message: "Project has Cargo.toml but cargo is not installed" });
   }
-  if (spec.needsGo && !(await commandExistsAsync("go", basePath))) {
+  if (spec.needsGo && !commandExists("go")) {
     results.push({ name: "go", status: "warning", message: "Project has go.mod but go is not installed" });
   }
   return results;
