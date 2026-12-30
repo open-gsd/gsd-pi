@@ -155,7 +155,9 @@ const WEB_INSTANCES_PATH = join(appRoot, 'web-instances.json')
 
 export function readInstanceRegistry(registryPath = WEB_INSTANCES_PATH): WebInstanceRegistry {
   try {
-    return JSON.parse(readFileSync(registryPath, 'utf8')) as WebInstanceRegistry
+    const registry = JSON.parse(readFileSync(registryPath, 'utf8')) as WebInstanceRegistry
+    // An entry without a process number names no server.
+    return Object.fromEntries(Object.entries(registry).filter(([, entry]) => Number.isInteger(entry?.pid)))
   } catch {
     return {}
   }
@@ -330,7 +332,7 @@ function stopLegacyPidFile(deps: Pick<WebModeDeps, 'pidFilePath' | 'readPidFile'
 
   // The file holds only a number. The newest registry entry with that number has the identity.
   const entry = Object.values(readInstanceRegistry())
-    .filter((candidate) => candidate.pid === pid)
+    .filter((candidate) => candidate.pid === pid && !Number.isNaN(Date.parse(candidate.startedAt)))
     .sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt))[0]
   const result = stopSavedProcess(pid, entry, killFn)
   if (result === 'unverified') {

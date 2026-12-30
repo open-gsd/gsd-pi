@@ -137,6 +137,49 @@ test('a saved number without a registry entry is refused while it is in use', as
   assert.equal(existsSync(pidFile), false)
 })
 
+test('an incomplete entry of another folder does not affect a valid stop', { timeout: 10_000 }, async (t) => {
+  for (const args of ways) {
+    for (const incomplete of [null, 'text', {}, { pid: null }]) {
+      const child = await start(t)
+      writeFileSync(registryFile, JSON.stringify({ other: incomplete, [project]: record(child.pid!, own(child.pid!)) }))
+      writeFileSync(pidFile, String(child.pid))
+      const exited = once(child, 'exit')
+      assert.equal((await webStop(args)).exitCode, 0, JSON.stringify({ args, incomplete }))
+      await exited
+    }
+  }
+})
+
+test('web stop ignores an entry with the saved number but without a valid time', { timeout: 10_000 }, async (t) => {
+  for (const extra of [{}, { startedAt: 'text' }]) {
+    const child = await start(t)
+    writeFileSync(registryFile, JSON.stringify({ other: { pid: child.pid, ...extra }, [project]: record(child.pid!, own(child.pid!)) }))
+    writeFileSync(pidFile, String(child.pid))
+    const exited = once(child, 'exit')
+    assert.equal((await webStop([])).exitCode, 0, JSON.stringify(extra))
+    await exited
+  }
+})
+
+test('web stop gives the normal message if no registry entry has the saved number', { timeout: 10_000 }, async (t) => {
+  for (const registry of [null, { other: null }, { other: record(process.pid, own(process.pid)) }]) {
+    const child = await start(t)
+    writeFileSync(registryFile, JSON.stringify(registry))
+    writeFileSync(pidFile, String(child.pid))
+    const refused = await webStop([])
+    assert.equal(refused.exitCode, 1)
+    assert.ok(refused.output.includes(`delete ${pidFile}`))
+    assert.ok(running(child))
+    const exited = once(child, 'exit')
+    child.kill('SIGKILL')
+    await exited
+    const cleared = await webStop([])
+    assert.equal(cleared.exitCode, 0)
+    assert.match(cleared.output, /already stopped/)
+    assert.equal(existsSync(pidFile), false)
+  }
+})
+
 test('web stop uses the newest registry entry with the saved number', { timeout: 10_000 }, async (t) => {
   const child = await start(t)
   save(child.pid!,
