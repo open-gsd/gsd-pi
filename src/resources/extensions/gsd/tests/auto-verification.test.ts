@@ -2,6 +2,11 @@ import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { ToolDefinition } from "@gsd/pi-coding-agent";
+import { registerBgShellTool } from "../../bg-shell/bg-shell-tool.ts";
+import { pendingAlerts, processes, setPendingAlerts } from "../../bg-shell/process-manager.ts";
+import { formatPostUnitStatusCard } from "../auto-status-message.ts";
+import { waitForCondition } from "./test-helpers.ts";
 import {
 	_resolveVerificationTimeoutMsForTest,
 	_routeHostTechnicalFailureForTest,
@@ -320,11 +325,15 @@ test("non-blocker failed attempt still throws at the verify gate (#2148)", async
 	);
 });
 
-async function verifyWithRuntimeErrors(t: TestContext, runtimeErrors: RuntimeError[]) {
+function runtimeTestRepo(t: TestContext) {
 	const basePath = makeTempRepo("gsd-verify-runtime-");
 	t.after(() => cleanup(basePath));
 	openDatabase(":memory:");
 	t.after(() => closeDatabase());
+	return basePath;
+}
+
+async function verifyWithRuntimeErrors(t: TestContext, basePath: string, runtimeErrors?: RuntimeError[]) {
 	const s = new AutoSession();
 	s.basePath = basePath;
 	s.currentUnit = { type: "execute-task", id: "M001/S01/T01", startedAt: Date.now() };
@@ -346,13 +355,13 @@ async function verifyWithRuntimeErrors(t: TestContext, runtimeErrors: RuntimeErr
 			recordTaskTechnicalVerdict: record,
 			routeTaskFailure: () => ({ action: "remediate", status: "applied", recoveryActionId: "ra-1" }),
 		},
-		runVerificationGate: () => ({
+		runVerificationGate: runtimeErrors ? () => ({
 			passed: false,
 			checks: [{ command: "npm test", exitCode: 0, stdout: "", stderr: "", durationMs: 1 }],
 			runtimeErrors,
 			discoverySource: "task-plan",
 			timestamp: Date.now(),
-		}),
+		}) : undefined,
 	} as never, async () => assert.fail("should retry"));
 
 	assert.equal(outcome, "retry");
@@ -363,7 +372,7 @@ async function verifyWithRuntimeErrors(t: TestContext, runtimeErrors: RuntimeErr
 }
 
 test("a blocking runtime error fails verification even when the command passed", async (t) => {
-	const { notices, stderr, input } = await verifyWithRuntimeErrors(t, [
+	const { notices, stderr, input } = await verifyWithRuntimeErrors(t, runtimeTestRepo(t), [
 		{ source: "browser", severity: "warning", blocking: false, message: "deprecated API" },
 		{ source: "bg-shell", severity: "crash", blocking: true, message: "[pre\x1b[2Jview] exitCode=23 errors: port\n\tbusy\x07" },
 	]);
@@ -385,6 +394,48 @@ test("a blocking runtime error fails verification even when the command passed",
 	});
 });
 
+const red = String.fromCharCode(27) + "[31m";
+const reset = String.fromCharCode(27) + "[0m";
+for (const [style, line] of [
+	["whole line colored", `${red}Error: port busy${reset}`],
+	["message colored", `Error: ${red}port busy${reset}`],
+	["plain", "Error: port busy"],
+]) {
+	test(`verification notices include stderr from a crashed bg_shell job (${style})`, async (t) => {
+		const cwd = runtimeTestRepo(t);
+		writeFileSync(join(cwd, "preview.cjs"), `console.error(${JSON.stringify(line)}); process.exitCode = 23;`);
+		const registerTool = t.mock.fn((_tool: ToolDefinition) => {});
+		registerBgShellTool({ registerTool } as never, { latestCtx: null, refreshWidget() {} });
+		const tool = registerTool.mock.calls[0].arguments[0];
+		const alerts = [...pendingAlerts];
+		t.after(() => setPendingAlerts(alerts));
+		const result = await tool.execute("start-preview", {
+			action: "start", command: "node preview.cjs", label: "preview",
+		}, undefined, undefined, { cwd, sessionManager: { getSessionFile: () => null } } as never);
+		const job = processes.get((result.details as { process: { id: string } }).process.id);
+		assert.ok(job);
+		t.after(() => {
+			if (job.alive) job.proc.kill();
+			processes.delete(job.id);
+		});
+		await waitForCondition(() => !job.alive && job.proc.stderr?.readableEnded, { timeoutMs: 10_000 });
+		assert.equal(job.exitCode, 23);
+
+		insertMilestone({ id: "M001" });
+		insertSlice({ id: "S01", milestoneId: "M001" });
+		insertTask({ id: "T01", sliceId: "S01", milestoneId: "M001", planning: { verify: "node --version" } });
+		const { notices, input } = await verifyWithRuntimeErrors(t, cwd);
+		assert.equal(input.evidence.commandOrTool, "node --version");
+		assert.equal(input.evidence.exitCode, undefined);
+		const reason = "[bg-shell] crash: [preview] exitCode=23 errors: Error: port busy";
+		assert.deepEqual(notices, [
+			formatPostUnitStatusCard("✕ Verification Gate", `FAILED — ${reason}`),
+			`Verification failed (${reason}) — auto-fix attempt 1/2`,
+		]);
+		assert.deepEqual(job.recentErrors, [line]);
+	});
+}
+
 test("the gate card and retry notice summarize a flood of blocking runtime errors", async (t) => {
 	const errors: RuntimeError[] = Array.from({ length: 1000 }, (_, i) => ({
 		source: "browser",
@@ -392,7 +443,7 @@ test("the gate card and retry notice summarize a flood of blocking runtime error
 		blocking: true,
 		message: `Unhandled error ${i + 1}: ${"x".repeat(200)}`,
 	}));
-	const { notices } = await verifyWithRuntimeErrors(t, errors);
+	const { notices } = await verifyWithRuntimeErrors(t, runtimeTestRepo(t), errors);
 	for (const marker of ["FAILED —", "auto-fix attempt 1/2"]) {
 		const notice = notices.find((message) => message.includes(marker)) ?? "";
 		assert.ok(notice.length < 900, `${marker} notice was ${notice.length} characters`);
