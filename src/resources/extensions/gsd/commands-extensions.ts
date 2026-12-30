@@ -14,6 +14,7 @@ import { homedir, tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
 import { gsdHome } from "./gsd-home.js";
 import { withFileLockSync } from "./file-lock.js";
+import { checkProjectRegistry } from "./npm-registry-check.js";
 
 /**
  * Strict numeric comparison of two npm-style version strings.
@@ -826,6 +827,33 @@ async function handleInstall(specifier: string | undefined, ctx: ExtensionComman
   }
 }
 
+/** Forms that npm does not read as a relative path. */
+const NOT_A_RELATIVE_PATH = [
+  /^(?:git\+)?[a-z]+:/i, // URL, alias or Windows drive
+  /^[^@]+@[^:.]+\.[^:]+:.+$/, // git@host:path
+  /^~?\//, // absolute path or home folder
+  /^@[^/]+\/[^/]+$/, // package with a scope
+  /^[^\s@/:#.][^\s@/:#]*\/[^\s@/:#]+(?:#.*)?$/, // GitHub user/repo
+];
+
+/**
+ * npm runs outside the project, so make a relative file path absolute first.
+ * The path can follow a package name, as in `name@folder/file.tgz`.
+ */
+function npmPackSpecifier(specifier: string): string {
+  const isTarball = /\.(?:tgz|tar\.gz|tar)$/i;
+  const [, name = ""] = /^(@[^@]+|[^@/\\:]+)@./.exec(specifier) ?? [];
+  const prefix = name && (name.startsWith("@") || !isTarball.test(name)) && !NOT_A_RELATIVE_PATH[1]!.test(specifier)
+    ? `${name}@`
+    : "";
+  const source = specifier.slice(prefix.length);
+
+  const fileUrlPath = /^file:(?!\/|~\/|[a-z]:)(.+)$/i.exec(source)?.[1];
+  if (fileUrlPath) return prefix + resolve(fileUrlPath);
+  if (NOT_A_RELATIVE_PATH.some((form) => form.test(source))) return specifier;
+  return /^\.|[\\/]/.test(source) || isTarball.test(source) ? prefix + resolve(source) : specifier;
+}
+
 function installFromNpm(specifier: string, installedExtDir: string, ctx: ExtensionCommandContext): void {
   // packDir holds the tarball in tmpdir(). The *extractDir* is staged inside
   // installedExtDir so the final renameSync to destPath stays on a single
@@ -833,8 +861,16 @@ function installFromNpm(specifier: string, installedExtDir: string, ctx: Extensi
   const packDir = mkdtempSync(join(tmpdir(), "gsd-install-"));
   let extractDir: string | null = null;
   try {
-    // Step 1: npm pack to tmpdir (D-01, D-05)
-    execFileSync("npm", ["pack", specifier, "--pack-destination", packDir, "--ignore-scripts"], {
+    // Step 1: npm pack to tmpdir (D-01, D-05). npm treats the nearest folder
+    // with a package.json as its project, so packDir gets an empty one.
+    writeFileSync(join(packDir, "package.json"), "{}");
+    const registryProblem = checkProjectRegistry(specifier, packDir);
+    if (registryProblem) {
+      ctx.ui.notify(registryProblem, "error");
+      return;
+    }
+    execFileSync("npm", ["pack", npmPackSpecifier(specifier), "--pack-destination", packDir, "--ignore-scripts", "--no-workspaces"], {
+      cwd: packDir,
       stdio: "pipe",
       encoding: "utf-8",
     });
