@@ -215,6 +215,10 @@ export function handleExtensionUIRequest(
 
   switch (method) {
     case 'select': {
+      if (event.explicitAnswerId) {
+        client.sendUIResponse(id, { cancelled: true })
+        break
+      }
       // Lock-guard prompts list "View status" first, but headless needs "Force start"
       // to proceed. Detect by title and pick the force option.
       const title = String(event.title ?? '')

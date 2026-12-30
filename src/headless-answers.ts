@@ -197,7 +197,7 @@ export class AnswerInjector {
     const title = String(event.title ?? '')
     const meta = this.questionMetaByTitle.get(title)
 
-    if (meta) {
+    if (meta || event.explicitAnswerId) {
       return this.processWithMeta(event, writeToStdin)
     }
 
@@ -267,10 +267,14 @@ export class AnswerInjector {
 
   private processWithMeta(event: Record<string, unknown>, writeToStdin: (data: string) => void): boolean {
     const title = String(event.title ?? '')
-    const meta = this.questionMetaByTitle.get(title)
+    const meta = typeof event.explicitAnswerId === 'string'
+      ? { id: event.explicitAnswerId, allowMultiple: event.allowMultiple }
+      : this.questionMetaByTitle.get(title)
     if (!meta) return false
 
-    const matchedAnswer = findConfiguredQuestionAnswer(this.answerFile.questions, meta.id)
+    const matchedAnswer = event.explicitAnswerId
+      ? { key: meta.id, answer: this.answerFile.questions?.[meta.id] }
+      : findConfiguredQuestionAnswer(this.answerFile.questions, meta.id)
     const answer = matchedAnswer?.answer
     const eventOptions = event.options as string[] | undefined
 

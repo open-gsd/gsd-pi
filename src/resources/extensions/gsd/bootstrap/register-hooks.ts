@@ -15,7 +15,7 @@ import type { GSDEcosystemBeforeAgentStartHandler } from "../ecosystem/gsd-exten
 import { updateSnapshot } from "../ecosystem/gsd-extension-api.js";
 
 import { canonicalPhaseDirName, clearPathCache, milestonesDir, legacyMilestonesDir, relMilestoneFile, resolveMilestoneFile, resolveMilestonePath } from "../paths.js";
-import { applyAskUserQuestionsGateResult, applyWriteGateSessionBoundary, formatPendingAskUserQuestionsGateMessage, formatTimedOutAskUserQuestionsGateMessage, hostWriteGateAdapter, isApprovalGateVerifiedInSnapshot, isDepthConfirmationAnswer, isMilestoneDepthVerifiedInSnapshot, isQueuePhaseActive, loadWriteGateSnapshot, shouldBlockContextWrite, shouldBlockPlanningTool, shouldBlockPlanningUnit, shouldBlockQueueExecution, shouldBlockWorktreeBash, shouldBlockWorktreeWrite, isGateQuestionId, getPendingGate, shouldBlockPendingGate, shouldBlockPendingGateBash, extractDepthVerificationMilestoneId, type WriteGateSnapshot } from "./write-gate.js";
+import { applyAskUserQuestionsGateResult, applyWriteGateSessionBoundary, formatPendingAskUserQuestionsGateMessage, formatTimedOutAskUserQuestionsGateMessage, hostWriteGateAdapter, isApprovalGateVerifiedInSnapshot, isMilestoneDepthVerifiedInSnapshot, isQueuePhaseActive, loadWriteGateSnapshot, shouldBlockContextWrite, shouldBlockPlanningTool, shouldBlockPlanningUnit, shouldBlockQueueExecution, shouldBlockWorktreeBash, shouldBlockWorktreeWrite, isGateQuestionId, getPendingGate, shouldBlockPendingGate, shouldBlockPendingGateBash, extractDepthVerificationMilestoneId, type WriteGateSnapshot } from "./write-gate.js";
 import { sanitizeExecDisplayText } from "../tools/exec-tool-renderer.js";
 import { canonicalToolName } from "../engine-hook-contract.js";
 import { resolveManifest, type ToolsPolicy } from "../unit-context-manifest.js";
@@ -59,14 +59,11 @@ import { saveActivityLog } from "../activity-log.js";
 import { recordToolCall as safetyRecordToolCall, recordToolResult as safetyRecordToolResult, saveEvidenceToDisk } from "../safety/evidence-collector.js";
 import { parseUnitId } from "../unit-id.js";
 import { stripIdPrefix } from "../strip-id-prefix.js";
-import { classifyCommand } from "../safety/destructive-guard.js";
 import {
-  confirmDestructiveCommand,
-  consumeDestructiveConfirmation,
-  isDestructiveConfirmGateId,
-  peekPendingDestructiveCommand,
-  requestDestructiveConfirmation,
-  resetDestructiveConfirmation,
+  clearDeferredDestructiveConfirmationPause,
+  gateDestructiveCommand,
+  isDestructiveConfirmationBlocking,
+  settleDestructiveAnswer,
 } from "../safety/destructive-confirmation.js";
 import { logWarning as safetyLogWarning, setStderrLoggingEnabled } from "../workflow-logger.js";
 import { isUnitCloseoutTool, runInteractiveUnitCloseout } from "../unit-closeout.js";
@@ -260,7 +257,6 @@ function suppressWelcomeHeader(ctx: ExtensionContext): void {
  */
 const deferredApprovalGates = new Map<string, string>();
 const askUserQuestionsInputByCallId = new Map<string, unknown>();
-const deferredDestructiveConfirmationPauses = new Set<string>();
 
 export const MINIMAL_GSD_TOOL_NAMES = [
   "gsd_exec",
@@ -794,23 +790,6 @@ function clearDeferredApprovalGate(basePath?: string): void {
   } else {
     deferredApprovalGates.delete(basePath);
   }
-}
-
-function deferDestructiveConfirmationPause(basePath: string): void {
-  deferredDestructiveConfirmationPauses.add(basePath);
-}
-
-function clearDeferredDestructiveConfirmationPause(basePath?: string): void {
-  if (!basePath) {
-    deferredDestructiveConfirmationPauses.clear();
-  } else {
-    deferredDestructiveConfirmationPauses.delete(basePath);
-  }
-}
-
-function isDestructiveConfirmationBlocking(basePath: string): boolean {
-  return deferredDestructiveConfirmationPauses.has(basePath)
-    && Boolean(peekPendingDestructiveCommand(basePath));
 }
 
 function deferApprovalGate(gateId: string, basePath: string): void {
@@ -2228,9 +2207,8 @@ export function registerHooks(
   // ── Safety harness: evidence collection + destructive command blocking ──
   // Engine hook contract: tool_call is NATIVE_ONLY_TOOL_HOOKS. Evidence
   // collection here is mirrored universally at tool_execution_start
-  // (safetyRecordToolCall dedupes by toolCallId); the destructive-command
-  // hard gate has NO universal mirror — blocking is impossible once an
-  // external engine has already executed the command.
+  // (safetyRecordToolCall dedupes by toolCallId). Claude Code applies the
+  // same destructive-command gate in PreToolUse, before the CLI runs it.
   pi.on("tool_call", noteRefusals(async (event, ctx) => {
     markToolStart(event.toolCallId, event.toolName);
     safetyRecordToolCall(event.toolCallId, event.toolName, event.input as Record<string, unknown>);
@@ -2248,38 +2226,9 @@ export function registerHooks(
       }
     }
 
-    // Destructive command classification + hard gate in all modes.
     if (isToolCallEventType("bash", event)) {
-      const command = event.input.command;
-      const classification = classifyCommand(command);
-      if (classification.destructive) {
-        const guardBasePath = contextBasePath(ctx);
-        // Escape hatch: if the user already confirmed this exact command via a
-        // destructive_confirm gate, consume the one-shot token and let it run.
-        // Without this, the block below loops forever — the model cannot satisfy
-        // "confirm in the current turn" because nothing ever clears the gate.
-        if (consumeDestructiveConfirmation(command, guardBasePath)) {
-          safetyLogWarning("safety", `destructive command confirmed: ${classification.labels.join(", ")}`, {
-            command: String(command).slice(0, 200),
-          });
-          return;
-        }
-        // Record the command as pending so an affirmative answer to a
-        // destructive_confirm gate (handled in tool_result) can confirm it.
-        requestDestructiveConfirmation(command, guardBasePath);
-        deferDestructiveConfirmationPause(guardBasePath);
-        const reason = [
-          "HARD BLOCK: destructive Bash command requires explicit human confirmation.",
-          `Detected: ${classification.labels.join(", ")}`,
-          "Call ask_user_questions with a question id containing \"destructive_confirm\"",
-          "and a first option that affirms the action; wait for the user's response,",
-          "then re-issue this exact command in the same turn to run it once.",
-        ].join(" ");
-        safetyLogWarning("safety", `destructive command: ${classification.labels.join(", ")}`, {
-          command: String(command).slice(0, 200),
-        });
-        return { block: true, reason };
-      }
+      const reason = gateDestructiveCommand(event.input.command, contextBasePath(ctx));
+      if (reason) return { block: true, reason };
     }
   }));
 
@@ -2287,7 +2236,8 @@ export function registerHooks(
   // engines skip it. Error classification and markToolEnd are mirrored
   // universally at tool_execution_end; the ask_user_questions gate lifecycle
   // here is paired with the tool_execution_start arming path, which external
-  // engines do reach.
+  // engines do reach. Claude Code settles destructive-command confirmations
+  // through its SDK elicitation callback.
   pi.on("tool_result", async (event, ctx) => {
     if (isAutoActive() && typeof event.toolCallId === "string") {
       const wasInFlight = markToolEnd(event.toolCallId);
@@ -2450,25 +2400,7 @@ export function registerHooks(
     // Cancelled rounds already returned via roundOutcome === "cancelled".
     if (!details?.response) return;
 
-    // Destructive-command confirmation: an affirmative answer to a
-    // destructive_confirm gate promotes the pending blocked command to a
-    // one-shot confirmed token, which the bash tool_call guard consumes on the
-    // next attempt. Rejecting/declining leaves the command blocked.
-    // (Depth-verification gate handling now lives in
-    // applyAskUserQuestionsGateResult above; only the destructive-confirm gate
-    // is handled inline here.)
-    for (const question of questions) {
-      if (isDestructiveConfirmGateId(question?.id)) {
-        const answer = details.response?.answers?.[question.id];
-        if (isDepthConfirmationAnswer(answer?.selected, question.options)) {
-          confirmDestructiveCommand(basePath);
-        } else {
-          resetDestructiveConfirmation(basePath);
-        }
-        clearDeferredDestructiveConfirmationPause(basePath);
-        break;
-      }
-    }
+    settleDestructiveAnswer(questions, (id) => details.response.answers?.[id]?.selected, basePath);
   });
 
   // Engine hook contract: tool_execution_start is UNIVERSAL_TOOL_HOOKS — the

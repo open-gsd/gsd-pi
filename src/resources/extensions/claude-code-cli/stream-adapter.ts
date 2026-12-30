@@ -31,6 +31,8 @@ import { PartialMessageBuilder, ZERO_USAGE, mapUsage } from "./partial-builder.j
 import type { ClaudeCodeModelMetadata } from "./models.js";
 import { createLegacySkillGuardHook, isLegacySkillGuardDisabled } from "./legacy-skill-guard.js";
 import { createTreeTerminatingClaudeCodeSpawn } from "./windows-process-spawn.js";
+import { destructiveCommandGuard } from "./destructive-command-guard.js";
+import { isDestructiveConfirmGateId, peekPendingDestructiveCommand, settleDestructiveAnswer } from "../gsd/safety/destructive-confirmation.js";
 import { PROJECTION_WRITE_GUARD_MATCHER, projectionWriteGuardHook } from "./projection-write-guard.js";
 import {
 	attachExternalResultsToToolBlocks,
@@ -94,6 +96,7 @@ import {
 } from "../gsd/milestone-status-observation-context.js";
 import { resolveUokFlags } from "../gsd/uok/flags.js";
 import { hasBrowserContractPrefix } from "../shared/browser-contract.js";
+import { OTHER_OPTION_LABEL, questionSelectOptions } from "../shared/question-routing.js";
 import { showInterviewRound, type Question, type RoundResult } from "../shared/tui.js";
 import type {
 	SDKAssistantMessage,
@@ -344,8 +347,6 @@ interface SDKInputUserMessage {
 	parent_tool_use_id: null;
 }
 
-/** Label used for the free-text fallback option in single-choice elicitation questions. */
-const OTHER_OPTION_LABEL = "None of the above";
 /** Regex pattern that identifies field names and descriptions that should be treated as sensitive/secure inputs. */
 const SENSITIVE_FIELD_PATTERN = /(password|passphrase|secret|token|api[_\s-]*key|private[_\s-]*key|credential)/i;
 /** Mirrors @opengsd/mcp-server's ask_user_questions host elicitation timeout. */
@@ -1170,10 +1171,13 @@ function answerElicitationFromHeadlessAnswers(
 
 	const content: Record<string, string | string[]> = {};
 	for (const question of questions) {
-		const rawAnswer = answerValueForQuestion(question, answers);
+		// A default or fuzzy match must never supply a destructive confirmation.
+		const destructive = isDestructiveConfirmGateId(question.id);
+		const rawAnswer = destructive ? answers.questions?.[question.id] : answerValueForQuestion(question, answers);
 		if (rawAnswer === undefined) return { action: "cancel" };
 
 		const labels = new Set(question.options.map((option) => option.label));
+		if (destructive && (typeof rawAnswer !== "string" || !labels.has(rawAnswer))) return { action: "cancel" };
 		if (question.allowMultiple) {
 			const selected = (Array.isArray(rawAnswer) ? rawAnswer : [rawAnswer]).filter((value) => labels.has(value));
 			if (selected.length > 0) {
@@ -1362,12 +1366,9 @@ async function promptElicitationWithDialogs(
 
 	for (const question of questions) {
 		const title = buildElicitationPromptTitle(request, question);
-
+		const options = questionSelectOptions(question, signal);
 		if (question.allowMultiple) {
-			const selected = await ui.select(title, question.options.map((option) => option.label), {
-				allowMultiple: true,
-				signal,
-			});
+			const selected = await ui.select(title, question.options.map((option) => option.label), options);
 			if (Array.isArray(selected)) {
 				if (selected.length === 0) return { action: "cancel" };
 				content[question.id] = selected;
@@ -1380,7 +1381,7 @@ async function promptElicitationWithDialogs(
 			return { action: "cancel" };
 		}
 
-		const selected = await ui.select(title, [...question.options.map((option) => option.label), OTHER_OPTION_LABEL], { signal });
+		const selected = await ui.select(title, [...question.options.map((option) => option.label), OTHER_OPTION_LABEL], options);
 		if (typeof selected !== "string" || selected.length === 0) {
 			return { action: "cancel" };
 		}
@@ -2641,6 +2642,11 @@ export function buildSdkOptions(
 		? createLegacySkillGuardHook({ projectRoot, workflowServerName })
 		: undefined;
 
+	// A phase may omit the question tool even when the workflow server is enabled.
+	const questionTool = typeof sdkExtraOptions.onElicitation === "function" && questionToolSurface.workflowQuestionsEnabled
+		&& workflowQuestionToolAvailableFromAllowedTools(allowedTools, workflowServerName, gsdPhase) !== false
+		? questionToolSurface.questionToolName ?? null : null;
+
 	return {
 		pathToClaudeCodeExecutable: getClaudePath(),
 		model: modelId,
@@ -2656,6 +2662,7 @@ export function buildSdkOptions(
 		hooks: mergeSdkHookConfigs({
 			PreToolUse: [
 				{ matcher: PROJECTION_WRITE_GUARD_MATCHER, hooks: [projectionWriteGuardHook] },
+				destructiveCommandGuard(sdkCwd, questionTool),
 				...(legacySkillGuardHook ? [{ matcher: "Skill", hooks: [legacySkillGuardHook] }] : []),
 			],
 		}, extraHooks),
@@ -2855,6 +2862,7 @@ async function pumpSdkMessages(
 		const canUseToolFallback = canUseToolHandler
 			?? (async (_toolName: string, _input: Record<string, unknown>, opts: CanUseToolOptions): Promise<CanUseToolPermissionResult> =>
 				({ behavior: "allow", toolUseID: opts.toolUseID }));
+		const elicit = createClaudeCodeElicitationHandler(uiContext);
 		const sdkOpts = buildSdkOptions(
 			modelId,
 			"",
@@ -2864,11 +2872,7 @@ async function pumpSdkMessages(
 				gsdPhase,
 				reasoning: options?.reasoning,
 				canUseTool: canUseToolFallback,
-				...(uiContext
-					? {
-							onElicitation: createClaudeCodeElicitationHandler(uiContext),
-						}
-					: {}),
+				...(elicit ? { onElicitation: elicit } : {}),
 			},
 			// Catalog model metadata drives the additive thinking checks (#2437).
 			{
@@ -2878,6 +2882,22 @@ async function pumpSdkMessages(
 		);
 		const workflowMcpServerName = workflowMcpServerNameFromAllowedTools(sdkOpts.allowedTools);
 		const allowedTools = Array.isArray(sdkOpts.allowedTools) ? sdkOpts.allowedTools : [];
+		const questionToolAvailable = workflowQuestionToolAvailableFromAllowedTools(allowedTools, workflowMcpServerName, gsdPhase);
+		if (elicit && workflowMcpServerName && questionToolAvailable !== false
+			&& !(sdkOpts.disallowedTools as string[]).includes(`mcp__${workflowMcpServerName}__ask_user_questions`)) {
+			sdkOpts.onElicitation = async (request: SdkElicitationRequest, options: { signal: AbortSignal }) => {
+				if (request.serverName !== workflowMcpServerName) return elicit(request, options);
+				const pending = peekPendingDestructiveCommand(cwd);
+				const result = await elicit(request, options);
+				// Another shell call can replace the pending command while the form is open.
+				if (pending && result.action === "accept" && !options.signal.aborted
+					&& pending === peekPendingDestructiveCommand(cwd)) {
+					const questions = parseAskUserQuestionsElicitation(request);
+					if (questions) settleDestructiveAnswer(questions, (id) => result.content?.[id], cwd);
+				}
+				return result;
+			};
+		}
 		const milestoneStatusAvailable = workflowMcpServerName && allowedTools.some((tool) =>
 			tool === `mcp__${workflowMcpServerName}__gsd_milestone_status`
 			|| tool === `mcp__${workflowMcpServerName}__*`
@@ -2899,11 +2919,7 @@ async function pumpSdkMessages(
 		const prompt = buildPromptFromContext(context, {
 			workflowMcpServerName,
 			browserMcpServerName: browserMcpServerNameFromAllowedTools(sdkOpts.allowedTools),
-			questionToolAvailable: workflowQuestionToolAvailableFromAllowedTools(
-				sdkOpts.allowedTools,
-				workflowMcpServerName,
-				gsdPhase,
-			),
+			questionToolAvailable,
 		});
 		const queryPrompt = buildSdkQueryPrompt(context, prompt);
 

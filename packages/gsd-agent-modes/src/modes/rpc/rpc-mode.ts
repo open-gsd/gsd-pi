@@ -385,11 +385,14 @@ export async function runRpcMode(session: AgentSession): Promise<never> {
 	 * Create an extension UI context that uses the RPC protocol.
 	 */
 	const createExtensionUIContext = (): ExtensionUIContext => ({
-		select: (title, options, opts) =>
+		select: (title, options, opts?: ExtensionUIDialogOptions & { explicitAnswerId?: string }) =>
 			createDialogPromise(
 				opts,
 				undefined,
-				{ method: "select", title, options, timeout: opts?.timeout, allowMultiple: opts?.allowMultiple },
+				{
+					method: "select", title, options, timeout: opts?.timeout, allowMultiple: opts?.allowMultiple,
+					explicitAnswerId: opts?.explicitAnswerId,
+				},
 				(r) =>
 					"cancelled" in r && r.cancelled
 						? undefined
