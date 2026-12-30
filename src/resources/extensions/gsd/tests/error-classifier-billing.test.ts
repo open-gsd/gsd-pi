@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { classifyError, isAuthRejection, isTransient } from "../error-classifier.ts";
+import { classifyError, isAuthRejection, isHardBillingError, isTransient } from "../error-classifier.ts";
 
 // The OpenAI Responses adapter formats the SDK's HTTP status and parsed error
 // body before handing the error message to GSD. These are explicit terminal
@@ -73,4 +73,36 @@ test("preserves throttling when stream error prose only mentions a hard billing 
   assert.deepEqual(classifyError("Error Code rate_limit_exceeded: See Error Code insufficient_quota in the docs", 45_000), {
     kind: "rate-limit", retryAfterMs: 45_000,
   });
+});
+
+const quotedBillingCode = 'Too many requests. Compare with {"code":"insufficient_quota"} in the docs.';
+
+test("preserves throttling when stream prose quotes a JSON billing code", () => {
+  assert.deepEqual(classifyError(`Error Code rate_limit_exceeded: ${quotedBillingCode}`, 45_000), {
+    kind: "rate-limit", retryAfterMs: 45_000,
+  });
+});
+
+test("preserves throttling when HTTP error prose quotes a JSON billing code", () => {
+  assert.deepEqual(classifyError(`429: ${JSON.stringify({ code: "rate_limit_exceeded", message: quotedBillingCode })}`, 45_000), {
+    kind: "rate-limit", retryAfterMs: 45_000,
+  });
+});
+
+test("reads only the actual HTTP error object, not unrelated JSON fields", () => {
+  assert.deepEqual(classifyError('429: {"error":{"code":"rate_limit_exceeded"},"example":{"code":"insufficient_quota"}}', 45_000), {
+    kind: "rate-limit", retryAfterMs: 45_000,
+  });
+  assert.deepEqual(classifyError('429: {"error":{"type":"insufficient_quota"}}'), { kind: "permanent" });
+  assert.deepEqual(classifyError('OpenAI API error (429): {"type":"insufficient_quota"}'), { kind: "permanent" });
+});
+
+test("recognizes rendered provider errors without relaxing the billing boundary", () => {
+  const hard = 'Provider error: 429: {"code":"insufficient_quota"}';
+  assert.equal(isHardBillingError(hard), true);
+  assert.deepEqual(classifyError(hard, 45_000), { kind: "permanent" });
+  assert.equal(isHardBillingError('Provider error: 429: {"error":{"code":"rate_limit_exceeded"},"example":{"code":"insufficient_quota"}}'), false);
+  assert.equal(isHardBillingError('Provider error: Error Code rate_limit_exceeded: {"code":"insufficient_quota"}'), false);
+  assert.equal(isHardBillingError('Provider error: Error Code insufficient_quota: Rate limit exceeded'), true);
+  assert.equal(isHardBillingError('Assistant prose about Provider error: 429: {"code":"insufficient_quota"}'), false);
 });

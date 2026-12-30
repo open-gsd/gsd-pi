@@ -10,6 +10,7 @@
  * @see https://github.com/open-gsd/gsd-pi/issues/2577
  */
 
+import { isHardBillingError } from "@gsd/agent-core/provider-billing-error.js";
 import { TOOL_SURFACE_NOT_READY, isTerminalToolSurfaceError } from "./tool-surface-readiness.js";
 
 // ── ErrorClass discriminated union ──────────────────────────────────────────
@@ -47,21 +48,8 @@ export function resetRetryState(state: RetryState): void {
 // ── Classification ──────────────────────────────────────────────────────────
 
 const PERMANENT_RE = /auth|unauthorized|forbidden|invalid.*key|invalid.*api|billing|quota exceeded|account/i;
-// Explicit provider billing/quota codes require account or budget changes, not
-// backoff. HTTP 429 can carry these codes as well as transient throttling.
-const HARD_BILLING_CODE = "(?:insufficient_quota|credit_balance_exhausted|(?:api_key|project|organization)_spend_limit_exceeded)";
-// The Responses adapters expose either a structured code/type field in the
-// HTTP error body, or a code-prefixed error (optionally "Error Code") from a
-// failed streaming response.
-const HARD_BILLING_CODE_RE = new RegExp(
-  `(?:^\\s*(?:429[:\\s]+)?(?:Error Code\\s+)?${HARD_BILLING_CODE}(?:\\s*:|\\s*$)|"(?:code|type)"\\s*:\\s*"${HARD_BILLING_CODE}")`,
-  "i",
-);
-
-export function isHardBillingError(errorMsg: string): boolean {
-  return HARD_BILLING_CODE_RE.test(errorMsg);
-}
-
+// Preserve the extension export used by auto-mode provider recovery.
+export { isHardBillingError };
 // Include provider-specific quota-window phrasing like:
 // - "You've hit your limit"
 // - "You've reached your limit"
