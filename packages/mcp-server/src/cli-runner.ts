@@ -206,6 +206,13 @@ async function importDefaultStdioServerTransport(): Promise<{ StdioServerTranspo
 export async function runMcpServerCli(options: RunMcpServerCliOptions = {}): Promise<void> {
   const cwd = options.cwd ?? (() => process.cwd());
   const env = options.env ?? process.env;
+  // On Windows, git and the other programs that this server starts by name come
+  // from PATH only. Same rule and names as limitWindowsProgramSearchToPath() in
+  // src/resources/shared/windows-program-lookup.ts, which this package cannot import.
+  if (process.platform === 'win32' && env.NoDefaultCurrentDirectoryInExePath === undefined) {
+    env.NoDefaultCurrentDirectoryInExePath = '1';
+    env.GSD_PATH_ONLY_PROGRAM_SEARCH = '1';
+  }
   const exit = options.exit ?? ((code: number): never => process.exit(code));
   const stdin = options.stdin ?? process.stdin;
   const stdout = options.stdout ?? process.stdout;

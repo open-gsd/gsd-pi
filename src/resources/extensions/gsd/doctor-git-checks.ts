@@ -20,6 +20,7 @@ import { gitDiffCheckFailures, listUnmergedGitPaths, probeGitConflictState, reco
 import { resolveWorktreeProjectRoot } from "./worktree-root.js";
 import { enterBranchModeForMilestone } from "./auto-worktree-branch-lifecycle.js";
 import { isSamePath } from "./safe-path.js";
+import { userCommandEnv } from "../../shared/windows-program-lookup.js";
 
 /**
  * Returns true if the directory contains only doctor artifacts
@@ -75,6 +76,7 @@ function isProjectContentPath(path: string): boolean {
 function gitLines(basePath: string, args: string[]): string[] {
   const result = spawnSync("git", args, {
     cwd: basePath,
+    env: userCommandEnv(),
     encoding: "utf-8",
   });
   if (result.status !== 0) return [];
@@ -240,6 +242,7 @@ export async function checkGitHealth(
             });
             const reset = spawnSync("git", ["reset", "--hard"], {
               cwd: recreated.path,
+              env: userCommandEnv(),
               encoding: "utf-8",
             });
             if (reset.status !== 0) {

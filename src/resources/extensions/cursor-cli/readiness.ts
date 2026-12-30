@@ -15,6 +15,11 @@ import {
 	READINESS_CHECK_INTERVAL_MS,
 	runCliProbe,
 } from "../shared/cli-readiness.js";
+import {
+	buildProgramInvocation,
+	type ProgramInvocation,
+	type WindowsProgramLookup,
+} from "../../shared/windows-program-lookup.js";
 
 const VERSION_TIMEOUT_MS = 5_000;
 const STATUS_TIMEOUT_MS = 10_000;
@@ -33,11 +38,9 @@ export function buildCursorAgentSpawnInvocation(
 	command: string,
 	args: string[],
 	platform: NodeJS.Platform = process.platform,
-): { command: string; args: string[] } {
-	if (platform === "win32") {
-		return { command: "cmd", args: ["/c", command, ...args] };
-	}
-	return { command, args };
+	lookup?: WindowsProgramLookup,
+): ProgramInvocation {
+	return buildProgramInvocation(command, args, platform, lookup);
 }
 
 function debugLog(...parts: unknown[]): void {
@@ -47,8 +50,8 @@ function debugLog(...parts: unknown[]): void {
 }
 
 function spawnCursorAgent(command: string, args: string[], timeout: number): Promise<string> {
-	const invocation = buildCursorAgentSpawnInvocation(command, args);
-	return runCliProbe(invocation.command, invocation.args, timeout);
+	const { command: program, args: programArgs, ...options } = buildCursorAgentSpawnInvocation(command, args);
+	return runCliProbe(program, programArgs, timeout, options);
 }
 
 async function findWorkingCommand(): Promise<string | null> {

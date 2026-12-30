@@ -30,10 +30,15 @@ test("VS Code RPC launch plan uses shell mode for Windows command shims", () => 
 	assert.equal(plan.options.env.PATH, "C:\\Windows\\System32");
 });
 
+const windowsPath = {
+	env: { PATH: "C:\\tools", ComSpec: "C:\\Windows\\System32\\cmd.exe" },
+	isFile: (path: string) => path.startsWith("C:\\tools\\") && path.endsWith(".cmd"),
+};
+
 test("Google CLI spawn plan uses cmd.exe on Windows command shims", () => {
-	const plan = buildGoogleCliSpawnInvocation("gemini", ["--output-format", "json"], "win32");
-	assert.equal(plan.command, "cmd");
-	assert.deepEqual(plan.args, ["/c", "gemini", "--output-format", "json"]);
+	const plan = buildGoogleCliSpawnInvocation("gemini", ["--output-format", "json"], "win32", windowsPath);
+	assert.equal(plan.command, "C:\\Windows\\System32\\cmd.exe");
+	assert.deepEqual(plan.args, ["/d", "/e:on", "/v:off", "/s", "/c", '""C:\\tools\\gemini.cmd" --output-format json"']);
 });
 
 test("Google CLI spawn plan keeps direct execution on non-Windows platforms", () => {
@@ -44,14 +49,18 @@ test("Google CLI spawn plan keeps direct execution on non-Windows platforms", ()
 
 test("Google CLI run plan pipes prompt on Windows to avoid command-line length limits", () => {
 	const prompt = "hello ".repeat(10_000);
-	const plan = buildGoogleCliRunPlan("google-gemini-cli", "gemini-2.5-pro", prompt, "win32");
-	const antigravityPlan = buildGoogleCliRunPlan("google-antigravity", "default", prompt, "win32");
+	const plan = buildGoogleCliRunPlan("google-gemini-cli", "gemini-2.5-pro", prompt, "win32", windowsPath);
+	const antigravityPlan = buildGoogleCliRunPlan("google-antigravity", "default", prompt, "win32", windowsPath);
 
-	assert.equal(plan.command, "cmd");
-	assert.deepEqual(plan.args, ["/c", "gemini", "-m", "gemini-2.5-pro", "--output-format", "json"]);
+	assert.deepEqual(plan.args, ["/d", "/e:on", "/v:off", "/s", "/c", '""C:\\tools\\gemini.cmd" -m gemini-2.5-pro --output-format json"']);
 	assert.equal(plan.stdin, prompt);
 	assert.ok(!plan.args.some((arg) => arg.includes(prompt)));
-	assert.deepEqual(antigravityPlan, { command: "cmd", args: ["/c", "agy"], stdin: prompt });
+	assert.deepEqual(antigravityPlan, {
+		command: "C:\\Windows\\System32\\cmd.exe",
+		args: ["/d", "/e:on", "/v:off", "/s", "/c", '""C:\\tools\\agy.cmd""'],
+		windowsVerbatimArguments: true,
+		stdin: prompt,
+	});
 });
 
 test("Google CLI run plan passes prompt as -p arg on non-Windows platforms", () => {

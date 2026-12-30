@@ -33,10 +33,15 @@ export const READINESS_CHECK_INTERVAL_MS = 30_000;
  * The child is unref'd: a background refresh must never keep the process
  * alive on exit. Code that awaits a probe wraps it in keepEventLoopAlive().
  */
-export function runCliProbe(command: string, args: string[], timeoutMs: number): Promise<string> {
+export function runCliProbe(
+	command: string,
+	args: string[],
+	timeoutMs: number,
+	options: { windowsVerbatimArguments?: boolean } = {},
+): Promise<string> {
 	return new Promise((resolve, reject) => {
 		try {
-			const child = execFile(command, args, { timeout: timeoutMs, encoding: "utf8" }, (error, stdout) => {
+			const child = execFile(command, args, { ...options, timeout: timeoutMs, encoding: "utf8" }, (error, stdout) => {
 				if (error) reject(error);
 				else resolve(stdout);
 			});

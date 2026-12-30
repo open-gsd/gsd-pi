@@ -24,6 +24,7 @@ import type { GSDState } from "../../types.js";
 import { logError, logWarning } from "../../workflow-logger.js";
 import { isGsdWorktreePath } from "../../worktree-root.js";
 import type { DriftContext, DriftHandler, DriftRecord } from "../types.js";
+import { userCommandEnv } from "../../../../shared/windows-program-lookup.js";
 
 export type MergeReconcileResult = "clean" | "reconciled" | "blocked";
 
@@ -98,6 +99,7 @@ function hasWorktreeOrIndexChanges(basePath: string): boolean | null {
   try {
     return execFileSync("git", ["status", "--porcelain"], {
       cwd: basePath,
+      env: userCommandEnv(),
       stdio: ["ignore", "pipe", "pipe"],
       encoding: "utf-8",
     }).trim().length > 0;
@@ -221,6 +223,7 @@ function reconcileOtherInProgressGitOps(
         try {
           execFileSync("git", ["cherry-pick", "--abort"], {
             cwd: basePath,
+            env: userCommandEnv(),
             stdio: ["ignore", "pipe", "pipe"],
             encoding: "utf-8",
           });
@@ -236,6 +239,7 @@ function reconcileOtherInProgressGitOps(
         try {
           execFileSync("git", ["revert", "--abort"], {
             cwd: basePath,
+            env: userCommandEnv(),
             stdio: ["ignore", "pipe", "pipe"],
             encoding: "utf-8",
           });

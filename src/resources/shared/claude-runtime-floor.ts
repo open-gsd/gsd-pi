@@ -1,6 +1,12 @@
 import { execFileSync as nodeExecFileSync } from 'node:child_process'
 import { existsSync as nodeExistsSync, realpathSync as nodeRealpathSync, readFileSync as nodeReadFileSync } from 'node:fs'
-import { delimiter, dirname, extname, join, resolve as resolvePath } from 'node:path'
+import { delimiter, dirname, join, resolve as resolvePath } from 'node:path'
+import {
+  buildProgramInvocation,
+  findWindowsProgram,
+  type ProgramInvocation,
+  type WindowsProgramLookup,
+} from './windows-program-lookup.js'
 
 export const CLAUDE_CODE_RUNTIME_FLOOR = '2.1.168'
 export const CLAUDE_CODE_PROVIDER = 'claude-code'
@@ -99,11 +105,9 @@ export function buildClaudeSpawnInvocation(
   command: string,
   args: string[],
   platform: NodeJS.Platform = process.platform,
-): { command: string; args: string[] } {
-  if (platform === 'win32') {
-    return { command: 'cmd', args: ['/c', command, ...args] }
-  }
-  return { command, args }
+  lookup?: WindowsProgramLookup,
+): ProgramInvocation {
+  return buildProgramInvocation(command, args, platform, lookup)
 }
 
 export function getClaudeRuntimeCommandCandidates(platform: NodeJS.Platform = process.platform): string[] {
@@ -117,30 +121,22 @@ function pathEntries(env: NodeJS.ProcessEnv): string[] {
     .filter(Boolean)
 }
 
-function executableNames(command: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform): string[] {
-  if (platform !== 'win32' || extname(command)) return [command]
-  const extensions = (env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD')
-    .split(';')
-    .map(value => value.trim().toLowerCase())
-    .filter(Boolean)
-  return [command, ...extensions.map(extension => `${command}${extension}`)]
-}
-
 export function resolveExecutablePath(
   command: string,
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
-  existsSync: typeof nodeExistsSync = nodeExistsSync,
+  existsSync?: typeof nodeExistsSync,
 ): string | null {
+  const exists = existsSync ?? nodeExistsSync
   if (dirname(command) !== '.') {
-    return existsSync(command) ? resolvePath(command) : null
+    return exists(command) ? resolvePath(command) : null
   }
 
+  if (platform === 'win32') return findWindowsProgram(command, { env, isFile: existsSync })
+
   for (const entry of pathEntries(env)) {
-    for (const name of executableNames(command, env, platform)) {
-      const candidate = join(entry, name)
-      if (existsSync(candidate)) return resolvePath(candidate)
-    }
+    const candidate = join(entry, command)
+    if (exists(candidate)) return resolvePath(candidate)
   }
   return null
 }
@@ -158,13 +154,18 @@ export function probeClaudeRuntime(options: Omit<ClaudeRuntimeFloorOptions, 'age
   const env = options.env ?? process.env
   const platform = options.platform ?? process.platform
   const execFileSync = options.execFileSync ?? nodeExecFileSync
-  const existsSync = options.existsSync ?? nodeExistsSync
   const realpathSync = options.realpathSync ?? nodeRealpathSync
 
   for (const command of getClaudeRuntimeCommandCandidates(platform)) {
     try {
-      const invocation = buildClaudeSpawnInvocation(command, ['--version'], platform)
-      const output = execFileSync(invocation.command, invocation.args, {
+      const { command: program, args, ...invocationOptions } = buildClaudeSpawnInvocation(
+        command,
+        ['--version'],
+        platform,
+        { env, isFile: options.existsSync },
+      )
+      const output = execFileSync(program, args, {
+        ...invocationOptions,
         encoding: 'utf-8',
         env,
         stdio: ['ignore', 'pipe', 'ignore'],
@@ -173,7 +174,7 @@ export function probeClaudeRuntime(options: Omit<ClaudeRuntimeFloorOptions, 'age
       const version = parseClaudeRuntimeVersion(String(output))
       if (!version) continue
 
-      const displayPath = resolveExecutablePath(command, env, platform, existsSync)
+      const displayPath = resolveExecutablePath(command, env, platform, options.existsSync)
       return {
         command,
         displayPath,

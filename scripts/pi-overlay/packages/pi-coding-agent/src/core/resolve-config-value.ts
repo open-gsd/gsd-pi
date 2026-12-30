@@ -4,7 +4,7 @@
  */
 
 import { execSync, spawnSync } from "child_process";
-import { getShellConfig, SHELL_COMMAND_ENV_VAR } from "../utils/shell.js";
+import { getShellConfig, SHELL_COMMAND_ENV_VAR, userCommandEnv } from "../utils/shell.js";
 
 /** Safe default prefixes for `!command` config values (GSD host allowlist). */
 export const SAFE_COMMAND_PREFIXES = [
@@ -188,7 +188,7 @@ function executeWithConfiguredShell(command: string): { executed: boolean; value
 		const commandFromStdin = transport === "stdin";
 		const result = spawnSync(shell, transport === "argv" ? [...args, command] : args, {
 			encoding: "utf-8",
-			env: transport === "env" ? { ...process.env, [SHELL_COMMAND_ENV_VAR]: command } : undefined,
+			env: transport === "env" ? { ...userCommandEnv(), [SHELL_COMMAND_ENV_VAR]: command } : userCommandEnv(),
 			input: commandFromStdin ? command : undefined,
 			timeout: 10000,
 			stdio: [commandFromStdin ? "pipe" : "ignore", "pipe", "ignore"],
@@ -220,6 +220,7 @@ function executeWithDefaultShell(command: string): string | undefined {
 		const output = execSync(command, {
 			encoding: "utf-8",
 			timeout: 10000,
+			env: userCommandEnv(),
 			stdio: ["ignore", "pipe", "ignore"],
 		});
 		return output.trim() || undefined;

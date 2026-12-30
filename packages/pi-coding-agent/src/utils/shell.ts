@@ -1,4 +1,4 @@
-import { accessSync, constants } from "node:fs";
+import { accessSync, constants, statSync } from "node:fs";
 import { delimiter, join, win32 } from "node:path";
 import { spawn, spawnSync } from "child_process";
 import { getBinDir } from "../config.js";
@@ -67,23 +67,27 @@ function shellPathExists(path: string): boolean {
 	}
 }
 
+// GSD: a Store alias cannot be inspected, and it is not a folder.
+function isDirectory(path: string): boolean {
+	try {
+		return statSync(path).isDirectory();
+	} catch {
+		return false;
+	}
+}
+
 function findExecutableOnPath(executable: string): string | null {
 	if (process.platform === "win32") {
-		// Windows: use 'where' and check the returned path.
-		try {
-			const result = spawnSync("where", [executable], {
-				encoding: "utf-8",
-				timeout: 5000,
-				windowsHide: true,
-			});
-			if (result.status === 0 && result.stdout) {
-				const firstMatch = result.stdout.trim().split(/\r?\n/)[0];
-				if (firstMatch && shellPathExists(firstMatch)) {
-					return firstMatch;
-				}
-			}
-		} catch {
-			// Ignore errors
+		// GSD: scan the PATH entries that name a full path, so the result does not depend on the
+		// current folder. Callers pass the name with its extension.
+		// Same rule as src/resources/shared/windows-program-lookup.ts, which this package cannot import.
+		const pathKey = Object.keys(process.env).find((key) => key.toLowerCase() === "path") ?? "PATH";
+		const entries = (process.env[pathKey] ?? "").match(/(?:"[^"]*"|[^;"])+/g) ?? [];
+		for (const entry of entries) {
+			const directory = entry.replaceAll('"', "").trim();
+			if (!/^(?:[a-z]:[\\/]|[\\/]{2}[^\\/])/i.test(directory)) continue;
+			const candidate = win32.join(directory, executable);
+			if (shellPathExists(candidate) && !isDirectory(candidate)) return candidate;
 		}
 		return null;
 	}
@@ -225,6 +229,20 @@ export function getPowerShellConfig(): ShellConfig {
 	return { shell, args: [...POWERSHELL_ARGS] };
 }
 
+/**
+ * GSD: a copy of the environment for a command that the user wrote. GSD's Windows program search
+ * variable is in it only if the user set it. Outside Windows the copy is unchanged.
+ * Same rule as src/resources/shared/windows-program-lookup.ts, which this package cannot import.
+ */
+export function userCommandEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+	const copy = { ...env };
+	if (process.platform === "win32" && copy.GSD_PATH_ONLY_PROGRAM_SEARCH !== undefined) {
+		delete copy.NoDefaultCurrentDirectoryInExePath;
+		delete copy.GSD_PATH_ONLY_PROGRAM_SEARCH;
+	}
+	return copy;
+}
+
 export function getShellEnv(): NodeJS.ProcessEnv {
 	const binDir = getBinDir();
 	const pathKey = Object.keys(process.env).find((key) => key.toLowerCase() === "path") ?? "PATH";
@@ -234,7 +252,7 @@ export function getShellEnv(): NodeJS.ProcessEnv {
 	const updatedPath = hasBinDir ? currentPath : [binDir, currentPath].filter(Boolean).join(delimiter);
 
 	return {
-		...process.env,
+		...userCommandEnv(),
 		[pathKey]: updatedPath,
 	};
 }

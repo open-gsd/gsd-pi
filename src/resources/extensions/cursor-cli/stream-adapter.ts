@@ -14,6 +14,7 @@ import type {
 import { createAssistantMessageEventStream } from "@gsd/pi-ai";
 import { blockedBashWriteReason, blockedWriteReason } from "../gsd/write-intercept.js";
 import { gsdToolBaseName, isCursorBridgedGsdTool } from "./bridged-tools.js";
+import type { ProgramInvocation, WindowsProgramLookup } from "../../shared/windows-program-lookup.js";
 import { buildCursorAgentSpawnInvocation } from "./readiness.js";
 
 interface CursorAgentRunResult {
@@ -25,10 +26,7 @@ interface CursorAgentRunResult {
 
 export type CursorAgentLineHandler = (line: string) => void;
 
-export interface CursorAgentRunPlan {
-	command: string;
-	args: string[];
-}
+export type CursorAgentRunPlan = ProgramInvocation;
 
 export interface CursorAgentStreamOptions extends SimpleStreamOptions {
 	_cursorAgentRunnerForTest?: (
@@ -36,6 +34,8 @@ export interface CursorAgentStreamOptions extends SimpleStreamOptions {
 		options: SimpleStreamOptions | undefined,
 		onLine: CursorAgentLineHandler,
 	) => Promise<CursorAgentRunResult>;
+	/** Where the adapter looks for cursor-agent on Windows, so a test needs no installed CLI. */
+	_cursorAgentLookupForTest?: WindowsProgramLookup;
 }
 
 type ExternalToolResult = NonNullable<ToolCall["externalResult"]>;
@@ -117,8 +117,9 @@ export function buildCursorSpawnInvocation(
 	command: string,
 	args: string[],
 	platform: NodeJS.Platform = process.platform,
+	lookup?: WindowsProgramLookup,
 ): CursorAgentRunPlan {
-	return buildCursorAgentSpawnInvocation(command, args, platform);
+	return buildCursorAgentSpawnInvocation(command, args, platform, lookup);
 }
 
 export function buildCursorAgentRunPlan(
@@ -126,12 +127,28 @@ export function buildCursorAgentRunPlan(
 	prompt: string,
 	cwd: string,
 	platform: NodeJS.Platform = process.platform,
+	lookup?: WindowsProgramLookup,
 ): CursorAgentRunPlan {
-	return buildCursorSpawnInvocation(
-		process.env.CURSOR_AGENT_BIN?.trim() || "cursor-agent",
-		["-p", prompt, "--output-format", "stream-json", "--model", modelId, "--workspace", cwd, "--trust"],
-		platform,
-	);
+	try {
+		return buildCursorSpawnInvocation(
+			process.env.CURSOR_AGENT_BIN?.trim() || "cursor-agent",
+			["-p", prompt, "--output-format", "stream-json", "--model", modelId, "--workspace", cwd, "--trust"],
+			platform,
+			lookup,
+		);
+	} catch (error) {
+		const { code, lineLength, longestArgument } = error as Record<string, unknown>;
+		if (code !== "E2BIG") throw error;
+		if (process.env.GSD_DEBUG === "1") {
+			console.warn(`[cursor-cli] command line of ${lineLength} characters, longest argument ${longestArgument}`);
+		}
+		// Always the same text, without a number or a configured name: session recovery
+		// and auto-mode would read a number such as 503 as an answer of the provider.
+		throw new Error(
+			"The prompt does not fit in one Cursor CLI turn on Windows. cursor-agent was not started: " +
+				"the command line is longer than Windows accepts for a .cmd program.",
+		);
+	}
 }
 
 const GSD_TOOL_CALL_OPEN = "<gsd_tool_call>";
@@ -215,6 +232,7 @@ function runCursorAgent(
 			cwd: options?.cwd || process.cwd(),
 			env: process.env,
 			stdio: ["ignore", "pipe", "pipe"],
+			...(plan.windowsVerbatimArguments && { windowsVerbatimArguments: true }),
 		});
 
 		let stdout = "";
@@ -443,7 +461,7 @@ export function streamViaCursorAgent(
 		try {
 			const cwd = options?.cwd || process.cwd();
 			const prompt = buildCursorPrompt(context);
-			const plan = buildCursorAgentRunPlan(model.id, prompt, cwd);
+			const plan = buildCursorAgentRunPlan(model.id, prompt, cwd, process.platform, options?._cursorAgentLookupForTest);
 			const runForTest = options?._cursorAgentRunnerForTest;
 			let text = "";
 			let usage: Partial<AssistantMessage["usage"]> | undefined;

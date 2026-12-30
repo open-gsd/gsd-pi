@@ -1,11 +1,12 @@
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs'
-import { execSync, execFileSync } from 'node:child_process'
+import { execFileSync } from 'node:child_process'
 import { dirname, join, resolve as resolvePath, sep, win32 as pathWin32 } from 'node:path'
 import { homedir } from 'node:os'
 import { createRequire } from 'node:module'
 import chalk from 'chalk'
 import { appRoot } from './app-paths.js'
-import { isPnpmInstall } from './resources/shared/package-manager-detection.js'
+import { isPnpmInstall, runInstallCommand } from './resources/shared/package-manager-detection.js'
+import { buildProgramInvocation } from './resources/shared/windows-program-lookup.js'
 
 export { isPnpmInstall }
 
@@ -117,7 +118,9 @@ export function resolveGsdBrowserPathVersion(env: NodeJS.ProcessEnv = process.en
   const explicit = env.GSD_BROWSER_PATH_VERSION?.trim()
   if (explicit) return explicit.match(/\b(\d+\.\d+\.\d+)\b/)?.[1] ?? null
   try {
-    const out = execFileSync('gsd-browser', ['--version'], {
+    const { command, args, ...options } = buildProgramInvocation('gsd-browser', ['--version'], process.platform, { env })
+    const out = execFileSync(command, args, {
+      ...options,
       encoding: 'utf-8',
       env,
       stdio: ['ignore', 'pipe', 'ignore'],
@@ -406,7 +409,7 @@ async function checkAndPromptForUpdates(options: UpdateCheckOptions = {}): Promi
     const installCmd = resolveInstallCommand(`${NPM_PACKAGE_NAME}@latest`)
     process.stderr.write(`\n  ${chalk.dim('Running:')} ${installCmd}\n\n`)
     try {
-      execSync(installCmd, { stdio: 'inherit' })
+      runInstallCommand(installCmd, 'inherit')
       process.stderr.write(`\n  ${chalk.green.bold(`✓ Updated to v${latestVersion}`)}\n\n`)
       return true
     } catch {

@@ -25,6 +25,7 @@ import {
 import { restoreWindowsVTInput, formatUptime } from "./utilities.js";
 import { analyzeLine } from "./output-formatter.js";
 import { startPortProbing, transitionToReady } from "./readiness-detector.js";
+import { userCommandEnv } from "../../shared/windows-program-lookup.js";
 
 // ── Process Registry ───────────────────────────────────────────────────────
 
@@ -130,7 +131,7 @@ export function startProcess(opts: StartOptions): BgProcess {
 	const id = randomUUID().slice(0, 8);
 	const processType = opts.type || detectProcessType(opts.command);
 
-	const env = { ...process.env, ...(opts.env || {}) };
+	const env = { ...userCommandEnv(), ...(opts.env || {}) };
 
 	const { shell, args: shellArgs, commandTransport } = getShellConfig();
 	// Shell sessions default to the user's shell if no command specified

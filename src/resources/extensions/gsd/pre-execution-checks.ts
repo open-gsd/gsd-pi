@@ -27,8 +27,7 @@ import type { PreExecutionCheckJSON } from "./verification-evidence.ts";
 import { preExecutionVerifyProblem } from "./verification-gate.js";
 import { isClosedStatus, normalizeLegacyLifecycleStatus } from "./status-guards.js";
 import { FRAMEWORK_METADATA_DIRS, PLANNING_ARTIFACT_NAME_RE } from "./paths.js";
-
-const NPM_COMMAND = process.platform === "win32" ? "npm.cmd" : "npm";
+import { buildProgramInvocation, type ProgramInvocation } from "../../shared/windows-program-lookup.js";
 
 // ─── Result Types ────────────────────────────────────────────────────────────
 
@@ -216,10 +215,19 @@ async function checkPackageOnNpm(
   timeoutMs = 5000
 ): Promise<{ exists: boolean; error?: string }> {
   return new Promise((resolve) => {
-    const child = spawn(NPM_COMMAND, ["view", packageName, "name"], {
+    let npm: ProgramInvocation;
+    try {
+      npm = buildProgramInvocation("npm", ["view", packageName, "name"]);
+    } catch (err) {
+      resolve({ exists: true, error: `npm spawn error: ${(err as Error).message}` });
+      return;
+    }
+    const { command, args, ...options } = npm;
+    const child = spawn(command, args, {
+      ...options,
       stdio: ["ignore", "pipe", "pipe"],
       timeout: timeoutMs,
-      shell: process.platform === "win32",
+      shell: false,
     });
 
     let stdout = "";

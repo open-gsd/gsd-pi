@@ -33,6 +33,7 @@ import { insertCustomWorkflowStepVerification } from "./db/writers/custom-workfl
 import { readDomainOperationFence } from "./db/writers/lifecycle-commands.js";
 import { readFrozenDefinition } from "./custom-workflow-engine.js";
 import { rewriteCommandWithRtk } from "../shared/rtk.js";
+import { userCommandEnv } from "../../shared/windows-program-lookup.js";
 
 /** Verification outcome type — matches ExecutionPolicy.verify() return type. */
 export type VerificationOutcome = "continue" | "retry" | "pause" | "abort";
@@ -283,7 +284,7 @@ function handleShellCommand(
     timeout: 30_000,
     encoding: "utf-8",
     stdio: "pipe",
-    env: { ...process.env, PATH: process.env.PATH },
+    env: { ...userCommandEnv(), PATH: process.env.PATH },
   });
 
   if (result.status === 0) {

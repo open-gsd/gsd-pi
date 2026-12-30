@@ -10,10 +10,58 @@ import {
 	type StdioNull,
 	type StdioPipe,
 } from "node:child_process";
+import { accessSync, statSync } from "node:fs";
+import { win32 } from "node:path";
 import type { Readable } from "node:stream";
 import crossSpawn from "cross-spawn";
 
 const EXIT_STDIO_GRACE_MS = 100;
+
+/**
+ * GSD: the command for cross-spawn. On Windows a bare name becomes the full path of its match on
+ * PATH; only entries that name a full path count.
+ * A file without an extension is the last choice: cross-spawn runs it by its shebang line.
+ * Same rule as resolveProgramPath() in src/resources/shared/windows-program-lookup.ts, which this
+ * package cannot import.
+ */
+function resolveProgramPath(command: string, env: NodeJS.ProcessEnv = process.env): string {
+	if (process.platform !== "win32" || /[\\/]/.test(command)) return command;
+
+	const read = (source: NodeJS.ProcessEnv, name: string) =>
+		source[name] ?? source[Object.keys(source).find((key) => key.toUpperCase() === name) ?? name];
+	const variable = (name: string) => read(env, name) || read(process.env, name) || "";
+	const directories = (variable("PATH").match(/(?:"[^"]*"|[^;"])+/g) ?? [])
+		.map((entry) => entry.replaceAll('"', "").trim())
+		.filter((entry) => /^(?:[a-z]:[\\/]|[\\/]{2}[^\\/])/i.test(entry));
+	const extensions = (variable("PATHEXT") || ".COM;.EXE;.BAT;.CMD").split(";").map((ext) => ext.trim().toLowerCase());
+
+	const name = command.replaceAll('"', "");
+	const names = extensions.some((ext) => ext && name.toLowerCase().endsWith(ext))
+		? [name]
+		: extensions.filter(Boolean).map((ext) => `${name}${ext}`);
+	const program = [
+		...directories.flatMap((directory) => names.map((file) => win32.join(directory, file))),
+		...directories.map((directory) => win32.join(directory, name)),
+	].find(isProgramFile);
+	if (!program || !name || name.includes(":")) {
+		throw Object.assign(new Error(`spawn ${command} ENOENT`), { code: "ENOENT", path: command });
+	}
+	return program;
+}
+
+function isProgramFile(path: string): boolean {
+	try {
+		accessSync(path);
+	} catch {
+		return false;
+	}
+	try {
+		return !statSync(path).isDirectory();
+	} catch {
+		// Store app aliases are runnable but cannot be inspected (nodejs/node#36790).
+		return true;
+	}
+}
 
 export function spawnProcess(
 	command: string,
@@ -22,7 +70,9 @@ export function spawnProcess(
 ): ChildProcessByStdio<null, Readable, Readable>;
 export function spawnProcess(command: string, args: string[], options: SpawnOptions): ChildProcess;
 export function spawnProcess(command: string, args: string[], options: SpawnOptions): ChildProcess {
-	return process.platform === "win32" ? crossSpawn(command, args, options) : nodeSpawn(command, args, options);
+	return process.platform === "win32"
+		? crossSpawn(resolveProgramPath(command, options.env), args, options)
+		: nodeSpawn(command, args, options);
 }
 
 export function spawnProcessSync(
@@ -30,9 +80,14 @@ export function spawnProcessSync(
 	args: string[],
 	options: SpawnSyncOptionsWithStringEncoding,
 ): SpawnSyncReturns<string> {
-	return process.platform === "win32"
-		? crossSpawn.sync(command, args, options)
-		: nodeSpawnSync(command, args, options);
+	if (process.platform !== "win32") return nodeSpawnSync(command, args, options);
+	let program: string;
+	try {
+		program = resolveProgramPath(command, options.env);
+	} catch (error) {
+		return { pid: 0, output: [], stdout: "", stderr: "", status: null, signal: null, error: error as Error };
+	}
+	return crossSpawn.sync(program, args, options);
 }
 
 /**

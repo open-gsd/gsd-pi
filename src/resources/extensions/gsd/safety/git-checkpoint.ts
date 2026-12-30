@@ -10,6 +10,7 @@
 
 import { execFileSync } from "node:child_process";
 import { logWarning } from "../workflow-logger.js";
+import { userCommandEnv } from "../../../shared/windows-program-lookup.js";
 
 // ─── Constants ──────────────────────────────────────────────────────────────
 
@@ -36,6 +37,7 @@ export function createCheckpoint(basePath: string, unitId: string): string | nul
 
     execFileSync("git", ["update-ref", `${CHECKPOINT_PREFIX}${safeUnitId}`, sha], {
       cwd: basePath,
+      env: userCommandEnv(),
       stdio: ["ignore", "pipe", "pipe"],
     });
 
@@ -90,7 +92,7 @@ export function rollbackToCheckpoint(
       execFileSync(
         "git",
         ["stash", "push", "--include-untracked", "-m", `gsd: pre-rollback-stash ${unitId} ${new Date().toISOString()}`],
-        { cwd: basePath, stdio: ["ignore", "pipe", "pipe"], encoding: "utf-8" },
+        { cwd: basePath, env: userCommandEnv(), stdio: ["ignore", "pipe", "pipe"], encoding: "utf-8" },
       );
     } catch {
       /* nothing to stash, or stash refused — proceed with reset */
@@ -101,6 +103,7 @@ export function rollbackToCheckpoint(
     // (unlike `git branch -f` which is rejected for checked-out branches).
     execFileSync("git", ["reset", "--hard", sha], {
       cwd: basePath,
+      env: userCommandEnv(),
       stdio: ["ignore", "pipe", "pipe"],
     });
 
@@ -146,6 +149,7 @@ export function cleanupCheckpoint(basePath: string, unitId: string): void {
     const safeUnitId = unitId.replace(/\//g, "-");
     execFileSync("git", ["update-ref", "-d", `${CHECKPOINT_PREFIX}${safeUnitId}`], {
       cwd: basePath,
+      env: userCommandEnv(),
       stdio: ["ignore", "pipe", "pipe"],
     });
   } catch {

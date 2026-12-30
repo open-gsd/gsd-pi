@@ -13,6 +13,7 @@ import {
 import { readMilestoneSlices, readSliceTasks } from "./db/lifecycle-read.js";
 import { readIntegrationBranch } from "./git-service.js";
 import { logWarning } from "./workflow-logger.js";
+import { userCommandEnv } from "../../shared/windows-program-lookup.js";
 
 /** Large enough for unbounded milestone-history git log scans in big repos. */
 const GIT_LOG_MAX_BUFFER = 16 * 1024 * 1024;
@@ -439,7 +440,7 @@ function getChangedFilesForCommit(basePath: string, hash: string): string[] {
   const fileOutput = execFileSync(
     "git",
     ["diff-tree", "--root", "--no-commit-id", "-r", "--name-only", hash],
-    { cwd: basePath, stdio: ["ignore", "pipe", "pipe"], encoding: "utf-8" },
+    { cwd: basePath, env: userCommandEnv(), stdio: ["ignore", "pipe", "pipe"], encoding: "utf-8" },
   ).trim();
   return fileOutput.split("\n").map((f) => f.trim()).filter(Boolean);
 }

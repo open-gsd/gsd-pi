@@ -13,6 +13,7 @@ import {
   deriveRepositoryTargetsFromPlannedPaths,
   type RegisteredRepository,
 } from "./repository-registry.js";
+import { userCommandEnv } from "../../shared/windows-program-lookup.js";
 
 export interface VerificationSourceTarget {
   id: string;
@@ -182,6 +183,7 @@ function addFileHashField(hash: Hash, label: string, path: string, expectedSize:
 function gitOutput(cwd: string, args: string[]): Buffer {
   const result = spawnSync("git", args, {
     cwd,
+    env: userCommandEnv(),
     encoding: "buffer",
     maxBuffer: 64 * 1024 * 1024,
   });

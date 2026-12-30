@@ -1,4 +1,4 @@
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import type { Context, Message, Model } from "@gsd/pi-ai";
 import { agentLoop } from "@gsd/pi-agent-core";
@@ -31,16 +31,60 @@ const context = {
 	tools: [{ name: "gsd_plan_slice" }],
 } as Context;
 
+/** On Windows the adapter looks for the CLI before the runner starts. These tests need no installed CLI. */
+const installedOnWindows = { env: { PATH: "C:\\cursor" }, isFile: () => true };
+
+function simulateWindows(t: TestContext): void {
+	const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+	const { PATH } = process.env;
+	Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+	process.env.PATH = "";
+	t.after(() => {
+		Object.defineProperty(process, "platform", platform);
+		process.env.PATH = PATH;
+	});
+}
+
 test("buildCursorAgentRunPlan invokes cursor-agent in stream-json prompt mode", () => {
 	const plan = buildCursorAgentRunPlan("composer-2.5", "Prompt", "/tmp/project", "linux");
 	assert.equal(plan.command, "cursor-agent");
 	assert.deepEqual(plan.args, ["-p", "Prompt", "--output-format", "stream-json", "--model", "composer-2.5", "--workspace", "/tmp/project", "--trust"]);
 });
 
-test("buildCursorSpawnInvocation uses cmd /c on Windows", () => {
-	assert.deepEqual(buildCursorSpawnInvocation("cursor-agent", ["--version"], "win32"), {
-		command: "cmd",
-		args: ["/c", "cursor-agent", "--version"],
+test("streamViaCursorAgent gives the runner the program that the lookup found on Windows", async (t) => {
+	simulateWindows(t);
+	const commands: string[] = [];
+	const stream = streamViaCursorAgent(model, context, {
+		cwd: "/tmp/project",
+		_cursorAgentLookupForTest: { ...installedOnWindows, isFile: (path) => path.endsWith(".exe") },
+		_cursorAgentRunnerForTest: async (plan) => {
+			commands.push(plan.command);
+			return { stdout: "", stderr: "", code: 0, signal: null };
+		},
+	});
+	assert.equal((await stream.result()).stopReason, "stop");
+	assert.deepEqual(commands, ["C:\\cursor\\cursor-agent.exe"]);
+});
+
+test("streamViaCursorAgent looks on PATH when no lookup is given", async (t) => {
+	simulateWindows(t);
+	const result = await streamViaCursorAgent(model, context, {
+		cwd: "/tmp/project",
+		_cursorAgentRunnerForTest: async () => assert.fail("nothing to run"),
+	}).result();
+	assert.equal(result.stopReason, "error");
+	assert.match(result.errorMessage ?? "", /was not found on PATH/);
+});
+
+test("buildCursorSpawnInvocation starts the shim on PATH through cmd.exe on Windows", () => {
+	const lookup = {
+		env: { PATH: "C:\\tools", ComSpec: "C:\\Windows\\System32\\cmd.exe" },
+		isFile: (path: string) => path === "C:\\tools\\cursor-agent.cmd",
+	};
+	assert.deepEqual(buildCursorSpawnInvocation("cursor-agent", ["--version"], "win32", lookup), {
+		command: "C:\\Windows\\System32\\cmd.exe",
+		args: ["/d", "/e:on", "/v:off", "/s", "/c", '""C:\\tools\\cursor-agent.cmd" --version"'],
+		windowsVerbatimArguments: true,
 	});
 });
 
@@ -119,6 +163,7 @@ test("streamViaCursorAgent does not prepend the prompt echo to assistant text", 
 		'{"type":"result","subtype":"success","is_error":false,"result":"hi","session_id":"s1","usage":{"inputTokens":3,"outputTokens":4}}',
 	];
 	const stream = streamViaCursorAgent(model, context, {
+		_cursorAgentLookupForTest: installedOnWindows,
 		_cursorAgentRunnerForTest: async () => ({ stdout: `${lines.join("\n")}\n`, stderr: "", code: 0, signal: null }),
 	});
 
@@ -154,6 +199,7 @@ test("RPC v2 message_update/message_end expose only assistant text from cursor-a
 		undefined,
 		(_model, llmContext) =>
 			streamViaCursorAgent(model, llmContext, {
+				_cursorAgentLookupForTest: installedOnWindows,
 				_cursorAgentRunnerForTest: async () => ({
 					stdout: `${lines.join("\n")}\n`,
 					stderr: "",
@@ -215,6 +261,7 @@ test("streamViaCursorAgent does not surface Cursor-owned nested tool events as l
 		'{"type":"assistant","message":{"content":[{"type":"text","text":"Done."}]}}',
 	];
 	const stream = streamViaCursorAgent(model, context, {
+		_cursorAgentLookupForTest: installedOnWindows,
 		_cursorAgentRunnerForTest: async () => ({ stdout: `${lines.join("\n")}\n`, stderr: "", code: 0, signal: null }),
 	});
 
@@ -233,6 +280,7 @@ test("streamViaCursorAgent does not surface Cursor-owned nested tool events as l
 test("streamViaCursorAgent emits complete stdout lines before cursor-agent exits", async () => {
 	let releaseRunner: (() => void) | undefined;
 	const stream = streamViaCursorAgent(model, context, {
+		_cursorAgentLookupForTest: installedOnWindows,
 		_cursorAgentRunnerForTest: async (_plan, _options, onLine) => {
 			onLine('{"type":"assistant","message":{"content":[{"type":"text","text":"Live"}]}}');
 			await new Promise<void>((resolve) => { releaseRunner = resolve; });
@@ -272,6 +320,7 @@ test("streamViaCursorAgent turns NDJSON into assistant events with external tool
 		'{"type":"result","usage":{"input_tokens":3,"output_tokens":4}}',
 	];
 	const stream = streamViaCursorAgent(model, context, {
+		_cursorAgentLookupForTest: installedOnWindows,
 		_cursorAgentRunnerForTest: async () => ({ stdout: `${lines.join("\n")}\n`, stderr: "", code: 0, signal: null }),
 	});
 
@@ -298,6 +347,7 @@ test("streamViaCursorAgent turns NDJSON into assistant events with external tool
 
 async function streamToolLines(lines: string[]) {
 	const stream = streamViaCursorAgent(model, context, {
+		_cursorAgentLookupForTest: installedOnWindows,
 		_cursorAgentRunnerForTest: async () => ({ stdout: `${lines.join("\n")}\n`, stderr: "", code: 0, signal: null }),
 	});
 	const events = [];
@@ -365,6 +415,7 @@ test("cursor adapter bridges a streamed gsd_task_complete envelope for local hos
 		'{"type":"assistant","message":{"content":[{"type":"text","text":"call>{\\"name\\":\\"gsd_task_complete\\",\\"arguments\\":{\\"milestoneId\\":\\"M001\\",\\"sliceId\\":\\"S01\\",\\"taskId\\":\\"T03\\"}}</gsd_tool_call>"}]}}',
 	];
 	const stream = streamViaCursorAgent(model, context, {
+		_cursorAgentLookupForTest: installedOnWindows,
 		_cursorAgentRunnerForTest: async () => ({ stdout: `${lines.join("\n")}\n`, stderr: "", code: 0, signal: null }),
 	});
 	const events = [];
@@ -387,6 +438,7 @@ test("cursor adapter bridges a streamed gsd_task_complete envelope for local hos
 test("cursor adapter bridges gsd_task_recovery_resume envelopes (#1764)", async () => {
 	const line = '{"type":"assistant","message":{"content":[{"type":"text","text":"<gsd_tool_call>{\\"name\\":\\"gsd_task_recovery_resume\\",\\"arguments\\":{\\"recoveryActionId\\":\\"R001\\",\\"repairSummary\\":\\"Fixed\\",\\"evidence\\":{\\"tests\\":[\\"pass\\"]}}}</gsd_tool_call>"}]}}';
 	const stream = streamViaCursorAgent(model, context, {
+		_cursorAgentLookupForTest: installedOnWindows,
 		_cursorAgentRunnerForTest: async () => ({ stdout: `${line}\n`, stderr: "", code: 0, signal: null }),
 	});
 	const events = [];
@@ -429,6 +481,7 @@ test("cursor lifecycle envelope executes gsd_task_complete through the host agen
 		{ model, convertToLlm: (messages) => messages as Message[] },
 		undefined,
 		(_model, llmContext) => streamViaCursorAgent(model, llmContext, {
+			_cursorAgentLookupForTest: installedOnWindows,
 			_cursorAgentRunnerForTest: async () => ({
 				stdout: '{"type":"assistant","message":{"content":[{"type":"text","text":"<gsd_tool_call>{\\"name\\":\\"gsd_task_complete\\",\\"arguments\\":{\\"milestoneId\\":\\"M001\\",\\"sliceId\\":\\"S01\\",\\"taskId\\":\\"T03\\"}}</gsd_tool_call>"}]}}\n',
 				stderr: "",
@@ -449,6 +502,7 @@ test("cursor adapter refuses unbridged GSD tool calls (#1764)", async () => {
 		'{"type":"tool_call","id":"tool_1","name":"gsd_exec","input":{"command":"ls"}}',
 	];
 	const stream = streamViaCursorAgent(model, context, {
+		_cursorAgentLookupForTest: installedOnWindows,
 		_cursorAgentRunnerForTest: async () => ({ stdout: `${lines.join("\n")}\n`, stderr: "", code: 0, signal: null }),
 	});
 	const events = [];

@@ -7,6 +7,7 @@
  */
 
 import type { ExtensionCommandContext } from "@gsd/pi-coding-agent";
+import { userCommandEnv } from "../../shared/windows-program-lookup.js";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { homedir, tmpdir } from "node:os";
@@ -880,7 +881,7 @@ function installFromGit(gitUrl: string, installedExtDir: string, ctx: ExtensionC
   // Clone into temp dir, validate, then rename to real ID (D-02)
   const tmpDir = join(installedExtDir, `__installing-${Date.now()}`);
   try {
-    execFileSync("git", ["clone", "--depth=1", gitUrl, tmpDir], { stdio: "pipe" });
+    execFileSync("git", ["clone", "--depth=1", gitUrl, tmpDir], { env: userCommandEnv(), stdio: "pipe" });
 
     // Remove .git directory — not needed after clone
     const dotGit = join(tmpDir, ".git");

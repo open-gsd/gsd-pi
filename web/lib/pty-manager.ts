@@ -9,6 +9,7 @@ import { chmodSync, existsSync, statSync } from "node:fs";
 import { basename, join, dirname } from "node:path";
 import type { IPty } from "node-pty";
 import { resolveGsdCliEntry } from "../../src/web/cli-entry.ts";
+import { userCommandEnv } from "../../src/resources/shared/windows-program-lookup.ts";
 
 // Webpack escape hatch — this global exists at runtime in webpack bundles and
 // forwards to Node's native require(), bypassing webpack's module resolution.
@@ -292,7 +293,7 @@ export function getOrCreateSession(sessionId: string, projectCwd?: string, comma
   // Build a clean env — remove GSD-specific vars that would confuse a shell.
   // We preserve them if the command is "gsd" because the CLI needs its configuration.
   const cleanEnv: Record<string, string> = {};
-  for (const [key, value] of Object.entries(process.env)) {
+  for (const [key, value] of Object.entries(command === "gsd" ? process.env : userCommandEnv())) {
     if (value !== undefined && (command === "gsd" || !key.startsWith("GSD_WEB_"))) {
       cleanEnv[key] = value;
     }

@@ -15,6 +15,7 @@ import { readMilestones } from "./db/lifecycle-read.js";
 import { resolveMilestoneIntegrationBranch, VALID_BRANCH_NAME } from "./git-service.js";
 import { milestoneBranchMergeState } from "./milestone-closeout-effects.js";
 import { loadEffectiveGSDPreferences } from "./preferences.js";
+import { userCommandEnv } from "../../shared/windows-program-lookup.js";
 
 export interface UnmergedMilestoneDirtyEntry {
   path: string;
@@ -81,6 +82,7 @@ function captureDirtyPathStatusSnapshot(rootPath: string): UnmergedMilestoneDirt
   try {
     status = execFileSync("git", ["status", "--porcelain", "--untracked-files=all"], {
       cwd: rootPath,
+      env: userCommandEnv(),
       stdio: ["ignore", "pipe", "pipe"],
       encoding: "utf-8",
     });

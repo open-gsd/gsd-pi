@@ -36,6 +36,9 @@ if (firstArg === '--help' || firstArg === '-h') {
 // ---------------------------------------------------------------------------
 {
   const { MIN_NODE_MAJOR, MIN_NODE_VERSION, checkNodeVersion, gitAvailableOnPath } = await import('./runtime-checks.js')
+  const { limitWindowsProgramSearchToPath } = await import('./resources/shared/windows-program-lookup.js')
+  // Before anything can start a child process.
+  limitWindowsProgramSearchToPath()
   const red = '\x1b[31m'
   const bold = '\x1b[1m'
   const dim = '\x1b[2m'

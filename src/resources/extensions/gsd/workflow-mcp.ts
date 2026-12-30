@@ -8,6 +8,7 @@ import {
   isCursorBridgedGsdTool,
 } from "../cursor-cli/bridged-tools.js";
 import { stableNodeExecPath } from "../shared/stable-node-exec-path.js";
+import { findWindowsProgram } from "../../shared/windows-program-lookup.js";
 import { getRequiredWorkflowToolsForUnit } from "./unit-tool-contracts.js";
 import { mcpToolMatchesBaseName } from "./mcp-tool-name.js";
 import { resolveWorktreeProjectRoot } from "./worktree-root.js";
@@ -77,7 +78,8 @@ function parseJsonEnv<T>(env: NodeJS.ProcessEnv, name: string): T | undefined {
 }
 
 function lookupCommand(command: string, platform: NodeJS.Platform = process.platform): string | null {
-  const lookup = platform === "win32" ? `where ${command}` : `which ${command}`;
+  if (platform === "win32") return findWindowsProgram(command);
+  const lookup = `which ${command}`;
   try {
     const resolved = parseLookupOutput(execSync(lookup, { timeout: 5_000, stdio: "pipe" }));
     return resolved || null;

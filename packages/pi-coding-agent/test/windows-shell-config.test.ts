@@ -3,8 +3,13 @@ import type * as Fs from "node:fs";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DefaultPackageManager } from "../src/core/package-manager.js";
+import { resolveConfigValueUncached } from "../src/core/resolve-config-value.js";
+import { SettingsManager } from "../src/core/settings-manager.js";
 import { createLocalShellOperations } from "../src/core/tools/bash.js";
-import { getShellConfig, SHELL_COMMAND_ENV_VAR, type ShellConfig } from "../src/utils/shell.js";
+import type * as ChildProcessUtils from "../src/utils/child-process.js";
+import { spawnProcess } from "../src/utils/child-process.js";
+import { getShellConfig, getShellEnv, SHELL_COMMAND_ENV_VAR, type ShellConfig } from "../src/utils/shell.js";
 
 const { accessSyncMock, spawnSyncMock } = vi.hoisted(() => ({
 	accessSyncMock: vi.fn(),
@@ -20,6 +25,11 @@ vi.mock("child_process", async (importOriginal) => ({
 	...(await importOriginal<typeof ChildProcess>()),
 	spawnSync: spawnSyncMock,
 }));
+
+vi.mock("../src/utils/child-process.js", async (importOriginal) => {
+	const actual = await importOriginal<typeof ChildProcessUtils>();
+	return { ...actual, spawnProcess: vi.fn(actual.spawnProcess) };
+});
 
 const platformDescriptor = Object.getOwnPropertyDescriptor(process, "platform")!;
 const hostPlatform = process.platform;
@@ -145,11 +155,8 @@ describe("Git Bash discovery through git on PATH", () => {
 	}
 
 	function onPath(gitShellPath: string | null): void {
+		vi.stubEnv("PATH", `;.;tools;"G:\\Programmi Aggiuntivi\\Git\\cmd";C:\\Windows\\System32`);
 		spawnSyncMock.mockImplementation((command: string, args: string[]) => {
-			if (command === "where") {
-				const found = { "git.exe": git, "bash.exe": wslBash }[args[0]];
-				return found ? { status: 0, stdout: `${found}\r\n` } : { status: 1, stdout: "" };
-			}
 			if (command === git && args.join(" ") === "var GIT_SHELL_PATH") {
 				return gitShellPath === null ? { status: 1, stdout: "" } : { status: 0, stdout: `${gitShellPath}\n` };
 			}
@@ -173,6 +180,14 @@ describe("Git Bash discovery through git on PATH", () => {
 		expect(spawnSyncMock).not.toHaveBeenCalled();
 	});
 
+	it("uses only PATH entries that name a full path", () => {
+		installed("git.exe", ".\\git.exe", "tools\\git.exe", "bash.exe", "tools\\bash.exe", wslBash);
+		onPath(null);
+
+		expect(getShellConfig()).toMatchObject({ shell: wslBash });
+		expect(spawnSyncMock).not.toHaveBeenCalled();
+	});
+
 	it.each([
 		["git without GIT_SHELL_PATH (before 2.47)", null],
 		["a shell outside a Git for Windows layout", "G:/Tools/sh.exe"],
@@ -182,5 +197,60 @@ describe("Git Bash discovery through git on PATH", () => {
 		onPath(gitShellPath);
 
 		expect(getShellConfig()).toEqual({ shell: wslBash, args: ["-s"], commandTransport: "stdin" });
+	});
+});
+
+// GSD: a user's command gets the program search variable only if the user set it.
+describe("environment of user commands", () => {
+	const variable = "NoDefaultCurrentDirectoryInExePath";
+
+	it.each([
+		["GSD set the variable", "1", undefined],
+		["the user set the variable", undefined, "1"],
+	])("%s", (_name, marker, expected) => {
+		vi.stubEnv(variable, "1");
+		vi.stubEnv("GSD_PATH_ONLY_PROGRAM_SEARCH", marker);
+		vi.stubEnv("ProgramFiles", "C:\\Program Files");
+		accessSyncMock.mockReturnValue(undefined);
+		spawnSyncMock.mockReturnValue({ status: 0, stdout: "value\n" });
+
+		expect(getShellEnv()[variable]).toBe(expected);
+		expect(resolveConfigValueUncached("!op read item")).toBe("value");
+		const { env } = spawnSyncMock.mock.lastCall![2];
+		expect(env[variable]).toBe(expected);
+		expect(env.GSD_PATH_ONLY_PROGRAM_SEARCH).toBeUndefined();
+		expect(process.env[variable]).toBe("1");
+	});
+
+	it("is the environment of git, but not of npm, in the package manager", async () => {
+		vi.stubEnv(variable, "1");
+		vi.stubEnv("GSD_PATH_ONLY_PROGRAM_SEARCH", "1");
+		const packages = new DefaultPackageManager({
+			cwd: tmpdir(),
+			agentDir: tmpdir(),
+			settingsManager: SettingsManager.inMemory(),
+		});
+		const start = async (run: "runCommand" | "runCommandCapture" | "runCommandCaptured", command: string) => {
+			vi.mocked(spawnProcess).mockImplementationOnce(() => {
+				throw new Error("recorded");
+			});
+			await expect((packages as any)[run](command, ["--version"])).rejects.toThrow("recorded");
+			return vi.mocked(spawnProcess).mock.lastCall![2].env!;
+		};
+
+		for (const run of ["runCommand", "runCommandCapture", "runCommandCaptured"] as const) {
+			const env = await start(run, "git");
+			expect(env[variable]).toBeUndefined();
+			expect(env.GSD_PATH_ONLY_PROGRAM_SEARCH).toBeUndefined();
+			expect((await start(run, "npm"))[variable]).toBe("1");
+		}
+	});
+
+	it("is not changed outside Windows", () => {
+		Object.defineProperty(process, "platform", { configurable: true, value: "linux" });
+		vi.stubEnv(variable, "1");
+		vi.stubEnv("GSD_PATH_ONLY_PROGRAM_SEARCH", "1");
+
+		expect(getShellEnv()).toMatchObject({ [variable]: "1", GSD_PATH_ONLY_PROGRAM_SEARCH: "1" });
 	});
 });

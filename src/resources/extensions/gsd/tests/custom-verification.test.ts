@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { stringify } from "yaml";
 import { runCustomVerification, runCustomVerificationWithEvidence } from "../custom-verification.ts";
 import type { WorkflowDefinition } from "../definition-loader.ts";
+import { limitWindowsProgramSearchToPath } from "../../../shared/windows-program-lookup.ts";
 import { initializeGraph, writeGraph } from "../graph.ts";
 import { closeDatabase, openDatabase } from "../gsd-db.ts";
 import { importRunDirectory } from "../run-manager.ts";
@@ -215,6 +216,34 @@ describe("content-heuristic policy", () => {
 // ─── shell-command tests ────────────────────────────────────────────────
 
 describe("shell-command policy", () => {
+  it("runs the command in the environment from before GSD started", (t) => {
+    const saved = { ...process.env };
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    t.after(() => {
+      Object.defineProperty(process, "platform", platform);
+      delete process.env.NoDefaultCurrentDirectoryInExePath;
+      delete process.env.GSD_PATH_ONLY_PROGRAM_SEARCH;
+      Object.assign(process.env, saved);
+    });
+    delete process.env.NoDefaultCurrentDirectoryInExePath;
+    Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+    limitWindowsProgramSearchToPath();
+    const runDir = makeTempRun(
+      makeDef([{
+        id: "step-1",
+        name: "Check",
+        prompt: "Check",
+        requires: [],
+        produces: [],
+        verify: { policy: "shell-command", command: "sh check.sh" },
+      }]),
+      { "check.sh": 'test -z "$NoDefaultCurrentDirectoryInExePath$GSD_PATH_ONLY_PROGRAM_SEARCH"\n' },
+    );
+
+    assert.equal(runCustomVerification(runDir, "step-1"), "continue");
+    assert.equal(process.env.NoDefaultCurrentDirectoryInExePath, "1");
+  });
+
   it("returns 'continue' when command exits 0", () => {
     const def = makeDef([
       {

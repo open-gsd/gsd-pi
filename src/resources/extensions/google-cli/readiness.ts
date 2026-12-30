@@ -2,7 +2,7 @@
  * Readiness checks for the Google local CLI providers.
  *
  * A Google CLI provider is ready when its binary resolves on PATH
- * (`where` on Windows, `which` elsewhere). The provider `isReady()` hook runs
+ * (a scan of the PATH entries on Windows, `which` elsewhere). The provider `isReady()` hook runs
  * once per model per availability check, so the lookup is cached and only
  * ever refreshed by an asynchronous child process (see
  * ../shared/cli-readiness.ts): a stale cache returns the last known answer
@@ -12,13 +12,14 @@
  */
 
 import { createReadinessCache, READINESS_CHECK_INTERVAL_MS, runCliProbe } from "../shared/cli-readiness.js";
+import { isWindowsProgramOnPath } from "../../shared/windows-program-lookup.js";
 
 const RESOLVE_TIMEOUT_MS = 5_000;
 
 async function isCommandInPath(command: string): Promise<boolean> {
-	const resolver = process.platform === "win32" ? "where" : "which";
+	if (process.platform === "win32") return isWindowsProgramOnPath(command);
 	try {
-		await runCliProbe(resolver, [command], RESOLVE_TIMEOUT_MS);
+		await runCliProbe("which", [command], RESOLVE_TIMEOUT_MS);
 		return true;
 	} catch {
 		return false;

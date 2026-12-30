@@ -192,7 +192,7 @@ Overlay inventory for Pi v1.10.0. The v1.6.1 labels identify the migration that 
 | `packages/pi-coding-agent/src/core/model-runtime.ts` | keep-overlay | Register only providers available to GSD | no |
 | `packages/pi-coding-agent/src/core/models-json-writer.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
 | `packages/pi-coding-agent/src/core/package-commands.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
-| `packages/pi-coding-agent/src/core/package-manager.ts` | keep-overlay | Check package refs before Git installs and updates. | no |
+| `packages/pi-coding-agent/src/core/package-manager.ts` | keep-overlay | Check package refs before Git installs and updates; Git hooks run in the user's environment | no |
 | `packages/pi-coding-agent/src/core/provider-display-names.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
 | `packages/pi-coding-agent/src/core/provider-readiness.ts` | keep-overlay | GSD external-CLI settleReadiness / isReady policy | no |
 | `packages/pi-coding-agent/src/core/resolve-config-value.ts` | keep-overlay | Use the documented list for single-line command values. Pi tests using echo, sh -c and pipes stay unchanged. | no |
@@ -228,8 +228,9 @@ Overlay inventory for Pi v1.10.0. The v1.6.1 labels identify the migration that 
 | `packages/pi-coding-agent/src/theme/theme.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
 | `packages/pi-coding-agent/src/types/highlight-js.d.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
 | `packages/pi-coding-agent/src/types/host-shims.d.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
+| `packages/pi-coding-agent/src/utils/child-process.ts` | keep-overlay | Windows programs resolved from PATH entries | no |
 | `packages/pi-coding-agent/src/utils/path-display.ts` | keep-overlay | GSD path formatting | no |
-| `packages/pi-coding-agent/src/utils/shell.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
+| `packages/pi-coding-agent/src/utils/shell.ts` | keep-overlay | v1.6.1 pin port or GSD-only; Windows programs resolved from PATH entries | no |
 | `packages/pi-coding-agent/src/utils/terminate-process-tree.test.ts` | keep-overlay | Windows process-tree termination (#3121) | no |
 | `packages/pi-coding-agent/src/utils/terminate-process-tree.ts` | keep-overlay | Windows process-tree termination (#3121) | no |
 | `packages/pi-coding-agent/src/utils/shorten-path.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
@@ -242,12 +243,18 @@ Overlay inventory for Pi v1.10.0. The v1.6.1 labels identify the migration that 
 | `packages/pi-coding-agent/test/export-html-xss.test.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
 | `packages/pi-coding-agent/test/max-thinking.test.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
 | `packages/pi-coding-agent/test/output-file-failures.test.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
+| `packages/pi-coding-agent/test/powershell-config.test.ts` | keep-overlay | Windows programs resolved from PATH entries | no |
 | `packages/pi-coding-agent/test/scrollbar-theme.test.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
 | `packages/pi-coding-agent/test/settings-manager.test.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
+| `packages/pi-coding-agent/test/shell-path-exists.test.ts` | keep-overlay | Windows programs resolved from PATH entries | no |
 | `packages/pi-coding-agent/test/theme-export.test.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
 | `packages/pi-coding-agent/test/theme-picker.test.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
 | `packages/pi-coding-agent/test/theme-style.test.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
 | `packages/pi-coding-agent/test/tools.test.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
+| `packages/pi-coding-agent/test/windows-program-start.test.ts` | keep-overlay | Windows programs resolved from PATH entries | no |
+| `packages/pi-coding-agent/test/windows-shell-config.test.ts` | keep-overlay | Windows programs resolved from PATH entries | no |
+| `packages/pi-mcp/src/transports/stdio.ts` | keep-overlay | Windows programs resolved from PATH entries | no |
+| `packages/pi-mcp/test/windows-program-start.test.ts` | keep-overlay | Windows programs resolved from PATH entries | no |
 | `packages/pi-tui/src/autocomplete.ts` | keep-overlay | GSD setRespectGitignore host compat on CombinedAutocompleteProvider | no |
 | `packages/pi-tui/src/components/image.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |
 | `packages/pi-tui/src/components/input.ts` | keep-overlay | v1.6.1 pin port or GSD-only | no |

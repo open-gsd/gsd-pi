@@ -48,6 +48,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import type { ExtensionAPI } from "@gsd/pi-coding-agent";
+import { userCommandEnv } from "../../shared/windows-program-lookup.js";
 
 /** Matches AWS SDK / Bedrock / SSO credential and token errors. */
 const AWS_AUTH_ERROR_RE =
@@ -85,7 +86,7 @@ async function runRefresh(
 	notify("Refreshing AWS credentials...", "info");
 	try {
 		await new Promise<void>((resolve, reject) => {
-			const child = exec(command, { timeout: 120_000, env: { ...process.env } });
+			const child = exec(command, { timeout: 120_000, env: userCommandEnv() });
 			const onData = (data: Buffer | string) => {
 				const text = data.toString();
 				const urlMatch = text.match(/https?:\/\/\S+/);

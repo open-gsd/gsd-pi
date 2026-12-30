@@ -21,6 +21,7 @@ import {
   WORKFLOW_MCP_PROBE_TIMEOUT_MS,
 } from "./workflow-mcp-readiness-cache.js";
 import { isWorkflowToolSurfaceName } from "./workflow-tool-surface.js";
+import { limitWindowsProgramSearchToPath, resolveProgramPath } from "../../shared/windows-program-lookup.js";
 
 /**
  * Stable phrase recognized as transient by auto-tool-tracking's
@@ -248,13 +249,16 @@ export async function awaitWorkflowMcpToolRegistration(input: {
         reusableClient = new Client({ name: "gsd", version: "1.0.0" });
         let transport: StdioClientTransport | StreamableHTTPClientTransport;
         if (config.transport === "stdio") {
+          const env = {
+            ...buildMcpChildEnv(config.env),
+            [GSD_MCP_PROBE_ENV]: "1",
+          };
+          // A .cmd shim looks up `node` itself.
+          limitWindowsProgramSearchToPath(env);
           transport = new StdioClientTransport({
-            command: config.command ?? "",
+            command: resolveProgramPath(config.command ?? "", env),
             args: config.args,
-            env: {
-              ...buildMcpChildEnv(config.env),
-              [GSD_MCP_PROBE_ENV]: "1",
-            },
+            env,
             cwd: config.cwd,
             stderr: "pipe",
           });

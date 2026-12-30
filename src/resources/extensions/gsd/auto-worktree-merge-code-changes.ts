@@ -7,6 +7,7 @@ import { execFileSync } from "node:child_process";
 
 import { GSDError, GSD_GIT_ERROR } from "./errors.js";
 import { logWarning } from "./workflow-logger.js";
+import { userCommandEnv } from "../../shared/windows-program-lookup.js";
 
 const GIT_EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
@@ -55,7 +56,7 @@ export function detectMergedCodeFilesChanged(basePath: string, nothingToCommit: 
     const diffTreeOutput = execFileSync(
       "git",
       ["diff-tree", "--root", "--no-commit-id", "-r", "--name-only", "HEAD"],
-      { cwd: basePath, stdio: ["ignore", "pipe", "pipe"], encoding: "utf-8" },
+      { cwd: basePath, env: userCommandEnv(), stdio: ["ignore", "pipe", "pipe"], encoding: "utf-8" },
     ).trim();
     return containsCodeFile(diffTreeOutput);
   } catch (err) {

@@ -222,6 +222,26 @@ async function waitForPidExit(pid: number, timeoutMs = 5_000): Promise<void> {
 }
 
 describe('runMcpServerCli', () => {
+  test('limits the program search to PATH on Windows and keeps an existing value', async (t) => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    t.after(() => Object.defineProperty(process, 'platform', platform));
+    const start = async (name: NodeJS.Platform, env: NodeJS.ProcessEnv) => {
+      Object.defineProperty(process, 'platform', { ...platform, value: name });
+      const stop = new Error('stop');
+      await assert.rejects(runMcpServerCli({ env, loadStoredCredentialEnvKeys() { throw stop; } }), stop);
+      return env;
+    };
+
+    assert.deepEqual(await start('win32', {}), {
+      NoDefaultCurrentDirectoryInExePath: '1',
+      GSD_PATH_ONLY_PROGRAM_SEARCH: '1',
+    });
+    assert.deepEqual(await start('win32', { NoDefaultCurrentDirectoryInExePath: 'yes' }), {
+      NoDefaultCurrentDirectoryInExePath: 'yes',
+    });
+    assert.deepEqual(await start('linux', {}), {});
+  });
+
   test('unregisters the instance when startup fails after registration', async () => {
     const calls: string[] = [];
     const stderr = new Writable({ write(_chunk, _encoding, callback) { callback(); } });

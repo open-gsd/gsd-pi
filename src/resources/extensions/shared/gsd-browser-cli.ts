@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { basename, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { buildProgramInvocation, findWindowsProgram } from "../../shared/windows-program-lookup.js";
 import { stableNodeExecPath } from "./stable-node-exec-path.js";
 
 export const GSD_BROWSER_MCP_SERVER_NAME = "gsd-browser";
@@ -91,11 +92,9 @@ function resolveExtraGsdBrowserArgs(env: NodeJS.ProcessEnv): string[] {
   return splitCommandLine(raw);
 }
 
-function buildPathGsdBrowserVersionInvocation(platform: NodeJS.Platform): { command: string; args: string[] } {
-  if (platform === "win32") {
-    return { command: "cmd", args: ["/d", "/s", "/c", "gsd-browser", "--version"] };
-  }
-  return { command: "gsd-browser", args: ["--version"] };
+/** The gsd-browser CLI on PATH: its full path on Windows, the bare name elsewhere. */
+function pathGsdBrowserCommand(env: NodeJS.ProcessEnv): string {
+  return (process.platform === "win32" && findWindowsProgram("gsd-browser", { env })) || "gsd-browser";
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -129,8 +128,9 @@ function resolvePathGsdBrowserVersion(env: NodeJS.ProcessEnv): string | null {
   if (cachedPathProbeVersion !== undefined) return cachedPathProbeVersion;
 
   try {
-    const invocation = buildPathGsdBrowserVersionInvocation(process.platform);
-    cachedPathProbeVersion = parseGsdBrowserVersion(execFileSync(invocation.command, invocation.args, {
+    const { command, args, ...options } = buildProgramInvocation("gsd-browser", ["--version"], process.platform, { env });
+    cachedPathProbeVersion = parseGsdBrowserVersion(execFileSync(command, args, {
+      ...options,
       encoding: "utf-8",
       env,
       stdio: ["ignore", "pipe", "ignore"],
@@ -319,9 +319,9 @@ export function resolveGsdBrowserMcpLaunchConfig(
   const command =
     explicitCommand
     || explicitCliPath
-    || (preferPathCli ? "gsd-browser" : undefined)
+    || (preferPathCli ? pathGsdBrowserCommand(env) : undefined)
     || (bundledCliPath ? stableNodeExecPath() : undefined)
-    || "gsd-browser";
+    || pathGsdBrowserCommand(env);
   // Appended after the managed session/identity flags so they survive the
   // daemon-start transformation (which forwards everything after `mcp`), letting
   // callers add extra Chrome/gsd-browser launch flags via one config knob.

@@ -32,9 +32,9 @@ import {
 	extractImageBlocksFromContext,
 	extractToolResultsFromSdkUserMessage,
 	serverToolUseToToolCallLike,
-	getClaudeLookupCommand,
 	parseAskUserQuestionsElicitation,
 	parseTextInputElicitation,
+	lookUpClaudePaths,
 	parseClaudeLookupOutput,
 	resolveBundledClaudeCliPath,
 	normalizeClaudePathForSdk,
@@ -5086,16 +5086,17 @@ describe("stream-adapter — permission mode (F10)", () => {
 });
 
 describe("stream-adapter — Windows Claude path lookup (#3770)", () => {
-	test("getClaudeLookupCommand uses where on Windows", () => {
-		assert.equal(getClaudeLookupCommand("win32"), "where claude");
+	test("lookUpClaudePaths lists the PATH matches on Windows", () => {
+		const installed = ["C:\\npm\\claude.cmd", "D:\\Claude\\claude.exe"];
+		const lookup = {
+			env: { PATH: "C:\\npm;;.;D:\\Claude" },
+			isFile: (path: string) => installed.includes(path) || !path.includes(":"),
+		};
+		assert.equal(lookUpClaudePaths("win32", lookup), installed.join("\n"));
+		assert.equal(lookUpClaudePaths("win32", { env: { PATH: "" }, isFile: () => true }), "");
 	});
 
-	test("getClaudeLookupCommand uses which on non-Windows platforms", () => {
-		assert.equal(getClaudeLookupCommand("darwin"), "which claude");
-		assert.equal(getClaudeLookupCommand("linux"), "which claude");
-	});
-
-	test("parseClaudeLookupOutput prefers .exe on win32 when where output includes shims", () => {
+	test("parseClaudeLookupOutput prefers .exe on win32 when the lookup includes shims", () => {
 		const output = [
 			"C:\\Users\\djeff\\AppData\\Roaming\\npm\\claude",
 			"C:\\Users\\djeff\\AppData\\Roaming\\npm\\claude.cmd",

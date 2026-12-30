@@ -31,7 +31,8 @@ import { currentDirectoryRoot, projectRoot } from "./commands/context.js";
 import { loadPrompt } from "./prompt-loader.js";
 import { buildClaudeRuntimeFloorAdvisory } from "../../shared/claude-runtime-floor.js";
 import { reconcileGsdBrowserPathAfterInstall } from "../../shared/gsd-browser-path-sync.js";
-import { isPnpmInstall } from "../../shared/package-manager-detection.js";
+import { isPnpmInstall, runInstallCommand } from "../../shared/package-manager-detection.js";
+import { buildProgramInvocation } from "../../shared/windows-program-lookup.js";
 import {
   buildDoctorHealIssuePayload,
   buildDoctorHealSummary,
@@ -691,7 +692,9 @@ function resolveGsdBrowserPathVersionForCommand(env: NodeJS.ProcessEnv = process
   const explicit = env.GSD_BROWSER_PATH_VERSION?.trim();
   if (explicit) return explicit.match(/\b(\d+\.\d+\.\d+)\b/)?.[1] ?? null;
   try {
-    const out = execFileSync("gsd-browser", ["--version"], {
+    const { command, args, ...options } = buildProgramInvocation("gsd-browser", ["--version"], process.platform, { env });
+    const out = execFileSync(command, args, {
+      ...options,
       encoding: "utf-8",
       env,
       stdio: ["ignore", "pipe", "ignore"],
@@ -704,8 +707,6 @@ function resolveGsdBrowserPathVersionForCommand(env: NodeJS.ProcessEnv = process
 }
 
 export async function handleUpdate(ctx: ExtensionCommandContext, args = ""): Promise<void> {
-  const { execSync } = await import("node:child_process");
-
   const target = args.trim();
   if (target === "--models") {
     ctx.ui.notify(
@@ -752,9 +753,7 @@ export async function handleUpdate(ctx: ExtensionCommandContext, args = ""): Pro
 
   const installCmd = resolveInstallCommand(`${NPM_PACKAGE}@latest`);
   try {
-    execSync(installCmd, {
-      stdio: ["ignore", "pipe", "ignore"],
-    });
+    runInstallCommand(installCmd, ["ignore", "pipe", "ignore"]);
     let reconcile: ReturnType<typeof reconcileGsdBrowserPathAfterInstall> | null = null;
     if (browserUpdate) {
       try {

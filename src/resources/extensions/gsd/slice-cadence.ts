@@ -43,6 +43,7 @@ import { emitSliceMerged, emitMilestoneResquash } from "./worktree-telemetry.js"
 import { loadEffectiveGSDPreferences } from "./preferences.js";
 import { GIT_NO_PROMPT_ENV } from "./git-constants.js";
 import { getMilestone, getSlice, isDbAvailable } from "./gsd-db.js";
+import { userCommandEnv } from "../../shared/windows-program-lookup.js";
 
 /**
  * Auto-worktree milestone branch name. Must match autoWorktreeBranch() in
@@ -235,6 +236,7 @@ export function mergeSliceToMain(
     // running slice-cadence opt in knowing main stays clean between merges.
     const status = execFileSync("git", ["status", "--porcelain"], {
       cwd: projectRoot,
+      env: userCommandEnv(),
       stdio: ["ignore", "pipe", "pipe"],
       encoding: "utf-8",
     }).trim();
@@ -368,6 +370,7 @@ export function resquashMilestoneOnMain(
     // Safe to collapse: all commits in the range are this milestone's slices.
     execFileSync("git", ["reset", "--soft", startSha], {
       cwd: projectRoot,
+      env: userCommandEnv(),
       stdio: ["ignore", "pipe", "pipe"],
       encoding: "utf-8",
     });

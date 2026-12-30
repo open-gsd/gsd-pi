@@ -13,6 +13,7 @@ import { gsdRoot, normalizeRealPath } from "./paths.js";
 import { milestoneMetaPath } from "./git-service.js";
 import { isMilestoneFileId, isStrictlyBelow, nonPlainStatePath } from "./safe-path.js";
 import { logWarning } from "./workflow-logger.js";
+import { userCommandEnv } from "../../shared/windows-program-lookup.js";
 
 function isSamePath(a: string, b: string): boolean {
   try {
@@ -113,7 +114,7 @@ export function _gitPathspecForWorktreePath(
 
 function untrackedFiles(basePath: string, ...paths: string[]): string[] {
   return execFileSync("git", ["ls-files", "-z", "--others", "--exclude-standard", "--", ...paths.map(p => (process.platform === "win32" ? ":(literal,icase)" : ":(literal)") + p)],
-    { cwd: basePath, maxBuffer: 32 << 20, encoding: "utf-8" }).split("\0").filter(f => f && !f.endsWith("/")).map(f => join(basePath, f));
+    { cwd: basePath, env: userCommandEnv(), maxBuffer: 32 << 20, encoding: "utf-8" }).split("\0").filter(f => f && !f.endsWith("/")).map(f => join(basePath, f));
 }
 
 export function assertMergeStateReady(project: string, id: string, worktree = process.cwd()): void {

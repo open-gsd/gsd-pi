@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs'
 import { basename, resolve } from 'node:path'
 
 import type { HeadlessJsonResult } from './headless-types.js'
+import { userCommandEnv } from './resources/shared/windows-program-lookup.js'
 
 export interface QuickTaskMetadata {
   task: NonNullable<HeadlessJsonResult['task']>
@@ -32,6 +33,7 @@ function runGit(cwd: string, args: string[]): string | undefined {
   try {
     return execFileSync('git', args, {
       cwd,
+      env: userCommandEnv(),
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
     }).trim()

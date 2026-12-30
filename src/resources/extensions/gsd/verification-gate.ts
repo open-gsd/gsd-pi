@@ -37,6 +37,7 @@ import {
   buildScriptCommand,
   normalizeWindowsPackageManagerCommand,
 } from "./package-manager.js";
+import { userCommandEnv } from "../../shared/windows-program-lookup.js";
 
 /** Maximum bytes of stdout/stderr to retain per command (10 KB). */
 const MAX_OUTPUT_BYTES = 10 * 1024;
@@ -1275,7 +1276,7 @@ export interface VerificationTarget {
 }
 
 export function verificationChildEnvironment(cwd: string): NodeJS.ProcessEnv {
-  const env = { ...process.env };
+  const env = userCommandEnv();
   for (const key of [
     "GSD_PROJECT_ROOT",
     "GSD_MILESTONE_LOCK",
@@ -2293,6 +2294,7 @@ function defaultGitDiff(cwd: string): string[] {
   try {
     const result = spawnSync("git", ["diff", "--name-only", "HEAD"], {
       cwd,
+      env: userCommandEnv(),
       encoding: "utf-8",
       timeout: 10_000,
     });

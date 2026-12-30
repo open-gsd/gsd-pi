@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { execSync } from "node:child_process";
 import { discoverProjects } from "../../../../src/web/project-discovery-service.ts";
 import { detectProjectKind } from "../../../../src/web/bridge-service.ts";
+import { userCommandEnv } from "../../../../src/resources/shared/windows-program-lookup.ts";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -79,7 +80,7 @@ export async function POST(request: Request): Promise<Response> {
 
     // Create directory and initialize git repo
     mkdirSync(projectPath, { recursive: true });
-    execSync("git init", { cwd: projectPath, stdio: "ignore" });
+    execSync("git init", { cwd: projectPath, env: userCommandEnv(), stdio: "ignore" });
 
     // Detect project kind for consistent response
     const { kind, signals } = detectProjectKind(projectPath);

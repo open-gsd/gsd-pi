@@ -96,6 +96,7 @@ import {
 	MILESTONE_STATUS_OBSERVATION_PENDING_SOURCE_REVISION,
 } from "../gsd/milestone-status-observation-context.js";
 import { resolveUokFlags } from "../gsd/uok/flags.js";
+import { findWindowsPrograms, userCommandEnv, type WindowsProgramLookup } from "../../shared/windows-program-lookup.js";
 import { hasBrowserContractPrefix } from "../shared/browser-contract.js";
 import { OTHER_OPTION_LABEL, questionSelectOptions } from "../shared/question-routing.js";
 import { showInterviewRound, type Question, type RoundResult } from "../shared/tui.js";
@@ -421,15 +422,19 @@ export function getResultErrorMessage(result: SDKResultMessage): string {
 let cachedClaudePath: string | null = null;
 const requireFromHere = createRequire(import.meta.url);
 
-/** Return the shell command used to locate the `claude` binary on the given platform. */
-export function getClaudeLookupCommand(platform: NodeJS.Platform = process.platform): string {
-	return platform === "win32" ? "where claude" : "which claude";
+/** List the `claude` binaries on PATH, one path per line. Throws when `which` finds none. */
+export function lookUpClaudePaths(
+	platform: NodeJS.Platform = process.platform,
+	lookup?: WindowsProgramLookup,
+): string {
+	if (platform === "win32") return findWindowsPrograms("claude", lookup).join("\n");
+	return execSync("which claude", { timeout: 5_000, stdio: "pipe" }).toString();
 }
 
 /**
- * Pick the most suitable path from `which`/`where` output.
+ * Pick the most suitable path from lookUpClaudePaths() output.
  *
- * On Windows, `where claude` can return shim entries first (for example
+ * On Windows, the PATH can hold shim entries first (for example
  * `...\\npm\\claude` / `...\\npm\\claude.cmd`) that the Claude Agent SDK treats
  * as a native executable path and then fails to spawn. Prefer a native
  * `.exe` candidate when present.
@@ -492,8 +497,7 @@ function getClaudePath(): string {
 		: "claude";
 
 	try {
-		const lookupOutput = execSync(getClaudeLookupCommand(), { timeout: 5_000, stdio: "pipe" });
-		const parsed = parseClaudeLookupOutput(lookupOutput, process.platform);
+		const parsed = parseClaudeLookupOutput(lookUpClaudePaths(), process.platform);
 		cachedClaudePath = normalizeClaudePathForSdk(parsed || fallback, process.platform);
 	} catch {
 		cachedClaudePath = fallback;
@@ -2676,7 +2680,7 @@ function buildSdkSetup(
 			: {}),
 		...sdkExtraOptions,
 		env: withClaudeCodePrintBgWaitCeiling(
-			isRecord(extraEnv) ? { ...process.env, ...extraEnv as NodeJS.ProcessEnv } : process.env,
+			isRecord(extraEnv) ? { ...userCommandEnv(), ...extraEnv as NodeJS.ProcessEnv } : userCommandEnv(),
 		),
 		stderr: sdkStderr,
 	};

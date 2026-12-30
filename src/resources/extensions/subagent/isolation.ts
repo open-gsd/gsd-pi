@@ -14,6 +14,7 @@ import { promisify } from "node:util";
 
 const execFile = promisify(execFileCb);
 import { gsdHome } from "../gsd/gsd-home.js";
+import { userCommandEnv } from "../../shared/windows-program-lookup.js";
 
 // ============================================================================
 // Types
@@ -103,6 +104,7 @@ function registerExitHandler(): void {
 async function git(args: string[], cwd: string): Promise<string> {
 	const { stdout } = await execFile("git", args, {
 		cwd,
+		env: userCommandEnv(),
 		maxBuffer: 50 * 1024 * 1024, // 50MB for large diffs
 	});
 	return stdout;

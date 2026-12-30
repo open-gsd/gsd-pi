@@ -7,6 +7,7 @@ import {
   nativeHasMergeConflicts,
   nativeGetCurrentBranch,
 } from "../resources/extensions/gsd/native-git-bridge.ts"
+import { userCommandEnv } from "../resources/shared/windows-program-lookup.ts"
 import { resolveBridgeRuntimeConfig } from "./bridge-service.ts"
 import {
   GIT_SUMMARY_SCOPE,
@@ -49,7 +50,7 @@ function readGitStatusPorcelain(basePath: string): string {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
       env: {
-        ...process.env,
+        ...userCommandEnv(),
         GIT_TERMINAL_PROMPT: "0",
         GIT_ASKPASS: "",
         GIT_SVN_ID: "",

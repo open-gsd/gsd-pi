@@ -111,6 +111,7 @@ for (const { provider, mode } of [
           .map(line => JSON.stringify(line)).join("\n") + "\n";
         return streamViaCursorAgent(model, context, {
           cwd: dir,
+          _cursorAgentLookupForTest: { env: { PATH: "C:\\cursor" }, isFile: () => true },
           _cursorAgentRunnerForTest: async () => ({ stdout, stderr: "", code: 0, signal: null }),
         });
       },

@@ -1,4 +1,6 @@
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import { accessSync, statSync } from "node:fs";
+import { win32 } from "node:path";
 import process from "node:process";
 import crossSpawn from "cross-spawn";
 import { type JsonRpcMessage, McpConnectionClosedError } from "../protocol/jsonrpc.js";
@@ -16,6 +18,52 @@ const USE_PROCESS_GROUPS = process.platform !== "win32";
  */
 const liveServers = new Set<number>();
 let exitHookInstalled = false;
+
+/**
+ * GSD: the command for cross-spawn. On Windows a bare name becomes the full path of its match on
+ * PATH; only entries that name a full path count.
+ * A file without an extension is the last choice: cross-spawn runs it by its shebang line.
+ * Same rule as resolveProgramPath() in src/resources/shared/windows-program-lookup.ts, which this
+ * package cannot import.
+ */
+function resolveProgramPath(command: string, env: NodeJS.ProcessEnv = process.env): string {
+	if (process.platform !== "win32" || /[\\/]/.test(command)) return command;
+
+	const read = (source: NodeJS.ProcessEnv, name: string) =>
+		source[name] ?? source[Object.keys(source).find((key) => key.toUpperCase() === name) ?? name];
+	const variable = (name: string) => read(env, name) || read(process.env, name) || "";
+	const directories = (variable("PATH").match(/(?:"[^"]*"|[^;"])+/g) ?? [])
+		.map((entry) => entry.replaceAll('"', "").trim())
+		.filter((entry) => /^(?:[a-z]:[\\/]|[\\/]{2}[^\\/])/i.test(entry));
+	const extensions = (variable("PATHEXT") || ".COM;.EXE;.BAT;.CMD").split(";").map((ext) => ext.trim().toLowerCase());
+
+	const name = command.replaceAll('"', "");
+	const names = extensions.some((ext) => ext && name.toLowerCase().endsWith(ext))
+		? [name]
+		: extensions.filter(Boolean).map((ext) => `${name}${ext}`);
+	const program = [
+		...directories.flatMap((directory) => names.map((file) => win32.join(directory, file))),
+		...directories.map((directory) => win32.join(directory, name)),
+	].find(isProgramFile);
+	if (!program || !name || name.includes(":")) {
+		throw Object.assign(new Error(`spawn ${command} ENOENT`), { code: "ENOENT", path: command });
+	}
+	return program;
+}
+
+function isProgramFile(path: string): boolean {
+	try {
+		accessSync(path);
+	} catch {
+		return false;
+	}
+	try {
+		return !statSync(path).isDirectory();
+	} catch {
+		// Store app aliases are runnable but cannot be inspected (nodejs/node#36790).
+		return true;
+	}
+}
 
 function killProcessTree(child: ChildProcess, signal: NodeJS.Signals): void {
 	const pid = child.pid;
@@ -112,7 +160,7 @@ export class StdioTransport extends TransportEvents implements McpTransport {
 		if (this.closed) throw new McpConnectionClosedError();
 		this.started = true;
 		const env = this.options.inheritEnv === false ? { ...this.options.env } : { ...process.env, ...this.options.env };
-		const child = crossSpawn(this.options.command, this.options.args ?? [], {
+		const child = crossSpawn(resolveProgramPath(this.options.command, env), this.options.args ?? [], {
 			cwd: this.options.cwd,
 			env,
 			stdio: ["pipe", "pipe", this.options.stderr === "inherit" ? "inherit" : "pipe"],

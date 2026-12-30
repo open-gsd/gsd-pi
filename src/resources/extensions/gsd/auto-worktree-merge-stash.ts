@@ -28,6 +28,7 @@ import {
 import { logWarning } from "./workflow-logger.js";
 import { checkpointDatabase } from "./gsd-db.js";
 import { applyStagedStash, RestoreError, stagedRecovery, stashDropWarning } from "./clean-root-preflight.js";
+import { userCommandEnv } from "../../shared/windows-program-lookup.js";
 
 export interface PreMergeStash {
   stash(): void;
@@ -57,6 +58,7 @@ export function createPreMergeStash(
       try {
         const status = execFileSync("git", ["status", "--porcelain"], {
           cwd: basePath,
+          env: userCommandEnv(),
           stdio: ["ignore", "pipe", "pipe"],
           encoding: "utf-8",
         }).trim();
@@ -79,7 +81,7 @@ export function createPreMergeStash(
               ? [":(exclude).gsd", ":(exclude,glob).gsd/**"]
               : []),
           ],
-          { cwd: basePath, stdio: ["ignore", "pipe", "pipe"], encoding: "utf-8" },
+          { cwd: basePath, env: userCommandEnv(), stdio: ["ignore", "pipe", "pipe"], encoding: "utf-8" },
         );
         stashed = stashOutput.includes(marker);
         // Exit status 1 means that something is still staged. That and every other failure stops the merge.
@@ -170,7 +172,7 @@ function removeCheckpointedSqliteSidecars(databasePath: string): void {
 
 /** Git's output as it is: a file name can be white space only, so nothing is trimmed here. */
 function gitOutput(basePath: string, ...args: string[]): string {
-  return execFileSync("git", args, { cwd: basePath, stdio: ["ignore", "pipe", "pipe"], encoding: "utf-8" });
+  return execFileSync("git", args, { cwd: basePath, env: userCommandEnv(), stdio: ["ignore", "pipe", "pipe"], encoding: "utf-8" });
 }
 
 /** The merge would commit what is still in the index, so it stops and leaves everything as Git left it. */
@@ -254,6 +256,7 @@ function resolveGsdConflictFiles(basePath: string, conflictFiles: string[]): voi
       // Accept the committed (HEAD) version of the state file.
       execFileSync("git", ["checkout", "HEAD", "--", file], {
         cwd: basePath,
+        env: userCommandEnv(),
         stdio: ["ignore", "pipe", "pipe"],
         encoding: "utf-8",
       });
@@ -301,6 +304,7 @@ function dropRecordedStash(basePath: string, stashRefForDrop: string | null): vo
     if (userFiles) return logWarning("worktree", `Git stash ${gitOutput(basePath, "rev-parse", stashRefForDrop).trim()} stays in the list, because it has your own files.`);
     execFileSync("git", ["stash", "drop", stashRefForDrop], {
       cwd: basePath,
+      env: userCommandEnv(),
       stdio: ["ignore", "pipe", "pipe"],
       encoding: "utf-8",
     });

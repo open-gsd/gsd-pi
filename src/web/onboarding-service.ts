@@ -6,6 +6,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { getEnvApiKey } from "../../packages/pi-ai/src/env-api-keys.ts";
 import type { OAuthAuthInfo } from "../../packages/pi-ai/dist/oauth.js";
 import { authFilePath } from "../app-paths.ts";
+import { findWindowsProgram } from "../resources/shared/windows-program-lookup.ts";
 import { safePackageRootFromImportUrl } from "./safe-import-meta-resolve.ts";
 import { createOnboardingAuthStorage, type OnboardingAuthStorage as AuthStorageInstance } from "./web-auth-storage.ts";
 
@@ -274,8 +275,8 @@ const CLI_AUTH_PROVIDERS = new Map<string, string[]>([
 ]);
 
 function isCommandInPath(command: string): boolean {
-  const resolver = process.platform === "win32" ? "where" : "which";
-  const result = spawnSync(resolver, [command], { stdio: "ignore" });
+  if (process.platform === "win32") return findWindowsProgram(command) !== null;
+  const result = spawnSync("which", [command], { stdio: "ignore" });
   return result.status === 0;
 }
 

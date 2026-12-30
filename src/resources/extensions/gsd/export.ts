@@ -100,8 +100,13 @@ function formatMemoryLines(memories: MemoryInfo): string[] {
  */
 export function openInBrowser(filePath: string): void {
   if (process.platform === "win32") {
-    // PowerShell's Start-Process handles paths with '&' and spaces safely.
-    execFile("powershell", ["-c", `Start-Process '${filePath.replace(/'/g, "''")}'`], () => {});
+    // PowerShell gets the path as a value in the environment, never as text of the command.
+    execFile(
+      "powershell",
+      ["-c", "Start-Process -FilePath $env:GSD_OPEN_FILE"],
+      { env: { ...process.env, GSD_OPEN_FILE: filePath } },
+      () => {},
+    );
   } else {
     const cmd = process.platform === "darwin" ? "open" : "xdg-open";
     execFile(cmd, [filePath], () => {});

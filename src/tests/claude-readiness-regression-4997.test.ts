@@ -11,6 +11,11 @@ import {
 	parseAuthStatus as parseReadinessAuthStatus,
 } from "../resources/extensions/claude-code-cli/readiness.ts";
 
+const windowsPath = {
+	env: { PATH: "C:\\tools", ComSpec: "C:\\Windows\\System32\\cmd.exe" },
+	isFile: (path: string) => path.startsWith("C:\\tools\\"),
+};
+
 describe("Claude auth detection JSON output (#4997)", () => {
 	test("readiness.ts parses loggedIn JSON", () => {
 		assert.equal(parseReadinessAuthStatus('{"loggedIn":true}'), true);
@@ -36,19 +41,20 @@ describe("Claude auth detection text fallback (#4997)", () => {
 });
 
 describe("Claude auth detection Windows candidate planning (#4997)", () => {
-	test("readiness.ts plans all Windows candidates and cmd /c spawn", () => {
+	test("readiness.ts plans all Windows candidates and starts an .exe by its full path", () => {
 		assert.deepEqual(readinessCandidates("win32"), ["claude.cmd", "claude.exe", "claude"]);
-		assert.deepEqual(readinessSpawnInvocation("claude.exe", ["auth", "status", "--json"], "win32"), {
-			command: "cmd",
-			args: ["/c", "claude.exe", "auth", "status", "--json"],
+		assert.deepEqual(readinessSpawnInvocation("claude.exe", ["auth", "status", "--json"], "win32", windowsPath), {
+			command: "C:\\tools\\claude.exe",
+			args: ["auth", "status", "--json"],
 		});
 	});
 
-	test("claude-cli-check.ts plans all Windows candidates and cmd /c spawn", () => {
+	test("claude-cli-check.ts plans all Windows candidates and starts a shim through cmd.exe", () => {
 		assert.deepEqual(cliCandidates("win32"), ["claude.cmd", "claude.exe", "claude"]);
-		assert.deepEqual(cliSpawnInvocation("claude.cmd", ["auth", "status", "--json"], "win32"), {
-			command: "cmd",
-			args: ["/c", "claude.cmd", "auth", "status", "--json"],
+		assert.deepEqual(cliSpawnInvocation("claude.cmd", ["auth", "status", "--json"], "win32", windowsPath), {
+			command: "C:\\Windows\\System32\\cmd.exe",
+			args: ["/d", "/e:on", "/v:off", "/s", "/c", '""C:\\tools\\claude.cmd" auth status --json"'],
+			windowsVerbatimArguments: true,
 		});
 	});
 });

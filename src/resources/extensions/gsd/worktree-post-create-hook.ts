@@ -10,6 +10,7 @@ import { parse as parseYaml } from "yaml";
 
 import { gsdHome } from "./gsd-home.js";
 import { gsdRoot } from "./paths.js";
+import { userCommandEnv } from "../../shared/windows-program-lookup.js";
 
 function readPreferencesObject(path: string): Record<string, unknown> | null {
   if (!existsSync(path)) return null;
@@ -110,7 +111,7 @@ export function runWorktreePostCreateHook(
     execFileSync(resolved, [], {
       cwd: worktreeDir,
       env: {
-        ...process.env,
+        ...userCommandEnv(),
         SOURCE_DIR: sourceDir,
         WORKTREE_DIR: worktreeDir,
       },

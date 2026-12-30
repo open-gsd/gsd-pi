@@ -12,7 +12,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, mkdirSync } from "node:fs";
 import { join, dirname, extname, relative, sep } from "node:path";
 
-import { execSync } from "node:child_process";
+import { execFileSync, execSync } from "node:child_process";
 import { gsdRoot } from "./paths.js";
 import {
   createRepositoryRegistryFromPreferences,
@@ -20,6 +20,7 @@ import {
 } from "./repository-registry.js";
 import { loadEffectiveGSDPreferences } from "./preferences.js";
 import { atomicWriteSync } from "./atomic-write.js";
+import { userCommandEnv } from "../../shared/windows-program-lookup.js";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -212,7 +213,10 @@ function shouldExclude(filePath: string, excludes: string[]): boolean {
 
 function lsFiles(basePath: string): string[] {
   try {
-    const result = execSync("git ls-files", { cwd: basePath, encoding: "utf-8", timeout: 10000 });
+    // On Windows git starts without a shell, by its name from PATH.
+    const result = process.platform === "win32"
+      ? execFileSync("git", ["ls-files"], { cwd: basePath, env: userCommandEnv(), encoding: "utf-8", timeout: 10000 })
+      : execSync("git ls-files", { cwd: basePath, encoding: "utf-8", timeout: 10000 });
     return result.split("\n").filter(Boolean);
   } catch {
     return [];

@@ -1,4 +1,3 @@
-import { execSync } from 'node:child_process'
 import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { agentDir as defaultAgentDir } from './app-paths.js'
@@ -16,6 +15,7 @@ import {
   resolveInstallCommand,
   resolveInstalledPackageVersion,
 } from './update-check.js'
+import { runInstallCommand } from './resources/shared/package-manager-detection.js'
 
 const NPM_PACKAGE = GSD_PI_PACKAGE_NAME
 
@@ -88,9 +88,7 @@ async function runBrowserUpdate(): Promise<void> {
 
   const installCmd = resolveInstallCommand(`${GSD_BROWSER_PACKAGE_NAME}@latest`)
   try {
-    execSync(installCmd, {
-      stdio: 'inherit',
-    })
+    runInstallCommand(installCmd, 'inherit')
     process.stdout.write(`\n${green}${bold}Updated gsd-browser to v${latest}${reset}\n`)
 
     let reconcile: ReturnType<typeof reconcileGsdBrowserPathAfterInstall> | null = null
@@ -205,9 +203,7 @@ export async function runUpdate(options: RunUpdateOptions = {}): Promise<void> {
 
   const installCmd = resolveInstallCommand(`${NPM_PACKAGE}@latest`)
   try {
-    execSync(installCmd, {
-      stdio: 'inherit',
-    })
+    runInstallCommand(installCmd, 'inherit')
   } catch {
     process.stderr.write(`\n${yellow}Update failed. Try manually: ${installCmd}${reset}\n`)
     process.exit(1)

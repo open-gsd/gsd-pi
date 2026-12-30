@@ -10,6 +10,7 @@ import {
   nativeRmForce,
 } from "./native-git-bridge.js";
 import { isSafeToAutoResolve } from "./auto-worktree-conflict-auto-resolve.js";
+import { userCommandEnv } from "../../shared/windows-program-lookup.js";
 
 export { isSafeToAutoResolve } from "./auto-worktree-conflict-auto-resolve.js";
 
@@ -20,7 +21,7 @@ export interface AutoResolveSafePathsResult {
 
 /** Resolve a conflict to the project-root side (stage 2) and keep the file. */
 function keepOurs(basePath: string, file: string): void {
-  const git = (args: string[]) => execFileSync("git", args, { cwd: basePath, stdio: ["ignore", "pipe", "pipe"] });
+  const git = (args: string[]) => execFileSync("git", args, { cwd: basePath, env: userCommandEnv(), stdio: ["ignore", "pipe", "pipe"] });
   try {
     git(["checkout", "--ours", "--", file]);
   } catch { /* Neither side has the file: there is nothing to keep. */ }

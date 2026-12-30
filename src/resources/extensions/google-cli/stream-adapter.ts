@@ -11,6 +11,11 @@ import type {
 	TextContent,
 } from "@gsd/pi-ai";
 import { createAssistantMessageEventStream } from "@gsd/pi-ai";
+import {
+	buildProgramInvocation,
+	type ProgramInvocation,
+	type WindowsProgramLookup,
+} from "../../shared/windows-program-lookup.js";
 
 const ZERO_USAGE = {
 	input: 0,
@@ -23,9 +28,7 @@ const ZERO_USAGE = {
 
 export type GoogleCliProviderId = "google-gemini-cli" | "google-antigravity";
 
-export interface GoogleCliRunPlan {
-	command: string;
-	args: string[];
+export interface GoogleCliRunPlan extends ProgramInvocation {
 	stdin?: string;
 }
 
@@ -49,6 +52,7 @@ const WINDOWS_CHILD_ENV_KEYS = new Set([
 	"LANG",
 	"LC_ALL",
 	"LOCALAPPDATA",
+	"NODEFAULTCURRENTDIRECTORYINEXEPATH",
 	"NODE_EXTRA_CA_CERTS",
 	"NO_COLOR",
 	"NO_PROXY",
@@ -213,11 +217,9 @@ export function buildGoogleCliSpawnInvocation(
 	command: string,
 	args: string[],
 	platform: NodeJS.Platform = process.platform,
-): Omit<GoogleCliRunPlan, "stdin"> {
-	if (platform === "win32") {
-		return { command: "cmd", args: ["/c", command, ...args] };
-	}
-	return { command, args };
+	lookup?: WindowsProgramLookup,
+): ProgramInvocation {
+	return buildProgramInvocation(command, args, platform, lookup);
 }
 
 export function buildGoogleCliRunPlan(
@@ -225,11 +227,12 @@ export function buildGoogleCliRunPlan(
 	modelId: string,
 	prompt: string,
 	platform: NodeJS.Platform = process.platform,
+	lookup?: WindowsProgramLookup,
 ): GoogleCliRunPlan {
 	const pipePrompt = platform === "win32";
 	const args = argsForProvider(provider, modelId, pipePrompt ? undefined : prompt);
 	return {
-		...buildGoogleCliSpawnInvocation(commandForProvider(provider), args, platform),
+		...buildGoogleCliSpawnInvocation(commandForProvider(provider), args, platform, lookup),
 		...(pipePrompt ? { stdin: prompt } : {}),
 	};
 }
@@ -240,6 +243,7 @@ function runCli(plan: GoogleCliRunPlan, options?: SimpleStreamOptions): Promise<
 			cwd: options?.cwd || process.cwd(),
 			env: buildGoogleCliChildEnv(),
 			stdio: [plan.stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"],
+			...(plan.windowsVerbatimArguments && { windowsVerbatimArguments: true }),
 		});
 
 		let stdout = "";

@@ -2,6 +2,8 @@
  * Shared git constants used across git-service and native-git-bridge.
  */
 
+import { userCommandEnv } from "../../shared/windows-program-lookup.js";
+
 /**
  * Parent process env vars that, if leaked into a git child process, can
  * silently redirect every operation to a different repo or index.
@@ -23,7 +25,7 @@ const LEAKING_GIT_ENV_VARS = [
 
 function buildSafeParentEnv(): NodeJS.ProcessEnv {
   const safe: Record<string, string | undefined> = {};
-  for (const [k, v] of Object.entries(process.env)) {
+  for (const [k, v] of Object.entries(userCommandEnv())) {
     if (!LEAKING_GIT_ENV_VARS.includes(k as (typeof LEAKING_GIT_ENV_VARS)[number])) {
       safe[k] = v;
     }

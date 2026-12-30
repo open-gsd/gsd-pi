@@ -3,6 +3,7 @@ import { chmodSync, copyFileSync, existsSync, lstatSync, readlinkSync, realpathS
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, delimiter as pathDelimiter, resolve as resolvePath } from 'node:path'
 import { isPnpmInstall, pathStartsWith } from './package-manager-detection.js'
+import { findWindowsProgram } from './windows-program-lookup.js'
 
 export interface GsdBrowserPathReconcileResult {
   action: 'none' | 'synced' | 'shadowed'
@@ -75,20 +76,7 @@ function tryExecLookup(
 }
 
 function resolvePathBinary(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): string | null {
-  if (platform === 'win32') {
-    try {
-      const out = execFileSync('where', ['gsd-browser'], {
-        encoding: 'utf-8',
-        env,
-        stdio: ['ignore', 'pipe', 'ignore'],
-        timeout: 5000,
-      }).trim()
-      const first = out.split(/\r?\n/).map((line) => line.trim()).find(Boolean)
-      return first && existsSync(first) ? first : null
-    } catch {
-      return null
-    }
-  }
+  if (platform === 'win32') return findWindowsProgram('gsd-browser', { env })
 
   for (const entry of (env.PATH ?? '').split(pathDelimiter)) {
     if (!entry) continue
@@ -173,7 +161,7 @@ function resolveGlobalGsdBrowserCliPath(
 }
 
 /**
- * Resolve the gsd-browser binary that wins on PATH (`command -v` / `where`).
+ * Resolve the gsd-browser binary that wins on PATH (`command -v`).
  */
 function resolveGsdBrowserOnPath(
   env: NodeJS.ProcessEnv = process.env,

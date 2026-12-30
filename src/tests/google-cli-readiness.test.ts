@@ -6,7 +6,8 @@
 
 import { afterEach, beforeEach, describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import fs, { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import {
@@ -79,6 +80,38 @@ describe("google-cli readiness cache", () => {
 		assert.equal(lookups, 1);
 		assert.equal(readiness.isReady(), true, "the first real question already has an answer");
 		assert.equal(lookups, 1);
+	});
+
+	test("the lookup on Windows never blocks and stops at the first match", async (t) => {
+		const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+		const { PATH, PATHEXT } = process.env;
+		t.after(() => {
+			t.mock.restoreAll();
+			syncBuiltinESMExports();
+			Object.defineProperty(process, "platform", platform);
+			process.env.PATH = PATH;
+			if (PATHEXT === undefined) delete process.env.PATHEXT;
+			else process.env.PATHEXT = PATHEXT;
+		});
+		const blocking: string[] = [];
+		const checked: string[] = [];
+		const sync = fs.accessSync;
+		t.mock.method(fs, "accessSync", (path: string, mode?: number) => {
+			if (!String(path).includes("gemini")) return sync(path, mode);
+			blocking.push(path);
+		});
+		t.mock.method(fs.promises, "access", async (path: string) => {
+			checked.push(path);
+			if (!path.endsWith(".exe")) throw new Error("missing");
+		});
+		syncBuiltinESMExports();
+		Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+		process.env.PATH = "C:\\one;C:\\two;C:\\three";
+		process.env.PATHEXT = ".COM;.EXE;.BAT;.CMD";
+
+		assert.equal(await createCommandReadiness("gemini").settle(), true);
+		assert.deepEqual(blocking, []);
+		assert.deepEqual(checked, ["C:\\one\\gemini.com", "C:\\one\\gemini.exe"]);
 	});
 
 	test("a command that is not on PATH is not ready", async () => {

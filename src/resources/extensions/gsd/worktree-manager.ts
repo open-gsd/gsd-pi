@@ -58,6 +58,7 @@ import { MILESTONE_ID_RE } from "./milestone-ids.js";
 import { externalProjectsRoot, repoIdentity, validateProjectId } from "./repo-identity.js";
 import { canonicalPath, isSafePathSegment, isSamePath, isStrictlyBelow } from "./safe-path.js";
 import { canonicalWorktreesDir, worktreePathFor, worktreesDirs } from "./worktree-placement.js";
+import { userCommandEnv } from "../../shared/windows-program-lookup.js";
 
 // ─── Types ─────────────────────────────────────────────────────────────────
 
@@ -104,6 +105,7 @@ function cleanupFailedSquashMergeState(basePath: string): void {
   try {
     execFileSync("git", ["reset", "--merge"], {
       cwd: basePath,
+      env: userCommandEnv(),
       stdio: ["ignore", "pipe", "pipe"],
       encoding: "utf-8",
     });
@@ -1381,7 +1383,7 @@ export function removeWorktreeDetailed(
     try {
       const submoduleStatus = execFileSync(
         "git", ["submodule", "status"], 
-        { cwd: resolvedWtPath, stdio: ["ignore", "pipe", "pipe"], encoding: "utf-8" },
+        { cwd: resolvedWtPath, env: userCommandEnv(), stdio: ["ignore", "pipe", "pipe"], encoding: "utf-8" },
       ).trim();
       // Lines starting with '+' indicate uncommitted submodule changes
       hasSubmoduleChanges = submoduleStatus.split("\n").some(
@@ -1399,15 +1401,15 @@ export function removeWorktreeDetailed(
         try {
           execFileSync(
             "git", ["add", "-A"],
-            { cwd: resolvedWtPath, stdio: ["ignore", "pipe", "pipe"], encoding: "utf-8" },
+            { cwd: resolvedWtPath, env: userCommandEnv(), stdio: ["ignore", "pipe", "pipe"], encoding: "utf-8" },
           );
           execFileSync(
             "git", ["commit", "-m", `gsd: rescue submodule changes from worktree ${name}`, "--allow-empty"],
-            { cwd: resolvedWtPath, stdio: ["ignore", "pipe", "pipe"], encoding: "utf-8" },
+            { cwd: resolvedWtPath, stdio: ["ignore", "pipe", "pipe"], encoding: "utf-8", env: userCommandEnv() },
           );
           execFileSync(
             "git", ["branch", rescueBranch, "HEAD"],
-            { cwd: resolvedWtPath, stdio: ["ignore", "pipe", "pipe"], encoding: "utf-8" },
+            { cwd: resolvedWtPath, env: userCommandEnv(), stdio: ["ignore", "pipe", "pipe"], encoding: "utf-8" },
           );
           logWarning(
             "reconcile",

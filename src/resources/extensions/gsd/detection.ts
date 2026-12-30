@@ -13,6 +13,7 @@ import { homedir } from "node:os";
 import { gsdRoot } from "./paths.js";
 import { gsdHome } from "./gsd-home.js";
 import { detectPackageManager, buildScriptCommand } from "./package-manager.js";
+import { userCommandEnv } from "../../shared/windows-program-lookup.js";
 
 
 // ─── Types ──────────────────────────────────────────────────────────────────────
@@ -575,6 +576,7 @@ function runGitLines(basePath: string, args: string[]): string[] {
   try {
     const output = execFileSync("git", args, {
       cwd: basePath,
+      env: userCommandEnv(),
       stdio: ["ignore", "pipe", "ignore"],
       encoding: "utf-8",
     }).trim();
