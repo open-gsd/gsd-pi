@@ -15,6 +15,9 @@ import { autoSession } from "../auto-runtime-state.ts";
 import type { PauseAutoOptions, StopAutoOptions } from "../auto/loop-deps.ts";
 import type { AutoPauseBlockerKind } from "../recovery-policy.ts";
 import { closeDatabase } from "../gsd-db.ts";
+import { pauseAutoForProviderError } from "../provider-error-pause.ts";
+import { resumeAutoAfterProviderDelay } from "../bootstrap/provider-error-resume.ts";
+import { clearGSDPreferencesCache } from "../preferences.ts";
 import {
   launchDesktopNotification,
   remoteNotificationDispatcher,
@@ -77,6 +80,8 @@ async function observe(t: TestContext, action: () => Promise<void>): Promise<Run
       "---",
       "",
     ].join("\n"));
+    // The files have the same size and can have the same modification time.
+    clearGSDPreferencesCache();
     autoSession.reset();
     autoSession.active = true;
     autoSession.basePath = base;
@@ -171,6 +176,74 @@ test("a pause the user asked for sends no notification", async (t) => {
 test("a budget pause that already sent its own message sends no second one", async (t) => {
   const run = await observe(t, pause("user_limit", undefined, { desktopNotification: "none" }));
   assert.deepEqual([run.notified, run.messages], [[], []]);
+});
+
+function providerPause(t: TestContext, transient: boolean) {
+  return async () => {
+    const timer = t.mock.method(globalThis, "setTimeout", () => 0 as unknown as ReturnType<typeof setTimeout>);
+    await pauseAutoForProviderError({ notify() {} }, ": overloaded",
+      (options) => pauseAuto(context(), undefined, "external_dependency", undefined, options),
+      { isTransient: transient, retryAfterMs: 30_000, resume: () => {} });
+    timer.mock.restore();
+  };
+}
+
+test("a provider pause that resumes by itself sends no notification", async (t) => {
+  const run = await observe(t, providerPause(t, true));
+  assert.deepEqual([run.notified, run.messages], [[], []]);
+});
+
+test("a provider pause that does not resume sends an attention notification", async (t) => {
+  const run = await observe(t, providerPause(t, false));
+  assert.deepEqual(run.notified, ["attention"]);
+});
+
+test("a headless provider pause sends a notification, because the host ends the run", async (t) => {
+  const headless = process.env.GSD_HEADLESS;
+  process.env.GSD_HEADLESS = "1";
+  t.after(() => {
+    if (headless === undefined) delete process.env.GSD_HEADLESS;
+    else process.env.GSD_HEADLESS = headless;
+  });
+  const send = t.mock.method(remoteNotificationDispatcher, "send", async () => {});
+  autoSession.reset();
+  autoSession.active = true;
+  t.after(() => autoSession.reset());
+  await pauseAutoForProviderError({ notify() {} }, ": overloaded",
+    (options) => pauseAuto(context(), undefined, "external_dependency", undefined, options),
+    { isTransient: true, retryAfterMs: 1, resume: () => {} });
+  assert.equal(send.mock.callCount(), 1);
+});
+
+test("a scheduled resume that fails sends an attention notification", async (t) => {
+  const run = await observe(t, async () => {
+    await assert.rejects(resumeAutoAfterProviderDelay({} as ExtensionAPI, context(), {
+      getSnapshot: () => ({ active: false, paused: true, stepMode: false, basePath: "/tmp/project" }),
+      resetTransientRetryState() {},
+      startAuto: async () => { throw new Error("no lock"); },
+    }), /no lock/);
+  });
+  assert.deepEqual(run.notified, ["attention"]);
+  assert.deepEqual(run.messages, ["Auto-mode paused: the automatic resume failed: no lock"]);
+});
+
+test("a scheduled resume that is refused sends a notification only while auto-mode stays paused", async (t) => {
+  const paused = { active: false, paused: true, stepMode: false, basePath: "/tmp/project" };
+  const refuse = (after: typeof paused) => {
+    let current = paused;
+    return resumeAutoAfterProviderDelay({} as ExtensionAPI, context(), {
+      getSnapshot: () => current,
+      resetTransientRetryState() {},
+      startAuto: async () => { current = after; return false; },
+    });
+  };
+  const run = await observe(t, async () => {
+    assert.equal(await refuse({ ...paused, active: true, paused: false }), "refused");
+    assert.equal(await refuse({ ...paused, paused: false }), "refused");
+    assert.equal(await refuse(paused), "refused");
+  });
+  assert.deepEqual(run.notified, ["attention"]);
+  assert.deepEqual(run.messages, ["Auto-mode paused: the automatic resume was refused."]);
 });
 
 test("a headless pause delivers its notification before the outcome event", async (t) => {

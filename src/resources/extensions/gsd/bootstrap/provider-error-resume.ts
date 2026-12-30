@@ -1,3 +1,5 @@
+import { basename } from "node:path";
+
 import type {
   ExtensionAPI,
   ExtensionCommandContext,
@@ -6,6 +8,7 @@ import type {
 
 import { getAutoDashboardData, startAuto, type AutoDashboardData } from "../auto.js";
 import { resetTransientRetryState } from "./agent-end-recovery.js";
+import { sendDesktopNotification } from "../notifications.js";
 
 type AutoResumeSnapshot = Pick<AutoDashboardData, "active" | "paused" | "stepMode" | "basePath">;
 
@@ -27,6 +30,11 @@ const defaultDeps: ProviderErrorResumeDeps = {
   startAuto,
 };
 
+/** The pause sent no notification, because auto-mode was about to resume. */
+function notifyResumeFailed(basePath: string, detail: string): void {
+  sendDesktopNotification("GSD", `Auto-mode paused: ${detail}`, "warning", "attention", basename(basePath) || undefined);
+}
+
 export async function resumeAutoAfterProviderDelay(
   pi: ExtensionAPI,
   ctx: ExtensionContext,
@@ -42,6 +50,7 @@ export async function resumeAutoAfterProviderDelay(
       "Provider error recovery delay elapsed, but no paused auto-mode base path was available. Leaving auto-mode paused.",
       "warning",
     );
+    notifyResumeFailed("", "the automatic resume could not start.");
     return "missing-base";
   }
 
@@ -50,13 +59,22 @@ export async function resumeAutoAfterProviderDelay(
   // auto-resume limit cannot be reset into an infinite pause/resume loop.
   deps.resetTransientRetryState();
 
-  // A start that is refused tells the user why.
-  const accepted = await deps.startAuto(
-    ctx as ExtensionCommandContext,
-    pi,
-    snapshot.basePath,
-    false,
-    { step: snapshot.stepMode },
-  );
-  return accepted ? "resumed" : "refused";
+  let accepted: boolean;
+  try {
+    accepted = await deps.startAuto(
+      ctx as ExtensionCommandContext,
+      pi,
+      snapshot.basePath,
+      false,
+      { step: snapshot.stepMode },
+    );
+  } catch (err) {
+    notifyResumeFailed(snapshot.basePath, `the automatic resume failed: ${err instanceof Error ? err.message : String(err)}`);
+    throw err;
+  }
+  if (accepted) return "resumed";
+  // A start that is refused tells the user why, but only in the terminal. Another start or a stop needs nobody.
+  const now = deps.getSnapshot();
+  if (now.paused && !now.active) notifyResumeFailed(snapshot.basePath, "the automatic resume was refused.");
+  return "refused";
 }

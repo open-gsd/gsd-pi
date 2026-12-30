@@ -627,12 +627,12 @@ async function pauseTransientWithBackoff(
   if (!allowAutoResume) {
     ctx.ui.notify(`Transient provider errors persisted after ${MAX_TRANSIENT_AUTO_RESUMES} auto-resume attempts. Pausing for manual review.`, "warning");
   }
-  await pauseAutoForProviderError(ctx.ui, errorDetail, () => pauseAuto(ctx, pi, "external_dependency", {
+  await pauseAutoForProviderError(ctx.ui, errorDetail, (options) => pauseAuto(ctx, pi, "external_dependency", {
     message: `Provider error${errorDetail}`,
     category: "provider",
     isTransient: allowAutoResume,
     retryAfterMs,
-  }), {
+  }, options), {
     isRateLimit,
     isTransient: allowAutoResume,
     retryAfterMs,

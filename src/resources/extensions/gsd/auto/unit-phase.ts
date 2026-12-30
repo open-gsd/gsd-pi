@@ -729,7 +729,7 @@ export async function runUnitPhase(
         await pauseAutoForProviderError(
           ctx.ui,
           detail,
-          () => deps.pauseAuto(ctx, pi, "external_dependency"),
+          (options) => deps.pauseAuto(ctx, pi, "external_dependency", undefined, options),
           {
             isRateLimit: false,
             isTransient,
@@ -786,7 +786,7 @@ export async function runUnitPhase(
         await pauseAutoForProviderError(
           ctx.ui,
           errorDetail,
-          () => deps.pauseAuto(ctx, pi, "external_dependency"),
+          (options) => deps.pauseAuto(ctx, pi, "external_dependency", undefined, options),
           {
             isRateLimit: false,
             isTransient: allowAutoResume,
@@ -931,7 +931,7 @@ export async function runUnitPhase(
           await pauseAutoForProviderError(
             ctx.ui,
             ` for ${unitType} ${unitId}`,
-            () => deps.pauseAuto(ctx, pi, "external_dependency"),
+            (options) => deps.pauseAuto(ctx, pi, "external_dependency", undefined, options),
             {
               isRateLimit: providerErrorClass.kind === "rate-limit",
               isTransient: true,
