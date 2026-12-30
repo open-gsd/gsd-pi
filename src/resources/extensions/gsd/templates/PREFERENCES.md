@@ -15,8 +15,6 @@ git:
   push_branches:
   remote:
   snapshots:
-  pre_merge_check:
-  commit_type:
   main_branch:
   merge_strategy:
   isolation:

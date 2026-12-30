@@ -99,7 +99,6 @@ test("solo mode applies correct defaults", () => {
   const result = applyModeDefaults("solo", { mode: "solo" });
   assert.equal(result.git?.auto_push, true);
   assert.equal(result.git?.push_branches, false);
-  assert.equal(result.git?.pre_merge_check, "auto");
   assert.equal(result.git?.merge_strategy, "squash");
   assert.equal(result.git?.isolation, "none");
   assert.equal(result.unique_milestone_ids, false);
@@ -109,7 +108,6 @@ test("team mode applies correct defaults", () => {
   const result = applyModeDefaults("team", { mode: "team" });
   assert.equal(result.git?.auto_push, false);
   assert.equal(result.git?.push_branches, true);
-  assert.equal(result.git?.pre_merge_check, true);
   assert.equal(result.unique_milestone_ids, true);
 });
 

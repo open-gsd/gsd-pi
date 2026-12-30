@@ -53,7 +53,6 @@ mode: team    # shared repos
 |---------|--------|--------|
 | `git.auto_push` | `true` | `false` |
 | `git.push_branches` | `false` | `true` |
-| `git.pre_merge_check` | `false` | `true` |
 | `unique_milestone_ids` | `false` | `true` |
 
 Mode defaults are the lowest priority — any explicit preference overrides them.
@@ -66,8 +65,6 @@ git:
   push_branches: false        # push milestone branch to remote
   remote: origin              # git remote name
   snapshots: true             # WIP snapshot commits during long tasks
-  pre_merge_check: auto       # validation before merge
-  commit_type: feat           # override conventional commit prefix
   main_branch: main           # primary branch name
   merge_strategy: squash      # "squash" or "merge"
   isolation: none             # "none" (default), "worktree", or "branch"
@@ -77,6 +74,8 @@ git:
   collapse_cadence: milestone # "milestone" (default) or "slice"
   milestone_resquash: true    # re-squash slice commits at milestone end (cadence=slice)
 ```
+
+`git.pre_merge_check` and `git.commit_type` have no effect. GSD never ran the check, not even in team mode. GSD infers task commit types from the title and optional summary. If your preferences file sets one of them, GSD shows a warning at start. The exception is the boolean `pre_merge_check: false`: it gives no warning, because it already meant "off". Saving with `/gsd prefs` keeps ordinary values, such as `true`, `auto`, a command or a valid commit type. You can delete both settings. Use CI or branch protection to check changes before a merge; `verification_commands` run after tasks, not before the merge.
 
 ## Collapse Cadence
 

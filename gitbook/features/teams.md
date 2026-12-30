@@ -14,7 +14,7 @@ mode: team
 ---
 ```
 
-This enables unique milestone IDs, push branches, pre-merge checks, and other team-appropriate defaults in one setting.
+This enables unique milestone IDs, push branches, and other team-appropriate defaults in one setting.
 
 ## What Team Mode Does
 
@@ -22,7 +22,6 @@ This enables unique milestone IDs, push branches, pre-merge checks, and other te
 |---------|--------|
 | `unique_milestone_ids` | IDs like `M001-eh88as` instead of `M001` — no collisions |
 | `git.push_branches` | Milestone branches are pushed to remote |
-| `git.pre_merge_check` | Validation runs before merging |
 
 You can override individual settings on top of `mode: team`.
 

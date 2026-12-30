@@ -471,8 +471,6 @@ git:
   push_branches: false        # 推送 milestone 分支到远程
   remote: origin              # git remote 名称
   snapshots: true             # 长 task 执行期间做 WIP snapshot commits
-  pre_merge_check: auto       # worktree merge 前执行检查（true / false / "auto"）
-  commit_type: feat           # 覆盖 conventional commit 前缀
   main_branch: main           # 主分支名称
   merge_strategy: squash      # worktree 分支合并方式："squash" 或 "merge"
   isolation: none             # git isolation："none"（默认）、"worktree" 或 "branch"
@@ -488,8 +486,6 @@ git:
 | `push_branches` | boolean | `false` | 把 milestone 分支推送到远程 |
 | `remote` | string | `"origin"` | Git remote 名称 |
 | `snapshots` | boolean | `true` | 长 task 期间做 WIP snapshot commits |
-| `pre_merge_check` | bool/string | `"auto"` | merge 前是否执行检查（`true` / `false` / `"auto"`） |
-| `commit_type` | string | （自动推断） | 覆盖 conventional commit 前缀（`feat`、`fix`、`refactor`、`docs`、`test`、`chore`、`perf`、`ci`、`build`、`style`） |
 | `main_branch` | string | `"main"` | 主分支名称 |
 | `merge_strategy` | string | `"squash"` | worktree 分支合并方式：`"squash"`（合并为单个提交）或 `"merge"`（保留单独提交） |
 | `isolation` | string | `"none"` | 自动模式隔离方式：`"none"`（无隔离，直接提交到当前分支）、`"worktree"`（独立目录）或 `"branch"`（直接在项目根目录工作，适合子模块多的仓库）。`worktree` 要求有已提交的 `HEAD`；零提交仓库会临时按 `none` 运行，直到第一次提交存在 |
@@ -497,6 +493,8 @@ git:
 | `worktree_post_create` | string | （无） | worktree 创建后执行的脚本。环境变量中会传入 `SOURCE_DIR` 和 `WORKTREE_DIR` |
 | `auto_pr` | boolean | `false` | milestone 完成时自动创建 pull request。要求 `auto_push: true` 且已安装认证 `gh` CLI |
 | `pr_target_branch` | string | （main branch） | 自动创建 PR 的目标分支，例如 `develop`、`qa`。未设置时默认回退到 `main_branch` |
+
+`git.pre_merge_check` 和 `git.commit_type` 没有任何作用。GSD 从未运行过该检查，team 模式下也没有。GSD 根据标题和可选的摘要推断 task 提交的类型。如果偏好文件设置了其中一项，GSD 会在启动时显示警告。布尔值 `pre_merge_check: false` 例外：它本来就表示“关闭”，因此不会显示警告。用 `/gsd prefs` 保存时会保留普通的值，例如 `true`、`auto`、命令或有效的提交类型。你可以删除这两项设置。如需在合并前检查更改，请使用 CI 或分支保护；`verification_commands` 在 task 完成后运行，而不是在合并前。
 
 #### `git.worktree_post_create`
 
