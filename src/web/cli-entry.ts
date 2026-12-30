@@ -30,10 +30,25 @@ function buildExtraArgs(options: ResolveGsdCliEntryOptions): string[] {
   return ["--mode", "rpc", "--continue", "--session-dir", options.sessionDir];
 }
 
+/**
+ * The web host is its own process and has an answer of the user only when the
+ * run of `gsd --web` had one. It hands that argument on to every session, and
+ * the session decides whether it counts for its own project. Without it the
+ * session reads the saved answer when it starts.
+ */
+export function webHostTrustArgs(): string[] {
+  const hostArgs = process.argv.slice(2);
+  if (hostArgs.includes("--no-approve")) return ["--no-approve"];
+  const claim = hostArgs.indexOf("--approve-for");
+  const root = claim === -1 ? undefined : hostArgs[claim + 1];
+  // Without a value there is no claim.
+  return root === undefined || root.startsWith("-") ? [] : ["--approve-for", root];
+}
+
 export function resolveGsdCliEntry(options: ResolveGsdCliEntryOptions): GsdCliEntry {
   const checkExists = options.existsSync ?? existsSync;
   const execPath = options.execPath ?? process.execPath;
-  const extraArgs = buildExtraArgs(options);
+  const extraArgs = [...buildExtraArgs(options), ...webHostTrustArgs()];
   const messageArgs = options.mode === "interactive" ? options.messages ?? [] : [];
 
   const sourceEntry = join(options.packageRoot, "src", "loader.ts");

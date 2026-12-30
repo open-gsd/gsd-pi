@@ -8,7 +8,7 @@
 import { chmodSync, existsSync, statSync } from "node:fs";
 import { basename, join, dirname } from "node:path";
 import type { IPty } from "node-pty";
-import { resolveGsdCliEntry } from "../../src/web/cli-entry.ts";
+import { resolveGsdCliEntry, webHostTrustArgs } from "../../src/web/cli-entry.ts";
 import { userCommandEnv } from "../../src/resources/shared/windows-program-lookup.ts";
 
 // Webpack escape hatch — this global exists at runtime in webpack bundles and
@@ -168,6 +168,10 @@ function resolveTerminalSpawnSpec(cwd: string, command?: string, commandArgs: st
         "[pty] Falling back to PATH-resolved gsd:",
         error instanceof Error ? error.message : String(error),
       );
+      // On Windows this name can be a gsd.cmd, so it gets only the constant no and
+      // never a folder name. With a yes that gsd decides like in any new start.
+      const trustArgs = webHostTrustArgs().filter((arg) => process.platform !== "win32" || arg === "--no-approve");
+      return { executable: command, args: [...trustArgs, ...commandArgs], label: command };
     }
   }
 

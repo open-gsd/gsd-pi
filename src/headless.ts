@@ -25,6 +25,8 @@ import type { SessionInfo } from '@gsd/pi-coding-agent'
 import { otherRoutesHint } from '@gsd/agent-core/named-provider.js'
 import { findModelOverride } from './cli-model-override.js'
 import { getProjectSessionsDir } from './project-sessions.js'
+import { agentDir } from './app-paths.js'
+import { decideProjectTrust, projectTrustChildArgs, projectTrustFlag } from './resources/shared/project-trust.js'
 import { loadAndValidateAnswerFile, AnswerInjector } from './headless-answers.js'
 
 import {
@@ -108,6 +110,9 @@ export interface HeadlessOptions {
   resumeSession?: string // session ID to resume (--resume <id>)
   bare?: boolean         // --bare: suppress CLAUDE.md/AGENTS.md, user skills, project preferences
 }
+
+/** The trust flags of the command line, as parseCliArgs found them. */
+type TrustFlags = { approve?: boolean; approveFor?: string }
 
 const HEADLESS_CHAIN_AUTO_FLAG = '--headless-chain-auto'
 type HeadlessThinkingLevel = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
@@ -341,7 +346,7 @@ export function parseHeadlessArgs(argv: string[]): HeadlessOptions {
 // Main Orchestrator
 // ---------------------------------------------------------------------------
 
-export async function runHeadless(options: HeadlessOptions): Promise<void> {
+export async function runHeadless(options: HeadlessOptions, trustFlags: TrustFlags = {}): Promise<void> {
   if (options.command === 'quick' && options.commandArgs.join(' ').trim().length === 0) {
     process.stderr.write('[headless] Error: quick requires a task description.\n')
     process.stderr.write('[headless] Usage: gsd headless quick "<task description>"\n')
@@ -369,7 +374,7 @@ export async function runHeadless(options: HeadlessOptions): Promise<void> {
   let restartCount = 0
 
   while (true) {
-    const result = await runHeadlessOnce(options, restartCount)
+    const result = await runHeadlessOnce(options, restartCount, trustFlags)
 
     // Success or blocked — exit normally
     if (result.exitCode === EXIT_SUCCESS || result.exitCode === EXIT_BLOCKED) {
@@ -405,7 +410,7 @@ export async function runHeadless(options: HeadlessOptions): Promise<void> {
   }
 }
 
-async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): Promise<{ exitCode: number; interrupted: boolean; refusedCallStop?: boolean; totalEvents: number; toolCallCount: number; recentEvents: TrackedEvent[]; status: string }> {
+async function runHeadlessOnce(options: HeadlessOptions, restartCount: number, trustFlags: TrustFlags): Promise<{ exitCode: number; interrupted: boolean; refusedCallStop?: boolean; totalEvents: number; toolCallCount: number; recentEvents: TrackedEvent[]; status: string }> {
   let interrupted = false
   const startTime = Date.now()
   const isNewMilestone = options.command === 'new-milestone'
@@ -480,6 +485,12 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): 
     mkdirSync(runtimeDir, { recursive: true })
     writeFileSync(join(runtimeDir, 'headless-context.md'), contextContent, 'utf-8')
   }
+
+  // Not earlier: with the .gsd of new-milestone, a subfolder is a project of its
+  // own, and --approve is for that project.
+  const flag = projectTrustFlag({ ...trustFlags, noApprove: trustFlags.approve === false })
+  decideProjectTrust({ folder: process.cwd(), agentDir, flag })
+  const trustArgs = projectTrustChildArgs(process.cwd())
 
   // Migrate: preview or apply a v1 .planning migration, with no RPC child
   // needed. A v1 project has no .gsd/ yet, so this runs before the .gsd/ check.
@@ -587,6 +598,9 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): 
   // Propagate --bare to the child process
   if (options.bare) {
     clientOptions.args = [...((clientOptions.args as string[]) || []), '--bare']
+  }
+  if (trustArgs.length > 0) {
+    clientOptions.args = [...((clientOptions.args as string[]) || []), ...trustArgs]
   }
 
   const client = new RpcClient(clientOptions)

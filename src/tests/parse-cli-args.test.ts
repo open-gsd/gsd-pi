@@ -37,10 +37,24 @@ describe('parseCliArgs — --approve and --no-approve', () => {
     }
   })
 
-  test('leaves the arguments of other commands alone', () => {
-    const flags = parse('headless', '--approve', 'status')
-    assert.equal(flags.approve, undefined)
-    assert.deepEqual(flags.messages, ['headless', '--approve', 'status'])
+  test('refuses each flag after a command that gets its arguments as text', () => {
+    for (const command of ['headless', 'quick', 'graph', 'hermes', 'read', 'update', 'upgrade', 'worktree', 'wt']) {
+      for (const [flag, use] of [['--approve', '--approve'], ['--no-approve', '--no-approve'], ['--approve-for', '--approve-for <project>']]) {
+        const message = `${flag} must stand before the command: gsd ${use} ${command} ...`
+        for (const args of [[flag], ['one', flag], ['--other', flag, 'one'], ['--context-text', flag, 'one']]) {
+          assert.throws(() => parse(command, ...args), { message }, [command, ...args].join(' '))
+        }
+        assert.throws(() => parse('--print', command, '--append-system-prompt', flag, 'one'), { message })
+      }
+      assert.deepEqual(parse('--approve', command, 'one --no-approve').messages, [command, 'one --no-approve'])
+    }
+  })
+
+  test('keeps the command line of headless without the flags before the word', () => {
+    const rest = ['--append-system-prompt', '--approve', '--tools', 'read', 'headless', '--json', 'status']
+    const flags = parse('--no-approve', ...rest.slice(0, 2), '--approve-for', '/a project', ...rest.slice(2))
+    assert.deepEqual([flags.approve, flags.approveFor, flags.headlessArgs], [false, '/a project', rest])
+    assert.deepEqual(parse('--approve', '--print', 'headless', '--tools', 'read', 'query').headlessArgs, ['--print', 'headless', '--tools', 'read', 'query'])
   })
 
   test('keeps the optional value of an option that stands before the flag', () => {
@@ -120,20 +134,15 @@ describe('parseCliArgs — --approve-for', () => {
     }
   })
 
-  test('leaves values and the arguments of other commands alone', () => {
+  test('leaves values alone', () => {
     assert.equal(parse('--append-system-prompt', '--approve-for', '-p', 'hello').appendSystemPrompt, '--approve-for')
-    assert.deepEqual(parse('headless', '--approve-for', root, 'status').messages, ['headless', '--approve-for', root, 'status'])
   })
 })
 
 describe('buildHeadlessCommandArgs', () => {
-  test('passes --approve-for on', () => {
-    assert.deepEqual(buildHeadlessCommandArgs(parse('--approve-for', '/some/project', 'auto', 'next')), ['--approve-for', '/some/project', 'auto', 'next'])
-  })
-
-  test('passes --approve and --no-approve on', () => {
-    assert.deepEqual(buildHeadlessCommandArgs(parse('--approve', 'auto', 'next')), ['--approve', 'auto', 'next'])
-    assert.deepEqual(buildHeadlessCommandArgs(parse('--no-approve', 'quick', 'task')), ['--no-approve', 'quick', 'task'])
+  test('does not pass the trust flags on as text', () => {
+    assert.deepEqual(buildHeadlessCommandArgs(parse('--approve-for', '/some/project', '--approve', 'auto', 'next')), ['auto', 'next'])
+    assert.deepEqual(buildHeadlessCommandArgs(parse('--no-approve', 'quick', 'task')), ['quick', 'task'])
   })
 
   test('preserves auto positional args without a model override', () => {

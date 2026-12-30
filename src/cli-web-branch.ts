@@ -29,6 +29,8 @@ export interface CliFlags {
   approveFor?: string
   /** The command line starts with a command word, trust flags aside. Then `messages` is that word and all its arguments. */
   startsWithCommand?: boolean
+  /** For `gsd headless`: the whole command line without the trust flags. */
+  headlessArgs?: string[]
   messages: string[]
   web?: boolean
   /** Optional project path for web mode: `gsd --web <path>` or `gsd web start <path>` */
@@ -82,12 +84,14 @@ const PASSTHROUGH_SUBCOMMANDS = new Set([
   'wt',
 ])
 
-// After these commands, the trust flags may also follow the word. The
-// other commands parse their own arguments.
+// After these commands, the trust flags may also follow the word. The other
+// commands parse their own arguments, so a trust flag after the word is an error.
 const COMMANDS_WITH_APPROVE_FLAGS = new Set(['config', 'install', 'list', 'remove', 'sessions', 'web'])
 
 // The value of these options may be missing.
 const OPTIONS_WITH_OPTIONAL_VALUE = new Set(['--list-models', '--web', '--worktree', '-w'])
+
+const TRUST_FLAGS = new Set(['--approve', '--no-approve', '--approve-for'])
 
 type TrustFlags = Pick<CliFlags, 'approve' | 'approveFor'>
 
@@ -216,6 +220,13 @@ export function parseCliArgs(argv: string[]): CliFlags {
     } else if (arg === '--list-models') {
       flags.listModels = (i + 1 < args.length && !args[i + 1].startsWith('-')) ? args[++i] : true
     } else if (!arg.startsWith('--') && !arg.startsWith('-')) {
+      if (flags.messages.length === 0 && PASSTHROUGH_SUBCOMMANDS.has(arg) && !COMMANDS_WITH_APPROVE_FLAGS.has(arg)) {
+        // For these commands the trust flags count only before the command word: they get
+        // their arguments as text, so a trust flag after the word is an error.
+        const late = args.slice(i + 1).find((next) => TRUST_FLAGS.has(next))
+        if (late) throw new Error(`${late} must stand before the command: gsd ${late}${late === '--approve-for' ? ' <project>' : ''} ${arg} ...`)
+        if (arg === 'headless') flags.headlessArgs = args
+      }
       if (flags.messages.length === 0 && PASSTHROUGH_SUBCOMMANDS.has(arg) && !flags.print && flags.mode === undefined) {
         if (i === 0) flags.startsWithCommand = true
         const rest = args.slice(i + 1)
@@ -233,12 +244,10 @@ export function parseCliArgs(argv: string[]): CliFlags {
   return flags
 }
 
-export function buildHeadlessCommandArgs(flags: Pick<CliFlags, 'messages' | 'model' | 'thinking' | 'approve' | 'approveFor'>): string[] {
+export function buildHeadlessCommandArgs(flags: Pick<CliFlags, 'messages' | 'model' | 'thinking'>): string[] {
   const args: string[] = []
   if (flags.model) args.push('--model', flags.model)
   if (flags.thinking) args.push('--thinking', flags.thinking)
-  if (flags.approve !== undefined) args.push(flags.approve ? '--approve' : '--no-approve')
-  if (flags.approveFor !== undefined) args.push('--approve-for', flags.approveFor)
   args.push(...flags.messages)
   return args
 }

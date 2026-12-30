@@ -3,6 +3,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { SessionManager } from "@gsd/pi-coding-agent";
+import { projectTrustChildArgs } from "../../shared/project-trust.js";
 import { shellEscape } from "../cmux/index.js";
 import type { AgentConfig } from "./agents.js";
 
@@ -122,6 +123,7 @@ export function buildSubagentProcessArgs(
 	modelOverride?: string,
 	thinkingOverride?: string,
 	session: SubagentSessionArgs = { mode: "fresh" },
+	trustArgs: string[] = [],
 ): string[] {
 	const args: string[] = ["--mode", "json", "-p"];
 	if (session.mode === "fork") {
@@ -138,7 +140,7 @@ export function buildSubagentProcessArgs(
 	if (effectiveThinking) args.push("--thinking", effectiveThinking);
 	if (agent.tools) args.push("--tools", agent.tools.join(","));
 	if (tmpPromptPath) args.push("--append-system-prompt", tmpPromptPath);
-	args.push(`Task: ${task}`);
+	args.push(...trustArgs, `Task: ${task}`);
 	return args;
 }
 
@@ -201,6 +203,7 @@ export function createSubagentLaunchPlan(input: SubagentLaunchInput): SubagentLa
 			input.modelOverride,
 			input.thinkingOverride,
 			session,
+			projectTrustChildArgs(cwd),
 		),
 		env: buildSubagentProcessEnv(process.env, projectRoot),
 		cwd,

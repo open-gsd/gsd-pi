@@ -49,6 +49,7 @@ import { getErrorMessage } from "./error-utils.js";
 import { logWarning } from "./workflow-logger.js";
 import { resolveUokFlags } from "./uok/flags.js";
 import { selectConflictFreeBatch } from "./uok/execution-graph.js";
+import { projectTrustChildArgs } from "../../shared/project-trust.js";
 
 // ─── Types ─────────────────────────────────────────────────────────────────
 
@@ -642,7 +643,7 @@ export function spawnWorker(
       workerEnv.GSD_WORKER_MODEL = state.config.worker_model;
     }
 
-    child = spawn(process.execPath, [binPath, "headless", "--json", "auto"], {
+    child = spawn(process.execPath, [binPath, ...projectTrustChildArgs(worker.worktreePath), "headless", "--json", "auto"], {
       cwd: worker.worktreePath,
       env: workerEnv,
       stdio: ["ignore", "pipe", "pipe"],

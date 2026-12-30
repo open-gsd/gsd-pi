@@ -611,7 +611,7 @@ if (cliFlags.messages[0] === 'headless') {
   // from ~/.gsd/agent/extensions/ — different extension copies diverge.
   initResources(agentDir)
   const { runHeadless, parseHeadlessArgs } = await import('./headless.js')
-  await runHeadless(parseHeadlessArgs(process.argv))
+  await runHeadless(parseHeadlessArgs([process.argv[0], process.argv[1], ...cliFlags.headlessArgs!]), cliFlags)
   // runHeadless is expected to terminate the process. If it returns, fail loud
   // instead of silently reporting success.
   process.exit(process.exitCode ?? 1)
@@ -634,7 +634,7 @@ async function runHeadlessCommand(headlessArgs: string[]): Promise<never> {
   await ensureRtkBootstrap()
   const { runHeadless, parseHeadlessArgs } = await import('./headless.js')
   const argv = [process.argv[0], process.argv[1], 'headless', ...headlessArgs]
-  await runHeadless(parseHeadlessArgs(argv))
+  await runHeadless(parseHeadlessArgs(argv), cliFlags)
   // runHeadless should not return; preserve any explicit exitCode and default
   // to failure if control reaches here.
   process.exit(process.exitCode ?? 1)

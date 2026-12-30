@@ -50,6 +50,7 @@ import { terminateProcessTree } from "@gsd/pi-coding-agent";
 import { getErrorMessage } from "./error-utils.js";
 import { logWarning } from "./workflow-logger.js";
 import { selectConflictFreeBatch } from "./uok/execution-graph.js";
+import { projectTrustChildArgs } from "../../shared/project-trust.js";
 
 // ─── Types ─────────────────────────────────────────────────────────────────
 
@@ -789,7 +790,7 @@ function spawnSliceWorker(
 
   let child: ChildProcess;
   try {
-    child = spawn(process.execPath, [binPath, ...SLICE_WORKER_AUTO_ARGS], {
+    child = spawn(process.execPath, [binPath, ...projectTrustChildArgs(worker.worktreePath), ...SLICE_WORKER_AUTO_ARGS], {
       cwd: worker.worktreePath,
       env: _buildSliceWorkerEnvForTest(basePath, milestoneId, sliceId, worker.workerToken),
       stdio: ["ignore", "pipe", "pipe"],

@@ -2,8 +2,8 @@
  * GSD Extensions Command — /gsd extensions
  *
  * Manage the extension registry: list, enable, disable, info, install.
- * Self-contained — no imports outside the extensions tree (extensions are loaded
- * via jiti at runtime from ~/.gsd/agent/, not compiled by tsc).
+ * No imports outside the resources tree (extensions are loaded via jiti at
+ * runtime from ~/.gsd/agent/, not compiled by tsc).
  */
 
 import type { ExtensionCommandContext } from "@gsd/pi-coding-agent";
@@ -15,6 +15,7 @@ import { execFileSync } from "node:child_process";
 import { gsdHome } from "./gsd-home.js";
 import { withFileLockSync } from "./file-lock.js";
 import { checkProjectRegistry } from "./npm-registry-check.js";
+import { projectTrustChildArgs } from "../../shared/project-trust.js";
 
 /**
  * Strict numeric comparison of two npm-style version strings.
@@ -596,7 +597,7 @@ function runShellPackageCommand(args: string[], cwd: string): void {
   if (!cliPath || !existsSync(cliPath)) {
     throw new Error("Cannot manage shell-installed extension: GSD_BIN_PATH is unavailable.");
   }
-  execFileSync(process.execPath, [cliPath, ...args], {
+  execFileSync(process.execPath, [cliPath, ...args, ...projectTrustChildArgs(cwd)], {
     cwd,
     env: process.env,
     stdio: "pipe",
