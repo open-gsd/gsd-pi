@@ -1,11 +1,7 @@
 /**
- * One-shot confirmation token for destructive bash commands.
- *
- * The destructive-command guard hard-blocks classified commands (force push,
- * rm -rf, SQL drop, etc.) in all modes. The block instructs the model to
- * confirm via ask_user_questions and re-issue the command. This module is the
- * missing escape hatch: it records the user's confirmation and lets the exact
- * confirmed command through exactly once.
+ * Shared destructive-command gate for native Bash and Claude Code.
+ * A blocked command can run once after the user confirms it through
+ * ask_user_questions. Auto mode pauses at turn end if no answer arrives.
  *
  * Design constraints:
  *  - In-memory only, never persisted. A confirmation token written to disk
@@ -21,12 +17,14 @@
  */
 
 import { resolve } from "node:path";
+import { isDepthConfirmationAnswer, type VerdictQuestionShape } from "../consent-verdict.js";
+import { logWarning } from "../workflow-logger.js";
+import { classifyCommand } from "./destructive-guard.js";
 
 /**
  * Question-id substring that marks an ask_user_questions call as a
- * destructive-command confirmation. The tool_result handler promotes the
- * pending command to a confirmed token when an affirmative answer arrives for
- * a question whose id contains this marker.
+ * destructive-command confirmation. An affirmative answer promotes the
+ * pending command to a confirmed token.
  */
 export const DESTRUCTIVE_CONFIRM_GATE_MARKER = "destructive_confirm";
 
@@ -35,9 +33,14 @@ interface DestructiveConfirmationState {
   pendingCommand: string | null;
   /** Confirmed command cleared on first matching consume. */
   confirmedCommand: string | null;
+  pauseAtAgentEnd?: boolean;
 }
 
-const statesByBasePath = new Map<string, DestructiveConfirmationState>();
+// The extension loader can evaluate this module separately for GSD and
+// Claude Code. Both must see the same pending command at agent_end.
+const stateSymbol = Symbol.for("gsd.destructiveConfirmation");
+const shared = globalThis as { [stateSymbol]?: Map<string, DestructiveConfirmationState> };
+const statesByBasePath = shared[stateSymbol] ??= new Map<string, DestructiveConfirmationState>();
 
 function stateKey(basePath: string): string {
   return resolve(basePath);
@@ -86,10 +89,8 @@ export function requestDestructiveConfirmation(
 }
 
 /**
- * Promote the pending command to a confirmed, one-shot token. Called by the
- * tool_result handler when the user gives an affirmative answer to a
- * destructive-confirm gate. Returns the confirmed command, or null if there
- * was nothing pending (e.g. confirmation arrived without a preceding block).
+ * Promote the pending command to a confirmed, one-shot token. Returns the
+ * confirmed command, or null if there was nothing pending.
  */
 export function confirmDestructiveCommand(
   basePath: string = process.cwd(),
@@ -118,7 +119,7 @@ export function consumeDestructiveConfirmation(
 }
 
 /**
- * Inspect the pending command without consuming it (diagnostics/tests).
+ * Inspect the pending command without consuming it.
  */
 export function peekPendingDestructiveCommand(
   basePath: string = process.cwd(),
@@ -131,4 +132,65 @@ export function peekPendingDestructiveCommand(
  */
 export function resetDestructiveConfirmation(basePath: string = process.cwd()): void {
   statesByBasePath.delete(stateKey(basePath));
+}
+
+/** Return a refusal, or consume one confirmation and let the shell proceed. */
+export function gateDestructiveCommand(
+  command: string,
+  basePath: string,
+  questionTool: string | null = "ask_user_questions",
+): string | null {
+  const classification = classifyCommand(command);
+  if (!classification.destructive) return null;
+
+  const labels = classification.labels.join(", ");
+  const confirmed = consumeDestructiveConfirmation(command, basePath);
+  logWarning("safety", `destructive command${confirmed ? " confirmed" : ""}: ${labels}`, {
+    command: command.slice(0, 200),
+  });
+  if (confirmed) return null;
+
+  requestDestructiveConfirmation(command, basePath);
+  getState(basePath).pauseAtAgentEnd = true;
+  const reason = `HARD BLOCK: destructive Bash command requires explicit human confirmation. Detected: ${labels}`;
+  if (!questionTool) {
+    return `${reason} Do not retry. End the turn so GSD can pause auto-mode. ` +
+      "The user can run the command or confirm it in chat before resuming.";
+  }
+  return [
+    reason,
+    `Call ${questionTool} with a question id containing "${DESTRUCTIVE_CONFIRM_GATE_MARKER}"`,
+    "and a first option that affirms the action; wait for the user's response,",
+    "then re-issue this exact command in the same turn to run it once.",
+  ].join(" ");
+}
+
+/** Both native tool results and Claude Code elicitations use the first option as confirmation. */
+export function settleDestructiveAnswer(
+  questions: VerdictQuestionShape[],
+  selected: (id: string) => unknown,
+  basePath: string,
+): void {
+  const question = questions.find((q) => isDestructiveConfirmGateId(q?.id));
+  if (typeof question?.id !== "string") return;
+  if (isDepthConfirmationAnswer(selected(question.id), question.options)) {
+    confirmDestructiveCommand(basePath);
+  } else {
+    resetDestructiveConfirmation(basePath);
+  }
+  clearDeferredDestructiveConfirmationPause(basePath);
+}
+
+export function clearDeferredDestructiveConfirmationPause(basePath?: string): void {
+  if (!basePath) {
+    for (const state of statesByBasePath.values()) state.pauseAtAgentEnd = false;
+  } else {
+    const state = statesByBasePath.get(stateKey(basePath));
+    if (state) state.pauseAtAgentEnd = false;
+  }
+}
+
+export function isDestructiveConfirmationBlocking(basePath: string): boolean {
+  const state = statesByBasePath.get(stateKey(basePath));
+  return Boolean(state?.pauseAtAgentEnd && state.pendingCommand);
 }
