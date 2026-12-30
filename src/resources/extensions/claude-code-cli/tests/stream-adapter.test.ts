@@ -3788,7 +3788,7 @@ describe("stream-adapter — session persistence (#2859)", () => {
 		}
 	});
 
-	test("buildSdkOptions force-inlines workflow MCP for GSD phases when project .mcp.json already declares it", () => {
+	test("buildSdkOptions uses GSD's own workflow MCP for GSD phases when project .mcp.json declares one", () => {
 		const restore = setWorkflowMcpEnv({
 			GSD_WORKFLOW_MCP_COMMAND: "node",
 			GSD_WORKFLOW_MCP_NAME: "gsd-workflow",
@@ -3808,9 +3808,9 @@ describe("stream-adapter — session persistence (#2859)", () => {
 
 			assert.equal(options.strictMcpConfig, true);
 			assert.deepEqual(options.settingSources, []);
-			assert.deepEqual(options.mcpServers, {
-				"gsd-workflow": { command: "node", args: ["old-cli.js"] },
-			});
+			const mcpServers = options.mcpServers as Record<string, any>;
+			assert.deepEqual(Object.keys(mcpServers), ["gsd-workflow"]);
+			assert.deepEqual(mcpServers["gsd-workflow"].args, ["packages/mcp-server/dist/cli.js"]);
 			const allowedTools = options.allowedTools as string[];
 			assert.ok(allowedTools.includes("mcp__gsd-workflow__gsd_plan_milestone"));
 			assert.ok(allowedTools.includes("mcp__gsd-workflow__gsd_milestone_status"));
@@ -3857,7 +3857,7 @@ describe("stream-adapter — session persistence (#2859)", () => {
 		}
 	});
 
-	test("buildSdkOptions uses project-declared custom workflow MCP namespace", () => {
+	test("buildSdkOptions uses project-declared custom workflow MCP namespace outside GSD phases", () => {
 		const restore = setWorkflowMcpEnv({
 			GSD_WORKFLOW_MCP_COMMAND: "node",
 			GSD_WORKFLOW_MCP_NAME: "gsd-workflow",
@@ -3894,17 +3894,13 @@ describe("stream-adapter — session persistence (#2859)", () => {
 			const phaseOptions = buildSdkOptions("claude-sonnet-4-20250514", "test", undefined, { gsdPhase: "plan-milestone" });
 			assert.equal(phaseOptions.strictMcpConfig, true);
 			assert.deepEqual(phaseOptions.settingSources, []);
-			assert.deepEqual(phaseOptions.mcpServers, {
-				"custom-workflow": {
-					command: "node",
-					args: ["custom-cli.js"],
-					env: { GSD_WORKFLOW_PROJECT_ROOT: projectDir },
-				},
-			});
+			const phaseServers = phaseOptions.mcpServers as Record<string, any>;
+			assert.deepEqual(Object.keys(phaseServers), ["gsd-workflow"]);
+			assert.deepEqual(phaseServers["gsd-workflow"].args, ["packages/mcp-server/dist/cli.js"]);
 			const phaseAllowedTools = phaseOptions.allowedTools as string[];
-			assert.ok(phaseAllowedTools.includes("mcp__custom-workflow__gsd_plan_milestone"));
-			assert.ok(phaseAllowedTools.includes("mcp__custom-workflow__gsd_milestone_status"));
-			assert.ok(!phaseAllowedTools.includes("mcp__gsd-workflow__*"));
+			assert.ok(phaseAllowedTools.includes("mcp__gsd-workflow__gsd_plan_milestone"));
+			assert.ok(phaseAllowedTools.includes("mcp__gsd-workflow__gsd_milestone_status"));
+			assert.ok(!phaseAllowedTools.some((tool) => tool.startsWith("mcp__custom-workflow__")));
 		} finally {
 			process.chdir(originalCwd);
 			rmSync(projectDir, { recursive: true, force: true });

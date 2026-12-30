@@ -10,20 +10,16 @@ import {
   buildMcpChildEnv,
   collectMcpEnvWarnings,
   detectTransport,
-  getMcpServerConfig,
   GSD_MCP_PROBE_ENV,
-  resolveApprovedStdioLaunch,
   resolveMcpString,
   type ManagedMcpServerConfig,
 } from "../mcp-client/manager.js";
-import { stdioTrustRequiredMessage } from "../mcp-client/stdio-trust-store.js";
 import { mcpToolMatchesBaseName } from "./mcp-tool-name.js";
 import { getRequiredWorkflowToolsForUnit } from "./unit-tool-contracts.js";
 import {
   recordWorkflowMcpProbe,
   WORKFLOW_MCP_PROBE_TIMEOUT_MS,
 } from "./workflow-mcp-readiness-cache.js";
-import { resolveWorkflowMcpProjectRoot } from "./workflow-mcp.js";
 import { isWorkflowToolSurfaceName } from "./workflow-tool-surface.js";
 
 /**
@@ -236,22 +232,16 @@ export async function awaitWorkflowMcpToolRegistration(input: {
     };
   };
 
-  const probe = input.probe ?? (async (serverName, root, workflowServerConfig) => {
-    const inlineConfig = normalizeInlineWorkflowMcpServerConfig(serverName, workflowServerConfig);
-    const projectDir = resolveWorkflowMcpProjectRoot(root);
-    reusableServerConfig ??= inlineConfig ?? getMcpServerConfig(serverName, { projectDir, includeDisabled: true });
+  const probe = input.probe ?? (async (serverName, _root, workflowServerConfig) => {
+    reusableServerConfig ??= normalizeInlineWorkflowMcpServerConfig(serverName, workflowServerConfig);
 
     const config = reusableServerConfig;
-    if (!config) return { ok: false, tools: [], error: "Unknown MCP server." };
+    if (!config) return { ok: false, tools: [], error: "No MCP server configuration was given." };
     if (config.disabled) return { ok: false, tools: [], error: "MCP server is disabled." };
     if (config.transport === "unsupported") return { ok: false, tools: [], error: "MCP server transport is unsupported." };
     if (config.envWarnings.length > 0) {
       return { ok: false, tools: [], error: "MCP server config references unset environment variables." };
     }
-    const launch = inlineConfig || config.transport !== "stdio"
-      ? config
-      : await resolveApprovedStdioLaunch(config, projectDir);
-    if (!launch) return { ok: false, tools: [], error: stdioTrustRequiredMessage(config) };
 
     try {
       if (!reusableClient) {
@@ -259,13 +249,13 @@ export async function awaitWorkflowMcpToolRegistration(input: {
         let transport: StdioClientTransport | StreamableHTTPClientTransport;
         if (config.transport === "stdio") {
           transport = new StdioClientTransport({
-            command: launch.command ?? "",
-            args: launch.args,
+            command: config.command ?? "",
+            args: config.args,
             env: {
-              ...buildMcpChildEnv(launch.env),
+              ...buildMcpChildEnv(config.env),
               [GSD_MCP_PROBE_ENV]: "1",
             },
-            cwd: launch.cwd,
+            cwd: config.cwd,
             stderr: "pipe",
           });
           readReusableStderr = captureReusableStderr(transport);

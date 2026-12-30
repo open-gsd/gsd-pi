@@ -48,10 +48,11 @@ import type {
 import {
 	buildWorkflowMcpServers,
 	getRequiredWorkflowToolsForAutoUnit,
+	isWorkflowMcpSurfaceTool,
 	resolveWorkflowMcpProjectRoot,
 } from "../gsd/workflow-mcp.js";
 import { resolveWorkflowQuestionToolSurface } from "../gsd/question-transport.js";
-import { buildProjectGsdMcpServers, ensureProjectWorkflowMcpConfig } from "../gsd/mcp-project-config.js";
+import { buildProjectGsdMcpServers, ensureProjectWorkflowMcpConfig, GSD_WORKFLOW_MCP_SERVER_NAME } from "../gsd/mcp-project-config.js";
 import { loadEffectiveGSDPreferences, loadProjectGSDPreferences } from "../gsd/preferences.js";
 import { markToolStart, markToolEnd } from "../gsd/auto.js";
 import {
@@ -62,7 +63,6 @@ import {
 } from "../gsd/auto-tool-tracking.js";
 import {
 	discoverBrowserMcpServerName,
-	discoverMcpServers,
 	discoverMcpServerNames,
 	discoverUserMcpServerNames,
 	discoverWorkflowMcpServerName,
@@ -76,6 +76,7 @@ import {
 	POST_PREFLIGHT_READINESS_RETRY_DELAYS_MS,
 	POST_PREFLIGHT_SDK_SETTLE_MS,
 	TOOL_SURFACE_NOT_READY,
+	TOOL_SURFACE_TERMINAL_MARKER,
 	type LiveToolSurfaceObservation,
 } from "../gsd/tool-surface-readiness.js";
 import {
@@ -2233,42 +2234,28 @@ export function resolveWorkflowMcpPreflightServerConfig(
 	return isRecord(workflowServerConfig) ? workflowServerConfig : undefined;
 }
 
-function cloneSdkMcpServerConfig(config: unknown): Record<string, unknown> | undefined {
-	if (!isRecord(config)) return undefined;
-	const cloned: Record<string, unknown> = {};
-	for (const key of ["type", "command", "cwd", "url"] as const) {
-		if (typeof config[key] === "string") cloned[key] = config[key];
-	}
-	if (Array.isArray(config.args)) {
-		cloned.args = config.args.filter((arg): arg is string => typeof arg === "string");
-	}
-	if (isStringRecord(config.env)) cloned.env = { ...config.env };
-	if (isStringRecord(config.headers)) cloned.headers = { ...config.headers };
-	if (isRecord(config.oauth)) cloned.oauth = { ...config.oauth };
-	return Object.keys(cloned).length > 0 ? cloned : undefined;
+interface GsdMcpServers {
+	servers: Record<string, unknown>;
+	workflowServerName: string | undefined;
+	browserServerName: string | undefined;
+	/** Why GSD has no workflow server. */
+	workflowServerError?: string;
 }
 
-function resolveProjectMcpServerConfig(
-	projectRoot: string,
-	serverName: string | undefined,
-	fallbackServers?: Record<string, unknown>,
-): Record<string, unknown> | undefined {
-	if (!serverName) return undefined;
-	const projectServer = discoverMcpServers(projectRoot).find((server) => server.name === serverName);
-	return cloneSdkMcpServerConfig(projectServer?.config) ?? cloneSdkMcpServerConfig(fallbackServers?.[serverName]);
-}
-
-function resolveProjectMcpServerConfigs(
-	projectRoot: string,
-	serverNames: readonly (string | undefined)[],
-	fallbackServers?: Record<string, unknown>,
-): Record<string, Record<string, unknown>> | undefined {
-	const resolved: Record<string, Record<string, unknown>> = {};
-	for (const serverName of serverNames) {
-		const serverConfig = resolveProjectMcpServerConfig(projectRoot, serverName, fallbackServers);
-		if (serverName && serverConfig) resolved[serverName] = serverConfig;
+/** The definitions that GSD builds itself, from its own installation. */
+function buildGsdMcpServers(projectRoot: string): GsdMcpServers {
+	try {
+		return buildProjectGsdMcpServers(projectRoot);
+	} catch (error) {
+		const servers = buildWorkflowMcpServers(projectRoot) ?? {};
+		const workflowServerName = Object.keys(servers)[0];
+		return {
+			servers,
+			workflowServerName,
+			browserServerName: undefined,
+			...(workflowServerName ? {} : { workflowServerError: error instanceof Error ? error.message : String(error) }),
+		};
 	}
-	return Object.keys(resolved).length > 0 ? resolved : undefined;
 }
 
 function resolveExactWorkflowMcpToolsForPhase(
@@ -2416,6 +2403,16 @@ function logClaudeCodeSdkStderr(data: unknown): void {
 	console.warn(`[claude-code] ${text.trimEnd()}`);
 }
 
+interface ClaudeCodeSdkSetup {
+	/** The options for the SDK's `query()` call. */
+	options: Record<string, unknown>;
+	/** The servers that the prompt, the question tool and the readiness checks refer to. */
+	workflowServerName: string | undefined;
+	browserServerName: string | undefined;
+	/** Set when the phase needs the workflow server and GSD cannot build it. */
+	phaseError?: string;
+}
+
 /**
  * Build the options object passed to the Claude Agent SDK's `query()` call.
  *
@@ -2430,13 +2427,17 @@ function logClaudeCodeSdkStderr(data: unknown): void {
  * Long-lived sessions default `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS` to `"0"`
  * unless already set, and attach an stderr sink for print wind-down warnings.
  */
-export function buildSdkOptions(
+export function buildSdkOptions(...args: Parameters<typeof buildSdkSetup>): Record<string, unknown> {
+	return buildSdkSetup(...args).options;
+}
+
+function buildSdkSetup(
 	modelId: string,
 	prompt: string,
 	overrides?: { permissionMode?: "bypassPermissions" | "acceptEdits" | "default" | "plan" },
 	extraOptions: Record<string, unknown> & { reasoning?: ThinkingLevel; gsdPhase?: string } = {},
 	modelMetadata?: ClaudeCodeModelMetadata,
-): Record<string, unknown> {
+): ClaudeCodeSdkSetup {
 	const { reasoning, cwd, gsdPhase, env: extraEnv, stderr: extraStderr, hooks: extraHooks, ...sdkExtraOptions } = extraOptions;
 	const sdkStderr = typeof extraStderr === "function"
 		? extraStderr as (data: string) => void
@@ -2445,30 +2446,19 @@ export function buildSdkOptions(
 	// Claude Code runs in the milestone worktree for file/shell work, but workflow MCP
 	// config (.mcp.json) and server discovery live at the project root.
 	const projectRoot = resolveWorkflowMcpProjectRoot(sdkCwd);
-	const defaultMcpServers: {
-		servers: Record<string, unknown>;
-		workflowServerName: string | undefined;
-		browserServerName: string | undefined;
-	} = (() => {
-		try {
-			return buildProjectGsdMcpServers(projectRoot);
-		} catch {
-			const workflowServers = buildWorkflowMcpServers(projectRoot) ?? {};
-			const workflowServerName = Object.keys(workflowServers)[0];
-			return { servers: workflowServers, workflowServerName, browserServerName: undefined };
-		}
-	})();
+	const defaultMcpServers = buildGsdMcpServers(projectRoot);
 	const permissionMode = overrides?.permissionMode ?? "bypassPermissions";
 
 	const preferences = loadProjectGSDPreferences(projectRoot);
 	const mcpConfig = preferences?.preferences.claude_code_mcp;
 
-	// Always discover project MCPs — needed for both duplicate detection and filtering.
-	const discovered = discoverMcpServerNames(projectRoot);
+	// Outside phases Claude Code loads the project's MCP servers itself, so GSD needs their
+	// names for duplicate detection and filtering. A phase uses only the servers GSD builds.
+	const discovered = gsdPhase ? [] : discoverMcpServerNames(projectRoot);
 	const injectedWorkflowServerName = defaultMcpServers.workflowServerName;
 	const injectedBrowserServerName = defaultMcpServers.browserServerName;
-	const projectWorkflowServerName = discoverWorkflowMcpServerName(projectRoot);
-	const projectBrowserServerName = discoverBrowserMcpServerName(projectRoot);
+	const projectWorkflowServerName = gsdPhase ? undefined : discoverWorkflowMcpServerName(projectRoot);
+	const projectBrowserServerName = gsdPhase ? undefined : discoverBrowserMcpServerName(projectRoot);
 	const workflowServerName = projectWorkflowServerName ?? injectedWorkflowServerName;
 	const browserServerName = projectBrowserServerName ?? injectedBrowserServerName;
 
@@ -2535,21 +2525,15 @@ export function buildSdkOptions(
 		: [];
 	const phaseUsesBrowserMcp = !gsdPhase || gsdPhase === "run-uat";
 	const allowedBrowserMcpTools = phaseUsesBrowserMcp ? browserMcpTools : [];
-	const inlinePhaseMcpServers = gsdPhase
-		? resolveProjectMcpServerConfigs(
-				projectRoot,
-				[
-					workflowExplicitlyBlocked ? undefined : workflowServerName,
-					phaseUsesBrowserMcp && !browserExplicitlyBlocked ? browserServerName : undefined,
-				],
-				defaultMcpServers.servers,
+	const sdkMcpServers = gsdPhase
+		? Object.fromEntries(
+				Object.entries(filteredMcpServers ?? {}).filter(([name]) => phaseUsesBrowserMcp || name !== browserServerName),
 			)
-		: undefined;
-	const sdkMcpServers = inlinePhaseMcpServers ?? filteredMcpServers;
-	const strictMcpConfig = !!inlinePhaseMcpServers;
-	// Strict phase configs inline the exact MCP servers GSD needs. Loading
-	// Claude Code settings at the same time can duplicate those servers and
-	// leave allowed mcp__... tools with no registered backing tool.
+		: filteredMcpServers;
+	// A phase gets exactly these MCP servers, also when none is left. Loading
+	// Claude Code settings at the same time can duplicate them and leave
+	// allowed mcp__... tools with no registered backing tool.
+	const strictMcpConfig = !!gsdPhase;
 	const settingSources = strictMcpConfig ? [] : ["user", "project", "local"];
 	const exactWorkflowMcpTools = resolveExactWorkflowMcpToolsForPhase(
 		gsdPhase,
@@ -2647,7 +2631,13 @@ export function buildSdkOptions(
 		&& workflowQuestionToolAvailableFromAllowedTools(allowedTools, workflowServerName, gsdPhase) !== false
 		? questionToolSurface.questionToolName ?? null : null;
 
-	return {
+	// Without its own workflow server GSD cannot run a phase that needs workflow tools.
+	const phaseError = gsdPhase && !workflowServerName
+		&& getRequiredWorkflowToolsForAutoUnit(gsdPhase).some(isWorkflowMcpSurfaceTool)
+		? `${TOOL_SURFACE_NOT_READY} for ${gsdPhase}: MCP server "${GSD_WORKFLOW_MCP_SERVER_NAME}" status is "failed" ${TOOL_SURFACE_TERMINAL_MARKER}: ${defaultMcpServers.workflowServerError}`
+		: undefined;
+
+	const options: Record<string, unknown> = {
 		pathToClaudeCodeExecutable: getClaudePath(),
 		model: modelId,
 		includePartialMessages: true,
@@ -2689,6 +2679,19 @@ export function buildSdkOptions(
 			isRecord(extraEnv) ? { ...process.env, ...extraEnv as NodeJS.ProcessEnv } : process.env,
 		),
 		stderr: sdkStderr,
+	};
+	if (!gsdPhase) {
+		return {
+			options,
+			workflowServerName: workflowMcpServerNameFromAllowedTools(allowedTools),
+			browserServerName: browserMcpServerNameFromAllowedTools(allowedTools),
+		};
+	}
+	return {
+		options,
+		workflowServerName: exactWorkflowMcpTools.length > 0 ? workflowServerName : undefined,
+		browserServerName: allowedBrowserMcpTools.length > 0 ? browserServerName : undefined,
+		...(phaseError ? { phaseError } : {}),
 	};
 }
 
@@ -2863,7 +2866,12 @@ async function pumpSdkMessages(
 			?? (async (_toolName: string, _input: Record<string, unknown>, opts: CanUseToolOptions): Promise<CanUseToolPermissionResult> =>
 				({ behavior: "allow", toolUseID: opts.toolUseID }));
 		const elicit = createClaudeCodeElicitationHandler(uiContext);
-		const sdkOpts = buildSdkOptions(
+		const {
+			options: sdkOpts,
+			workflowServerName: workflowMcpServerName,
+			browserServerName: browserMcpServerName,
+			phaseError,
+		} = buildSdkSetup(
 			modelId,
 			"",
 			{ permissionMode },
@@ -2880,7 +2888,6 @@ async function pumpSdkMessages(
 				thinkingLevelMap: model.thinkingLevelMap,
 			},
 		);
-		const workflowMcpServerName = workflowMcpServerNameFromAllowedTools(sdkOpts.allowedTools);
 		const allowedTools = Array.isArray(sdkOpts.allowedTools) ? sdkOpts.allowedTools : [];
 		const questionToolAvailable = workflowQuestionToolAvailableFromAllowedTools(allowedTools, workflowMcpServerName, gsdPhase);
 		if (elicit && workflowMcpServerName && questionToolAvailable !== false
@@ -2918,7 +2925,7 @@ async function pumpSdkMessages(
 			&& !(sdkOpts.disallowedTools as string[] | undefined)?.includes("ToolSearch");
 		const prompt = buildPromptFromContext(context, {
 			workflowMcpServerName,
-			browserMcpServerName: browserMcpServerNameFromAllowedTools(sdkOpts.allowedTools),
+			browserMcpServerName,
 			questionToolAvailable,
 		});
 		const queryPrompt = buildSdkQueryPrompt(context, prompt);
@@ -2935,6 +2942,10 @@ async function pumpSdkMessages(
 			timestamp: Date.now(),
 		};
 		stream.push({ type: "start", partial: initialPartial });
+		if (phaseError) {
+			stream.push({ type: "error", reason: "error", error: makeErrorMessage(modelId, phaseError) });
+			return;
+		}
 		const findConcurrentClaudeCodeProcessesForCwd =
 			claudeOptions?._findConcurrentClaudeCodeProcessesForTest
 			?? (sdkQueryForTest ? undefined : findConcurrentClaudeCodeProcesses);

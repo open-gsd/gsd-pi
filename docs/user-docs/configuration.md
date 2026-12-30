@@ -128,6 +128,8 @@ If both files exist, server names are merged and the first definition found wins
 
 For existing GSD projects, GSD also auto-prepares the repo-shared `.mcp.json` on session startup. The auto-prep runs regardless of the selected model provider, but only when the project root already contains `.gsd/`; non-GSD repositories are left untouched. It writes the managed `gsd-workflow` entry and, unless `GSD_BROWSER_MCP_ENABLED=0`, the managed `gsd-browser` entry for external MCP clients such as Claude Code.
 
+With Claude Code as the provider, a guided or automatic GSD phase uses the workflow and browser servers of the GSD installation. It does not use a workflow or browser server that the project configures itself. A chat outside a phase still does, and so do automatic steps that run with the chat options, such as quick tasks and parallel task runs.
+
 ### Supported transports
 
 | Transport | Config shape | Use when |

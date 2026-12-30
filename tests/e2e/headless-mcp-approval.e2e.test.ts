@@ -199,7 +199,7 @@ describe("headless stdio MCP approval (real-process)", { concurrency: 2, skip },
 		const notApproved = /MCP server "gsd-workflow".*run mcp_discover for "gsd-workflow" once/;
 		assert.match(result.discover, notApproved);
 		assert.match(result.connectionTest.error ?? "", notApproved);
-		assert.match(result.preflight ?? "", notApproved);
+		assert.match(result.preflight ?? "", /No MCP server configuration was given/);
 		assert.deepEqual(titles, [UNRELATED_QUESTION]);
 		assert.equal(fixture.starts(), 0);
 	});
