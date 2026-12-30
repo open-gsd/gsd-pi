@@ -28,7 +28,7 @@ import {
 	resolveMcpEnv,
 	type ManagedMcpServerConfig,
 } from "./manager.js";
-import { hasPersistedStdioTrust, persistStdioTrust, stdioPersistTrustKey } from "./stdio-trust-store.js";
+import { hasPersistedStdioTrust, persistStdioTrust, stdioPersistTrustKey, stdioTrustRequiredMessage } from "./stdio-trust-store.js";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -247,11 +247,9 @@ async function assertTrustedStdioServer(
 		return undefined;
 	}
 
-	if (!ctx?.hasUI || process.env.GSD_SUBAGENT_CHILD === "1") {
-		throw new Error(
-			`MCP server "${config.name}" is a ${config.sourceKind} stdio command from ${config.sourcePath}. ` +
-			`Trust required; run mcp_discover for "${config.name}" once in an interactive GSD session to approve this server before use.`,
-		);
+	// A user approves in an interactive session. Subagents and headless runs use the saved approvals.
+	if (!ctx?.hasUI || process.env.GSD_SUBAGENT_CHILD === "1" || process.env.GSD_HEADLESS === "1") {
+		throw new Error(stdioTrustRequiredMessage(config));
 	}
 
 	const commandLine = [config.command, ...(config.args ?? [])].filter(Boolean).join(" ");

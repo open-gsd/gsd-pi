@@ -12,9 +12,11 @@ import {
   detectTransport,
   getMcpServerConfig,
   GSD_MCP_PROBE_ENV,
+  resolveApprovedStdioLaunch,
   resolveMcpString,
   type ManagedMcpServerConfig,
 } from "../mcp-client/manager.js";
+import { stdioTrustRequiredMessage } from "../mcp-client/stdio-trust-store.js";
 import { mcpToolMatchesBaseName } from "./mcp-tool-name.js";
 import { getRequiredWorkflowToolsForUnit } from "./unit-tool-contracts.js";
 import {
@@ -235,12 +237,9 @@ export async function awaitWorkflowMcpToolRegistration(input: {
   };
 
   const probe = input.probe ?? (async (serverName, root, workflowServerConfig) => {
-    reusableServerConfig ??=
-      normalizeInlineWorkflowMcpServerConfig(serverName, workflowServerConfig) ??
-      getMcpServerConfig(serverName, {
-        projectDir: resolveWorkflowMcpProjectRoot(root),
-        includeDisabled: true,
-      });
+    const inlineConfig = normalizeInlineWorkflowMcpServerConfig(serverName, workflowServerConfig);
+    const projectDir = resolveWorkflowMcpProjectRoot(root);
+    reusableServerConfig ??= inlineConfig ?? getMcpServerConfig(serverName, { projectDir, includeDisabled: true });
 
     const config = reusableServerConfig;
     if (!config) return { ok: false, tools: [], error: "Unknown MCP server." };
@@ -249,6 +248,10 @@ export async function awaitWorkflowMcpToolRegistration(input: {
     if (config.envWarnings.length > 0) {
       return { ok: false, tools: [], error: "MCP server config references unset environment variables." };
     }
+    const launch = inlineConfig || config.transport !== "stdio"
+      ? config
+      : await resolveApprovedStdioLaunch(config, projectDir);
+    if (!launch) return { ok: false, tools: [], error: stdioTrustRequiredMessage(config) };
 
     try {
       if (!reusableClient) {
@@ -256,13 +259,13 @@ export async function awaitWorkflowMcpToolRegistration(input: {
         let transport: StdioClientTransport | StreamableHTTPClientTransport;
         if (config.transport === "stdio") {
           transport = new StdioClientTransport({
-            command: config.command ?? "",
-            args: config.args,
+            command: launch.command ?? "",
+            args: launch.args,
             env: {
-              ...buildMcpChildEnv(config.env),
+              ...buildMcpChildEnv(launch.env),
               [GSD_MCP_PROBE_ENV]: "1",
             },
-            cwd: config.cwd,
+            cwd: launch.cwd,
             stderr: "pipe",
           });
           readReusableStderr = captureReusableStderr(transport);

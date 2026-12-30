@@ -104,7 +104,7 @@ GSD connects to external MCP servers configured in project files:
   </Tab>
 </Tabs>
 
-Verify from a GSD session: `mcp_servers` → `mcp_discover` → `mcp_call`.
+Verify from a GSD session: `mcp_servers` → `mcp_discover` → `mcp_call`. The first use of a `stdio` server asks for your approval. Headless runs and connection tests start only `stdio` servers you approved, so approve each server once in a terminal session first. Connection tests need no approval for the servers GSD sets up itself.
 
 `secure_env_collect` will not set MCP server runtime variables such as `GSD_WORKFLOW_EXECUTORS_MODULE`, `GSD_WORKFLOW_PROJECT_ROOT`, `GSD_CLI_PATH`, `NODE_OPTIONS`, `NODE_PATH`, or `PATH`; configure those in the operator environment or MCP config. Local dotenv writes are hydrated into the current MCP server process, while Vercel and Convex pushes are remote-only and are not added to `process.env`.
 

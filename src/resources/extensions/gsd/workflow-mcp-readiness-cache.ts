@@ -141,7 +141,7 @@ async function runProbeAndCacheWorkflowMcp(
     sourceKind: "global",
     disabled: false,
     envWarnings: [],
-  }, { projectDir: root, timeoutMs: options.timeoutMs ?? WORKFLOW_MCP_PROBE_TIMEOUT_MS });
+  }, { projectDir: root, timeoutMs: options.timeoutMs ?? WORKFLOW_MCP_PROBE_TIMEOUT_MS, gsdLaunch: true });
   if (result.ok && workflowMcpProbeAdvertisesSurface(result.tools)) {
     recordWorkflowMcpProbe(projectRoot, serverName, result.tools);
   }

@@ -39,6 +39,8 @@ export interface McpServerStatus {
   toolCount: number;
   error: string | undefined;
   disabled?: boolean;
+  /** GSD does not start the server until the user approves it; `error` says how to. */
+  notApproved?: boolean;
   sourcePath?: string;
   envWarnings?: string[];
 }
@@ -94,9 +96,11 @@ export function formatMcpStatusReport(servers: McpServerStatus[]): string {
   const lines: string[] = [`MCP Server Status — ${servers.length} server(s)\n`];
 
   for (const s of servers) {
-    const icon = s.disabled ? "⊘" : s.error ? "✗" : s.connected || s.available ? "✓" : "○";
+    const icon = s.disabled ? "⊘" : s.notApproved ? "○" : s.error ? "✗" : s.connected || s.available ? "✓" : "○";
     const status = s.disabled
       ? "disabled"
+      : s.notApproved
+      ? "not approved"
       : s.error
       ? `error: ${s.error}`
       : s.connected
@@ -106,6 +110,11 @@ export function formatMcpStatusReport(servers: McpServerStatus[]): string {
         : "disconnected";
     const warningText = s.envWarnings?.length ? ` — ${s.envWarnings.length} warning(s)` : "";
     lines.push(`  ${icon} ${s.name} (${s.transport}) — ${status}${warningText}`);
+  }
+
+  if (servers.some((s) => s.notApproved && !s.disabled)) {
+    lines.push("");
+    lines.push("Not approved: start gsd in a terminal in this folder, ask it to run mcp_discover for the server, and answer yes.");
   }
 
   lines.push("");
@@ -124,6 +133,9 @@ export function formatMcpServerDetail(server: McpServerDetail): string {
 
   if (server.disabled) {
     lines.push(`  Status:    disabled`);
+  } else if (server.notApproved) {
+    lines.push(`  Status:    not approved`);
+    lines.push(`  Approve:   ${server.error}`);
   } else if (server.error) {
     lines.push(`  Status:    error`);
     lines.push(`  Error:     ${server.error}`);
@@ -230,11 +242,13 @@ async function resolveMcpRuntimeStatus(
   available: boolean;
   tools: string[];
   error?: string;
+  notApproved?: boolean;
 }> {
   const live = await readLiveConnectionStatus(config.name);
   let connected = live.connected;
   let tools = live.tools;
   let error = live.error;
+  let notApproved: boolean | undefined;
 
   if (!connected && !error && hasHostMcpTool(systemPrompt, config.name)) connected = true;
 
@@ -248,6 +262,7 @@ async function resolveMcpRuntimeStatus(
       };
     }
     error = probed.error;
+    notApproved = probed.notApproved;
   }
 
   return {
@@ -255,6 +270,7 @@ async function resolveMcpRuntimeStatus(
     available: false,
     tools,
     error,
+    notApproved,
   };
 }
 // ─── Command handler ────────────────────────────────────────────────────────
@@ -427,6 +443,7 @@ export async function handleMcpStatus(
         toolCount: runtime.tools.length,
         tools: runtime.tools,
         error: runtime.error,
+        notApproved: runtime.notApproved,
         disabled: config.disabled,
         sourcePath: config.sourcePath,
         envWarnings: config.envWarnings,
@@ -447,6 +464,7 @@ export async function handleMcpStatus(
         available: runtime.available,
         toolCount: runtime.tools.length,
         error: runtime.error,
+        notApproved: runtime.notApproved,
         disabled: config.disabled,
         sourcePath: config.sourcePath,
         envWarnings: config.envWarnings,

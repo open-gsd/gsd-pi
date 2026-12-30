@@ -10,9 +10,11 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 
 import { buildHttpTransportOpts, type McpHttpAuthConfig } from "./auth.js";
 import { gsdHome } from "../gsd/gsd-home.js";
+import { hasPersistedStdioTrust, stdioTrustRequiredMessage } from "./stdio-trust-store.js";
 
 export type ManagedMcpTransport = "stdio" | "http" | "unsupported";
 export type ManagedMcpSourceKind = "project-shared" | "project-local" | "global";
@@ -76,6 +78,8 @@ export interface ManagedMcpConnectionTestResult {
 	tools: string[];
 	warnings: string[];
 	error?: string;
+	/** The server was not started, because the user has not approved it. `error` says how to. */
+	notApproved?: true;
 }
 
 interface RawMcpConfigFile {
@@ -323,12 +327,53 @@ export function deleteProjectLocalMcpServer(
 	clearMcpConfigCache();
 }
 
+type StdioLaunch = Pick<ManagedMcpServerConfig, "command" | "args" | "env" | "cwd">;
+
+// These values depend on the process that wrote the entry: which copy of GSD ran, and for which worker.
+const PROCESS_DEPENDENT_ENV = new Set([
+	"GSD_WORKFLOW_EXECUTORS_MODULE",
+	"GSD_WORKFLOW_WRITE_GATE_MODULE",
+	"GSD_MILESTONE_LOCK",
+	"GSD_SLICE_LOCK",
+]);
+
+/**
+ * What GSD may start for a configured stdio server without a question: the entry itself
+ * after the user approved it, or the launch data that GSD builds here for a server it sets
+ * up itself. The entry must agree with that data; its own values are not used then.
+ */
+export async function resolveApprovedStdioLaunch(
+	config: ManagedMcpServerConfig,
+	projectDir = process.cwd(),
+): Promise<StdioLaunch | undefined> {
+	if (hasPersistedStdioTrust(config, projectDir)) return config;
+	// Only a managed name gets here: building the browser definition looks for its command.
+	const isWorkflow = config.name === (process.env.GSD_WORKFLOW_MCP_NAME?.trim() || "gsd-workflow");
+	const isBrowser = config.name === (process.env.GSD_BROWSER_MCP_NAME?.trim() || "gsd-browser");
+	if (!isWorkflow && !isBrowser) return undefined;
+	try {
+		const definitions = await import("../gsd/mcp-project-config.js");
+		const own = isWorkflow
+			? definitions.buildProjectWorkflowMcpServerConfig(projectDir)
+			: definitions.buildProjectBrowserMcpServerConfig(projectDir);
+		const agrees = own
+			&& isDeepStrictEqual([config.command, config.args, config.cwd], [own.command, own.args, own.cwd])
+			&& Object.entries(config.env ?? {}).every(([key, value]) =>
+				own.env?.[key] === value || PROCESS_DEPENDENT_ENV.has(key));
+		return own && agrees ? own : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
 export async function testMcpServerConnection(
 	nameOrConfig: string | ManagedMcpServerConfig,
 	options: {
 		projectDir?: string;
 		signal?: AbortSignal;
 		timeoutMs?: number;
+		/** The caller passes launch data that GSD built itself, not an entry from a config file. */
+		gsdLaunch?: boolean;
 	} = {},
 ): Promise<ManagedMcpConnectionTestResult> {
 	const config = typeof nameOrConfig === "string"
@@ -378,6 +423,21 @@ export async function testMcpServerConnection(
 			error: "MCP server config references unset environment variables.",
 		};
 	}
+	const launch = config.transport !== "stdio" || (options.gsdLaunch && typeof nameOrConfig !== "string")
+		? config
+		: await resolveApprovedStdioLaunch(config, options.projectDir);
+	if (!launch) {
+		return {
+			ok: false,
+			server: config.name,
+			transport: config.transport,
+			toolCount: 0,
+			tools: [],
+			warnings: config.envWarnings,
+			error: stdioTrustRequiredMessage(config),
+			notApproved: true,
+		};
+	}
 
 	const client = new Client({ name: "gsd", version: "1.0.0" });
 	let transport: StdioClientTransport | StreamableHTTPClientTransport | undefined;
@@ -386,13 +446,13 @@ export async function testMcpServerConnection(
 	try {
 		if (config.transport === "stdio") {
 			transport = new StdioClientTransport({
-				command: config.command ?? "",
-				args: config.args,
+				command: launch.command ?? "",
+				args: launch.args,
 				env: {
-					...buildMcpChildEnv(config.env),
+					...buildMcpChildEnv(launch.env),
 					[GSD_MCP_PROBE_ENV]: "1",
 				},
-				cwd: config.cwd,
+				cwd: launch.cwd,
 				stderr: "pipe",
 			});
 			readCapturedStderr = captureTransportStderr(transport);

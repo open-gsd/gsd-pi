@@ -213,6 +213,8 @@ Recommended verification order:
 2. `mcp_discover` — confirms the server process starts and responds to `tools/list`
 3. `mcp_call` — confirms at least one real tool invocation works
 
+The first `mcp_discover` or `mcp_call` for a `stdio` server asks you to approve it. GSD saves the approval for this project folder in `~/.gsd/mcp-stdio-trust.json` (or `$GSD_HOME/mcp-stdio-trust.json`); delete an entry there to be asked again. The approval covers the command, arguments, working folder and environment entries of the server; if one of them changes, GSD asks again. Headless runs, with or without `--supervised`, and connection tests (`/gsd mcp test`, `/gsd mcp discover`, `/gsd mcp status`, web settings) use only servers you approved, so approve each server once in a terminal session first. `/gsd mcp status` shows other servers as "not approved". Connection tests need no approval for the servers GSD sets up itself.
+
 ### Notes
 
 - Use absolute paths for local executables and scripts when possible.
