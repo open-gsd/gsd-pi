@@ -598,6 +598,14 @@ function reconcileNext(
   return applyRecoveryDecision(recovery);
 }
 
+/** The last Attempt this process claimed, with the bg_shell job records that had ended by then. */
+let lastClaim: { attemptId: string; endedJobs: WeakSet<object> } | undefined;
+
+/** Undefined when this process did not claim the Attempt, or has claimed another one since. */
+export function jobsEndedBeforeAttempt(attemptId: string): WeakSet<object> | undefined {
+  return lastClaim?.attemptId === attemptId ? lastClaim.endedJobs : undefined;
+}
+
 export async function runWithTaskExecutionAttempt(
   input: TaskExecutionCutoverInput,
   run: () => Promise<UnitPhaseResult>,
@@ -622,6 +630,8 @@ async function runTaskExecutionAttempt(
 
   const task = parseTaskIdentity(input.unitId);
   const identity = requireTaskClaimIdentity(input);
+  // Loaded before the state reads, so that nothing waits between them and the claim.
+  const bgShell = await import("../../bg-shell/process-manager.js").catch(() => undefined);
   const predecessor = deps.readLatestTaskAttempt(task);
   if (isTaskAttemptAwaitingVerification(predecessor)) {
     return { action: "next", data: {} };
@@ -738,6 +748,9 @@ async function runTaskExecutionAttempt(
       }
       retryOfAttemptId = predecessor.attemptId;
     }
+    // The child decides, not the job status: a refused kill marks a running job as crashed.
+    const endedJobs = new WeakSet<object>([...(bgShell?.processes.values() ?? [])]
+      .filter(({ proc }) => proc?.exitCode != null || proc?.signalCode != null));
     claim = deps.claimTaskAttempt({
       invocation: internalExecutionInvocation(
         `internal:auto:attempt.claim:${claimIdentity.dispatchId}`,
@@ -751,6 +764,9 @@ async function runTaskExecutionAttempt(
       coordinationDispatchId: claimIdentity.dispatchId,
       ...(retryOfAttemptId ? { retryOfAttemptId } : {}),
     });
+
+    // A replayed claim keeps the first set: a job may have crashed during the Attempt since.
+    if (claim.status === "committed") lastClaim = { attemptId: claim.attemptId, endedJobs };
 
     result = await run();
   } catch (error) {

@@ -4,7 +4,7 @@
 import test, { mock, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -28,7 +28,7 @@ import { writeUnitRuntimeRecord, readUnitRuntimeRecord } from "../unit-runtime.j
 import { queryJournal } from "../journal.js";
 import { autoLoop as rawAutoLoop } from "../auto/loop.js";
 import { runUnitPhase, resetSessionTimeoutState } from "../auto/unit-phase.js";
-import { runPostUnitVerification } from "../auto-verification.js";
+import { runPostUnitVerification, type VerificationContext } from "../auto-verification.js";
 import type { UnitResult, AgentEndEvent } from "../auto/types.js";
 import type { LoopDeps } from "../auto/loop-deps.js";
 import type { AutoAdvanceResult, AutoOrchestrationModule, AutoStatus, UnitRef } from "../auto/contracts.js";
@@ -68,6 +68,15 @@ import { initMetrics, resetMetrics, snapshotUnitMetrics, loadLedgerFromDisk } fr
 import { detectStuckLoops, type ForensicAnomaly } from "../forensics.js";
 import { closeAutoPause, openAutoPause } from "../db/writers/auto-pauses.js";
 import { TASK_ROUTE_CONFLICT_PREFIX } from "../auto-task-failure-route.js";
+import { recordFailureAndSelectRecovery } from "../task-recovery-domain-operation.js";
+import {
+  invalidateTaskTechnicalPass,
+  readTaskTechnicalVerdict,
+  recordTaskTechnicalVerdict,
+} from "../task-verification-domain-operation.js";
+import type { RuntimeError } from "../types.js";
+import { registerBgShellTool } from "../../bg-shell/bg-shell-tool.js";
+import { cleanupAll, processes } from "../../bg-shell/process-manager.js";
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -8932,3 +8941,487 @@ for (const pauseMode of ["user-request", "other-unit", "earlier-start"] as const
     assert.deepEqual(ledgerOutcomes(s.basePath), [undefined]);
   });
 }
+
+// ─── Background jobs that ended before the current Attempt ───────────────────
+
+type BgShell = (params: Record<string, unknown>, cwd?: string) => Promise<unknown>;
+type AttemptTurn = (bgShell: BgShell, basePath: string) => Promise<void> | void;
+
+const JOB_TASK = { milestoneId: "M001", sliceId: "S01", taskId: "T01" };
+const JOB_VERIFY = `node -e "process.exit(require('fs').existsSync('broken')?1:0)"`;
+const crashingJob = (label: string) => ({ action: "start", label, command: 'node -e "process.exit(1)"' });
+/** A server that prints "port <name>" once a file <name> exists, and fails once a file "stop" exists. */
+const runningServer = (label: string, extra: Record<string, unknown> = {}) => ({
+  action: "start",
+  label,
+  command: `node -e "setInterval(()=>{const f=require('fs');for(const m of ['up','plain','4100'])if(f.existsSync(m)){f.rmSync(m);console.log('port '+m)}if(f.existsSync('stop')){f.writeFileSync('stopped','');process.exit(1)}},20)"`,
+  ready_pattern: "port up",
+  ...extra,
+});
+/**
+ * The limit also covers a cold start from source: the first dispatch loads the
+ * whole extension, which can take more than 30 seconds on a slow machine. The
+ * clock is monotonic, because some cases freeze Date.
+ */
+const waitFor = async (condition: () => boolean, description: string) => {
+  const deadline = performance.now() + 120_000;
+  while (!condition()) {
+    if (performance.now() > deadline) assert.fail(`timed out waiting for ${description}`);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+};
+/**
+ * Await work under the same limit. The helper below awaits nothing in another
+ * way, so a failed case always reaches its clean-up. `stuck` ends the wait early.
+ */
+const within = async (work: Promise<unknown> | void, description: string, stuck = () => false) => {
+  let settled = false;
+  const result = Promise.resolve(work).finally(() => { settled = true; });
+  result.catch(() => {}); // Reported by the return below, or too late to matter.
+  await waitFor(() => settled || stuck(), description);
+  assert.ok(settled, `stuck while waiting for ${description}`);
+  await result;
+};
+const onlyJob = () => {
+  assert.equal(processes.size, 1);
+  return [...processes.values()][0];
+};
+const serverPrints = async (basePath: string, name: string) => {
+  writeFileSync(join(basePath, name), "");
+  await waitFor(() => onlyJob().output.some(({ line }) => line === `port ${name}`), `the server to print ${name}`);
+};
+const jobsExited = () => waitFor(
+  () => [...processes.values()].every(({ proc, alive }) =>
+    !alive && (!proc?.pid || proc.exitCode !== null || proc.signalCode !== null)),
+  "background jobs to exit",
+);
+const stopServers = async (basePath: string) => {
+  writeFileSync(join(basePath, "stop"), "");
+  await jobsExited();
+};
+
+/**
+ * Drive one model turn per Attempt through the real loop, Attempt claim and
+ * verification gate. A passed gate moves on to T02. Jobs start through the
+ * registered bg_shell tool. Returns what each gate run did with the ended jobs,
+ * by job label.
+ */
+async function runAttemptsWithJobs(t: TestContext, turns: AttemptTurn[], opts: {
+  beforeLoop?: AttemptTurn;
+  /** The only Attempt was claimed and settled elsewhere: the loop resumes at verification. */
+  verifyOnly?: boolean;
+  /** Auto mode pauses between the last turn and its gate, and resumes at verification. */
+  pauseBeforeLastGate?: boolean;
+  boundary?: LoopDeps["taskExecutionBoundary"];
+  taskAuthority?: VerificationContext["taskAuthority"];
+} = {}) {
+  _resetPendingResolve();
+  const s = makeLoopSession();
+  const basePath = realpathSync(s.basePath);
+  const tasksDir = join(basePath, ".gsd", "milestones", "M001", "slices", "S01", "tasks");
+  mkdirSync(tasksDir, { recursive: true });
+  writeFileSync(join(tasksDir, "..", "S01-PLAN.md"), "# Slice Plan\n\n- [ ] **T01:** task one\n- [ ] **T02:** task two\n");
+  t.after(async () => {
+    await stopServers(basePath).finally(cleanupAll);
+    closeDatabase();
+    rmSync(basePath, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+
+  openDatabase(join(basePath, ".gsd", "gsd.db"));
+  insertMilestone({ id: "M001", title: "Test Milestone", status: "active" });
+  insertSlice({ id: "S01", milestoneId: "M001", title: "Test Slice", status: "active" });
+  for (const id of ["T01", "T02"]) {
+    writeFileSync(join(tasksDir, `${id}-PLAN.md`), "# Task Plan\n");
+    insertTask({
+      id, milestoneId: "M001", sliceId: "S01", title: `Task ${id}`, status: "pending",
+      planning: { verify: JOB_VERIFY },
+    });
+  }
+  const workerId = registerAutoWorker({ projectRootRealpath: basePath });
+  const lease = claimMilestoneLease(workerId, "M001");
+  if (!lease.ok) throw new Error("fixture lease claim failed");
+
+  const sessionManager = { getSessionFile: () => join(basePath, "session.json") };
+  let execute: (...args: unknown[]) => Promise<unknown> = async () => assert.fail("bg_shell is not registered");
+  registerBgShellTool(
+    { registerTool: (tool: { execute: typeof execute }) => { execute = tool.execute; } } as never,
+    { latestCtx: null, refreshWidget: () => {} },
+  );
+  const bgShell: BgShell = (params, cwd = basePath) =>
+    execute("call", params, undefined, undefined, { cwd, sessionManager });
+  let taskId = "T01";
+  const runTurn = async (turn: AttemptTurn, index: number) => {
+    await within(turn(bgShell, basePath), `turn ${index + 1}`);
+    await within(stageTaskCompletion({
+      invocation: { idempotencyKey: `test:ended-jobs:stage:${index}`, sourceTransport: "internal", actorType: "agent", actorId: workerId },
+      basePath,
+      task: { ...JOB_TASK, taskId },
+      completion: {
+        oneLiner: "Task completed", narrative: "Awaits host verification.", verification: "Not run yet.",
+        deviations: "None.", knownIssues: "None.", keyFiles: [], keyDecisions: [],
+        blockerDiscovered: false, verificationEvidence: [],
+      },
+    }), `the completion of turn ${index + 1}`);
+  };
+
+  await within(opts.beforeLoop?.(bgShell, basePath), "the jobs before the loop");
+  if (opts.verifyOnly) {
+    const dispatch = recordDispatchClaim({
+      traceId: "seed-ended-jobs", workerId, milestoneLeaseToken: lease.token,
+      ...JOB_TASK, unitType: "execute-task", unitId: "M001/S01/T01",
+    });
+    if (!dispatch.ok) throw new Error("fixture dispatch claim failed");
+    claimTaskAttempt({
+      invocation: { idempotencyKey: "test:ended-jobs:claim", sourceTransport: "internal", actorType: "test" },
+      task: JOB_TASK, workerId, milestoneLeaseToken: lease.token, coordinationDispatchId: dispatch.dispatchId,
+    });
+    await runTurn(turns[0], 0);
+    markCanceled(dispatch.dispatchId, "paused after the Attempt settled");
+  }
+
+  const ctx = makeMockCtx();
+  ctx.ui = { notify: () => {}, setStatus: () => {}, setWidget: () => {} };
+  ctx.sessionManager = sessionManager;
+  const pi = makeMockPi();
+  Object.assign(s, {
+    basePath, originalBasePath: basePath, canonicalProjectRoot: basePath,
+    workerId, milestoneLeaseToken: lease.token,
+  });
+  const gates: Array<{ outcome: string; blocking: string[]; ignored: string[] }> = [];
+  const retryContexts: string[] = [];
+  let pausePending = opts.pauseBeforeLastGate === true;
+  const deps = makeMockDeps({
+    isDbAvailable: () => true,
+    deriveState: async (path) => ({
+      ...await makeMockDeps().deriveState(path),
+      activeTask: { id: taskId, title: `Task ${taskId}` },
+    }),
+    resolveDispatch: async () => ({
+      action: "dispatch", unitType: "execute-task", unitId: `M001/S01/${taskId}`, prompt: "do the thing",
+    }),
+    taskExecutionBoundary: opts.boundary ?? runWithTaskExecutionAttempt,
+    taskPublicationBoundary: publishVerifiedTaskExecution,
+    runPostUnitVerification: async (vctx, pauseAuto) => {
+      if (pausePending && pi.calls.length === turns.length) {
+        pausePending = false;
+        s.active = false;
+        return "pause";
+      }
+      const outcome = await runPostUnitVerification({ ...vctx, taskAuthority: opts.taskAuthority }, pauseAuto);
+      const evidence = JSON.parse(readFileSync(join(tasksDir, `${taskId}-VERIFY.json`), "utf8")) as { runtimeErrors?: RuntimeError[] };
+      const jobs = (blocking: boolean) => (evidence.runtimeErrors ?? [])
+        .filter((error) => error.source === "bg-shell" && error.blocking === blocking)
+        .map((error) => /^\[(.+?)\]/.exec(error.message)?.[1] ?? error.message);
+      gates.push({ outcome, blocking: jobs(true), ignored: jobs(false) });
+      retryContexts.push(s.pendingVerificationRetry?.failureContext ?? "");
+      if (outcome === "continue") taskId = "T02";
+      if (gates.length < turns.length) return outcome;
+      s.active = false;
+      // The gate has answered. A last retry would only wait for its backoff.
+      return outcome === "retry" ? "pause" : outcome;
+    },
+    postUnitPostVerification: async () => "continue" as const,
+  });
+
+  let ended = true;
+  const startLoop = () => {
+    ended = false;
+    const loop = autoLoop(ctx, pi, s, deps).finally(() => { ended = true; });
+    loop.catch(() => {}); // The caller awaits it later, or never when a turn fails.
+    return loop;
+  };
+  // No turn is left, so a loop that asks for one would wait for it forever.
+  const loopEnds = (loop: Promise<void>) => within(loop, "the loop to end after the last turn", _hasPendingResolveForTest);
+  try {
+    const loop = startLoop();
+    if (!opts.verifyOnly) {
+      for (const [index, turn] of turns.entries()) {
+        await waitFor(
+          () => ended || (pi.calls.length === index + 1 && _hasPendingResolveForTest()),
+          `dispatch of Attempt ${index + 1}`,
+        );
+        if (ended) break;
+        await runTurn(turn, index);
+        resolveAgentEnd(makeEvent());
+      }
+    }
+    await loopEnds(loop);
+    if (opts.pauseBeforeLastGate) {
+      assert.equal(gates.length, turns.length - 1, "the pause must come before the last gate");
+      s.active = true;
+      await loopEnds(startLoop());
+    }
+  } finally {
+    // When a case fails, the loop may still wait for its agent. Cancel until it has ended.
+    t.mock.timers.reset();
+    s.active = false;
+    await waitFor(() => {
+      if (!ended) resolveAgentEndCancelled();
+      return ended;
+    }, "the loop to end");
+  }
+  assert.equal(pi.calls.length, opts.verifyOnly ? 0 : turns.length, "each turn must run the model once");
+  return { gates, retryContexts };
+}
+
+const crashOld: AttemptTurn = async (bgShell) => {
+  await bgShell(crashingJob("old"));
+  await jobsExited();
+};
+const cleanTurn: AttemptTurn = () => {};
+/** Try 1 leaves a server running and fails on its Verify command. */
+const leaveServer = (extra?: Record<string, unknown>): AttemptTurn => async (bgShell, basePath) => {
+  await bgShell(runningServer("old", extra));
+  writeFileSync(join(basePath, "broken"), "");
+};
+const FAILED_BY_OLD = { outcome: "retry", blocking: ["old"], ignored: [] };
+const FAILED_BY_VERIFY = { outcome: "retry", blocking: [], ignored: [] };
+const PASSED_DESPITE_OLD = { outcome: "continue", blocking: [], ignored: ["old"] };
+
+for (const [ending, turn] of [
+  ["crashed", crashOld],
+  ["could not start", async (bgShell, basePath) => {
+    await bgShell(crashingJob("old"), join(basePath, "missing-folder"));
+    await jobsExited();
+    assert.equal(onlyJob().proc.pid, undefined, "the spawn itself must fail");
+  }],
+  ["was stopped by a signal", async (bgShell) => {
+    await bgShell(runningServer("old"));
+    const { id } = onlyJob();
+    await bgShell({ action: "signal", id, signal_name: "SIGKILL" });
+    await jobsExited();
+    assert.ok(processes.has(id), "bg_shell must still remember the job");
+  }],
+] satisfies Array<[string, AttemptTurn]>) {
+  test(`ended jobs: a job that ${ending} in an earlier Attempt does not fail a clean retry`, async (t) => {
+    const { gates } = await runAttemptsWithJobs(t, [turn, cleanTurn]);
+    assert.deepEqual(gates, [FAILED_BY_OLD, PASSED_DESPITE_OLD]);
+  });
+}
+
+test("ended jobs: an old crash fails neither the clean retry nor the next task", async (t) => {
+  const { gates } = await runAttemptsWithJobs(t, [crashOld, cleanTurn, cleanTurn]);
+  assert.deepEqual(gates, [FAILED_BY_OLD, PASSED_DESPITE_OLD, PASSED_DESPITE_OLD]);
+  assert.ok(readLatestTaskAttempt({ ...JOB_TASK, taskId: "T02" }), "the last turn must run T02");
+});
+
+test("ended jobs: a job that crashed before the first Attempt does not fail it", async (t) => {
+  const { gates } = await runAttemptsWithJobs(t, [cleanTurn], { beforeLoop: crashOld });
+  assert.deepEqual(gates, [PASSED_DESPITE_OLD]);
+});
+
+test("ended jobs: a retry with an old and a new crash fails and names only the new job", async (t) => {
+  const { gates, retryContexts } = await runAttemptsWithJobs(t, [crashOld, async (bgShell) => {
+    await bgShell(crashingJob("new"));
+    await jobsExited();
+  }]);
+  assert.deepEqual(gates, [FAILED_BY_OLD, { outcome: "retry", blocking: ["new"], ignored: ["old"] }]);
+  assert.match(retryContexts[1], /\[new\]/);
+  assert.doesNotMatch(retryContexts[1], /\[old\]/);
+});
+
+test("ended jobs: a job that reports something after its end does not fail a clean retry", async (t) => {
+  const { gates } = await runAttemptsWithJobs(t, [crashOld, () => {
+    onlyJob().proc.stdout!.emit("data", Buffer.from("Listening on port 4321\n"));
+    assert.equal(onlyJob().events.at(-1)!.type, "port_open");
+  }]);
+  assert.deepEqual(gates, [FAILED_BY_OLD, PASSED_DESPITE_OLD]);
+});
+
+test("ended jobs: a job that crashes in the current Attempt fails verification", async (t) => {
+  const { gates } = await runAttemptsWithJobs(t, [crashOld]);
+  assert.deepEqual(gates, [FAILED_BY_OLD]);
+});
+
+for (const persist of [false, true]) {
+  test(`ended jobs: a server from an earlier Attempt that fails now fails verification (persistent: ${persist})`, async (t) => {
+    const { gates } = await runAttemptsWithJobs(t, [
+      leaveServer({ persist_across_sessions: persist }),
+      async (_bgShell, basePath) => {
+        rmSync(join(basePath, "broken"));
+        await stopServers(basePath);
+      },
+    ]);
+    assert.deepEqual(gates, [FAILED_BY_VERIFY, FAILED_BY_OLD]);
+  });
+}
+
+test("ended jobs: an old job that is restarted and crashes again fails verification", async (t) => {
+  const { gates } = await runAttemptsWithJobs(t, [crashOld, async (bgShell) => {
+    const { id } = onlyJob();
+    await bgShell({ action: "restart", id });
+    await jobsExited();
+    assert.equal(onlyJob().restartCount, 1);
+  }]);
+  assert.deepEqual(gates, [FAILED_BY_OLD, FAILED_BY_OLD]);
+});
+
+test("ended jobs: a job whose kill was refused fails verification when it ends later", async (t) => {
+  const { gates } = await runAttemptsWithJobs(t, [
+    async (bgShell) => {
+      await bgShell(runningServer("old"));
+      // Node reports a kill that the system refused this way; the job itself runs on.
+      onlyJob().proc.emit("error", new Error("kill EPERM"));
+    },
+    async (_bgShell, basePath) => {
+      await stopServers(basePath);
+      assert.equal(onlyJob().events.filter(({ type }) => type === "crashed").length, 2);
+    },
+  ]);
+  assert.deepEqual(gates, [FAILED_BY_OLD, FAILED_BY_OLD]);
+});
+
+test("ended jobs: an end that Node reports after the claim counts for the current Attempt", async (t) => {
+  const { gates } = await runAttemptsWithJobs(t, [jobsExited, cleanTurn], {
+    beforeLoop: async (bgShell) => { await bgShell(runningServer("old")); },
+    boundary: (input, run, deps) => runWithTaskExecutionAttempt(input, run, {
+      ...deps,
+      readLatestTaskAttempt: (task) => {
+        const { cwd, proc } = onlyJob();
+        if (!existsSync(join(cwd, "stop"))) {
+          // Hold the event loop until the job has ended, directly before the claim.
+          const pause = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+          writeFileSync(join(cwd, "stop"), "");
+          for (let i = 0; i < 1_000 && !existsSync(join(cwd, "stopped")); i++) pause(10);
+          pause(300);
+          assert.ok(existsSync(join(cwd, "stopped")));
+          assert.equal(proc.exitCode, null, "Node must not know about the end yet");
+        }
+        return deps.readLatestTaskAttempt(task);
+      },
+    }),
+  });
+  assert.deepEqual(gates, [FAILED_BY_OLD, PASSED_DESPITE_OLD]);
+});
+
+test("ended jobs: a replayed claim does not hide a crash of its Attempt", async (t) => {
+  const claims: string[] = [];
+  let bgShell: BgShell;
+  const { gates } = await runAttemptsWithJobs(t, [cleanTurn], {
+    beforeLoop: async (shell, basePath) => {
+      bgShell = shell;
+      await crashOld(shell, basePath);
+    },
+    boundary: (input, run, deps) => {
+      const recorded = {
+        ...deps,
+        claimTaskAttempt: (claim: Parameters<typeof claimTaskAttempt>[0]) => {
+          const receipt = deps.claimTaskAttempt(claim);
+          claims.push(receipt.status);
+          return receipt;
+        },
+      };
+      return runWithTaskExecutionAttempt(input, async () => {
+        await bgShell(crashingJob("new"));
+        await jobsExited();
+        return runWithTaskExecutionAttempt(input, run, recorded);
+      }, recorded);
+    },
+  });
+  assert.deepEqual(claims, ["committed", "replayed"]);
+  assert.deepEqual(gates, [{ outcome: "retry", blocking: ["new"], ignored: ["old"] }]);
+});
+
+test("ended jobs: a resume that only verifies still ignores an old crash", async (t) => {
+  const { gates } = await runAttemptsWithJobs(t, [crashOld, cleanTurn], { pauseBeforeLastGate: true });
+  assert.deepEqual(gates, [FAILED_BY_OLD, PASSED_DESPITE_OLD]);
+});
+
+test("ended jobs: a resume that only verifies fails on a crash of its Attempt", async (t) => {
+  const { gates } = await runAttemptsWithJobs(t, [crashOld], { pauseBeforeLastGate: true });
+  assert.deepEqual(gates, [FAILED_BY_OLD]);
+});
+
+for (const [when, turn, beforeLoop] of [
+  ["during", crashOld, undefined],
+  ["before", cleanTurn, crashOld],
+] satisfies Array<[string, AttemptTurn, AttemptTurn | undefined]>) {
+  test(`ended jobs: a crash ${when} an Attempt that was claimed elsewhere fails verification`, async (t) => {
+    const { gates } = await runAttemptsWithJobs(t, [turn], { beforeLoop, verifyOnly: true });
+    assert.deepEqual(gates, [FAILED_BY_OLD]);
+  });
+}
+
+test("ended jobs: a crash recorded before its own job started fails verification", async (t) => {
+  const { gates } = await runAttemptsWithJobs(t, [async (bgShell, basePath) => {
+    await bgShell(runningServer("old"));
+    // The system clock is set back while the job ends, and then corrected.
+    const claimedAt = Date.parse(readLatestTaskAttempt(JOB_TASK)!.startedAt!);
+    t.mock.timers.enable({ apis: ["Date"], now: claimedAt - 10 });
+    await stopServers(basePath);
+    t.mock.timers.reset();
+    assert.ok(onlyJob().events.at(-1)!.timestamp < onlyJob().startedAt);
+  }]);
+  assert.deepEqual(gates, [FAILED_BY_OLD]);
+});
+
+for (const [earlier, beforeClockChange, afterClockChange] of [
+  ["its own ready event", async (basePath) => {
+    await serverPrints(basePath, "up");
+    assert.equal(onlyJob().events.at(-1)!.type, "ready");
+  }],
+  ["an earlier end", () => { onlyJob().proc.emit("error", new Error("kill EPERM")); }],
+  ["its own output", (basePath) => serverPrints(basePath, "plain"), (basePath) => serverPrints(basePath, "4100")],
+] satisfies Array<[string, (basePath: string) => Promise<void> | void, ((basePath: string) => Promise<void>)?]>) {
+  test(`ended jobs: a crash recorded before ${earlier} fails verification`, async (t) => {
+    const { gates } = await runAttemptsWithJobs(t, [
+      leaveServer({ persist_across_sessions: true }),
+      async (_bgShell, basePath) => {
+        rmSync(join(basePath, "broken"));
+        await beforeClockChange(basePath);
+        const claimedAt = Date.parse(readLatestTaskAttempt(JOB_TASK)!.startedAt!);
+        t.mock.timers.enable({ apis: ["Date"], now: claimedAt - 10 });
+        await afterClockChange?.(basePath);
+        await stopServers(basePath);
+        t.mock.timers.reset();
+        assert.equal(onlyJob().events.at(-1)!.timestamp, claimedAt - 10);
+      },
+    ]);
+    assert.deepEqual(gates, [FAILED_BY_VERIFY, FAILED_BY_OLD]);
+  });
+}
+
+for (const [oddity, clockAtClaim, taskAuthority] of [
+  ["in the millisecond of the Attempt claim", (endedAt) => endedAt],
+  ["after an Attempt claim whose clock was set back", (endedAt) => endedAt - 10],
+  ["without a recorded end", () => { onlyJob().events.length = 0; }],
+  ["before an Attempt without a recorded start", () => {}, {
+    readLatestTaskAttempt: (task) => {
+      const attempt = readLatestTaskAttempt(task);
+      return attempt && { ...attempt, startedAt: undefined };
+    },
+    readTaskTechnicalVerdict,
+    recordTaskTechnicalVerdict,
+    invalidateTaskTechnicalPass,
+    routeTaskFailure: recordFailureAndSelectRecovery,
+  }],
+] satisfies Array<[string, (endedAt: number) => number | void, VerificationContext["taskAuthority"]?]>) {
+  test(`ended jobs: a job that ended ${oddity} does not fail a clean Attempt`, async (t) => {
+    let now: number | undefined;
+    const { gates } = await runAttemptsWithJobs(t, [() => {
+      t.mock.timers.reset();
+      const claimedAt = Date.parse(readLatestTaskAttempt(JOB_TASK)!.startedAt!);
+      if (now !== undefined) assert.equal(claimedAt, now);
+    }], {
+      beforeLoop: async (bgShell, basePath) => {
+        await crashOld(bgShell, basePath);
+        now = clockAtClaim(onlyJob().events.at(-1)!.timestamp) ?? undefined;
+        if (now !== undefined) t.mock.timers.enable({ apis: ["Date"], now });
+      },
+      taskAuthority,
+    });
+    assert.deepEqual(gates, [PASSED_DESPITE_OLD]);
+  });
+}
+
+test("ended jobs: a crashed job without a child process fails verification", async (t) => {
+  let child: ReturnType<typeof onlyJob>["proc"];
+  const { gates } = await runAttemptsWithJobs(t, [() => { onlyJob().proc = child; }], {
+    beforeLoop: async (bgShell, basePath) => {
+      await crashOld(bgShell, basePath);
+      child = onlyJob().proc;
+      Reflect.deleteProperty(onlyJob(), "proc");
+    },
+  });
+  assert.deepEqual(gates, [FAILED_BY_OLD]);
+});
