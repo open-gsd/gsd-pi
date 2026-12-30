@@ -1,8 +1,8 @@
 // #3588. Drive the SDK options the provider actually registers. Commands are data only.
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import { test, type TestContext } from "node:test";
 import { query, type Options } from "@anthropic-ai/claude-agent-sdk";
@@ -14,7 +14,10 @@ import askUserQuestions, { resetAskUserQuestionsCache } from "../../ask-user-que
 import { autoSession } from "../../gsd/auto-runtime-state.ts";
 import { registerHooks } from "../../gsd/bootstrap/register-hooks.ts";
 import { closeDatabase } from "../../gsd/gsd-db.ts";
-import { peekPendingDestructiveCommand, resetDestructiveConfirmation } from "../../gsd/safety/destructive-confirmation.ts";
+import {
+	confirmDestructiveCommand, consumeDestructiveConfirmation, peekPendingDestructiveCommand,
+	requestDestructiveConfirmation, resetDestructiveConfirmation,
+} from "../../gsd/safety/destructive-confirmation.ts";
 import { destructiveCommandGuard } from "../destructive-command-guard.ts";
 import { buildSdkOptions, streamViaClaudeCode } from "../stream-adapter.ts";
 
@@ -236,10 +239,41 @@ test("Claude Code accepts an exact answer file entry but no first-option default
 	assert.equal(await check(), undefined);
 });
 
-test("an unresolved Claude Code block pauses auto mode only at agent_end", t => checkPause(t, false));
-test("agent_end finds the same request through a linked .gsd folder", t => checkPause(t, true));
+test("confirmation keys follow the native resolver for folder and drive-letter case", (t) => {
+	const stored = String.raw`C:\WorkerTree`;
+	const alias = String.raw`c:\workerTree`;
+	const native = realpathSync.native;
+	t.mock.method(realpathSync, "native", (path: string) => path === alias || path === stored ? stored : native(path));
+	t.after(() => resetDestructiveConfirmation(stored));
+	requestDestructiveConfirmation(command, stored);
+	assert.equal(peekPendingDestructiveCommand(alias), command);
+	confirmDestructiveCommand(alias);
+	assert.equal(consumeDestructiveConfirmation(command, stored), true);
+	assert.equal(consumeDestructiveConfirmation(command, alias), false);
+});
 
-async function checkPause(t: TestContext, linked: boolean) {
+test("distinct folders differing only in case never share approval", (t) => {
+	const root = workspace(t);
+	const first = join(root, "WorkerTree");
+	const second = join(root, "workerTree");
+	mkdirSync(first);
+	if (existsSync(second)) return t.skip("temporary filesystem ignores case");
+	mkdirSync(second);
+	t.after(() => {
+		resetDestructiveConfirmation(first);
+		resetDestructiveConfirmation(second);
+	});
+	requestDestructiveConfirmation(command, first);
+	confirmDestructiveCommand(first);
+	assert.equal(consumeDestructiveConfirmation(command, second), false);
+	assert.equal(consumeDestructiveConfirmation(command, first), true);
+});
+
+test("an unresolved Claude Code block pauses auto mode only at agent_end", t => checkPause(t, "original"));
+test("agent_end finds the same request through a linked .gsd folder", t => checkPause(t, "linked"));
+test("agent_end pauses for a case-only spelling of the same folder", t => checkPause(t, "case"));
+
+async function checkPause(t: TestContext, spelling: "original" | "linked" | "case") {
 	const previous = process.cwd();
 	t.after(() => {
 		process.chdir(previous);
@@ -248,9 +282,14 @@ async function checkPause(t: TestContext, linked: boolean) {
 	});
 	const { cwd, check } = fixture(t, "execute-task");
 	let contextPath = cwd;
-	if (linked) {
+	if (spelling === "linked") {
 		contextPath = join(workspace(t), ".gsd");
 		symlinkSync(cwd, contextPath, "junction");
+	} else if (spelling === "case") {
+		contextPath = join(dirname(cwd), basename(cwd).toUpperCase());
+		if (!existsSync(contextPath)) return t.skip("temporary filesystem distinguishes case");
+		contextPath = contextPath.replace(/^[A-Za-z]:/, drive =>
+			drive === drive.toUpperCase() ? drive.toLowerCase() : drive.toUpperCase());
 	}
 	const messages: string[] = [];
 	const ui = { notify: (message: string) => messages.push(message), setStatus() {}, setWidget() {} };
@@ -261,7 +300,7 @@ async function checkPause(t: TestContext, linked: boolean) {
 	autoSession.active = true;
 	autoSession.basePath = contextPath;
 	registerHooks(pi as any, []);
-	await check();
+	assert.match(await check() ?? "", /HARD BLOCK/);
 	assert.equal(autoSession.active, true);
 	for (const handler of end) await handler({ messages: [] }, { cwd: contextPath, ui });
 	assert.match(messages.join("\n"), /Destructive-command confirmation/);

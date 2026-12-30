@@ -16,8 +16,7 @@
  * Copyright (c) 2026 Jeremy McSpadden <jeremy@fluxlabs.net>
  */
 
-import { realpathSync } from "node:fs";
-import { resolve } from "node:path";
+import { normalizeRealPath as stateKey } from "../paths.js";
 import { isDepthConfirmationAnswer, type VerdictQuestionShape } from "../consent-verdict.js";
 import { logWarning } from "../workflow-logger.js";
 import { classifyCommand } from "./destructive-guard.js";
@@ -38,14 +37,6 @@ interface DestructiveConfirmationState {
 const stateSymbol = Symbol.for("gsd.destructiveConfirmation");
 const shared = globalThis as { [stateSymbol]?: Map<string, DestructiveConfirmationState> };
 const statesByBasePath = shared[stateSymbol] ??= new Map<string, DestructiveConfirmationState>();
-
-function stateKey(basePath: string): string {
-  try {
-    return realpathSync(basePath);
-  } catch {
-    return resolve(basePath);
-  }
-}
 
 function getState(basePath: string): DestructiveConfirmationState {
   const key = stateKey(basePath);
