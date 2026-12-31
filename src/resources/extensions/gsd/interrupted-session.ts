@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
 import { verifyExpectedArtifact } from "./auto-recovery.js";
 import {
@@ -10,6 +10,9 @@ import {
 } from "./crash-recovery.js";
 import { gsdRoot } from "./paths.js";
 import { MILESTONE_ID_RE } from "./milestone-ids.js";
+import { isSamePath } from "./safe-path.js";
+import { isSavedWorktreePath } from "./worktree-manager.js";
+import { resolveWorktreeProjectRoot } from "./worktree-root.js";
 import {
   synthesizeCrashRecovery,
   type RecoveryBriefing,
@@ -149,18 +152,19 @@ export function readStoredPausedSession(): PausedSessionMetadata | null {
     ?? getRuntimeKv<PausedSessionMetadata>("global", "", PAUSED_SESSION_KV_KEY);
 }
 
+/** The stored pause. It keeps its folders only when they are this project and a worktree of it. */
 export function readPausedSessionMetadata(
   basePath: string,
 ): PausedSessionMetadata | null {
-  // basePath is unused now (the DB is workspace-scoped via the connection
-  // openDatabase opened on it) but kept in the signature for callers.
-  void basePath;
   const meta = readStoredPausedSession();
   if (!meta) return null;
   if (isStalePseudoMilestonePause(meta)) {
     clearPausedSession();
     return null;
   }
+  const project = meta.originalBasePath;
+  if (project && ![basePath, resolveWorktreeProjectRoot(basePath)].some((folder) => isSamePath(folder, project))) delete meta.originalBasePath;
+  if (meta.worktreePath && !isSavedWorktreePath(basePath, basename(meta.worktreePath), meta.worktreePath)) meta.worktreePath = null;
   return meta;
 }
 

@@ -34,7 +34,7 @@ import { stateName } from "./state-name.js";
 import { isSamePath } from "./safe-path.js";
 import {
   assertWorktreeCreatable, createWorktree, isEphemeralGhostWorktreeContents, KeptWorktreeFolderError, removeWorktree, resolveGitDir,
-  worktreeKeepReason, worktreePath,
+  ownWorktreeOfSaved, worktreeKeepReason, worktreePath,
 } from "./worktree-manager.js";
 import { autoWorktreeBranch } from "./auto-worktree-branch-lifecycle.js";
 import { nativeDetectMainBranch, nativeIsAncestor } from "./native-git-bridge.js";
@@ -82,6 +82,8 @@ export interface SliceOrchestratorState {
   maxWorkers: number;
   startedAt: number;
   basePath: string;
+  /** The project that a restored record names. It can be another checkout. */
+  savedBasePath?: string;
 }
 
 export interface StartSliceParallelOpts {
@@ -183,6 +185,16 @@ function removeSliceWorktree(basePath: string, wtName: string): void {
     return;
   }
   removeWorktree(basePath, wtName, { deleteBranch: false, force: true });
+}
+
+/** Removes the worktree of a worker only when the project and the folder in its record are the ones of this checkout. */
+function removeSavedSliceWorktree(basePath: string, savedBasePath: string, worker: PersistedSliceWorker | SliceWorkerInfo): void {
+  const wtName = `${worker.milestoneId}-${worker.sliceId}`;
+  if (isSamePath(savedBasePath, basePath) && ownWorktreeOfSaved(basePath, wtName, worker.worktreePath)) {
+    removeSliceWorktree(basePath, wtName);
+  } else {
+    logWarning("worktree", `Kept slice worktree ${worker.worktreePath}: it is saved for another checkout.`);
+  }
 }
 
 export function _createSliceWorktreeForTest(basePath: string, milestoneId: string, sliceId: string): string {
@@ -357,7 +369,7 @@ function persistSliceState(): void {
       budgetCeiling: sliceState.budgetCeiling,
       maxWorkers: sliceState.maxWorkers,
       startedAt: sliceState.startedAt,
-      basePath: sliceState.basePath,
+      basePath: sliceState.savedBasePath ?? sliceState.basePath,
     };
 
     const dest = sliceStateFilePath(sliceState.basePath);
@@ -421,9 +433,8 @@ export function restoreSliceState(basePath: string): PersistedSliceState | null 
 
     // Best-effort cleanup of orphaned worktrees from dead workers.
     for (const w of dead) {
-      const wtName = `${w.milestoneId}-${w.sliceId}`;
       try {
-        removeSliceWorktree(persisted.basePath, wtName);
+        removeSavedSliceWorktree(basePath, persisted.basePath, w);
       } catch {
         /* worktree may already be gone */
       }
@@ -483,7 +494,8 @@ export function isSliceParallelActive(basePath?: string): boolean {
     budgetCeiling: restored.budgetCeiling,
     maxWorkers: restored.maxWorkers,
     startedAt: restored.startedAt,
-    basePath: restored.basePath,
+    basePath,
+    savedBasePath: restored.basePath,
   };
   for (const w of restored.workers) {
     sliceState.workers.set(w.sliceId, {
@@ -656,9 +668,8 @@ export function stopSliceParallel(): void {
     worker.state = "stopped";
 
     // Clean up worktree created for this worker
-    const wtName = `${worker.milestoneId}-${worker.sliceId}`;
     try {
-      removeSliceWorktree(sliceState.basePath, wtName);
+      removeSavedSliceWorktree(basePath, sliceState.savedBasePath ?? basePath, worker);
     } catch { /* best-effort cleanup */ }
   }
 

@@ -17,6 +17,8 @@ import { loadEffectiveGSDPreferences, resolveParallelConfig } from "../../prefer
 import { reconcileBeforeSpawn } from "../../state-reconciliation.js";
 import { ensureDbOpen } from "../../bootstrap/dynamic-tools.js";
 import { allowProjectCommands } from "../../project-commands-start.js";
+import { ownWorktreeOfSaved } from "../../worktree-manager.js";
+import { plainText } from "../../../../shared/plain-text.js";
 import { projectRoot } from "../context.js";
 function emitParallelMessage(pi: ExtensionAPI, content: string): void {
   pi.sendMessage({ customType: "gsd-parallel", content, display: true });
@@ -91,6 +93,9 @@ export async function handleParallelCommand(trimmed: string, _ctx: ExtensionComm
     const lines = ["# Parallel Workers\n"];
     for (const worker of workers) {
       lines.push(`- **${worker.milestoneId}** (${worker.title}) — ${worker.state} — $${worker.cost.toFixed(2)}${worker.reason ? ` — ${worker.reason}` : ""}`);
+      if (worker.worktreePath && !ownWorktreeOfSaved(root, worker.milestoneId, worker.worktreePath)) {
+        lines.push(`  ${plainText(`${worker.milestoneId} is saved for another checkout: ${worker.worktreePath}`)}`);
+      }
     }
     const state = getOrchestratorState();
     if (state) {

@@ -12,13 +12,14 @@ import type { ExtensionAPI, ExtensionCommandContext } from "@gsd/pi-coding-agent
 import { createHash } from "node:crypto";
 import { hostname } from "node:os";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { isProcessAlive } from "../subagent/run-store.js";
 import { withFileLockSync } from "./file-lock.js";
 import { atomicWriteSync } from "./atomic-write.js";
 import { QUICK_BRANCH_RE } from "./branch-patterns.js";
 import { loadPrompt } from "./prompt-loader.js";
 import { gsdRoot } from "./paths.js";
+import { isSamePath, isStrictlyBelow } from "./safe-path.js";
 import { GitServiceImpl, runGit, taskBranchArgs } from "./git-service.js";
 import { loadEffectiveGSDPreferences } from "./preferences.js";
 import { nativeBranchExists, nativeDetectMainBranch, nativeDiffNumstat } from "./native-git-bridge.js";
@@ -321,7 +322,31 @@ function clearReturnState(state: QuickReturnState): void {
   if (state.retry && state.sessionId) retireRetryVeto(state.basePath, state.sessionId, state.retry);
 }
 
+/**
+ * True when the saved task belongs to the Git repository of `basePath`, in this checkout or in a
+ * worktree. Several clones can share one state folder, so the task can also belong to another one:
+ * then GSD starts no Git in its folder and leaves the state as it is. Starts Git only in `basePath`.
+ */
+function isTaskOfRepository(state: QuickReturnState, basePath: string): boolean {
+  if (isSamePath(state.basePath, basePath)) return true;
+  try {
+    let top = realpathSync.native(state.basePath);
+    while (!lstatSync(join(top, ".git"), { throwIfNoEntry: false })) {
+      if (dirname(top) === top) return false;
+      top = dirname(top);
+    }
+    const git = join(top, ".git");
+    const link = lstatSync(git).isFile() ? /^gitdir: (.+?)\s*$/.exec(readFileSync(git, "utf8")) : null;
+    const gitDir = link ? resolve(top, link[1]!) : git;
+    const common = runGit(basePath, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+    return isSamePath(gitDir, common) || isStrictlyBelow(join(common, "worktrees"), gitDir, "read");
+  } catch {
+    return false; // The folder is gone or cannot be read, or this is no repository.
+  }
+}
+
 function isInCheckout(state: QuickReturnState, basePath: string): boolean {
+  if (!isTaskOfRepository(state, basePath)) return false;
   const [here, saved] = [basePath, state.basePath]
     .map((dir) => runGit(dir, ["rev-parse", "--show-toplevel"], { allowFailure: true }));
   return here !== "" && here === saved;
@@ -329,7 +354,7 @@ function isInCheckout(state: QuickReturnState, basePath: string): boolean {
 
 /** What a session that must leave the task alone tells the user (#3307). */
 function openTaskMessage(state: QuickReturnState, basePath: string): string {
-  if (state.conflict && nativeBranchExists(state.basePath, state.quickBranch)) {
+  if (state.conflict && isTaskOfRepository(state, basePath) && nativeBranchExists(state.basePath, state.quickBranch)) {
     return `The merge of quick task Q${state.taskNum} into ${state.originalBranch} has a conflict in ${state.basePath}. First solve `
       + `the conflict and commit the result. After that, delete the quick branch: git branch -D ${state.quickBranch}`;
   }
@@ -378,7 +403,7 @@ function readReturnState(basePath: string): QuickReturnState | null {
 /** A task whose quick branch is gone has nothing left to merge: whoever comes next clears its state. */
 function readOpenState(basePath: string): QuickReturnState | null {
   const state = readReturnState(basePath);
-  if (!state || state.starting) return state;
+  if (!state || state.starting || !isTaskOfRepository(state, basePath)) return state;
   try {
     // Throws when the saved folder cannot be read: then nobody knows.
     if (runGit(state.basePath, ["for-each-ref", `refs/heads/${state.quickBranch}`])) return state;
@@ -463,7 +488,7 @@ export function refreshQuickOwner(basePath: string, sessionId: string | undefine
         const contents = readFileSync(marker, "utf8");
         const record = JSON.parse(contents);
         // The session may start at the project root before worktree re-entry.
-        if (record.sessionId !== sessionId) return;
+        if (record.sessionId !== sessionId || (isolated && !isTaskOfRepository(record, basePath))) return;
         const retry = isolated ? record.retry : record;
         if (retry?.host !== hostname()) return;
         if (retry.pid === process.pid) {
