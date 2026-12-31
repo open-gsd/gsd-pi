@@ -177,8 +177,10 @@ user made them.
 `stateName()` in `state-name.ts`, which refuses a value that is not one plain name. A builder that
 refuses writes no file, and a reader finds none; what the database already holds stays. The doctor
 reports each row with such an ID, also when it has no file. GSD follows a saved path only when it belongs
-to this project: a quick task of another repository stays as it is, and a paused session with a
-folder that is not a worktree of this project is not used. Checkouts that share a state folder
+to this project: a quick task of another repository stays as it is. A paused session goes on only in the
+worktree that Git records for its milestone in this checkout, in a container that is no link, or in the
+project when that worktree is missing; a pause that names another folder stops auto mode and stays saved.
+Checkouts that share a state folder
 share one record of parallel work, and each of them can read, take up, save and remove it. GSD does
 not trust the saved folder in it: no milestone worker starts there and no slice worktree is removed
 unless it is the worktree of this checkout, and `/gsd parallel status` names a folder of another one.

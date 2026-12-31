@@ -36,6 +36,7 @@ import {
   assessInterruptedSession,
   clearPausedSession as closePausedSession,
   closeStaleScopedPauses,
+  pausedFolder,
   readPausedSessionMetadata,
   recordedMachinePauseAction,
   type InterruptedSessionAssessment,
@@ -719,11 +720,6 @@ export function _handlePausedSessionResumeRecoveryForTest(
   return handlePausedSessionResumeRecovery(basePath, state, () => {});
 }
 
-// `_resolvePausedResumeBasePathForTest` was retired in ADR-016 phase 2 / B3
-// (#5621). Production callers go through
-// `WorktreeLifecycle.resumeFromPausedSession`; the pure helper for tests is
-// `resolvePausedResumeBasePath` exported from `worktree-lifecycle.ts`.
-
 const DETACHED_AUTO_KEEPALIVE_INTERVAL_MS = 30_000;
 
 function withDetachedAutoKeepalive<T>(run: Promise<T>): Promise<T> {
@@ -1004,14 +1000,18 @@ export function _warnIfWorktreeMissingForTest(
   milestoneId: string,
 ): boolean {
   if (worktreePath && !existsSync(worktreePath)) {
-    logWarning(
-      "session",
-      `Worktree was expected at ${worktreePath} but is missing. Resuming from project root; /gsd next will recreate the worktree when isolation is enabled.`,
-      { file: "auto.ts", milestoneId },
-    );
+    warnWorktreeMissing(worktreePath, milestoneId);
     return true;
   }
   return false;
+}
+
+function warnWorktreeMissing(worktreePath: string, milestoneId: string | null | undefined): void {
+  logWarning(
+    "session",
+    `Worktree was expected at ${worktreePath} but is missing. Resuming from project root; /gsd next will recreate the worktree when isolation is enabled.`,
+    { file: "auto.ts", milestoneId: milestoneId ?? "" },
+  );
 }
 
 export function anchorProcessCwdForAutoResume(
@@ -3465,6 +3465,7 @@ async function startAutoImplementation(
             // (ADR-046): a retry is consumed by the machine, not by a person.
             machineAction: recordedMachinePauseAction(meta),
           });
+          const folder = pausedFolder(base, meta.milestoneId, meta);
           if (resumeRoute.route === "discard") {
             clearPausedSession("paused-session DB cleanup failed (milestone gone/complete)");
             ctx.ui.notify(
@@ -3484,54 +3485,40 @@ async function startAutoImplementation(
               `Paused milestone ${meta.milestoneId} was superseded — ${resumeRoute.activeMilestoneId} is now the project's active milestone. Adopting ${resumeRoute.activeMilestoneId}; ${meta.milestoneId} remains open for later dispatch.`,
               "info",
             );
+          } else if (!folder.ok) {
+            ctx.ui.notify(folder.reason, "error");
+            return;
           } else if (resumeRoute.route === "machine-retry") {
             // The recorded Recovery Classifier route continues by machine
             // decision (ADR-046): the advance re-runs the unit from its stored
             // budgets and retries, so the interrupted turn is not replayed for
             // a person — no paused-session file or tool-call recovery.
             s.currentMilestoneId = meta.milestoneId;
-            s.originalBasePath = meta.originalBasePath || base;
+            s.originalBasePath = base;
             s.stepMode = meta.stepMode ?? requestedStepMode;
             s.autoStartTime = meta.autoStartTime || Date.now();
             s.sessionMilestoneLock = meta.milestoneLock ?? null;
             s.paused = true;
-            rebuildScope(
-              meta.worktreePath && existsSync(meta.worktreePath)
-                ? meta.worktreePath
-                : (s.originalBasePath || base),
-              s.currentMilestoneId,
-            );
+            rebuildScope(folder.path, s.currentMilestoneId);
             ctx.ui.notify(
               `Paused session for ${meta.milestoneId} was machine-classified retryable — resuming without operator action.`,
               "info",
             );
           } else {
             s.currentMilestoneId = meta.milestoneId;
-            s.originalBasePath = meta.originalBasePath || base;
+            s.originalBasePath = base;
             s.stepMode = meta.stepMode ?? requestedStepMode;
             s.pausedSessionFile = normalizeSessionFilePath(meta.sessionFile ?? null);
             s.pausedDispatchId = meta.dispatchId ?? null;
             s.autoStartTime = meta.autoStartTime || Date.now();
             s.sessionMilestoneLock = meta.milestoneLock ?? null;
             s.paused = true;
-            // Build scope from persisted state. Use worktreePath when present and
-            // still on disk so mode is detected correctly; fall back to project root.
-            {
-              const persistedWorktreePath = meta.worktreePath ?? null;
-              if (persistedWorktreePath && !existsSync(persistedWorktreePath)) {
-                logWarning(
-                  "session",
-                  `Worktree was expected at ${persistedWorktreePath} but is missing. Resuming from project root; /gsd next will recreate the worktree when isolation is enabled.`,
-                  { file: "auto.ts", milestoneId: meta.milestoneId ?? "" },
-                );
-              }
-              const rawForScope = (persistedWorktreePath && existsSync(persistedWorktreePath))
-                ? persistedWorktreePath
-                : (s.originalBasePath || base);
-              rebuildScope(rawForScope, s.currentMilestoneId);
-            }
+            // The worktree when it is there, so mode is detected correctly;
+            // else the project root.
+            if (folder.missing) warnWorktreeMissing(folder.missing, meta.milestoneId);
+            rebuildScope(folder.path, s.currentMilestoneId);
             ctx.ui.notify(
-              `Resuming paused session for ${meta.milestoneId}${meta.worktreePath && existsSync(meta.worktreePath) ? ` (worktree)` : ""}.`,
+              `Resuming paused session for ${meta.milestoneId}${folder.path === base ? "" : ` (worktree)`}.`,
               "info",
             );
           }
@@ -3594,6 +3581,27 @@ async function startAutoImplementation(
       return;
     }
 
+    // ADR-016 phase 2 / B2, B3 (#5620, #5621): adopt the project root, and the
+    // milestone worktree of the pause as the dispatch basePath (#3723).
+    // This ensures the dispatch loop runs from the worktree directory even when
+    // enterMilestone guard conditions differ between the original and resumed
+    // session (e.g. isolation mode changed, detectWorktreeName differs across
+    // process restarts). A missing worktree falls back to the project root. A
+    // pause that names another folder stops here, before anything uses it, and
+    // so does a pause that another session saved before this one had the lock.
+    const assessedPause = freshStartAssessment.pausedSession;
+    const openPause = assessedPause && readOpenAutoPause();
+    const resumeFolder = openPause && openPause.pausedAt !== assessedPause.pausedAt
+      ? { ok: false as const, reason: "Auto-mode blocked — another pause was saved before GSD had the session lock. It stays saved. Run /gsd auto again to go on from it." }
+      : buildLifecycle().resumeFromPausedSession(base, assessedPause);
+    if (!resumeFolder.ok) {
+      releaseSessionLock(base);
+      s.paused = false;
+      ctx.ui.notify(resumeFolder.reason, "error");
+      return;
+    }
+    if (resumeFolder.missing) warnWorktreeMissing(resumeFolder.missing, s.currentMilestoneId);
+
     s.paused = false;
     // pauseAuto() deactivated the shared phase state; re-activate it with the
     // session, as bootstrapAutoSession does on a fresh start. Otherwise every
@@ -3603,29 +3611,6 @@ async function startAutoImplementation(
     s.verbose = verboseMode;
     s.stepMode = requestedStepMode;
     s.cmdCtx = ctx;
-    // ADR-016 phase 2 / B2 (#5620): bootstrap basePath transition before
-    // the resume path consults persisted worktree state. Defensive about
-    // s.originalBasePath — the meta-restore above (line 2003 / 2055) may
-    // have already populated it from paused metadata; the verb preserves
-    // that value.
-    buildLifecycle().adoptSessionRoot(base);
-    // ── Resume worktree: if the paused session was inside a milestone worktree,
-    // apply that path as the dispatch basePath immediately (#3723).
-    // This ensures the dispatch loop runs from the worktree directory even when
-    // enterMilestone guard conditions differ between the original and resumed
-    // session (e.g. isolation mode changed, detectWorktreeName differs across
-    // process restarts).  We guard with existsSync so a stale or deleted
-    // worktree directory safely falls back to the project root.
-    const resumeWorktreePath = freshStartAssessment.pausedSession?.worktreePath ?? null;
-    if (resumeWorktreePath && !existsSync(resumeWorktreePath)) {
-      logWarning(
-        "session",
-        `Worktree was expected at ${resumeWorktreePath} but is missing. Resuming from project root; /gsd next will recreate the worktree when isolation is enabled.`,
-        { file: "auto.ts", milestoneId: s.currentMilestoneId ?? "" },
-      );
-    }
-    // ADR-016 phase 2 / B3 (#5621): paused-resume worktree-path adoption.
-    buildLifecycle().resumeFromPausedSession(base, resumeWorktreePath);
     anchorProcessCwdForAutoResume(s.basePath || base, [
       base,
       s.originalBasePath || base,

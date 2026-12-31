@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { lstatSync } from "node:fs";
 import { basename, join } from "node:path";
 
 import { verifyExpectedArtifact } from "./auto-recovery.js";
@@ -10,8 +10,9 @@ import {
 } from "./crash-recovery.js";
 import { gsdRoot } from "./paths.js";
 import { MILESTONE_ID_RE } from "./milestone-ids.js";
+import { plainText } from "../../shared/plain-text.js";
 import { isSamePath } from "./safe-path.js";
-import { isSavedWorktreePath } from "./worktree-manager.js";
+import { isPlaceOfWorktree, isSavedWorktreePath, savedWorktreeToEnter } from "./worktree-manager.js";
 import { resolveWorktreeProjectRoot } from "./worktree-root.js";
 import {
   synthesizeCrashRecovery,
@@ -59,6 +60,8 @@ export interface PausedSessionMetadata {
   milestoneId?: string;
   worktreePath?: string | null;
   originalBasePath?: string;
+  /** A folder of the stored pause that is not one of this project. No session goes on from such a pause. */
+  otherFolder?: string;
   stepMode?: boolean;
   pausedAt?: string;
   sessionFile?: string | null;
@@ -162,10 +165,61 @@ export function readPausedSessionMetadata(
     clearPausedSession();
     return null;
   }
-  const project = meta.originalBasePath;
-  if (project && ![basePath, resolveWorktreeProjectRoot(basePath)].some((folder) => isSamePath(folder, project))) delete meta.originalBasePath;
-  if (meta.worktreePath && !isSavedWorktreePath(basePath, basename(meta.worktreePath), meta.worktreePath)) meta.worktreePath = null;
+  const { originalBasePath: project, worktreePath } = meta;
+  const isThisProject = (path: string) => [basePath, resolveWorktreeProjectRoot(basePath)].some((folder) => isSamePath(folder, path));
+  // The project itself was moved: its old folder is gone, and so is the worktree in it.
+  let moved = false;
+  if (project && !isThisProject(project)) {
+    moved = isMissing(project);
+    if (!moved) meta.otherFolder = project;
+    delete meta.originalBasePath;
+  }
+  // A worktree that is gone stays in the pause, so that the session can make it again.
+  const isGone = !!worktreePath && isMissing(worktreePath) && isPlaceOfWorktree(basePath, basename(worktreePath), worktreePath);
+  if (worktreePath && !isGone && !isSavedWorktreePath(basePath, basename(worktreePath), worktreePath)) {
+    if (!isThisProject(worktreePath) && !(moved && isMissing(worktreePath))) meta.otherFolder ??= worktreePath;
+    meta.worktreePath = null;
+  }
   return meta;
+}
+
+/** True only when nothing is there. A path that cannot be read is not missing. */
+function isMissing(path: string): boolean {
+  try {
+    return !lstatSync(path, { throwIfNoEntry: false });
+  } catch {
+    return false;
+  }
+}
+
+export type PausedFolder =
+  | { ok: true; path: string; missing?: string }
+  | { ok: false; reason: string };
+
+/**
+ * The folder in which a paused session of `milestoneId` goes on. This is the worktree of the milestone
+ * that the pause names, or the project when the pause names none or when that worktree does not exist
+ * (`missing`). With any other folder in the pause no session goes on, also not in the project. Look
+ * again before each use: the folder can change after the pause was read.
+ */
+export function pausedFolder(
+  projectRoot: string,
+  milestoneId: string | null | undefined,
+  pause: Pick<PausedSessionMetadata, "worktreePath" | "otherFolder"> | null,
+): PausedFolder {
+  const named = pause?.worktreePath;
+  if (!pause?.otherFolder) {
+    if (!named) return { ok: true, path: projectRoot };
+    const path = milestoneId ? savedWorktreeToEnter(projectRoot, milestoneId, named) : undefined;
+    if (path !== undefined) return path === null ? { ok: true, path: projectRoot, missing: named } : { ok: true, path };
+  }
+  const id = plainText(milestoneId || "this session");
+  return {
+    ok: false,
+    reason: `Auto-mode blocked — the saved pause of ${id} names ${plainText(String(pause?.otherFolder ?? named))}. `
+      + `GSD cannot confirm that this folder belongs to ${id} in this project, so it works neither there nor in another folder. The pause stays saved. `
+      + `Put the right folder in its place and try again. Or give the pause up: run /gsd park ${id}, then /gsd auto, then /gsd unpark ${id}.`,
+  };
 }
 
 /**
@@ -259,10 +313,8 @@ export async function assessInterruptedSession(
   basePath: string,
 ): Promise<InterruptedSessionAssessment> {
   const pausedSession = readPausedSessionMetadata(basePath);
-  const worktreeExists = pausedSession?.worktreePath
-    ? existsSync(pausedSession.worktreePath)
-    : false;
-  const assessmentBasePath = worktreeExists ? pausedSession!.worktreePath! : basePath;
+  const folder = pausedFolder(basePath, pausedSession?.milestoneId, pausedSession);
+  const assessmentBasePath = folder.ok ? folder.path : basePath;
   const lock = readCrashLock(basePath);
 
   if (!lock && !pausedSession) {

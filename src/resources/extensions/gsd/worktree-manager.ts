@@ -210,6 +210,11 @@ export function isSavedWorktreePath(basePath: string, name: string, saved: unkno
   return own;
 }
 
+/** True when `saved` is a place of worktree `name` in this project, the old or the new one. Nothing has to be there. */
+export function isPlaceOfWorktree(basePath: string, name: string, saved: string): boolean {
+  return isSafePathSegment(name) && isWorktreeFolder(allWorktreesDirs(basePath), name, saved);
+}
+
 /**
  * The folder of worktree `name` in this checkout, or null when `saved`, a path from a state file, is
  * another one. Checkouts can share a container, for example in `.gsd`. A worktree in such a one is of
@@ -219,6 +224,25 @@ export function ownWorktreeOfSaved(basePath: string, name: string, saved: unknow
   if (typeof name !== "string" || !isSafePathSegment(name) || !isPathOfWorktree(basePath, name, saved)) return null;
   const path = worktreePath(basePath, name);
   return isWorktreeFolder([worktreesDir(basePath)], name, path) || isRegisteredGitWorktreeAtPath(basePath, path) ? path : null;
+}
+
+/**
+ * The folder of worktree `name` for a run that goes on in it. `saved`, a path from a state file, must
+ * be this folder itself, in a container of `projectRoot` that is no link, and Git must record the two
+ * as one repository, in both directions. Null when nothing is there. Undefined when one of the rules
+ * does not hold, or when nobody can tell.
+ */
+export function savedWorktreeToEnter(projectRoot: string, name: string, saved: string): string | null | undefined {
+  if (!isSafePathSegment(name)) return undefined;
+  const container = worktreesDirs(projectRoot).find((dir) => isWorktreeFolder([dir], name, saved));
+  if (!container) return undefined;
+  const path = join(container, name);
+  try {
+    if (!lstatSync(path, { throwIfNoEntry: false })) return null;
+  } catch {
+    return undefined;
+  }
+  return hasMatchingWorktreeRecord(projectRoot, path) ? path : undefined;
 }
 
 export function worktreeBranchName(name: string): string {
