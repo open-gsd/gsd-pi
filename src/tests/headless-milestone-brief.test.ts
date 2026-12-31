@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import fs, { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs'
 import { registerHooks, syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -10,6 +10,7 @@ import { test, type TestContext } from 'node:test'
 
 import { RpcClient } from '@gsd/agent-modes/modes/rpc/rpc-client.js'
 import { buildHeadlessSlashCommand, parseHeadlessArgs, runHeadless } from '../headless.js'
+import { linkFolder, stateProject } from '../resources/extensions/gsd/tests/helpers/state-project.ts'
 import { approvedProject, refusedProject } from '../resources/extensions/gsd/tests/helpers/approved-project.js'
 
 const text = 'Résumé — 計画\r\nA second line.\n'
@@ -190,3 +191,97 @@ for (const retry of [false, true]) {
     assert.equal(existsSync(file), false, 'remove the matching brief')
   })
 }
+
+for (const layout of ['local state', 'linked state', 'linked runtime']) {
+  test(`a matching brief in ${layout}`, async (t) => {
+    const cwd = process.cwd()
+    t.after(() => process.chdir(cwd))
+    const { base, root, other } = stateProject(t, layout === 'linked state')
+    process.chdir(base)
+    const runtime = join(root, 'runtime')
+    if (layout === 'linked runtime') linkFolder(other, runtime)
+    else mkdirSync(runtime)
+    const file = join(runtime, 'headless-context.md')
+    writeFileSync(file, text)
+    const child = await session(t)
+    let refusal: string | undefined
+    try {
+      await child.run(`new-milestone ${flag} ${digest}`)
+    } catch (error) {
+      if (!(error instanceof Error) || error.name !== 'GSDNoProjectError') throw error
+      refusal = error.message
+    }
+    if (layout === 'linked runtime') {
+      assert.equal(child.reads(file), 0, 'leave the linked brief unread')
+      assert.ok(existsSync(file), 'leave the brief in the linked folder')
+      assert.equal(readFileSync(file, 'utf8'), text)
+      assert.equal(child.prompt.mock.callCount(), 0)
+      assert.match(refusal ?? String(child.notify.mock.calls[0]?.arguments[0]), /\.gsd\/runtime.*is a link/)
+    } else {
+      assert.deepEqual(child.prompt.mock.calls.map(call => call.arguments[0]), [text])
+      assert.equal(existsSync(file), false, 'remove the matching brief')
+    }
+  })
+}
+
+test('a brief with a second name stays unread', async (t) => {
+  const file = project(t)
+  writeFileSync(file, text)
+  linkSync(file, join(process.cwd(), 'copy'))
+  const child = await session(t)
+  await child.run(`new-milestone ${flag} ${digest}`)
+  assert.equal(child.reads(file), 0)
+  assert.equal(child.prompt.mock.callCount(), 0)
+  assert.match(String(child.notify.mock.calls[0]?.arguments[0]), /headless-context.md.*second name .hard link./)
+})
+
+for (const change of ['linked folder', 'second name']) {
+  test(`brief cleanup after reading with a ${change}`, async (t) => {
+    const file = project(t)
+    writeFileSync(file, text)
+    const child = await session(t)
+    const read = fs.readFileSync
+    const copy = join(process.cwd(), 'copy')
+    const hook = t.mock.method(fs, 'readFileSync', (path, ...args) => {
+      const data = Reflect.apply(read, fs, [path, ...args])
+      if (path === file) {
+        if (change === 'second name') linkSync(file, copy)
+        else {
+          const runtime = join(process.cwd(), '.gsd', 'runtime')
+          fs.renameSync(runtime, copy)
+          linkFolder(copy, runtime)
+        }
+      }
+      return data
+    })
+    syncBuiltinESMExports()
+    t.after(() => { hook.mock.restore(); syncBuiltinESMExports() })
+    await child.run(`new-milestone ${flag} ${digest}`)
+    if (change === 'second name') {
+      assert.ok(!existsSync(file), 'remove only the verified name')
+      assert.equal(readFileSync(copy, 'utf8'), text)
+      assert.equal(child.prompt.mock.callCount(), 1)
+    } else {
+      assert.ok(existsSync(file), 'keep the linked brief after verification')
+      assert.equal(child.prompt.mock.callCount(), 0)
+      assert.match(String(child.notify.mock.calls[0]?.arguments[0]), /[.]gsd\/runtime.*is a link/)
+    }
+  })
+}
+
+test('a brief below a .gsd that needs a yes stays unread', async (t) => {
+  const cwd = process.cwd()
+  t.after(() => process.chdir(cwd))
+  const { base, other } = stateProject(t)
+  rmdirSync(join(base, '.gsd'))
+  mkdirSync(join(other, 'runtime'))
+  linkFolder(other, join(base, '.gsd'))
+  const file = join(fs.realpathSync.native(other), 'runtime', 'headless-context.md')
+  writeFileSync(file, text)
+  process.chdir(base)
+  const child = await session(t)
+  await assert.rejects(child.run(`new-milestone ${flag} ${digest}`), /`[.]gsd` is a link to .*only with your yes/)
+  assert.equal(child.reads(file), 0)
+  assert.equal(readFileSync(file, 'utf8'), text)
+  assert.equal(child.prompt.mock.callCount(), 0)
+})

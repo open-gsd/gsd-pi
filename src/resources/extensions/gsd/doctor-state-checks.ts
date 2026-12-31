@@ -1,11 +1,12 @@
 import { existsSync, mkdirSync, lstatSync, readdirSync, rmSync } from "node:fs";
-import { join, relative } from "node:path";
+import { join, relative, sep } from "node:path";
 
 import { loadFile, parseSummary, parseTaskPlanMustHaves, countMustHavesMentionedInSummary } from "./files.js";
 import { getActiveRequirements, getAllMilestones, getMilestone, getMilestoneSlices, getSliceTasks, getPlanMilestoneRecoveryBlock } from "./gsd-db.js";
 import { readMilestone, readMilestoneSlices, readSliceTasks } from "./db/lifecycle-read.js";
 import { readMilestoneCompletionProjection } from "./milestone-summary-projection.js";
-import { resolveMilestoneFile, resolveMilestonePath, resolveSliceFile, resolveSlicePath, resolveTaskFile, resolveTasksDir, legacyMilestonesDir, relMilestoneFile, relSliceFile, relTaskFile, relSlicePath, relGsdRootFile, relMilestonePath } from "./paths.js";
+import { statePath, StatePathError } from "./safe-path.js";
+import { gsdProjectionRoot, resolveMilestoneFile, resolveMilestonePath, resolveSliceFile, resolveSlicePath, resolveTaskFile, resolveTasksDir, legacyMilestonesDir, relMilestoneFile, relSliceFile, relTaskFile, relSlicePath, relGsdRootFile, relMilestonePath } from "./paths.js";
 import { findMilestoneIds } from "./milestone-ids.js";
 import { deriveState } from "./state.js";
 import { isSkippedForDispatch, toStatus } from "./status-guards.js";
@@ -119,6 +120,23 @@ export async function checkGsdStateHealth(
   },
 ): Promise<void> {
   const { fix, shouldFix, scope } = options;
+  const root = gsdProjectionRoot(basePath);
+  function checkedPath(path: string, kind: "directory" | "entry"): string | undefined {
+    const file = relative(root, path);
+    try {
+      return statePath(root, kind, ...file.split(sep));
+    } catch (error) {
+      if (!(error instanceof StatePathError)) throw error;
+      if (!issues.some(issue => issue.message === error.message)) {
+        issues.push({
+          severity: "error", code: "unsupported_projection_root_node", scope: "project",
+          unitId: "project", message: error.message, file: join(".gsd", file), fixable: false,
+        });
+      }
+      return undefined;
+    }
+  }
+
   issues.push(...auditRequirements(getActiveRequirements()));
 
   const state = await deriveState(basePath);
@@ -371,7 +389,8 @@ export async function checkGsdStateHealth(
           fixable: true,
         });
         if (fix) {
-          const absoluteSliceDir = join(milestonePath, "slices", slice.id);
+          const absoluteSliceDir = checkedPath(join(milestonePath, "slices", slice.id), "directory");
+          if (!absoluteSliceDir) continue;
           mkdirSync(absoluteSliceDir, { recursive: true });
           fixesApplied.push(`created ${absoluteSliceDir}`);
         }
@@ -387,7 +406,7 @@ export async function checkGsdStateHealth(
       // ── Leftover T##-REOPEN.json from a build that kept the reopen reason in a file ──
       // The reopen reason is the task.reopened DB event; this file is never read.
       for (const dir of new Set([tasksDir, slicePath])) {
-        if (!dir) continue;
+        if (!dir || !checkedPath(dir, "directory")) continue;
         let names: string[] = [];
         try { names = readdirSync(dir); } catch { /* non-fatal */ }
         for (const f of names) {
@@ -401,7 +420,9 @@ export async function checkGsdStateHealth(
             message: `Task ${unitId}/${diskTaskId} has a leftover ${f} from an older build — the reopen reason is a database row now and this file is not read`,
             file: relReopenPath, fixable: true });
           if (shouldFix("orphan_reopen_reason_file")) {
-            rmSync(reopenPath, { force: true });
+            const file = checkedPath(reopenPath, "entry");
+            if (!file) continue;
+            rmSync(file, { force: true });
             fixesApplied.push(`removed leftover ${f} for ${unitId}/${diskTaskId}`);
           }
         }
@@ -424,8 +445,10 @@ export async function checkGsdStateHealth(
           fixable: true,
         });
         if (fix) {
-          mkdirSync(join(slicePath, "tasks"), { recursive: true });
-          fixesApplied.push(`created ${join(slicePath, "tasks")}`);
+          const tasks = checkedPath(join(slicePath, "tasks"), "directory");
+          if (!tasks) continue;
+          mkdirSync(tasks, { recursive: true });
+          fixesApplied.push(`created ${tasks}`);
         }
       }
 

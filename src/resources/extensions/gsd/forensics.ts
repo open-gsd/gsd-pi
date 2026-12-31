@@ -29,6 +29,7 @@ import { verifyExpectedArtifact } from "./auto-recovery.js";
 import { deriveState } from "./state.js";
 import { isAutoActive } from "./auto.js";
 import { loadPrompt } from "./prompt-loader.js";
+import { statePath } from "./safe-path.js";
 import { gsdRoot } from "./paths.js";
 import { atomicWriteSync } from "./atomic-write.js";
 import { isDbAvailable, getHierarchyCompletionCounts } from "./gsd-db.js";
@@ -1238,6 +1239,10 @@ const markersKey = Symbol.for("gsd.forensicsMarkers");
 const shared = globalThis as { [markersKey]?: Map<string, string> };
 const writtenMarkers = (shared[markersKey] ??= new Map<string, string>());
 
+function forensicsMarkerPath(root: string, kind: "entry" | "file"): string {
+  return statePath(root, kind, "runtime", "active-forensics.json");
+}
+
 export interface ForensicsMarker {
   reportPath: string;
   promptContent: string;
@@ -1249,14 +1254,12 @@ export interface ForensicsMarker {
  * the forensics prompt on follow-up turns.  (#2941)
  */
 export function writeForensicsMarker(basePath: string, reportPath: string, promptContent: string): void {
-  const dir = join(gsdRoot(basePath), "runtime");
-  mkdirSync(dir, { recursive: true });
   const marker: ForensicsMarker = {
     reportPath,
     promptContent,
     createdAt: new Date().toISOString(),
   };
-  const markerPath = join(dir, "active-forensics.json");
+  const markerPath = forensicsMarkerPath(gsdRoot(basePath), "entry");
   const text = JSON.stringify(marker);
   atomicWriteSync(markerPath, text, "utf-8");
   writtenMarkers.set(markerPath, text);
@@ -1266,7 +1269,7 @@ export function writeForensicsMarker(basePath: string, reportPath: string, promp
  * Use a marker from a trusted project or the one this process wrote here.
  */
 export function readForensicsMarker(basePath: string): ForensicsMarker | null {
-  const markerPath = join(gsdRoot(basePath), "runtime", "active-forensics.json");
+  const markerPath = forensicsMarkerPath(gsdRoot(basePath), "file");
   if (!existsSync(markerPath)) return null;
   try {
     const trusted = isProjectTrusted(basePath);
@@ -1285,14 +1288,13 @@ export function readForensicsMarker(basePath: string): ForensicsMarker | null {
  * is complete or the session expires.
  */
 export function clearForensicsMarker(basePath: string): void {
-  const markerPath = join(gsdRoot(basePath), "runtime", "active-forensics.json");
-  writtenMarkers.delete(markerPath);
-  if (existsSync(markerPath)) {
-    try {
-      unlinkSync(markerPath);
-    } catch (e) {
-      logWarning("bootstrap", `unlinkSync forensics marker failed: ${(e as Error).message}`);
-    }
+  const root = gsdRoot(basePath);
+  writtenMarkers.delete(join(root, "runtime", "active-forensics.json"));
+  try {
+    const markerPath = forensicsMarkerPath(root, "entry");
+    if (existsSync(markerPath)) unlinkSync(markerPath);
+  } catch (e) {
+    logWarning("bootstrap", `unlinkSync forensics marker failed: ${(e as Error).message}`);
   }
 }
 
