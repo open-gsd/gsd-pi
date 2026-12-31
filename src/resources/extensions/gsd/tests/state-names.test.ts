@@ -1,13 +1,16 @@
 // gsd-pi — An id or name from the project state that cannot name a file: each builder refuses it.
 
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test, type TestContext } from "node:test";
 
 import { ensurePreconditions } from "../auto.ts";
+import { withCommandCwd } from "../commands/context.ts";
 import { buildLearningsOutputPath } from "../commands-extract-learnings.ts";
+import { handleDoctor } from "../commands-handlers.ts";
 import { runGSDDoctor } from "../doctor.ts";
+import type { DoctorIssue } from "../doctor-types.ts";
 import { handleExport } from "../export.ts";
 import { insertMilestone, insertSlice, insertTask, openDatabase } from "../gsd-db.ts";
 import { renderAllFromDb } from "../markdown-renderer.ts";
@@ -188,6 +191,83 @@ describe("a row of the database with such an id", () => {
     }
     assert.deepEqual(contents(join(base, "..", "outside")), {});
   });
+
+  const layouts = [
+    ["without any milestone folder", (base: string) => rmSync(join(base, ".gsd", "phases"), { recursive: true })],
+    ["without a roadmap", (base: string) => rmSync(join(base, ".gsd", "phases", "01-one", "01-ROADMAP.md"))],
+    ["with a roadmap and a folder of tasks", (base: string) => mkdirSync(join(base, ".gsd", "phases", "01-one", "tasks"))],
+  ] as const;
+  for (const [title, prepare] of layouts) {
+    for (const fix of [false, true]) {
+      test(`is named once by the doctor ${title}, ${fix ? "with" : "without"} a repair`, async (t) => {
+        const base = rows(t);
+        insertSlice({ milestoneId: "M001", id: "S02", title: "Two", status: "pending" });
+        insertTask({ milestoneId: "M001", sliceId: "S02", id: `${bad}u`, title: "Task", status: "pending" });
+        insertTask({ milestoneId: "M001", sliceId: `${bad}s`, id: `${bad}v`, title: "Task", status: "pending" });
+        insertSlice({ milestoneId: "M001", id: `${bad}w`, title: "Slice without a task", status: "pending" });
+        insertSlice({ milestoneId: `${bad}m`, id: "S01", title: "One", status: "pending" });
+        prepare(base);
+        invalidateStateCache();
+        const names = async (scope?: string) => {
+          const { issues } = await runGSDDoctor(base, { fix, scope });
+          // No other check looks for the files of such a row.
+          assert.deepEqual(issues.filter(({ code, unitId }) => code !== "unusable_name" && unitId.includes(bad)), []);
+          assert.equal(issues.some(({ code, unitId }) => code === "missing_slice_plan" && unitId === "M001/S02"), false, "it has a task");
+          return issues.filter(({ code }) => code === "unusable_name");
+        };
+        const slice = `M001/${bad}s`;
+        const scoped = [await names("M001/S02"), await names(`${slice}/T01`)];
+        const all = await names();
+        assert.deepEqual(all.map(({ unitId, scope, message }) => [unitId, scope, message]).sort(), [
+          [`${bad}m`, "milestone", text(`${bad}m`)],
+          [slice, "slice", text(`${bad}s`)],
+          [`M001/${bad}w`, "slice", text(`${bad}w`)],
+          [`${slice}/${bad}v`, "task", text(`${bad}v`)],
+          [`M001/S01/${bad}t`, "task", text(`${bad}t`)],
+          [`M001/S02/${bad}u`, "task", text(`${bad}u`)],
+        ].sort());
+        assert.ok(all.every(({ severity, fixable }) => severity === "error" && !fixable));
+        assert.deepEqual(scoped.map((issues) => issues.map(({ unitId }) => unitId)), [[`M001/S02/${bad}u`], [slice]]);
+      });
+    }
+  }
+
+  for (const [title, prepare] of layouts) {
+    for (const [kind, milestone, slice, unusable] of [
+      ["milestone", "M004\\notes", "S04", "M004\\notes"],
+      ["slice", "M004", "S04\\notes", "M004/S04\\notes"],
+    ] as const) {
+      test(`shows in the text of the doctor as in its JSON when the ${kind} above has it, ${title}`, async (t) => {
+        const { base } = project(t);
+        assert.equal(openDatabase(join(base, ".gsd", "gsd.db")), true);
+        insertMilestone({ id: milestone, title: "Four", status: "active" });
+        insertSlice({ milestoneId: milestone, id: slice, title: "Four", status: "pending" });
+        insertTask({ milestoneId: milestone, sliceId: slice, id: "T01", title: "One", status: "pending" });
+        insertSlice({ milestoneId: milestone, id: "S05\\other", title: "Not in the scope", status: "pending" });
+        prepare(base);
+        invalidateStateCache();
+        const doctor = async (args: string) => {
+          const notices: string[] = [];
+          const ctx = { cwd: base, ui: { notify: (message: string) => { notices.push(message); } } };
+          await withCommandCwd(base, () => handleDoctor(args, ctx as never, {} as never));
+          assert.equal(notices.length, 1);
+          return notices[0]!;
+        };
+        for (const repair of ["", "fix "]) {
+          for (const scope of ["", `${milestone}/${slice}`, `${milestone}/${slice}/T01`]) {
+            const issues: DoctorIssue[] = JSON.parse(await doctor(`${repair}${scope} --json`)).issues;
+            const shown = await doctor(`${repair}${scope}`);
+            // A missing roadmap of the milestone above the scope is only in the JSON.
+            const errors = issues.filter(({ severity, code }) => severity === "error" && code !== "missing_roadmap");
+            assert.deepEqual(errors.map(({ code, unitId }) => [code, unitId]), [["unusable_name", unusable]]);
+            assert.ok(shown.split("\n").includes(`Scope: ${scope || `${milestone}/${slice}`}`), shown);
+            assert.ok(shown.includes(` · ${errors.length} error(s) · `), shown);
+            for (const { unitId, message } of errors) assert.ok(shown.includes(`- [ERROR] ${unitId}: ${message}`), shown);
+          }
+        }
+      });
+    }
+  }
 
   test("gets no folder at a dispatch in the older layout", (t) => {
     const { base, unchanged } = project(t, "legacy");

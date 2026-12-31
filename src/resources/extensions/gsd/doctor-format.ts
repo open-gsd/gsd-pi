@@ -37,7 +37,9 @@ export function filterDoctorIssues(issues: DoctorIssue[], options?: { scope?: st
     issue.code === "backlog_file_item_unimported" ||
     issue.code === "metrics_ledger_units_unimported" ||
     issue.code === "legacy_milestone_event_unimported";
-  if (options?.scope) filtered = filtered.filter(issue => alwaysReported(issue) || matchesScope(issue.unitId, options.scope));
+  // The unusable id of a milestone or slice also stops the files of the units below it.
+  const namesParent = (issue: DoctorIssue) => issue.code === "unusable_name" && options?.scope?.startsWith(`${issue.unitId}/`);
+  if (options?.scope) filtered = filtered.filter(issue => alwaysReported(issue) || namesParent(issue) || matchesScope(issue.unitId, options.scope));
   if (!options?.includeWarnings) {
     filtered = filtered.filter(issue => issue.severity === "error" || alwaysReported(issue));
   }

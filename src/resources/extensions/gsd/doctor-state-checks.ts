@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, lstatSync, readdirSync, rmSync } from "node:fs";
 import { join, relative } from "node:path";
 
 import { loadFile, parseSummary, parseTaskPlanMustHaves, countMustHavesMentionedInSummary } from "./files.js";
-import { getActiveRequirements, getMilestone, getPlanMilestoneRecoveryBlock } from "./gsd-db.js";
+import { getActiveRequirements, getAllMilestones, getMilestone, getMilestoneSlices, getSliceTasks, getPlanMilestoneRecoveryBlock } from "./gsd-db.js";
 import { readMilestone, readMilestoneSlices, readSliceTasks } from "./db/lifecycle-read.js";
 import { readMilestoneCompletionProjection } from "./milestone-summary-projection.js";
 import { resolveMilestoneFile, resolveMilestonePath, resolveSliceFile, resolveSlicePath, resolveTaskFile, resolveTasksDir, legacyMilestonesDir, relMilestoneFile, relSliceFile, relTaskFile, relSlicePath, relGsdRootFile, relMilestonePath } from "./paths.js";
@@ -85,11 +85,27 @@ function detectCircularDependencies(slices: RoadmapSliceEntry[]): string[][] {
   return cycles;
 }
 
-/** Reports an id that cannot name a file. The other checks look for files with that name. */
-function hasUnusableName(id: string, scope: "milestone" | "slice" | "task", unitId: string, issues: DoctorIssue[]): boolean {
-  const message = stateNameProblem(id);
-  if (message) issues.push({ severity: "error", code: "unusable_name", scope, unitId, message, fixable: false });
-  return message !== undefined;
+/**
+ * Reports each milestone, slice and task of the database whose id cannot name a file, also when
+ * there is no file for it. With a `scope`, only the rows in it and above it.
+ */
+export function checkStateNames(issues: DoctorIssue[], scope?: string): void {
+  const check = (id: string, kind: "milestone" | "slice" | "task", unitId: string) => {
+    const message = stateNameProblem(id);
+    if (!message || !(matchesScope(unitId, scope) || scope?.startsWith(`${unitId}/`))) return;
+    issues.push({ severity: "error", code: "unusable_name", scope: kind, unitId, message, fixable: false });
+  };
+  try {
+    for (const milestone of getAllMilestones()) {
+      check(milestone.id, "milestone", milestone.id);
+      for (const slice of getMilestoneSlices(milestone.id)) {
+        check(slice.id, "slice", `${milestone.id}/${slice.id}`);
+        for (const task of getSliceTasks(milestone.id, slice.id)) check(task.id, "task", `${milestone.id}/${slice.id}/${task.id}`);
+      }
+    }
+  } catch {
+    // The checks of the database report one that cannot be read.
+  }
 }
 
 export async function checkGsdStateHealth(
@@ -150,7 +166,7 @@ export async function checkGsdStateHealth(
 
   for (const milestone of milestoneEntries) {
     const milestoneId = milestone.id;
-    if (hasUnusableName(milestoneId, "milestone", milestoneId, issues)) continue;
+    if (stateNameProblem(milestoneId)) continue; // see `checkStateNames`
     const milestonePath = resolveMilestonePath(basePath, milestoneId);
 
     // Validate milestone title for delimiter characters that break state documents.
@@ -304,9 +320,7 @@ export async function checkGsdStateHealth(
     for (const slice of roadmap.slices) {
       const unitId = `${milestoneId}/${slice.id}`;
       if (scope && !matchesScope(unitId, scope) && scope !== milestoneId) continue;
-      if (hasUnusableName(slice.id, "slice", unitId, issues)) continue;
-      const dbTasks = readSliceTasks(milestoneId, slice.id)
-        .filter((task) => !hasUnusableName(task.id, "task", `${unitId}/${task.id}`, issues));
+      if (stateNameProblem(slice.id)) continue;
 
       // Validate slice title for delimiter characters.
       const sliceTitleIssue = validateTitle(slice.title);
@@ -417,6 +431,7 @@ export async function checkGsdStateHealth(
 
       // Plan tasks come from the DB (ADR-017): the PLAN projection is display only.
       let plan: { tasks: Array<{ id: string; done: boolean; title: string; estimate?: string }> } | null = null;
+      const dbTasks = readSliceTasks(milestoneId, slice.id);
       if (dbTasks.length > 0) {
         plan = { tasks: dbTasks.map(t => ({ id: t.id, done: t.done, title: t.title, estimate: t.estimate || undefined })) };
       }

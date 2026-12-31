@@ -24,7 +24,7 @@ import { layoutStuckReason } from "./layout-rescue-gate.js";
 import { checkGitHealth, checkRuntimeHealth, checkGlobalHealth, checkEngineHealth } from "./doctor-checks.js";
 import { checkLifecycleShadowObservationLoss } from "./doctor-engine-checks.js";
 import { checkEnvironmentHealth, type SlowCheckOptions } from "./doctor-environment.js";
-import { checkGsdStateHealth } from "./doctor-state-checks.js";
+import { checkGsdStateHealth, checkStateNames } from "./doctor-state-checks.js";
 import { validateTitle } from "./validation.js";
 
 // ── Re-exports ─────────────────────────────────────────────────────────────
@@ -242,6 +242,8 @@ export async function runGSDDoctor(basePath: string, options?: { fix?: boolean; 
   // Lifecycle shadow observation-loss accounting (#2442): surface audit events
   // whose primary sink failed — otherwise lost shadow observations are silent.
   checkLifecycleShadowObservationLoss(basePath, issues);
+
+  checkStateNames(issues, options?.scope);
 
   const milestonesPath = milestonesDir(basePath);
   const legacyMilestonesPath2 = legacyMilestonesDir(basePath);
