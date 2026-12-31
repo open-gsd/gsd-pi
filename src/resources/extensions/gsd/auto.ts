@@ -3588,15 +3588,26 @@ async function startAutoImplementation(
     // session (e.g. isolation mode changed, detectWorktreeName differs across
     // process restarts). A missing worktree falls back to the project root. A
     // pause that names another folder stops here, before anything uses it, and
-    // so does a pause that another session saved before this one had the lock.
+    // so does one that cannot be read again, or that another session saved
+    // before this one had the lock.
     const assessedPause = freshStartAssessment.pausedSession;
-    const openPause = assessedPause && readOpenAutoPause();
-    const resumeFolder = openPause && openPause.pausedAt !== assessedPause.pausedAt
-      ? { ok: false as const, reason: "Auto-mode blocked — another pause was saved before GSD had the session lock. It stays saved. Run /gsd auto again to go on from it." }
+    let blocked: string | undefined;
+    try {
+      const openPause = assessedPause && readOpenAutoPause();
+      if (openPause && openPause.pausedAt !== assessedPause.pausedAt) {
+        blocked = "Auto-mode blocked — another pause was saved before GSD had the session lock. It stays saved. Run /gsd auto again to go on from it.";
+      }
+    } catch (err) {
+      debugLog("startAuto", { phase: "pause-unreadable", error: getErrorMessage(err) });
+      blocked = "Auto-mode blocked — GSD could not read the saved pause. It stays saved. Run /gsd auto again to go on from it.";
+    }
+    const resumeFolder = blocked
+      ? { ok: false as const, reason: blocked }
       : buildLifecycle().resumeFromPausedSession(base, assessedPause);
     if (!resumeFolder.ok) {
       releaseSessionLock(base);
       s.paused = false;
+      s.scope = null;
       ctx.ui.notify(resumeFolder.reason, "error");
       return;
     }

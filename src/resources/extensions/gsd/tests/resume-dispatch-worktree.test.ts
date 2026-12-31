@@ -6,7 +6,8 @@
 import { afterEach, describe, test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -18,12 +19,15 @@ import { assessInterruptedSession } from "../interrupted-session.ts";
 import { parkMilestone } from "../milestone-actions.ts";
 import { nextMilestoneId } from "../milestone-ids.ts";
 import { externalProjectsRoot, repoIdentity } from "../repo-identity.ts";
-import { _setProperLockfileForTests } from "../session-lock.ts";
+import { _setProperLockfileForTests, isSessionLockHeld, releaseSessionLock } from "../session-lock.ts";
+import { createWorkspace, scopeMilestone } from "../workspace.ts";
+import { WorktreeLifecycle } from "../worktree-lifecycle.ts";
 import { approvedProject } from "./helpers/approved-project.ts";
 import { linkFolder, setEnv } from "./helpers/linked-state.ts";
 
 const startFolder = process.cwd();
 afterEach(() => {
+  _setProperLockfileForTests(undefined);
   autoSession.reset();
   closeDatabase();
   process.chdir(startFolder);
@@ -49,12 +53,13 @@ function worktree(project: string, name = "M001", path = join(project, ".gsd-wor
 /** A project with an open milestone, and another project beside it. With `linked`, its state is in the home of GSD. */
 function setup(t: TestContext, { id = "M001", linked = false } = {}) {
   const top = realpathSync.native(mkdtempSync(join(tmpdir(), "gsd-resume-wt-")));
+  const project = repository(join(top, "project"));
   t.after(() => {
+    releaseSessionLock(project);
     closeDatabase();
     process.chdir(startFolder);
     rmSync(top, { recursive: true, force: true });
   });
-  const project = repository(join(top, "project"));
   const other = repository(join(top, "other"));
   if (linked) {
     setEnv(t, { GSD_HOME: join(top, "home") });
@@ -73,9 +78,12 @@ function setup(t: TestContext, { id = "M001", linked = false } = {}) {
   return { top, project, other };
 }
 
+type LockSync = NonNullable<Parameters<typeof _setProperLockfileForTests>[0]>["lockSync"];
+const { lockSync } = createRequire(import.meta.url)("proper-lockfile") as { lockSync: LockSync };
+
 /** Starts auto mode. A lock that is held stops it after it restored the pause, before the first unit. */
-async function start(t: TestContext, project: string, options?: Parameters<typeof startAuto>[4], lock: () => unknown = () => { throw new Error("lock is held"); }) {
-  t.after(_setProperLockfileForTests({ lockSync: lock } as NonNullable<Parameters<typeof _setProperLockfileForTests>[0]>));
+async function start(t: TestContext, project: string, options?: Parameters<typeof startAuto>[4], lock: LockSync = () => { throw new Error("lock is held"); }) {
+  _setProperLockfileForTests({ lockSync: lock });
   const notices: string[] = [];
   const ctx = {
     ui: {
@@ -89,7 +97,7 @@ async function start(t: TestContext, project: string, options?: Parameters<typeo
   return notices;
 }
 
-const openPauses = () => _getAdapter()!.prepare("SELECT worktree_path, original_base_path FROM auto_pauses WHERE closed_at IS NULL").all();
+const openPauses = () => _getAdapter()!.prepare("SELECT * FROM auto_pauses WHERE closed_at IS NULL").all();
 
 /** The folder of the scope, or null when nothing built one. */
 const scopeFolder = () => autoSession.scope && (autoSession.scope.workspace.worktreeRoot ?? autoSession.scope.workspace.projectRoot);
@@ -182,20 +190,71 @@ for (const [kind, pause, resumed] of [
       });
     }
 
-    test("stops when another pause takes its place before the session has the lock", async (t) => {
-      const { project } = setup(t);
-      save(project, worktree(project));
-      let held = 0;
-      const notices = await start(t, project, undefined, () => {
-        held += 1;
-        openAutoPause({ ...pause, milestoneId: "M001", worktreePath: null, originalBasePath: project, pausedAt: "2026-01-01T00:00:00.000Z" });
-        return () => { held -= 1; };
+    for (const [where, pausedHere] of [["a new process", false], ["the process that paused", true]] as const) {
+      describe(`in ${where}, with the real session lock`, () => {
+        /** A saved pause, and a lock that calls `underLock` at the first look at that pause after GSD took it. */
+        const prepare = async (t: TestContext, underLock: (project: string) => void) => {
+          const { project } = setup(t);
+          const own = worktree(project);
+          save(project, own);
+          const options = pausedHere ? { interrupted: await assessInterruptedSession(project) } : undefined;
+          if (pausedHere) {
+            Object.assign(autoSession, { paused: true, originalBasePath: project, currentMilestoneId: "M001", scope: scopeMilestone(createWorkspace(own), "M001") });
+          }
+          const adopt = t.mock.method(WorktreeLifecycle.prototype, "resumeFromPausedSession");
+          const looks: unknown[] = [];
+          const lock: LockSync = (...args) => {
+            const release = lockSync(...args);
+            const db = _getAdapter()!;
+            const real = db.prepare.bind(db);
+            t.mock.method(db, "prepare", (sql: string) => {
+              if (looks.length === 0 && sql.startsWith("SELECT * FROM auto_pauses WHERE scope")) {
+                looks.push([isSessionLockHeld(project), scopeFolder()]);
+                underLock(project);
+              }
+              return real(sql);
+            });
+            return release;
+          };
+          const stopped = (notices: string[], text: string) => {
+            assert.deepEqual(looks, [[true, own]], "GSD looked at the pause under the lock, with a scope for its folder");
+            assert.deepEqual(notices.filter((notice) => notice.startsWith("Auto-mode blocked")), [text]);
+            assert.equal(notices.at(-1), text);
+            assert.equal(adopt.mock.callCount(), 0, "no folder is adopted");
+            assert.equal(isSessionLockHeld(project), false, "the lock is released");
+            assert.deepEqual([".gsd.lock", join(".gsd", "auto.lock")].filter((name) => existsSync(join(project, name))), [], "no lock file is left");
+            assert.deepEqual([autoSession.paused, autoSession.active, autoSession.basePath, process.cwd()], [false, false, "", project]);
+            assert.equal(autoSession.scope, null, "no scope is left");
+          };
+          return { project, own, options, lock, adopt, looks, stopped };
+        };
+
+        test("stops when the pause cannot be read again, and keeps it", async (t) => {
+          const { project, options, lock, stopped } = await prepare(t, () => { throw new Error("database is locked"); });
+          const before = openPauses();
+          let notices: string[] = [];
+          await assert.doesNotReject(async () => { notices = await start(t, project, options, lock); });
+          stopped(notices, "Auto-mode blocked — GSD could not read the saved pause. It stays saved. Run /gsd auto again to go on from it.");
+          assert.deepEqual(openPauses(), before);
+        });
+
+        test("stops when another pause takes its place, and keeps that one", async (t) => {
+          const { project, options, lock, stopped } = await prepare(t, (folder) => {
+            openAutoPause({ ...pause, milestoneId: "M001", worktreePath: null, originalBasePath: folder, pausedAt: "2026-01-01T00:00:00.000Z" });
+          });
+          const notices = await start(t, project, options, lock);
+          stopped(notices, "Auto-mode blocked — another pause was saved before GSD had the session lock. It stays saved. Run /gsd auto again to go on from it.");
+          assert.deepEqual(openPauses().map((row) => [row["worktree_path"], row["paused_at"]]), [[null, "2026-01-01T00:00:00.000Z"]]);
+        });
+
+        test("goes on from the same pause", async (t) => {
+          const { project, own, options, lock, adopt, looks } = await prepare(t, () => {});
+          await assert.rejects(start(t, project, options, lock), /auto mode went on to its interface/);
+          assert.deepEqual(looks, [[true, own]]);
+          assert.deepEqual(adopt.mock.calls.map(({ result }) => result), [{ ok: true, path: own }]);
+        });
       });
-      assert.match(notices.at(-1)!, /^Auto-mode blocked — another pause was saved /);
-      assert.deepEqual([autoSession.basePath, autoSession.active, autoSession.paused, process.cwd()], ["", false, false, project]);
-      assert.equal(held, 0);
-      assert.deepEqual(openPauses().map((row) => row["worktree_path"]), [null]);
-    });
+    }
 
     for (const [name, create] of Object.entries(wrong)) {
       test(`stops with a pause that names ${name}`, async (t) => {
