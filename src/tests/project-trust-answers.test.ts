@@ -59,6 +59,7 @@ test('each kind of project file alone is in the list with its name', (t) => {
     ['.pi/agents/a.md', '.pi/agents'],
     ['.gsd/skills/a/SKILL.md', '.gsd/skills'],
     ['.gsd/prompts/a.md', '.gsd/prompts'],
+    ['.gsd/rules/a.md', '.gsd/rules'],
     ['.gsd/themes/a.json', '.gsd/themes'],
     ['.gsd/SYSTEM.md', '.gsd/SYSTEM.md'],
     ['.gsd/APPEND_SYSTEM.md', '.gsd/APPEND_SYSTEM.md'],

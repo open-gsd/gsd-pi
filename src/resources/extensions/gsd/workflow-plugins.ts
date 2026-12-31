@@ -22,10 +22,11 @@ import { parse as parseYaml } from "yaml";
 import { loadRegistry, type TemplateEntry, type WorkflowMode } from "./workflow-templates.js";
 import { gsdHome } from "./gsd-home.js";
 import { withFreshGsdRoot } from "./paths.js";
-import { isPlainRelativePath, isSamePath } from "./safe-path.js";
+import { isPlainRelativePath } from "./safe-path.js";
 import { workflowDefinitionFiles } from "./workflow-definition-files.js";
 import { plainText } from "../../shared/plain-text.js";
 import { filesReason } from "../../shared/project-notice.js";
+import { usesGsdHome } from "../../shared/project-trust-files.js";
 import { isProjectTrusted } from "../../shared/project-trust.js";
 
 export type { WorkflowMode } from "./workflow-templates.js";
@@ -85,8 +86,7 @@ function legacyDefsDir(basePath: string): string {
  * All code that uses a workflow file of a project gets its folder here.
  */
 export function projectWorkflowDirs(basePath: string): string[] {
-  const own = isSamePath(join(basePath, ".gsd"), gsdHome());
-  return own || withFreshGsdRoot(() => isProjectTrusted(basePath)) ? [legacyDefsDir(basePath), projectPluginsDir(basePath)] : [];
+  return usesGsdHome(basePath) || withFreshGsdRoot(() => isProjectTrusted(basePath)) ? [legacyDefsDir(basePath), projectPluginsDir(basePath)] : [];
 }
 
 /** The names of the workflow files that wait for a yes. Reads no file. */

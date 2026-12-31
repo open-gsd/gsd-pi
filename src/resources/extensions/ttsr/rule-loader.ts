@@ -3,14 +3,17 @@
  *
  * Scans global (~/.gsd/agent/rules/*.md) and project-local (.gsd/rules/*.md)
  * rule files. Parses YAML frontmatter for condition, scope, globs.
- * Project rules override global rules with the same name.
+ * Rules in the home folder or a trusted project override global rules by name.
  */
 import { readdirSync, readFileSync, existsSync } from "node:fs";
 import { join, basename } from "node:path";
 
 import type { Rule } from "./ttsr-manager.js";
 import { splitFrontmatter, parseFrontmatterMap } from "../shared/frontmatter.js";
+import { usesGsdHome } from "../../shared/project-trust-files.js";
+import { isProjectTrusted } from "../../shared/project-trust.js";
 import { gsdHome } from "../gsd/gsd-home.js";
+import { withFreshGsdRoot } from "../gsd/paths.js";
 
 function parseRuleFile(filePath: string): Rule | null {
 	let content: string;
@@ -57,14 +60,15 @@ function scanDir(dir: string): Rule[] {
 
 /**
  * Load all TTSR rules from global and project-local directories.
- * Project rules override global rules with the same name.
+ * Rules in the home folder or a trusted project override global rules by name.
  */
 export function loadRules(cwd: string): Rule[] {
 	const globalDir = join(gsdHome(), "agent", "rules");
 	const projectDir = join(cwd, ".gsd", "rules");
 
 	const globalRules = scanDir(globalDir);
-	const projectRules = scanDir(projectDir);
+	const useProject = existsSync(projectDir) && (usesGsdHome(cwd) || withFreshGsdRoot(() => isProjectTrusted(cwd)));
+	const projectRules = useProject ? scanDir(projectDir) : [];
 
 	// Merge: project rules override global by name
 	const byName = new Map<string, Rule>();

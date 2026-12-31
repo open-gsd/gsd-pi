@@ -14,7 +14,7 @@ import { answerProjectTrust, isProjectTrusted, projectTrustRoot, type ProjectTru
 
 export const BARE_REPOSITORY = 'bare Git repository'
 export const UNCHECKED_GIT = 'Git files that could not be checked'
-const GSD_FOLDER_FILES = ['settings.json', 'extensions', 'skills', 'prompts', 'themes', 'SYSTEM.md', 'APPEND_SYSTEM.md']
+const GSD_FOLDER_FILES = ['settings.json', 'extensions', 'skills', 'prompts', 'rules', 'themes', 'SYSTEM.md', 'APPEND_SYSTEM.md']
 /** These count when they hold a definition file. GSD itself keeps the artifacts of workflows in the first one. */
 const WORKFLOW_FOLDERS = ['workflows', 'workflow-defs']
 
@@ -24,6 +24,11 @@ function isSameFolder(first: string, second: string): boolean {
   } catch {
     return false
   }
+}
+
+/** The .gsd folder here holds the user's own files. */
+export function usesGsdHome(folder: string): boolean {
+  return isSameFolder(join(folder, '.gsd'), gsdHome())
 }
 
 /** `.agents/skills` counts in `folder` and its parents, up to the root of the repository. */
@@ -67,7 +72,7 @@ function hasProjectHook(folder: string): boolean {
  */
 export function protectedProjectFiles(folder: string): string[] {
   const start = resolve(folder)
-  const inHome = isSameFolder(join(start, '.gsd'), gsdHome())
+  const inHome = usesGsdHome(start)
   const found = GSD_FOLDER_FILES.filter((name) => !inHome && isPresent(join(start, '.gsd', name))).map((name) => `.gsd/${name}`)
   if (!inHome) found.push(...WORKFLOW_FOLDERS.map((name) => `.gsd/${name}`).filter((name) => workflowDefinitionFiles(join(start, name)).length > 0))
   found.push(...agentsFolders(start))
