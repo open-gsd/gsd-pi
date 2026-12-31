@@ -178,6 +178,7 @@ describe("artifact folders stay inside the project", () => {
   test("a bundled workflow starts when .gsd leads to the state folder in the home of GSD", async () => {
     const state = join(home, "projects", "example");
     mkdirSync(state, { recursive: true });
+    writeFileSync(join(state, "repo-meta.json"), JSON.stringify({ version: 1, hash: "example", gitRoot: project, remoteUrl: "", createdAt: "" }));
     rmSync(join(project, ".gsd"), { recursive: true });
     link(join(project, ".gsd"), state);
     const { prompts, messages } = await inProject((ctx, pi) => handleStart("bugfix example", ctx, pi));

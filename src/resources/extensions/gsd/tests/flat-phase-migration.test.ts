@@ -24,6 +24,7 @@ import { resolveMilestonePath } from "../paths.ts";
 import { _latchProjectionRootIdentityLockForTest, _resetProjectionRootIdentityLockHealthForTest } from "@gsd/native/file-identity";
 import { _setManagedProjectionRootBoundaryForTest, beginManagedProjectionMutation, loadUnboundProjectionEvidence } from "../managed-projection-history.ts";
 import { fileBytes, makeProject, put } from "./helpers/stuck-project.ts";
+import { approvedProject } from "./helpers/approved-project.ts";
 
 const tmpDirs: string[] = [];
 const DIRECTORY_SYMLINK_TYPE = process.platform === "win32" ? "junction" : "dir";
@@ -169,6 +170,7 @@ test("migrateToFlatPhase supports a top-level .gsd symlink", async () => {
   const externalGsd = join(externalRoot, "state");
   renameSync(join(base, ".gsd"), externalGsd);
   symlinkSync(externalGsd, join(base, ".gsd"), DIRECTORY_SYMLINK_TYPE);
+  approvedProject(base);
   openDatabase(join(externalGsd, "gsd.db"));
 
   await migrateToFlatPhase(base);
@@ -185,7 +187,7 @@ test("migrateToFlatPhase rejects a symlinked migration lock parent", async () =>
 
   await assert.rejects(
     migrateToFlatPhase(base),
-    /unsupported symbolic link or non-directory/,
+    /`\.gsd\/migration` is a link/,
   );
   assert.deepEqual(readdirSync(outside), [], "migration lock must not create state outside .gsd");
 });

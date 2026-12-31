@@ -26,6 +26,7 @@ import {
   seedPrerequisiteCompletionEvidence,
   type WorkflowAuthorityFixture,
 } from "./workflow-authority-fixture.ts";
+import { approvedProject } from "./helpers/approved-project.ts";
 
 let fixture: WorkflowAuthorityFixture;
 
@@ -201,6 +202,7 @@ describe("external state layout: .gsd is a symlink to the state directory", () =
     project = realpathSync.native(mkdtempSync(join(tmpdir(), "gsd-external-project-")));
     state = realpathSync.native(mkdtempSync(join(tmpdir(), "gsd-external-state-")));
     symlinkSync(state, join(project, ".gsd"), process.platform === "win32" ? "junction" : "dir");
+    approvedProject(project);
     assert.equal(openDatabase(join(project, ".gsd", "gsd.db")), true);
   });
 

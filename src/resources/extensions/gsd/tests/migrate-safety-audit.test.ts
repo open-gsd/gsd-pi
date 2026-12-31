@@ -100,6 +100,7 @@ import { _removeContextDraftProjectionForTest } from "../tools/workflow-tool-exe
 import { parkMilestone } from "../milestone-actions.ts";
 import { renderMilestoneParkedMarker } from "../milestone-park-projection.ts";
 import { acquireProjectionRootIdentityLock, isProjectionRootIdentityLockAvailable, _resetProjectionRootIdentityLockHealthForTest } from "@gsd/native/file-identity";
+import { approvedProject } from "./helpers/approved-project.ts";
 
 test.afterEach(() => _resetProjectionRootIdentityLockHealthForTest());
 
@@ -945,6 +946,7 @@ test("migration rejects a symlinked root before backup or source inspection", as
     const planning = createPlanningSource(base);
     write(join(outside, "existing.md"), "outside\n");
     symlinkSync(outside, join(base, ".gsd"), "dir");
+    approvedProject(base);
 
     await assert.rejects(
       () => executeMigrationWrite(planning, base, projectFixture(), generatePreview(projectFixture())),

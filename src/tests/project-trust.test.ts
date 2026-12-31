@@ -7,6 +7,7 @@ import { pathToFileURL } from 'node:url'
 import { afterEach, beforeEach, test } from 'node:test'
 import { ProjectTrustStore } from '@gsd/pi-coding-agent'
 import { _clearGsdRootCache, gsdRoot } from '../resources/extensions/gsd/paths.ts'
+import { writeRepoMeta } from '../resources/extensions/gsd/tests/helpers/linked-state.ts'
 import { createWorktreeIsolation, encodeCwd } from '../resources/extensions/subagent/isolation.ts'
 import { createWorktree } from '../resources/extensions/gsd/worktree-manager.ts'
 import { mayRunProjectCommands } from '../resources/extensions/gsd/project-commands.ts'
@@ -209,6 +210,7 @@ test('the root is the folder whose .gsd GSD uses', () => {
   const state = folder('home', '.gsd', 'projects', 'abc123')
   const external = project('external-state')
   rmSync(join(external, '.gsd'), { recursive: true })
+  writeRepoMeta(state, { gitRoot: external })
   symlinkSync(state, join(external, '.gsd'), 'junction')
   const outside = join(state, 'worktrees', 'M002')
   git(external, 'worktree', 'add', outside, '-b', 'm2')

@@ -8,6 +8,7 @@
 import { realpathSync, readdirSync } from "node:fs";
 import { homedir, platform, tmpdir } from "node:os";
 import { resolve } from "node:path";
+import { projectStateProblem } from "./paths.js";
 
 // ─── Types ──────────────────────────────────────────────────────────────────────
 
@@ -18,6 +19,8 @@ export interface DirectoryValidationResult {
   severity: "ok" | "blocked" | "warning";
   /** Human-readable reason if not safe */
   reason?: string;
+  /** The folder is fine, but GSD may not use its `.gsd`. */
+  stateProblem?: true;
 }
 
 // ─── Blocked Paths ──────────────────────────────────────────────────────────────
@@ -97,7 +100,8 @@ function isBlockedWindowsPath(normalized: string): boolean {
  * 1. Blocked system paths (hard stop)
  * 2. Home directory itself (hard stop)
  * 3. Temp directory root (hard stop)
- * 4. High entry count heuristic (warning)
+ * 4. A `.gsd` that GSD may not use (hard stop)
+ * 5. High entry count heuristic (warning)
  */
 export function validateDirectory(dirPath: string): DirectoryValidationResult {
   // Resolve to absolute + follow symlinks so aliases can't bypass checks
@@ -155,7 +159,11 @@ export function validateDirectory(dirPath: string): DirectoryValidationResult {
     };
   }
 
-  // ── Check 4: Suspiciously large directory (heuristic warning) ──────────
+  // ── Check 4: `.gsd` leads to another folder, or an entry in it is a link ──
+  const problem = projectStateProblem(dirPath);
+  if (problem) return { safe: false, severity: "blocked", reason: problem, stateProblem: true };
+
+  // ── Check 5: Suspiciously large directory (heuristic warning) ──────────
   try {
     const entries = readdirSync(normalized);
     if (entries.length > 200) {

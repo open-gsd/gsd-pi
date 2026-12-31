@@ -245,6 +245,7 @@ test('ensureGsdSymlink prefers marker directory when marker/computed identities 
     const markerPath = join(stateDir, "projects", markerId);
     mkdirSync(markerPath, { recursive: true });
     writeFileSync(join(markerPath, "marker-state.txt"), "marker\n", "utf-8");
+    writeFileSync(join(markerPath, "repo-meta.json"), JSON.stringify({ version: 1, hash: markerId, gitRoot: repo, remoteUrl: "", createdAt: "" }));
     writeFileSync(join(repo, ".gsd-id"), `${markerId}\n`, "utf-8");
 
     const resolved = ensureGsdSymlink(repo);

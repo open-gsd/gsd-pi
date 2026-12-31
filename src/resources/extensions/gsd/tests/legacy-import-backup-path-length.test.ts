@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import {
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -38,7 +39,9 @@ import type { LegacyImportSourceRoot } from "../legacy-import-preview-source.ts"
 import { handleMigrate } from "../migrate/command.ts";
 import { executeMigrationWrite, previewMigrationWrite } from "../migrate/execution.ts";
 import { createMigrationPlan } from "../migrate/plan.ts";
+import { _clearGsdRootCache } from "../paths.ts";
 import { processStartIdentity } from "../process-start-identity.ts";
+import { approvedProject } from "./helpers/approved-project.ts";
 
 // The real limit of the system that runs the test: SQLite needs 8 more for "-journal".
 const SQLITE_PATH_LIMIT = process.platform === "win32" ? 251 : 504;
@@ -370,36 +373,37 @@ describe("gsd recover and gsd migrate in a long project path", () => {
     assert.match(output.join(""), /path of the safety backup is too long/u);
   });
 
-  test("recover measures a linked backup directory before opening a closed database", async (t) => {
+  test("recover measures the backup directory of a linked .gsd before opening a closed database", async (t) => {
     const project = realpathSync(mkdtempSync(join(tmpdir(), "gsd-link-")));
     t.after(() => rmSync(project, { recursive: true, force: true }));
+    const target = folderOfLength(t, SQLITE_PATH_LIMIT - PUBLISHED_NAME_LENGTH - RECOVER_LABEL.length - "/backups".length + 1);
+    symlinkSync(target, join(project, ".gsd"), "junction");
+    approvedProject(project);
     writeRecoverSource(project);
     const db = join(project, ".gsd", "gsd.db");
     assert.ok(openDatabase(db));
     closeDatabase();
     const before = readFileSync(db);
-    const target = folderOfLength(t, SQLITE_PATH_LIMIT - PUBLISHED_NAME_LENGTH - RECOVER_LABEL.length + 1);
-    symlinkSync(target, join(project, ".gsd", "backups"), "junction");
-    const entries = tree(project);
+    const entries = tree(target);
     const { ctx, last } = makeCtx();
     await handleRecover(ctx, project);
     assert.match(last(), /path of the safety backup is too long/u);
-    assert.deepEqual(tree(project), entries);
+    assert.deepEqual(tree(target), entries);
     assert.deepEqual(readFileSync(db), before);
-    assert.deepEqual(readdirSync(target), []);
   });
 
-  test("recover resumes and restores the recorded backup after its directory link changes", async (t) => {
+  test("recover resumes and restores the recorded backup after the link of .gsd changes", async (t) => {
     const project = realpathSync(mkdtempSync(join(tmpdir(), "gsd-resume-")));
     t.after(() => {
       closeDatabase();
       rmSync(project, { recursive: true, force: true });
     });
-    writeRecoverSource(project);
-    const longest = SQLITE_PATH_LIMIT - PUBLISHED_NAME_LENGTH - RECOVER_LABEL.length;
+    const longest = SQLITE_PATH_LIMIT - PUBLISHED_NAME_LENGTH - RECOVER_LABEL.length - "/backups".length;
     const destination = folderOfLength(t, longest);
-    const link = join(project, ".gsd", "backups");
+    const link = join(project, ".gsd");
     symlinkSync(destination, link, "junction");
+    approvedProject(project);
+    writeRecoverSource(project);
     const { ctx, last } = makeCtx();
     await handleRecover(ctx, project);
     const approval = /--preview=sha256:[0-9a-f]{64}/u.exec(last())?.[0];
@@ -408,8 +412,11 @@ describe("gsd recover and gsd migrate in a long project path", () => {
     assert.match(last(), /Verified backup:/u, last());
     closeDatabase();
 
+    const moved = folderOfLength(t, longest + 1);
+    cpSync(destination, moved, { recursive: true });
     unlinkSync(link);
-    symlinkSync(folderOfLength(t, longest + 1), link, "junction");
+    symlinkSync(moved, link, "junction");
+    _clearGsdRootCache();
     await handleRecover(ctx, project);
     assert.ok(last().includes(destination), last());
     const restore = /--application=\S+ --restore --consent=\S+/u.exec(last())?.[0];

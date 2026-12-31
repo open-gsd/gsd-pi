@@ -17,6 +17,7 @@ import {
   taskIdFromTaskFileName,
   _clearGsdRootCache,
 } from "../../paths.ts";
+import { approvedProject } from "../helpers/approved-project.ts";
 /** Create a tmp dir and resolve symlinks + 8.3 short names (macOS /var→/private/var, Windows RUNNER~1→runneradmin). */
 function tmp(): string {
   const p = mkdtempSync(join(tmpdir(), "gsd-paths-test-"));
@@ -227,6 +228,7 @@ describe('paths', () => {
       mkdirSync(projectRoot, { recursive: true });
       symlinkSync(realState, join(projectRoot, ".gsd"), "dir");
 
+      approvedProject(projectRoot); // the target is no state folder of GSD
       _clearGsdRootCache();
       const contract = resolveGsdPathContract(projectRoot);
 

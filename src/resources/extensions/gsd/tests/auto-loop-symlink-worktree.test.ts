@@ -31,6 +31,7 @@ import {
   insertSlice,
   insertTask,
 } from "../gsd-db.ts";
+import { approvedProject } from "./helpers/approved-project.ts";
 
 // ─── Fixture helpers ──────────────────────────────────────────────────────
 
@@ -56,6 +57,7 @@ function makeSymlinkedFixture(prefix: string): SymlinkedFixture {
 
   // .gsd → externalState (the layout that triggered the original bug)
   symlinkSync(externalState, join(projectRoot, ".gsd"), "junction");
+  approvedProject(projectRoot);
 
   // Worktree path lives under the external state's worktrees/ dir, mirroring
   // the canonicalProjectRoot resolution that resolveGsdPathContract performs

@@ -43,6 +43,7 @@ import { WorktreeStateProjection } from "../worktree-state-projection.ts";
 import { createWorkspace, scopeMilestone } from "../workspace.ts";
 import { copyWorktreeDb } from "./helpers/worktree-db-fixture.ts";
 import { seedCanonicalMergeReadyMilestone } from "./merge-ready-fixture.ts";
+import { approvedProject } from "./helpers/approved-project.ts";
 
 /** A project root with an open project database and a worktree at the canonical container path. */
 function makeWorktreeProject(t: TestContext): { base: string; wt: string; mainDb: string } {
@@ -216,6 +217,7 @@ test("a gsd.db in shared external state is not a worktree-local database and doe
   // snapshot at validation time equals the snapshot at merge-check time.
   assert.equal(copyWorktreeDb(mainDb, join(external, "gsd.db")), true);
   symlinkSync(external, join(wt, ".gsd"));
+  approvedProject(base);
   seedCanonicalMergeReadyMilestone(base, "M001", { sourceTree: wt });
 
   assert.equal(worktreeOwnDbPath(wt), null);

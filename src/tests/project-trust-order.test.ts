@@ -67,7 +67,8 @@ const answers = JSON.parse(readFileSync(file, 'utf8')).map(({ folder, home, env 
   }
   const before = state()
   const decision = decide()
-  return { state: before === state() ? before : 'changed', decision }
+  // Without its answer GSD may refuse a linked .gsd, and use it after the yes.
+  return { state: before === 'refused' || before === state() ? state() : 'changed', decision }
 })
 console.log(JSON.stringify(answers))
 `

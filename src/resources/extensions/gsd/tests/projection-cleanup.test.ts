@@ -37,6 +37,7 @@ import { handleValidateMilestone } from "../tools/validate-milestone.ts";
 import { executeMilestoneReopen, executeSliceReopen } from "../tools/workflow-tool-executors.ts";
 import { _resetLogs, peekLogs } from "../workflow-logger.ts";
 import { seedSliceCompletionAuthority } from "./slice-completion-fixture.ts";
+import { approvedProject } from "./helpers/approved-project.ts";
 
 const MILESTONE_SUMMARY = "phases/01-test/01-SUMMARY.md";
 const SLICE_SUMMARY = "phases/01-test/01-01-SUMMARY.md";
@@ -529,6 +530,7 @@ for (const shared of [false, true]) {
     mkdirSync(dirname(summaryPath), { recursive: true });
     writeFileSync(summaryPath, "# Edited summary\n");
     linkFolder(target, join(worktree, ".gsd"));
+    approvedProject(base);
     clearPathCache();
     _resetLogs();
     const before = quarantinedFiles(base);

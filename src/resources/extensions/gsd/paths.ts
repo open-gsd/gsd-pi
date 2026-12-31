@@ -18,6 +18,8 @@ import { nativeScanGsdTree, type GsdTreeEntry } from "./native-parser-bridge.js"
 import { DIR_CACHE_MAX } from "./constants.js";
 import { gsdHome } from "./gsd-home.js";
 import { isInsideFolder, isPlainRelativePath, isStrictlyBelow } from "./safe-path.js";
+import { checkStatePlace, type StatePlace } from "./state-folder.js";
+import { hasFilesYes } from "../../shared/project-trust-decisions.js";
 import { findWorktreeSegment, isGsdWorktreePath, resolveExternalStateProjectGsdFromWorktreePath, resolveWorktreeProjectRoot } from "./worktree-root.js";
 import {
   LAYOUT_SEGMENTS,
@@ -413,7 +415,11 @@ const LEGACY_GSD_ROOT_FILES: Record<GSDRootFileKey, string> = {
 // hold this cache for the entire process lifetime.
 // Use _clearGsdRootCache() only at session-reset boundaries (workspace switch,
 // process exit) — NOT inside clearPathCache(), which runs on every agent turn.
-const gsdRootCache = new Map<string, string>();
+// `place` is the same folder as it is written: when it is a link, the path of the link.
+const gsdRootCache = new Map<string, { root: string; place: string }>();
+// Folders whose state GSD may use, as `checkStatePlaces` found. The value is the folder whose yes
+// allowed it: that yes is asked for again each time. Undefined when no yes was needed.
+const usableStates = new Map<string, string | undefined>();
 
 export interface GsdPathContract {
   /** Canonical repo/project root where authoritative state lives. */
@@ -430,7 +436,16 @@ export interface GsdPathContract {
   isWorktree: boolean;
 }
 
+/** Where the state for `workRoot` is. Throws when GSD may not use that folder, see `projectStateProblem`. */
 export function resolveGsdPathContract(
+  workRoot: string,
+  originalProjectRoot?: string | null,
+): GsdPathContract {
+  assertUsableState(workRoot, originalProjectRoot);
+  return locateGsdPathContract(workRoot, originalProjectRoot);
+}
+
+function locateGsdPathContract(
   workRoot: string,
   originalProjectRoot?: string | null,
 ): GsdPathContract {
@@ -482,6 +497,7 @@ export function gsdProjectionRoot(basePath: string): string {
  */
 export function _clearGsdRootCache(): void {
   gsdRootCache.clear();
+  usableStates.clear();
 }
 
 /**
@@ -530,8 +546,21 @@ function normCacheKey(p: string): string {
  *
  * Result is cached per normalized basePath for the process lifetime.
  * Keys are realpath-normalized so /foo and /foo/ share the same cache entry.
+ *
+ * Throws when GSD may not use that folder, see `projectStateProblem`.
  */
 export function gsdRoot(basePath: string): string {
+  const { root, place } = findGsdRoot(basePath);
+  assertUsableState(basePath, undefined, place);
+  return root;
+}
+
+/** As `gsdRoot`, also when GSD may not use the folder. For the code that decides that; it reads and writes nothing there. */
+export function locateGsdRoot(basePath: string): string {
+  return findGsdRoot(basePath).root;
+}
+
+function findGsdRoot(basePath: string): { root: string; place: string } {
   const cacheKey = normCacheKey(basePath);
   const cached = gsdRootCache.get(cacheKey);
   if (cached) return cached;
@@ -540,7 +569,8 @@ export function gsdRoot(basePath: string): string {
   // callers always receive a canonical path regardless of whether probeGsdRoot
   // returned a path through a symlink. Without this, the cached value can
   // diverge from other realpath-normalized paths (e.g. workspace.identityKey).
-  const result = normalizeRealPath(probeGsdRoot(basePath));
+  const place = probeGsdRoot(basePath);
+  const result = normalizeRealPath(place);
 
   // Defense-in-depth: if basePath resolves to the user's home directory and
   // the result equals gsdHome(), refuse — project-scoped writes must never
@@ -548,8 +578,9 @@ export function gsdRoot(basePath: string): string {
   // valid (their basePath does not equal homedir).
   assertNotGlobalGsdHome(basePath, result);
 
-  gsdRootCache.set(cacheKey, result);
-  return result;
+  const found = { root: result, place };
+  gsdRootCache.set(cacheKey, found);
+  return found;
 }
 
 /**
@@ -564,6 +595,55 @@ export function isInsideProject(basePath: string, value: unknown): value is stri
   } catch {
     return false;
   }
+}
+
+/** Each `.gsd` that GSD uses for `basePath`, as it is written: when it is a link, the path of the link. */
+function statePlaces(basePath: string, originalProjectRoot?: string | null, found?: string): string[] {
+  const workRoot = resolve(basePath || process.cwd());
+  const ofProject = () => join(resolve(resolveWorktreeProjectRoot(workRoot, originalProjectRoot)), ".gsd");
+  const places = isGsdWorktreePath(workRoot)
+    ? [(originalProjectRoot?.trim() ? null : resolveExternalStateProjectGsdFromWorktreePath(workRoot)) ?? ofProject(), join(workRoot, ".gsd")]
+    : [resolve(found ?? probeGsdRoot(basePath)), ofProject()];
+  return [...new Set(places)];
+}
+
+function checkStatePlaces(basePath: string, originalProjectRoot?: string | null, hasYes = hasFilesYes, found?: string): StatePlace {
+  const known: string[] = [];
+  let yesOf: string | undefined;
+  for (const place of statePlaces(basePath, originalProjectRoot, found)) {
+    const checked = checkStatePlace(place, known, hasYes);
+    if (checked.problem) return checked;
+    yesOf ??= checked.yesOf;
+    known.push(place);
+  }
+  return { yesOf };
+}
+
+/**
+ * Why GSD does not use the `.gsd` of `basePath`, or undefined when it does: `.gsd` leads to a folder
+ * that is not a state folder of this project and the user gave no yes, or an entry in it that GSD
+ * writes is a link. Every command and session asks this before it touches the state.
+ */
+export function projectStateProblem(basePath: string): string | undefined {
+  return checkStatePlaces(basePath).problem;
+}
+
+/** The folder that `.gsd` of `basePath` leads to when it needs the yes of the user for the project files. */
+export function foreignStateTarget(basePath: string): string | undefined {
+  return checkStatePlaces(basePath, undefined, () => false).target;
+}
+
+/** GSD does not use the state folder of this project: the message says why, see `projectStateProblem`. */
+export class ProjectStateError extends Error {}
+
+/** `place` is the `.gsd` of `basePath`, when the caller has looked for it: the search can start Git. */
+function assertUsableState(basePath: string, originalProjectRoot?: string | null, place?: string): void {
+  const key = `${normCacheKey(basePath)}\0${originalProjectRoot?.trim() ?? ""}`;
+  const yesOf = usableStates.get(key);
+  if (usableStates.has(key) && (yesOf === undefined || hasFilesYes(yesOf))) return;
+  const found = checkStatePlaces(basePath, originalProjectRoot, hasFilesYes, place);
+  if (found.problem) throw new ProjectStateError(found.problem);
+  usableStates.set(key, found.yesOf);
 }
 
 function assertNotGlobalGsdHome(basePath: string, result: string): void {
@@ -626,7 +706,7 @@ function isInsideMigrationStaging(p: string): boolean {
 }
 
 function probeGsdRoot(rawBasePath: string): string {
-  const contract = resolveGsdPathContract(rawBasePath);
+  const contract = locateGsdPathContract(rawBasePath);
   if (contract.isWorktree) return contract.projectGsd;
 
   // 1. Fast path — check the input path directly

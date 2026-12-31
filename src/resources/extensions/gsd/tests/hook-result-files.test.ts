@@ -21,6 +21,7 @@ import { preserveProjectionChangesBeforeDispatch } from "../projection-worker.ts
 import { reconcileBeforeDispatch, settleFlatPhaseMigration } from "../state-reconciliation/index.ts";
 import { validatePreferences } from "../preferences.ts";
 import { _resetLogs } from "../workflow-logger.ts";
+import { approvedProject } from "./helpers/approved-project.ts";
 
 const LINK = process.platform === "win32" ? "junction" : "dir";
 const TASK = "M001/S01/T01";
@@ -177,6 +178,7 @@ for (const linked of [false, true]) {
       if (linked) {
         renameSync(gsd, join(cage, "state"));
         symlinkSync(join(cage, "state"), gsd, LINK);
+        approvedProject(base);
       }
       const path = write(cage, join(gsd, file));
       if (links) link(gsd, ...links);
@@ -231,9 +233,7 @@ for (const [title, name, file, links] of REFUSED) {
 
 const NOT_OWN: Array<[title: string, unitId: string, file: string, links?: [from: string, to: string]]> = [
   ["a linked milestone folder", "M001/S01", "other/slices/S01/REWORK.md", [M, "other"]],
-  ["a linked milestones folder", "M001/S01", "other/M001/slices/S01/REWORK.md", ["milestones", "other"]],
   ["a linked phase folder", "M001/S01", "other/REWORK.md", ["phases/01-m001", "other"]],
-  ["a linked phases folder", "M001/S01", "other/01-one/REWORK.md", ["phases", "other"]],
   ["a unit ID that leads up", "..", "REWORK.md"],
   ["a unit ID without a folder name", ".", "milestones/REWORK.md"],
 ];
@@ -247,6 +247,18 @@ for (const [title, unitId, file, links] of NOT_OWN) {
     writePreferences(base, "post_unit_hooks:\n  - name: notes\n    after: [plan-slice]\n    prompt: Notes\n    retry_on: REWORK.md\n    max_cycles: 2\n");
     assert.equal(checkPostUnitHooks("plan-slice", unitId, base)?.hookName, "notes");
     await assert.rejects(postUnitPostVerification(retryContext(base, unitId, async () => {})), /does not remove "REWORK\.md"/);
+    assert.equal(readFileSync(path, "utf-8"), "keep\n");
+  });
+}
+
+for (const [name, file] of [["milestones", "other/M001/slices/S01/REWORK.md"], ["phases", "other/01-one/REWORK.md"]] as const) {
+  test(`no hook runs and nothing is removed when .gsd/${name} is a link`, (t) => {
+    const { cage, base, gsd } = makeProject(t);
+    const path = write(cage, join(gsd, file));
+    writePreferences(base, "post_unit_hooks:\n  - name: notes\n    after: [plan-slice]\n    prompt: Notes\n    retry_on: REWORK.md\n    max_cycles: 2\n");
+    link(gsd, name, "other");
+    _clearGsdRootCache();
+    assert.equal(checkPostUnitHooks("plan-slice", "M001/S01", base), null);
     assert.equal(readFileSync(path, "utf-8"), "keep\n");
   });
 }

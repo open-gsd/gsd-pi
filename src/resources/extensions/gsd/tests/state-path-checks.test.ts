@@ -149,7 +149,15 @@ test("a project and its worktree can read linked external state", (t) => {
   const base = project(t);
   const repo = join(base, "repo");
   const tree = join(repo, ".gsd-worktrees", "M001");
-  const state = join(base, "external");
+  const state = join(base, "projects", "external");
+  const saved = { GSD_STATE_DIR: process.env.GSD_STATE_DIR, GSD_PROJECT_ID: process.env.GSD_PROJECT_ID };
+  Object.assign(process.env, { GSD_STATE_DIR: base, GSD_PROJECT_ID: "external" });
+  t.after(() => {
+    for (const [name, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  });
   mkdirSync(tree, { recursive: true });
   mkdirSync(join(state, "parallel"), { recursive: true });
   writeFileSync(join(state, "parallel", "M001.status.json"), JSON.stringify({

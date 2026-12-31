@@ -20,6 +20,7 @@ import {
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gsdRoot } from "./paths.js";
+import { assertRealParallelFolder } from "./state-folder.js";
 import { assertWorktreeCreatable, createWorktree, KeptWorktreeFolderError, worktreePath } from "./worktree-manager.js";
 import { autoWorktreeBranch, fastForwardReusedMilestoneBranchIfSafe } from "./auto-worktree-branch-lifecycle.js";
 import { syncGsdStateToWorktreeByScope } from "./auto-worktree-sync.js";
@@ -210,9 +211,11 @@ function workerLogPath(basePath: string, milestoneId: string): string {
   return join(gsdRoot(basePath), "parallel", `${milestoneId}.stderr.log`);
 }
 
-function appendWorkerLog(basePath: string, milestoneId: string, chunk: string): void {
+/** Adds to the log of a worker. A failure only costs the log. */
+export function appendWorkerLog(basePath: string, milestoneId: string, chunk: string): void {
   try {
     const dir = join(gsdRoot(basePath), "parallel");
+    assertRealParallelFolder(gsdRoot(basePath));
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
     appendFileSync(workerLogPath(basePath, milestoneId), chunk, "utf-8");
   } catch (e) {

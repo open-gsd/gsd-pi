@@ -34,6 +34,7 @@ import {
   readRepoMeta,
   externalProjectsRoot,
 } from "../repo-identity.ts";
+import { writeRepoMeta } from "./helpers/linked-state.ts";
 
 function git(args: string[], cwd: string): string {
   return execFileSync("git", args, {
@@ -320,6 +321,7 @@ describe("project-relocation-recovery (#2750)", () => {
     const staleExternal = join(stateDir, "projects", staleMarkerId);
     mkdirSync(join(staleExternal, "milestones"), { recursive: true });
     writeFileSync(join(staleExternal, "milestones", "M001.md"), "# Remote Milestone\n", "utf-8");
+    writeRepoMeta(staleExternal, { remoteUrl: "https://github.com/example/remote-marker.git" });
     writeFileSync(join(repo, ".gsd-id"), `${staleMarkerId}\n`, "utf-8");
 
     const recoveredExternal = externalGsdRoot(repo);

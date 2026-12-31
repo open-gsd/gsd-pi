@@ -6,8 +6,6 @@
  * `<project>/.gsd → external` symlink.
  */
 
-import { createHash } from "node:crypto";
-import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { gsdHome } from "./gsd-home.js";
@@ -16,28 +14,24 @@ import {
   resolveExternalStateProjectGsdFromWorktreePath,
   resolveExternalStateProjectIdentityFromWorktreePath,
 } from "./worktree-root.js";
+import {
+  canonicalizeExistingPath,
+  checkStatePlace,
+  externalProjectsRoot,
+  getRemoteUrl as readRemoteUrl,
+  identityHash,
+  isRepoMeta,
+  isStateFolderOf,
+  readGsdIdMarker,
+  readRepoMeta,
+  resolveGitRoot,
+  type RepoMeta,
+} from "./state-folder.js";
 import { logWarning } from "./workflow-logger.js";
 
+export { externalProjectsRoot, readRepoMeta, type RepoMeta } from "./state-folder.js";
 
 // ─── Repo Metadata ───────────────────────────────────────────────────────────
-
-export interface RepoMeta {
-  version: number;
-  hash: string;
-  gitRoot: string;
-  remoteUrl: string;
-  createdAt: string;
-}
-
-function isRepoMeta(value: unknown): value is RepoMeta {
-  if (!value || typeof value !== "object") return false;
-  const v = value as Record<string, unknown>;
-  return typeof v.version === "number"
-    && typeof v.hash === "string"
-    && typeof v.gitRoot === "string"
-    && typeof v.remoteUrl === "string"
-    && typeof v.createdAt === "string";
-}
 
 /**
  * Write (or refresh) repo metadata into the external state directory.
@@ -81,22 +75,6 @@ function writeRepoMeta(externalPath: string, remoteUrl: string, gitRoot: string)
     writeFileSync(metaPath, JSON.stringify(meta, null, 2) + "\n", "utf-8");
   } catch {
     // Non-fatal — metadata write failure should not block project setup
-  }
-}
-
-/**
- * Read repo metadata from the external state directory.
- * Returns null if the file doesn't exist or can't be parsed.
- */
-export function readRepoMeta(externalPath: string): RepoMeta | null {
-  const metaPath = join(externalPath, "repo-meta.json");
-  try {
-    if (!existsSync(metaPath)) return null;
-    const raw = readFileSync(metaPath, "utf-8");
-    const parsed = JSON.parse(raw);
-    return isRepoMeta(parsed) ? parsed : null;
-  } catch {
-    return null;
   }
 }
 
@@ -188,99 +166,13 @@ function isProjectGsd(gsdPath: string): boolean {
 
 // ─── Repo Identity ──────────────────────────────────────────────────────────
 
-/**
- * Get the git remote URL for "origin", or:
- * - "" when git cleanly reports no remote
- * - null when git command failed (transient/unknown)
- * Uses `git config` rather than `git remote get-url` for broader compat.
- */
 function getRemoteUrl(basePath: string): string | null {
-  try {
-    return execFileSync("git", ["config", "--get", "remote.origin.url"], {
-      cwd: basePath,
-      encoding: "utf-8",
-      stdio: ["ignore", "pipe", "ignore"],
-      timeout: 5_000,
-    }).trim();
-  } catch (error) {
-    const status = typeof error === "object" && error !== null && "status" in error
-      ? (error as { status?: number }).status
-      : undefined;
-    if (status === 1) {
-      try {
-        if (existsSync(join(resolveGitCommonDir(basePath), "config"))) return "";
-      } catch {
-        // Fall through to report unknown git/config failures.
-      }
-    }
-
-    // Keep transient git failures distinct from "no remote configured".
+  return readRemoteUrl(basePath, (_, error) => {
     logWarning("state", "repo-identity: failed to resolve remote.origin.url", {
       basePath,
       error: String(error),
     });
-    return null;
-  }
-}
-
-/**
- * Resolve the git toplevel (real root) for the given path.
- * For worktrees this returns the main repo root, not the worktree path.
- */
-function canonicalizeExistingPath(path: string): string {
-  try {
-    // Use native realpath on Windows to resolve 8.3 short paths (e.g. RUNNER~1)
-    return process.platform === "win32" ? realpathSync.native(path) : realpathSync(path);
-  } catch {
-    return resolve(path);
-  }
-}
-
-function resolveGitCommonDir(basePath: string): string {
-  try {
-    return execFileSync("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], {
-      cwd: basePath,
-      encoding: "utf-8",
-      stdio: ["ignore", "pipe", "ignore"],
-      timeout: 5_000,
-    }).trim();
-  } catch {
-    const raw = execFileSync("git", ["rev-parse", "--git-common-dir"], {
-      cwd: basePath,
-      encoding: "utf-8",
-      stdio: ["ignore", "pipe", "ignore"],
-      timeout: 5_000,
-    }).trim();
-    return resolve(basePath, raw);
-  }
-}
-
-function resolveGitRoot(basePath: string): string {
-  try {
-    const commonDir = resolveGitCommonDir(basePath);
-    const normalizedCommonDir = commonDir.replaceAll("\\", "/");
-
-    // Normal repo or worktree with shared common dir pointing at <repo>/.git.
-    if (normalizedCommonDir.endsWith("/.git")) {
-      return canonicalizeExistingPath(resolve(commonDir, ".."));
-    }
-
-    // Some git setups may still expose <repo>/.git/worktrees/<name>.
-    const worktreeMarker = "/.git/worktrees/";
-    if (normalizedCommonDir.includes(worktreeMarker)) {
-      return canonicalizeExistingPath(resolve(commonDir, "..", ".."));
-    }
-
-    // Fallback for unusual layouts.
-    return canonicalizeExistingPath(execFileSync("git", ["rev-parse", "--show-toplevel"], {
-      cwd: basePath,
-      encoding: "utf-8",
-      stdio: ["ignore", "pipe", "ignore"],
-      timeout: 5_000,
-    }).trim());
-  } catch {
-    return resolve(basePath);
-  }
+  });
 }
 
 /**
@@ -317,7 +209,7 @@ export function repoIdentity(basePath: string): string {
   if (remoteUrl) {
     // Remote URL alone uniquely identifies the repo — path is redundant.
     // This makes moves transparent for repos with remotes (#2750).
-    return createHash("sha256").update(remoteUrl).digest("hex").slice(0, 12);
+    return identityHash(remoteUrl, "");
   }
   if (remoteUrl === null) {
     // Unknown remote status (transient git failure): prefer persisted identity.
@@ -329,9 +221,7 @@ export function repoIdentity(basePath: string): string {
     }
   }
   // Local-only repo: include git root since there's no remote to anchor identity.
-  const root = resolveGitRoot(basePath);
-  const input = `\n${root}`;
-  return createHash("sha256").update(input).digest("hex").slice(0, 12);
+  return identityHash(null, resolveGitRoot(basePath));
 }
 
 // ─── External State Directory ───────────────────────────────────────────────
@@ -344,15 +234,6 @@ export function repoIdentity(basePath: string): string {
  */
 export function externalGsdRoot(basePath: string): string {
   return resolveExternalPathWithRecovery(basePath).path;
-}
-
-/**
- * Resolve the root directory that stores project-scoped external state.
- * Honors GSD_STATE_DIR override before falling back to GSD_HOME.
- */
-export function externalProjectsRoot(): string {
-  const base = process.env.GSD_STATE_DIR || gsdHome();
-  return join(base, "projects");
 }
 
 /**
@@ -438,21 +319,6 @@ function writeGsdIdMarker(projectPath: string, identity: string): void {
 }
 
 /**
- * Read the `.gsd-id` marker from the project root.
- * Returns the identity hash, or null if the marker doesn't exist or is unreadable.
- */
-function readGsdIdMarker(projectPath: string): string | null {
-  try {
-    const markerPath = join(projectPath, ".gsd-id");
-    if (!existsSync(markerPath)) return null;
-    const content = readFileSync(markerPath, "utf-8").trim();
-    return /^[a-zA-Z0-9_-]+$/.test(content) ? content : null;
-  } catch {
-    return null;
-  }
-}
-
-/**
  * Check whether an external state directory has meaningful content.
  * Returns true if the directory contains any files or subdirectories
  * beyond just repo-meta.json.
@@ -517,7 +383,9 @@ function resolveExternalPathWithRecovery(projectPath: string): { path: string; i
   const computedHasState = hasProjectState(computedPath);
   const markerId = readGsdIdMarker(projectPath);
   const markerPath = markerId ? join(base, "projects", markerId) : null;
-  const markerHasState = markerPath ? hasProjectState(markerPath) : false;
+  // The marker is a file of the checkout. Only a state folder of this project counts.
+  const markerHasState = markerPath !== null && markerId !== computedId
+    && hasProjectState(markerPath) && isStateFolderOf(projectPath, markerPath);
 
   // Split-brain guard: when marker and computed identities disagree and both
   // directories contain state, prefer the marker-backed directory. This keeps
@@ -587,10 +455,12 @@ export function ensureGsdSymlink(projectPath: string): string {
 }
 
 function ensureGsdSymlinkCore(projectPath: string): { path: string; identity: string } {
-  const resolved = resolveExternalPathWithRecovery(projectPath);
-  const externalPath = resolved.path;
   const localGsd = join(projectPath, ".gsd");
   const inWorktree = isInsideWorktree(projectPath) || isGsdWorktreePath(projectPath);
+  // First the look at `.gsd`: the recovery can move the state folder that it leads to.
+  const { problem, yesOf } = inWorktree ? {} : checkStatePlace(localGsd);
+  const resolved = resolveExternalPathWithRecovery(projectPath);
+  const externalPath = resolved.path;
 
   // Guard: Never create a symlink at ~/.gsd — that's the user-level GSD home,
   // not a project .gsd. This can happen if resolveProjectRoot() or
@@ -638,6 +508,10 @@ function ensureGsdSymlinkCore(projectPath: string): { path: string; identity: st
       // If git root detection fails, fall through to normal logic
     }
   }
+
+  // Guard: another folder than a state folder of this project is not GSD's to move or to replace.
+  if (problem) throw new Error(problem);
+  if (yesOf) return { path: canonicalizeExistingPath(localGsd), identity: resolved.identity };
 
   // Clean up macOS numbered collision variants (.gsd 2, .gsd 3, etc.) before
   // any existence checks — otherwise they accumulate and confuse state (#2205).

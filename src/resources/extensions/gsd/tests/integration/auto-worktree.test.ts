@@ -16,6 +16,7 @@ import {
   createGsdIntegrationProject,
   writeGsdMilestoneContext,
 } from "./gsd-integration-fixture.ts";
+import { writeRepoMeta } from "../helpers/linked-state.ts";
 
 import { createAutoWorktree } from "../../auto-worktree-creation.ts";
 import { enterAutoWorktree, isInAutoWorktree } from "../../auto-worktree-entry.ts";
@@ -155,6 +156,7 @@ describe("auto-worktree lifecycle", () => {
     const storage = join(fakeHome, ".gsd", "projects", "abc123def456");
     mkdirSync(join(storage, "milestones", "M001"), { recursive: true });
     writeFileSync(join(storage, "milestones", "M001", "CONTEXT.md"), "# M001\n");
+    writeRepoMeta(storage, { gitRoot: tempDir });
     symlinkSync(storage, join(tempDir, ".gsd"));
     process.env.GSD_HOME = join(fakeHome, ".gsd");
 
@@ -203,6 +205,7 @@ describe("auto-worktree lifecycle", () => {
     const storage = join(fakeHome, ".gsd", "projects", "abc123def456");
     mkdirSync(join(storage, "milestones", "M001"), { recursive: true });
     writeFileSync(join(storage, "milestones", "M001", "CONTEXT.md"), "# M001\n");
+    writeRepoMeta(storage, { gitRoot: tempDir });
     symlinkSync(storage, join(tempDir, ".gsd"));
     process.env.GSD_HOME = join(fakeHome, ".gsd");
 

@@ -16,6 +16,7 @@ import { _clearGsdRootCache } from "../../paths.ts";
 import { ensureGsdSymlink } from "../../repo-identity.ts";
 import { _resetServiceCache } from "../../worktree.ts";
 import { seedCanonicalMergeReadyMilestone } from "../merge-ready-fixture.ts";
+import { approvedProject } from "./approved-project.ts";
 
 export const LAYOUTS = ["default", "ignored-link", "ignored-folder", "tracked", "absent"] as const;
 export type Layout = (typeof LAYOUTS)[number];
@@ -85,6 +86,7 @@ function applyLayout(t: TestContext, repo: string, layout: Layout): void {
       const state = realpathSync(mkdtempSync(join(tmpdir(), "gsd-local-edits-state-")));
       t.after(() => remove(state));
       symlinkSync(state, join(repo, ".gsd"), "junction");
+      approvedProject(repo); // the target is no state folder of GSD
     } else {
       mkdirSync(join(repo, ".gsd"));
     }

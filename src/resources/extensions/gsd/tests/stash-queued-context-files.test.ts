@@ -34,6 +34,7 @@ import { _resetServiceCache } from "../worktree.ts";
 import { _clearGsdRootCache } from "../paths.ts";
 import { seedCanonicalMergeReadyMilestone } from "./merge-ready-fixture.ts";
 import { closeDatabase } from "../gsd-db.ts";
+import { approvedProject } from "./helpers/approved-project.ts";
 
 // Isolate from user's global preferences (which may have git.main_branch set)
 let originalHome: string | undefined;
@@ -98,6 +99,7 @@ function createTempRepoWithSymlinkedGsd(): { repo: string; stateDir: string } {
   run("git config user.name Test", repo);
   writeFileSync(join(repo, "README.md"), "# test\n");
   symlinkSync(stateDir, join(repo, ".gsd"));
+  approvedProject(repo);
   run("git add README.md", repo);
   run("git commit -m init", repo);
   run("git branch -M main", repo);
@@ -423,6 +425,7 @@ test("#4573: gitignored .gsd symlink does not break pre-merge stash", () => {
     // Matches what BASELINE_PATTERNS in gitignore.ts writes for real projects.
     writeFileSync(join(repo, ".gitignore"), ".gsd\n.gsd-id\n");
     symlinkSync(stateDir, join(repo, ".gsd"));
+    approvedProject(repo);
     run("git add README.md .gitignore", repo);
     run("git commit -m init", repo);
     run("git branch -M main", repo);
