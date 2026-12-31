@@ -43,7 +43,8 @@ sessions that it starts.
 
 **Files and commands can have two roots.** GSD fixes the project for check commands, the command
 root, at its start. GSD takes the real path of the folder first, so a link or a mapped drive
-gives the same project as the folder itself. A worktree that GSD made belongs to its project.
+gives the same project as the folder itself. A worktree that GSD made belongs to its project. A
+repository inside such a worktree is another checkout: no answer counts there.
 
 Inside a Git checkout the command root is the nearest initialized GSD project: a folder
 whose `.gsd` has `gsd.db`, `PREFERENCES.md` or, in the older spelling, `preferences.md`. When
@@ -249,6 +250,8 @@ where auto mode itself may start. The two kinds of refusal contain fixed text fr
   stored state. Its yes covers what it starts there, within the checks of this decision.
 - A yes for a folder also covers agents in `.gsd/agents` and `.pi/agents` of the folders above it,
   and skills in `.agents/skills` up to the root of its checkout.
+- A clone or a submodule inside a worktree that GSD made cannot get an answer. To work in it with
+  its own files, clone it outside the worktree.
 - When GSD cannot find the real path of a folder, it runs no check command there.
 - The search for the root of a checkout ends after 30 levels.
 

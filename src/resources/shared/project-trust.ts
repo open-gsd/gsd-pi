@@ -153,11 +153,11 @@ function repositoryListsWorktree(project: string, worktree: string): boolean {
   }
 }
 
-/** The project of a GSD worktree, or null when its repository does not confirm it. */
+/** The project of a GSD worktree, or null when its repository does not confirm it. A repository inside the worktree is not part of it. */
 function owningProject(folder: string): string | null {
   const worktree = worktreeRootFromWorktreePath(folder)
   const project = worktree ? realPathOrNull(resolveWorktreeOwningProjectRoot(folder)) : null
-  return worktree && project && repositoryListsWorktree(project, worktree) ? project : null
+  return worktree && project && belongsTo(folder, worktree) && repositoryListsWorktree(project, worktree) ? project : null
 }
 
 /**
@@ -195,8 +195,10 @@ function isolatedOriginal(folder: string): string | null {
   const taskFolder = join(home, area, encoded, task)
   const started = Buffer.from(encoded, 'base64url').toString('utf8')
   let source: string | null
+  let copy = taskFolder
   if (rest[0] === 'merged' && isOverlayOf(started, taskFolder)) {
     source = started
+    copy = join(taskFolder, 'merged')
     rest.shift()
   } else {
     source = realPathOrNull(resolve(started))
@@ -209,6 +211,8 @@ function isolatedOriginal(folder: string): string | null {
   const original = join(source, ...rest)
   const real = realPathOrNull(original)
   if (!real || pathKey(real) !== pathKey(original)) return null
+  // A repository that only the copy has is another checkout.
+  if (!belongsTo(folder, copy) && belongsTo(real, source)) return null
   return realPathOrNull(started) === real ? started : real
 }
 
@@ -407,6 +411,9 @@ function commandsRootNow(folder: string): string | null {
   const real = realPathOrNull(folder)
   if (!real) return null
   const own = ownWorktree(real)
+  const worktree = own ?? worktreeRootFromWorktreePath(real)
+  // A repository inside a worktree is another checkout.
+  if (worktree && !belongsTo(real, worktree)) return null
   return withFreshGsdRoot(() => projectTrustRoot(own ? start[commandsRootKey]! : resolveWorktreeOwningProjectRoot(real)))
 }
 

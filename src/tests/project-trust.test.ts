@@ -9,8 +9,10 @@ import { ProjectTrustStore } from '@gsd/pi-coding-agent'
 import { _clearGsdRootCache, gsdRoot } from '../resources/extensions/gsd/paths.ts'
 import { createWorktreeIsolation, encodeCwd } from '../resources/extensions/subagent/isolation.ts'
 import { createWorktree } from '../resources/extensions/gsd/worktree-manager.ts'
+import { mayRunProjectCommands } from '../resources/extensions/gsd/project-commands.ts'
 import {
   answerProjectTrust,
+  commandsDecision,
   decideProjectTrust,
   isProjectTrusted,
   projectTrust,
@@ -33,7 +35,7 @@ beforeEach(() => {
   process.env.GIT_CEILING_DIRECTORIES = base
   _clearGsdRootCache()
   // Each test is a new process for the module.
-  ;(globalThis as { [key: symbol]: Map<string, unknown> | undefined })[Symbol.for('gsd.projectTrust')]?.clear()
+  newProcess()
   process.env.HOME = process.env.USERPROFILE = folder('home')
   process.env.GSD_HOME = folder('home', '.gsd')
   agentDir = join(process.env.GSD_HOME, 'agent')
@@ -49,6 +51,12 @@ afterEach(() => {
   process.chdir(originalCwd)
   rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
 })
+
+function newProcess(): void {
+  const shared = globalThis as { [key: symbol]: unknown }
+  ;(shared[Symbol.for('gsd.projectTrust')] as Map<string, unknown> | undefined)?.clear()
+  delete shared[Symbol.for('gsd.projectCommandsRoot')]
+}
 
 function folder(...parts: string[]): string {
   const path = join(base, ...parts)
@@ -381,6 +389,34 @@ test('a worktree in the state folder of the user counts as its project', () => {
   assert.equal(projectTrustRoot(worktree), root)
 })
 
+for (const [answer, flag] of [['a saved yes', undefined], ['a yes for this run', true]] as const) {
+  test(`a repository inside a worktree made by GSD is its own project (${answer})`, () => {
+    const root = project('holds-worktree')
+    const worktree = createWorktree(root, 'M001').path
+    const vendor = join(worktree, 'vendor')
+    const inner = join(vendor, 'e')
+    mkdirSync(join(inner, '.gsd'), { recursive: true })
+    writeFileSync(join(inner, '.gsd', 'settings.json'), '{}')
+    git(inner, 'init', '-b', 'main')
+    if (!flag) save(root, true)
+    decide(root, { flag })
+
+    assert.equal(isProjectTrusted(inner), false, 'no file of the inner repository is used')
+    assert.deepEqual(projectTrustChildArgs(inner), [], 'a child there gets no yes')
+    assert.equal(mayRunProjectCommands(inner), false, 'no check command runs there')
+    // A plain folder of the worktree belongs to the project.
+    assert.equal(isProjectTrusted(vendor), true)
+    assert.deepEqual(projectTrustChildArgs(vendor), flag ? ['--approve-for', root] : [])
+    assert.equal(mayRunProjectCommands(vendor), true)
+    assert.equal(commandsDecision(vendor).root, root)
+
+    // The same for a start in the inner repository.
+    newProcess()
+    assert.equal(decide(inner).trusted, false)
+    assert.equal(mayRunProjectCommands(inner), false)
+  })
+}
+
 test('another Git worktree of a trusted project needs its own answer', () => {
   const root = project('main-copy')
   const other = join(base, 'other-copy')
@@ -645,6 +681,34 @@ test('the worktree of an isolated subagent counts as the folder it copies', asyn
   mkdirSync(join(workDir, 'later'))
   assert.equal(projectTrustRoot(join(workDir, 'later')), workDir)
   await cleanup()
+})
+
+test('a repository that only the copy of an isolated subagent has is its own project', { skip: process.platform === 'win32' && 'the folder names in the copy are too long for Git there' }, async (t) => {
+  const root = project('isolated-inner')
+  // As a submodule before `git submodule update --init`: a folder without files.
+  const empty = folder('isolated-inner', 'vendor', 'only-in-copy')
+  const both = folder('isolated-inner', 'vendor', 'both')
+  git(both, 'init', '-b', 'main')
+  save(root, true)
+  save(both, true)
+  process.chdir(root)
+  const { workDir, cleanup } = await createWorktreeIsolation(root, 'task-1')
+  t.after(cleanup)
+  const copyOf = (path: string) => join(workDir, 'vendor', path)
+  for (const name of ['only-in-copy', 'both']) {
+    mkdirSync(copyOf(name), { recursive: true })
+    git(copyOf(name), 'init', '-b', 'main')
+  }
+  decide(root)
+  decide(both)
+
+  assert.equal(projectTrustRoot(empty), root, 'in the project the folder is a plain folder')
+  assert.equal(projectTrustRoot(copyOf('only-in-copy')), copyOf('only-in-copy'))
+  assert.equal(isProjectTrusted(copyOf('only-in-copy')), false)
+  assert.equal(mayRunProjectCommands(copyOf('only-in-copy')), false)
+  // A repository that the project has too counts as the one in the project.
+  assert.equal(projectTrustRoot(copyOf('both')), both)
+  assert.equal(isProjectTrusted(copyOf('both')), true)
 })
 
 test('a folder in the place of an isolated subagent needs the record of the project', () => {
