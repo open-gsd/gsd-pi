@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { TestContext } from "node:test";
 
 import { repoIdentity } from "../../repo-identity.ts";
+import { writeRepoMeta } from "./linked-state.ts";
 
 export function linkFolder(target: string, path: string): void {
   symlinkSync(target, path, process.platform === "win32" ? "junction" : "dir");
@@ -30,6 +31,7 @@ export function stateProject(t: TestContext, linked = false) {
   if (linked) {
     const target = join(process.env.GSD_HOME, "projects", repoIdentity(base));
     mkdirSync(target, { recursive: true });
+    writeRepoMeta(target, { gitRoot: base });
     linkFolder(target, local);
   } else {
     mkdirSync(local);
