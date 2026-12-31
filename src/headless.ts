@@ -524,8 +524,8 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number, t
   // Never the settings of the project: they are not trusted yet.
   const own = SettingsManager.create(process.cwd(), agentDir, { projectTrusted: false })
   const { source } = decideProjectTrust({ folder: process.cwd(), agentDir, flag, defaultProjectTrust: own.getDefaultProjectTrust() })
-  // The doctor reports this problem itself.
-  if (options.command !== 'doctor' || options.commandArgs[0] === 'rescue') {
+  // The doctor reports this problem itself, but it does not start when `.gsd` leads to nothing.
+  if (options.command !== 'doctor' || options.commandArgs[0] === 'rescue' || !existsSync(join(process.cwd(), '.gsd'))) {
     const { projectStateProblem } = await import('./resources/extensions/gsd/paths.js')
     const problem = projectStateProblem(process.cwd())
     if (problem) {

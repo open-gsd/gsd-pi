@@ -854,7 +854,7 @@ For non-TTY environments (CI, cron, scripted automation), `gsd headless recover`
 
 ### GSD says that `.gsd` or an entry in it is a link
 
-**Symptoms:** GSD says `.gsd is a link to <target>, a different folder than GSD selected for this project.` Or it says `.gsd/activity is a link.`, with the name of any folder or file that GSD writes. `gsd headless` ends with exit code `10`; plain `gsd headless doctor` reports the problem and ends with `1`.
+**Symptoms:** GSD says `.gsd is a link to <target>, a different folder than GSD selected for this project.` Or it says `.gsd/activity is a link.`, with the name of any folder or file that GSD writes. `gsd headless` ends with exit code `10`; plain `gsd headless doctor` reports the problem and ends with `1`, or with `10` when `.gsd` leads to a folder that is missing.
 
 **Cause:** GSD keeps its own files inside the project's `.gsd` folder. It changed nothing in the target of the link. A project that was moved, or whose state folder has no readable `repo-meta.json`, can need the yes too.
 

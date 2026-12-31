@@ -26,7 +26,10 @@ async function setup(t: TestContext) {
     response.writeHead(200, { 'Content-Type': 'text/event-stream' })
     response.end(`data: ${JSON.stringify({ id: 'local', choices: [{ index: 0, delta: { content: 'Example answer.' }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`)
   })
-  t.after(() => {
+  /** Ends what still works in the folders. Windows removes no folder that a process works in. */
+  const stops: Array<() => Promise<void>> = []
+  t.after(async () => {
+    for (const stop of stops) await stop()
     server.closeAllConnections()
     server.close()
     rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
@@ -70,7 +73,7 @@ async function setup(t: TestContext) {
     return { code, output, stdout, stderr, shown: shown() }
   }
   return {
-    home, agent, root, outside, env, run,
+    home, agent, root, outside, env, run, stops,
     requests: () => requests,
     problem: `\`.gsd\` is a link to \`${outside}\`, a different folder than GSD selected for this project. GSD uses it only with your yes for the project files: `
       + 'answer with `/trust`, or put `--approve` before the command for one run. A yes moves no data. '
@@ -163,6 +166,21 @@ describe('a .gsd that leads to another folder', { concurrency: 3 }, () => {
     assert.equal(existsSync(project.outside), false)
   })
 
+  test('headless doctor stops and names a target that is missing', async (t) => {
+    const project = await setup(t)
+    rmSync(project.outside, { recursive: true })
+    for (const flags of [[], ['--json']]) {
+      const { code, stdout, stderr } = await project.run(['headless', ...flags, 'doctor'])
+      assert.deepEqual([code, stdout], [10, ''], stderr)
+      assert.equal(count(stderr, `[headless] Error: ${project.problem}`), 1, stderr)
+    }
+    assert.equal(existsSync(project.outside), false)
+    unlinkSync(join(project.root, '.gsd'))
+    const { code, output } = await project.run(['headless', 'doctor'])
+    assert.equal(code, 1, output)
+    assert.ok(output.includes('No .gsd/ directory found'), output)
+  })
+
   test('headless commands use the folder with a yes for this run and with a saved yes', async (t) => {
     const project = await setup(t)
     for (const flags of [['--approve'], []]) {
@@ -207,19 +225,29 @@ function example(schema: Record<string, any>): unknown {
   return 'M001'
 }
 
-async function mcpClient(t: TestContext, project: Awaited<ReturnType<typeof setup>>): Promise<Client> {
+async function mcpClient(project: Awaited<ReturnType<typeof setup>>): Promise<Client> {
   const client = new Client({ name: 'test', version: '1' })
-  t.after(() => client.close())
-  await client.connect(new StdioClientTransport({
+  const ended = new Promise<void>((resolve) => { client.onclose = resolve })
+  const transport = new StdioClientTransport({
     command: process.execPath, args: [resolve('packages/mcp-server/dist/cli.js')], cwd: project.root,
     env: { ...project.env, GSD_WORKFLOW_PROJECT_ROOT: project.root } as Record<string, string>, stderr: 'ignore',
-  }))
+  })
+  project.stops.push(async () => {
+    const { pid } = transport
+    if (pid === null) return
+    // This ends the server when it does not end by itself, but does not wait for that.
+    await client.close()
+    const late = setTimeout(() => { try { process.kill(pid, 'SIGKILL') } catch { /* It just ended. */ } }, 5_000)
+    await ended
+    clearTimeout(late)
+  })
+  await client.connect(transport)
   return client
 }
 
 test('each tool of the MCP server that uses .gsd refuses the folder', async (t) => {
   const project = await setup(t)
-  const client = await mcpClient(t, project)
+  const client = await mcpClient(project)
   const { tools } = await client.listTools()
   // These use a session number, or files of the project outside .gsd.
   const others = ['ask_user_questions', 'gsd_status', 'gsd_result', 'secure_env_collect']
@@ -249,7 +277,7 @@ test('a tool of the MCP server refuses such a folder in the worktree of its mile
   mkdirSync(worktree, { recursive: true })
   writeFileSync(join(worktree, '.git'), 'gitdir: example\n')
   symlinkSync(project.outside, join(worktree, '.gsd'), 'junction')
-  const client = await mcpClient(t, project)
+  const client = await mcpClient(project)
   const { content } = await client.callTool({ name: 'gsd_milestone_status', arguments: { projectDir: project.root, milestoneId: 'M001' } })
   const text = (content as Array<{ text: string }>)[0]!.text
   assert.ok(text.includes(project.problem), text)

@@ -203,7 +203,7 @@ describe("the folder of a saved milestone worker", () => {
       assert.equal(spawnWorker(checkout, "M001"), checkout === first);
       const child = getOrchestratorState()!.workers.get("M001")!.process;
       if (child) await once(child, "exit");
-      assert.deepEqual(Object.values(workers()).map(([, cwd]) => cwd), checkout === first ? [folder] : []);
+      assert.deepEqual(Object.values(workers()).map(([, cwd]) => realpathSync.native(cwd)), checkout === first ? [folder] : []);
     }
   });
 
