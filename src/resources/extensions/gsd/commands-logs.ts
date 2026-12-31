@@ -18,6 +18,8 @@ import type { ExtensionCommandContext } from "@gsd/pi-coding-agent";
 import { copyToClipboard } from "@gsd/pi-coding-agent";
 import { existsSync, readdirSync, readFileSync, statSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
+import { logFileNames, LogPathProblems } from "./log-paths.js";
+import { statePath, StatePathError } from "./safe-path.js";
 import { gsdRoot } from "./paths.js";
 import { loadJsonFileOrNull } from "./json-persistence.js";
 import { currentDirectoryRoot } from "./commands/context.js";
@@ -52,13 +54,13 @@ function debugDir(basePath: string): string {
   return join(gsdRoot(basePath), "debug");
 }
 
-function listActivityLogs(basePath: string): LogEntry[] {
+function listActivityLogs(basePath: string, names?: string[]): LogEntry[] {
   const dir = activityDir(basePath);
   if (!existsSync(dir)) return [];
 
   const entries: LogEntry[] = [];
   try {
-    for (const f of readdirSync(dir)) {
+    for (const f of names ?? readdirSync(dir)) {
       const unit = parseActivityFileName(f);
       if (!unit) continue;
 
@@ -78,13 +80,13 @@ function listActivityLogs(basePath: string): LogEntry[] {
   return entries.sort((a, b) => a.seq - b.seq);
 }
 
-function listDebugLogs(basePath: string): DebugLogEntry[] {
+function listDebugLogs(basePath: string, names?: string[]): DebugLogEntry[] {
   const dir = debugDir(basePath);
   if (!existsSync(dir)) return [];
 
   const entries: DebugLogEntry[] = [];
   try {
-    for (const f of readdirSync(dir)) {
+    for (const f of names ?? readdirSync(dir)) {
       if (!f.endsWith(".log")) continue;
       const filePath = join(dir, f);
       let stat;
@@ -252,7 +254,12 @@ export async function handleLogs(args: string, ctx: ExtensionCommandContext): Pr
 
   // /gsd logs clear
   if (subCmd === "clear") {
-    await handleLogsClear(basePath, ctx);
+    try {
+      await handleLogsClear(basePath, ctx);
+    } catch (error) {
+      if (!(error instanceof StatePathError)) throw error;
+      ctx.ui.notify(error.message, "error");
+    }
     return;
   }
 
@@ -715,36 +722,34 @@ async function handleLogsClear(basePath: string, ctx: ExtensionCommandContext): 
   let removedActivity = 0;
   let removedDebug = 0;
 
-  // Clear activity logs older than 7 days, keep the 5 most recent
-  const activities = listActivityLogs(basePath);
-  const keepRecent = activities.slice(-5);
-  const keepSeqs = new Set(keepRecent.map(e => e.seq));
-  const cutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;
-
-  for (const e of activities) {
-    if (keepSeqs.has(e.seq)) continue;
-    if (e.mtime.getTime() < cutoff) {
-      try {
-        unlinkSync(join(activityDir(basePath), e.filename));
-        removedActivity++;
-      } catch { /* ignore */ }
-    }
+  const root = gsdRoot(basePath);
+  const problems = new LogPathProblems();
+  const activity = logFileNames(root, "activity", problems);
+  const debug = logFileNames(root, "debug", problems);
+  const message = problems.message;
+  if (message) {
+    ctx.ui.notify(message, "error");
+    return;
   }
 
-  // Clear debug logs older than 3 days, keep latest 2
-  const debugLogs = listDebugLogs(basePath);
-  const keepDebug = debugLogs.slice(-2);
-  const keepDebugNames = new Set(keepDebug.map(d => d.filename));
+  // Check both sets before removing anything. Keep the latest five activity
+  // logs and two debug logs even when they are older than the cutoff.
+  const activities = listActivityLogs(basePath, activity);
+  const keepSeqs = new Set(activities.slice(-5).map(e => e.seq));
+  const cutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;
+  const activityFiles = activities
+    .filter(e => !keepSeqs.has(e.seq) && e.mtime.getTime() < cutoff)
+    .map(e => statePath(root, "entry", "activity", e.filename));
   const debugCutoff = Date.now() - 3 * 24 * 60 * 60 * 1000;
+  const debugFiles = listDebugLogs(basePath, debug).slice(0, -2)
+    .filter(d => d.mtime.getTime() < debugCutoff)
+    .map(d => statePath(root, "entry", "debug", d.filename));
 
-  for (const d of debugLogs) {
-    if (keepDebugNames.has(d.filename)) continue;
-    if (d.mtime.getTime() < debugCutoff) {
-      try {
-        unlinkSync(join(debugDir(basePath), d.filename));
-        removedDebug++;
-      } catch { /* ignore */ }
-    }
+  for (const file of activityFiles) {
+    try { unlinkSync(file); removedActivity++; } catch { /* ignore */ }
+  }
+  for (const file of debugFiles) {
+    try { unlinkSync(file); removedDebug++; } catch { /* ignore */ }
   }
 
   if (removedActivity === 0 && removedDebug === 0) {

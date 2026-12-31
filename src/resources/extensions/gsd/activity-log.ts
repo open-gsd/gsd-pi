@@ -10,7 +10,8 @@
 
 import { writeSync, mkdirSync, readdirSync, unlinkSync, statSync, openSync, closeSync, constants } from "node:fs";
 import { createHash } from "node:crypto";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
+import { statePath } from "./safe-path.js";
 import { GSDError, GSD_IO_ERROR } from "./errors.js";
 
 const SEQ_PREFIX_RE = /^(\d+)-/;
@@ -119,7 +120,7 @@ export function saveActivityLog(
 
     // Use lightweight fingerprint instead of serializing all entries (#611)
     key = snapshotKey(unitType, unitId, entries);
-    const activityDir = join(gsdRoot(basePath), "activity");
+    const activityDir = statePath(gsdRoot(basePath), "directory", "activity");
     mkdirSync(activityDir, { recursive: true });
 
     const stem = unitFileStem(unitType, unitId);
@@ -181,23 +182,24 @@ export function saveActivityLog(
 }
 
 export function pruneActivityLogs(activityDir: string, retentionDays: number): void {
-  try {
-    const files = readdirSync(activityDir);
-    const entries: { seq: number; filePath: string }[] = [];
-    for (const f of files) {
-      const match = f.match(SEQ_PREFIX_RE);
-      if (match) entries.push({ seq: parseInt(match[1], 10), filePath: join(activityDir, f) });
-    }
-    if (entries.length === 0) return;
-    const maxSeq = Math.max(...entries.map(e => e.seq));
-    const cutoff = Date.now() - retentionDays * 86_400_000;
-    for (const entry of entries) {
-      if (entry.seq === maxSeq) continue;  // always preserve highest-seq
-      if (retentionDays === 0) { try { unlinkSync(entry.filePath); } catch { /* skip */ } continue; }
-      try {
-        const mtime = statSync(entry.filePath).mtimeMs;
-        if (Math.floor(mtime) <= cutoff) unlinkSync(entry.filePath);
-      } catch { /* file vanished or stat failed — skip */ }
-    }
-  } catch { /* empty dir or readdirSync failure — skip */ }
+  const root = dirname(activityDir);
+  const folder = basename(activityDir);
+  const dir = statePath(root, "directory", folder);
+  let files: string[];
+  try { files = readdirSync(dir); } catch { return; }
+  const entries: { seq: number; file: string }[] = [];
+  for (const file of files) {
+    const match = file.match(SEQ_PREFIX_RE);
+    if (match) entries.push({ seq: parseInt(match[1], 10), file });
+  }
+  if (entries.length === 0) return;
+  const maxSeq = Math.max(...entries.map(e => e.seq));
+  const cutoff = Date.now() - retentionDays * 86_400_000;
+  for (const entry of entries) {
+    if (entry.seq === maxSeq) continue;  // always preserve highest-seq
+    const file = statePath(root, "entry", folder, entry.file);
+    try {
+      if (retentionDays === 0 || Math.floor(statSync(file).mtimeMs) <= cutoff) unlinkSync(file);
+    } catch { /* file vanished or stat failed — skip */ }
+  }
 }

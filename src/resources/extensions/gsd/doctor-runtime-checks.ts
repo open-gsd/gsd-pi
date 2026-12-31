@@ -4,6 +4,7 @@ import { basename, dirname, join } from "node:path";
 import type { DoctorIssue, DoctorIssueCode } from "./doctor-types.js";
 import { removeLockDirectory } from "./session-lock.js";
 import { cleanNumberedGsdVariants } from "./repo-identity.js";
+import { logFileNames, LogPathProblems } from "./log-paths.js";
 import { statePath, StatePathError } from "./safe-path.js";
 import { milestonesDir, gsdRoot } from "./paths.js";
 import { deriveState, invalidateStateCache, isGhostMilestone, isReusableGhostMilestone } from "./state.js";
@@ -635,9 +636,17 @@ export async function checkRuntimeHealth(
 
   // ── Activity log bloat ────────────────────────────────────────────────
   try {
-    const activityDir = join(root, "activity");
-    if (existsSync(activityDir)) {
-      const files = readdirSync(activityDir);
+    function checkLogs(folder: "activity" | "debug"): string[] {
+      const problems = new LogPathProblems();
+      const names = logFileNames(root, folder, problems);
+      const message = problems.message;
+      if (message) reportStateProblem(new StatePathError(message));
+      return names;
+    }
+    checkLogs("debug");
+    const files = checkLogs("activity");
+    if (files.length) {
+      const activityDir = join(root, "activity");
       let totalSize = 0;
       for (const f of files) {
         try {
@@ -669,8 +678,8 @@ export async function checkRuntimeHealth(
         }
       }
     }
-  } catch {
-    // Non-fatal — activity log check failed
+  } catch (error) {
+    reportStateProblem(error);
   }
 
   // ── STATE.md health ───────────────────────────────────────────────────
