@@ -59,7 +59,7 @@ planning_depth: deep
 
 ### Project trust
 
-A project can bring its own GSD files: settings, extensions, agents, skills, prompts, themes, system prompt files in `.gsd/`, and a `git.worktree_post_create` hook. A bare Git repository that you start GSD in counts too. They can run programs on your computer, so GSD uses them only after you say yes.
+A project can bring its own GSD files: settings, extensions, agents, skills, prompts, workflow files, rules, themes, system prompt files in `.gsd/`, and a `git.worktree_post_create` hook. A bare Git repository that you start GSD in counts too. They can run programs on your computer, so GSD uses them only after you say yes.
 
 When you start `gsd` in a terminal in such a project, it asks once:
 
@@ -82,6 +82,9 @@ GSD also asks when your provider is Claude Code, Cursor, Gemini CLI or Antigravi
 - Until you say yes, GSD starts Git with `core.fsmonitor=false`. When you start GSD inside a bare Git repository, it also sets `safe.bareRepository=explicit`, so Git does not use that repository. Both settings also count for the Git commands that you or the model run in the session. A yes for the project files that GSD has at its start removes both settings; your own `GIT_CONFIG_*` entries stay as they are. Git older than 2.31 ignores both settings, older than 2.38 the second one.
 - Git itself runs the hooks and filters of a repository, for example Git LFS. The answer does not change that.
 - `PREFERENCES.md` of a project needs no answer, except for its `git.worktree_post_create` hook, the skills that it names, its check commands, and `experimental.rtk: true`.
+- Workflow files of a project need the project's yes: the YAML and Markdown files directly in `.gsd/workflows/` and `.gsd/workflow-defs/`. Without it, `/gsd workflow` and `/gsd start` use the workflows of GSD and your own ([Custom Workflows](./commands.md#custom-workflows)).
+- Rules in `.gsd/rules` need your yes for the project's files. Without it, GSD uses your own rules in `~/.gsd/agent/rules`. When you start GSD in your home folder, rules in `~/.gsd/rules` load without a question and take precedence over rules of the same name in `~/.gsd/agent/rules`. A project below your home folder still needs your yes for project rules. GSD uses the saved prompt of `/gsd forensics` on a follow-up only with that yes, or when the same run of GSD wrote it.
+- In a project inside another repository, GSD makes a branch for a workflow or a quick task, and merges a quick task by itself, only with a yes for the project. Without it, GSD works on the current branch, and an open quick task stays open until you give the yes or merge it.
 - Auto mode and workflows run check commands only in a project with a yes ([Commands Need Your Yes](./auto-mode.md#commands-need-your-yes)).
 
 ### Invalid or malformed preferences

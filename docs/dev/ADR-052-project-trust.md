@@ -9,8 +9,8 @@
 
 ## Context
 
-A project can bring its own setup: settings, extensions, agents, skills, prompts, themes,
-system prompt files, a worktree hook, MCP servers and check commands. GSD also starts other
+A project can bring its own setup: settings, extensions, agents, skills, prompts, workflow
+files, rules, themes, system prompt files, a worktree hook, MCP servers and check commands. GSD also starts other
 agent programs, which read the files of a project by themselves. The user decides which
 projects may bring their own setup.
 
@@ -68,6 +68,12 @@ The command root does not change in a process. When a folder becomes a project o
 during a session, GSD asks nothing and runs no check command there until it is started there
 again.
 
+One place gives the command root and its answer: `commandsDecision` in `project-trust.ts`. The
+start of auto mode, every runner of a check command, the texts of a refusal and `/trust` use it.
+It gives the same result for the project and for any folder in it. The answer for the files never
+takes the place of an answer for the commands, and a yes for commands is saved only for the
+command root that the question named.
+
 **Where the answer is.** Saved answers are in `agent/trust.json` in the home of GSD, by
 default `~/.gsd`. Only the lasting answers of the two questions and `/trust` write there. A
 saved yes counts for the exact path, a saved no also in another letter case. A later change
@@ -80,6 +86,9 @@ provider is one of the external programs below. Enter means no there, and the no
 question for the commands comes when auto mode, a parallel start, a workflow with a
 `shell-command` check or a check of the doctor needs a yes and there is no answer. Enter means
 no there too, but it saves nothing, and GSD asks again next time.
+
+The doctor and recovery pages in the browser use the web host’s flag or the saved answer for
+the project, so a one-run yes in a separate session does not reach their checks.
 
 **The kinds of yes**
 
@@ -99,34 +108,70 @@ Git config. `gsd headless new-milestone` also allows the brief that it has just 
 is no automatic yes when a folder above has a `.git`, when the user's global preferences set
 `workspace` or at least one entry in `verification_commands`, or when GSD cannot use them.
 
+**Which files need a yes.** A project file needs the yes when GSD takes from it what GSD does or
+what a command of the user means: settings, code, definitions, prompts, templates and rules. A
+file with content that the model works on needs none: plans, knowledge, `AGENTS.md`,
+`AGENTS.override.md` and `CLAUDE.md`. GSD checks a path that it takes from a file, and runs a
+command from it only with the yes for commands.
+
+**Workflow files of a project need the project's yes.** They are the YAML and Markdown files
+directly in `.gsd/workflows` and `.gsd/workflow-defs`. Without a yes for the files, `/gsd workflow`
+and `/gsd start` use the workflows of GSD and the user's own. When only the project has a workflow
+of that name, `/gsd workflow <name>` starts nothing and says so. Other content of `.gsd/workflows`,
+such as the artifact folders that GSD makes there, does not count as a file that needs a yes. In
+the home folder of the user, these folders hold the user's own workflows.
+
+**A stored run needs the same.** A YAML run keeps the definition that it started with. With a yes
+for the files, the run goes on. No step of it runs after a no, or when the saved answers cannot
+be read. Otherwise it goes on when its definition is what the workflow of GSD, or the user's own,
+gives now with the parameters of the run. The answer at the creation of the run does not count.
+GSD imports a run folder of an older release only with a yes for the files, and checks its
+definition first.
+
+**Artifact folders stay inside the project.** This is so for each workflow with an `artifact_dir`,
+of every source, with and without a yes. The value is a relative path without `..`, and the folder
+is in the project after GSD follows the links in its path. For a path below `.gsd/`, the folder
+that `.gsd` leads to counts as part of the project. GSD checks this again directly before it makes
+the folder. In the same way, the files that a workflow step names stay inside the folder of its
+run.
+
+**Rules and the forensics prompt.** Rules in `.gsd/rules` need the yes for the files. Without it,
+GSD uses the user's own rules in `~/.gsd/agent/rules`. At a start in the home folder,
+`~/.gsd/rules` holds the user's own rules too. They load without a question and take precedence
+over rules of the same name in `~/.gsd/agent/rules`. A project below the home folder still needs
+its yes. `/gsd forensics` saves its prompt for a follow-up in `.gsd/runtime`. GSD uses the saved
+prompt with that yes, or when the same process wrote it. GSD writes this file itself, so the
+question at the start does not name it.
+
 **What a no stops.** A no is a saved no, `--no-approve`, or `never` without a saved answer.
 
 - The files listed above, and the entries of `PREFERENCES.md` that name a worktree hook,
   skills, check commands or `experimental.rtk`.
-- Auto mode, and the build and test checks of the doctor.
+- Auto mode, `/gsd run-hook`, and these checks of the doctor: build, test and Git remote.
 - YAML workflows that GSD runs step by step (`yaml-step`), also those without a
-  `shell-command` check.
+  `shell-command` check. This is so for workflows of every source.
 - The MCP servers from `.mcp.json` and `.gsd/mcp.json`, also approved ones. The approvals
   stay saved and count again after a yes.
 
-A `oneshot` or `markdown-phase` workflow that a user starts with `/gsd workflow <name>` or
-`/gsd start` gives the model a prompt, and GSD runs no check command for it. It starts without a
-yes, also after a no, and also when its file is in the project.
+A `oneshot` or `markdown-phase` workflow of GSD, or one of the user's own, gives the model a
+prompt, and GSD runs no check command for it. It starts without a yes, also after a no.
 
 **Without an answer**, the files are skipped too. What needs a yes for commands, and does not
-get the automatic one, asks in a terminal and does not start elsewhere. A workflow without a
-`shell-command` check runs, and an MCP server that the user approved works.
+get the automatic one, asks in a terminal and does not start elsewhere. A workflow of GSD, or one
+of the user's own, without a `shell-command` check runs, and an MCP server that the user approved
+works.
 
 **When the saved answers cannot be read** and the run has no flag, GSD skips the files. It
 starts neither auto mode nor a `yaml-step` workflow, and asks no question, also in a terminal. A
 start after the repair of the file reads it again. This state is not a no, so approved MCP
 servers still work.
 
-**What works without a yes.** Sessions with the user's own settings, extensions, agents and
-skills; `gsd headless status` and `query`; the other entries of `PREFERENCES.md`; `AGENTS.md`
-and `CLAUDE.md`; the MCP servers that GSD sets up itself. The user's own MCP servers work in
-GSD's own MCP client. GSD does not write `.mcp.json` or `.claude/settings.local.json` without a
-yes for the files, except for `/gsd mcp init`.
+**What works without a yes.** Sessions with the user's own settings, extensions, agents, skills
+and rules; the `oneshot` and `markdown-phase` workflows of GSD and the user's own; `gsd headless
+status` and `query`; the other entries of `PREFERENCES.md`; `AGENTS.md`, `AGENTS.override.md`,
+`CLAUDE.md`, `KNOWLEDGE.md` and `CODEBASE.md`; the MCP servers that GSD sets up itself. The
+user's own MCP servers work in GSD's own MCP client. GSD does not write `.mcp.json` or
+`.claude/settings.local.json` without a yes for the files, except for `/gsd mcp init`.
 
 **MCP approvals stay separate.** A yes for the project approves no server. Each `stdio`
 server that the user or the project configures, and each HTTP server from a project file, has
@@ -163,6 +208,26 @@ project has a yes.
 **Git.** GSD sets `core.fsmonitor=false` for itself and its children. In a bare repository, or
 when GSD cannot tell, it also sets `safe.bareRepository=explicit`. Only a yes for the files at
 the start ends this.
+
+With `git.isolation` set to `branch` or `worktree`, GSD commits the changed files and makes a
+branch for a workflow of `/gsd start`, for a `markdown-phase` workflow and for a quick task. These
+steps work on the whole checkout, and an answer covers one project folder. So without a yes for the
+files, GSD takes them only when the project is the root of its checkout. A worktree that GSD made
+is a checkout of its own. In a project inside another repository, without the yes, GSD works on the
+current branch and says so.
+
+The same rule, with the same exception for the root of a checkout, holds when GSD closes a quick
+task by itself. In a project inside another repository, without the yes, it commits and merges
+nothing, keeps the task, and says how to finish it. The answer at that moment counts, not the one
+at the start of the task. The user may ask for the merge without a yes. It can still stop, for
+example at staged changes or a conflict.
+
+**The brief of a new milestone.** `gsd headless new-milestone` writes the brief into `.gsd/` and
+puts the SHA-256 of those bytes first in the command. The session uses the first hash. A person
+can also type the flag with the matching hash of those exact bytes. A project file alone cannot
+supply the command argument. Without a hash the session opens normal entry and leaves the file
+alone. With a hash it checks the brief before applying `--deep`. A missing or changed brief
+ends the run with exit code `1`.
 
 **Runs that cannot ask.** They skip the files. A session that skips some names them in one
 text (`project-notice.ts`), which can also say which model it uses. In headless mode, a
@@ -207,6 +272,7 @@ where auto mode itself may start. The two kinds of refusal contain fixed text fr
   default resource loader that has one. Without both, the session does not use the settings of
   the project.
 - New code asks first: `isProjectTrusted()` before it uses a project file that needs a yes,
+  `projectWorkflowDirs()` for the folders with workflow files of the project,
   `project-commands.ts` before it runs a command, and `projectRefusal()` before it uses an MCP
   server from a project file.
 - Hooks and filters that Git itself runs are outside this decision.

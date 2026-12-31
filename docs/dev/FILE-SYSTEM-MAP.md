@@ -512,6 +512,7 @@
 | gsd/doctor.ts | Doctor/Diagnostics | Health check and system diagnostics |
 | gsd/doctor-checks.ts | Doctor/Diagnostics | Individual diagnostic checks |
 | gsd/doctor-providers.ts | Doctor/Diagnostics | Diagnostic data source providers |
+| gsd/doctor-web.ts | Doctor/Diagnostics, Web Mode, Permissions | Runs the doctor for a browser page with the answer of the web host or the saved answer |
 | gsd/doctor-format.ts | Doctor/Diagnostics | Diagnostic output formatting |
 | gsd/state.ts | State Machine | State derivation compatibility barrel plus legacy markdown fallback helper |
 | gsd/state/derive/index.ts | State Machine | DB-backed deriveState orchestrator and cache integration |
@@ -584,6 +585,8 @@
 | gsd/preference-models.ts | Config, Model System | Model preference configuration |
 | gsd/project-commands.ts | Permissions, Auto Engine | Decides whether check commands may run in a project |
 | gsd/project-commands-start.ts | Permissions, Auto Engine | Lists the check commands, asks the user, and gives the automatic yes for an empty project |
+| gsd/workflow-definition-files.ts | Permissions, GSD Workflow | Which files in a folder are workflow definitions |
+| gsd/task-branch.ts | Permissions, GSD Workflow | Decides whether GSD makes the commit and the branch for a workflow or a quick task, and merges a quick task by itself |
 | gsd/worker-project-notice.ts | Permissions, Auto Engine | Tells a parent session which project files its workers skipped |
 | gsd/npm-registry-check.ts | Extensions, Skills | Compares the npm registry of the project with the one of the user before an install |
 | gsd/preferences-skills.ts | Config, Skills | Skill preference configuration |

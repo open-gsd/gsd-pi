@@ -60,7 +60,7 @@
 
 Quick-task right-sizing flags are composable. Use `--discuss` to surface design choices before planning, `--research` to investigate approaches first, and `--validate` to add plan checking and independent post-execution verification. Passing all three is equivalent to `--full`; passing none preserves the lightweight quick-task flow.
 
-With `git.isolation` set to `branch` or `worktree`, a quick task runs on its own `gsd/quick/*` branch. Only the session that owns it merges that branch by itself, at the end of the turn, also after you reload or resume that session. Every other session changes nothing: it tells you once which quick task is open and what to do, and it cannot start a second one (`gsd headless quick` exits with code 10).
+With `git.isolation` set to `branch` or `worktree`, a quick task runs on its own `gsd/quick/*` branch. Only the session that owns it merges that branch by itself, at the end of the turn, also after you reload or resume that session. Every other session changes nothing: it tells you once which quick task is open and what to do, and it cannot start a second one (`gsd headless quick` exits with code 10). In a project inside another repository, GSD makes a branch for a workflow or a quick task only with a [yes for the project](./configuration.md#project-trust). Without it, GSD works on the current branch. GSD merges a quick task there by itself only with that yes too. Without it, the task stays open: give the yes and resume the session, or merge the task as described below.
 
 After a crash gsd does not merge the task by itself. When its session no longer runs, you can do one of the following:
 
@@ -135,7 +135,7 @@ After writing the file, GSD attempts to open it in a browser using the local pla
 | `/gsd db prune-quarantine` | Stop auto mode first. List copies in `.gsd/quarantine/projections/`. Save any edits you need before adding `--apply` to permanently delete those copies. |
 | `/gsd language <language\|off\|clear>` | Set or clear the global response language |
 
-Use `/gsd run-hook <hook-name> <unit-type> <unit-id>` to trigger a configured hook. Run `/gsd run-hook` without arguments for the supported unit types. The ID must match the selected type's scope: for example, `review complete-milestone M001`, `review plan-slice M001/S01`, or `review execute-task M001/S01/T01` after `/gsd run-hook`. Unique milestone IDs such as `M001-abc123` also work, including within slice and task IDs. Unsupported unit types are rejected with the supported-type list; an invalid ID reports the expected format for its type before the hook is triggered.
+Use `/gsd run-hook <hook-name> <unit-type> <unit-id>` to trigger a configured hook. The hook sends its prompt to the model. Run `/gsd run-hook` without arguments for the supported unit types. The ID must match the selected type's scope: for example, `review complete-milestone M001`, `review plan-slice M001/S01`, or `review execute-task M001/S01/T01` after `/gsd run-hook`. Unique milestone IDs such as `M001-abc123` also work, including within slice and task IDs. Unsupported unit types are rejected with the supported-type list; an invalid ID reports the expected format for its type before the hook is triggered. The command follows your [answer for the commands of the project](./auto-mode.md#commands-need-your-yes): a terminal asks when there is none, and a headless run without a yes ends with exit code `10`.
 
 The two `/gsd recover` forms serve different recovery domains. Use the no-argument command (and its `--preview`, `--application`, and related flags) only for the evidence-bound legacy markdown/database import flow. When auto mode reports a terminal Task recovery abort or a settled Task with a current `remediate` Recovery Action, repair the underlying defect and run `/gsd recover <recoveryActionId>`. GSD checks that the action is still eligible, prompts for a nonblank repair summary and concrete verification evidence, and authorizes exactly one fresh lineage-linked retry; it does not run that retry itself, so rerun `/gsd auto` after the command succeeds. Stale actions, duplicate authorizations, open blockers, and actions superseded by later Attempts remain rejected.
 
@@ -294,12 +294,17 @@ one of four execution modes:
 
 ### Discovery order (project > global > bundled)
 
-1. `.gsd/workflows/<name>.{yaml,md}` — project-local, checked into the repo.
+1. `.gsd/workflows/<name>.{yaml,md}` — project-local, checked into the repo. Needs the [yes for the project](./configuration.md#project-trust).
 2. `~/.gsd/workflows/<name>.{yaml,md}` — global, private to the machine.
 3. Bundled — ships with GSD (see the full list with `/gsd workflow`).
 
 Legacy `.gsd/workflow-defs/` YAML definitions are still picked up for
-backwards compatibility.
+backwards compatibility. They need the yes for the project too.
+
+Without a yes, `/gsd workflow` and `/gsd start` use the workflows of GSD and your
+own. When only the project has a workflow of that name, `/gsd workflow <name>`
+starts nothing and says how to give a yes. In headless mode the exit code is
+then `10`.
 
 ### Commands
 
@@ -309,7 +314,7 @@ backwards compatibility.
 | `/gsd workflow <name> [args]` | Run a plugin directly (resolved via precedence chain) |
 | `/gsd workflow info <name>` | Show plugin metadata — source, mode, phases, path |
 | `/gsd workflow new` | Create a new workflow definition (via the `create-workflow` skill) |
-| `/gsd workflow install <source>` | Install a plugin from `https://...`, `gist:<id>`, or `gh:owner/repo/path[@ref]` |
+| `/gsd workflow install <source>` | Install a plugin from `https://...`, `gist:<id>`, or `gh:owner/repo/path[@ref]`. With `--project` it needs the yes for the project, like `gsd install --local` |
 | `/gsd workflow uninstall <name>` | Remove an installed plugin and its provenance record |
 | `/gsd workflow run <name> [k=v]` | Run a YAML workflow. For a Markdown plugin use `/gsd workflow <name>`. |
 | `/gsd workflow list` | List YAML workflow runs (history) |
@@ -330,6 +335,18 @@ runs. Review its output, approve it with
 `/gsd workflow approve <name>/<timestamp> <step>`, and resume the run. The
 approval is stored with the run; the step does not run again. A step that
 failed a check cannot be approved: resume the run and the step runs again.
+
+No step of a stored run runs after a no for the project, or when GSD cannot read
+the saved answers. Otherwise a run continues when the project has a yes for its
+files, or when its definition is what the workflow of GSD, or your own file,
+gives now with the parameters of the run. A run with a `shell-command` check
+also needs the yes for the commands. GSD imports a run directory from an older
+release only with a yes for the project's files.
+
+In a workflow that uses `artifact_dir`, the folder stays inside the project: the value
+is a path relative to the project folder, without `..`, and links in it do not lead out
+of the project. For example, `.gsd/workflows/reviews/`. A `markdown-phase` workflow with
+another value does not start.
 
 ### Bundled plugins
 
@@ -894,6 +911,8 @@ echo "Build a CLI tool" | gsd headless new-milestone --context -
 **Session exit codes:** `0` = complete, `1` = refusal, error or timeout, `10` = blocked, `11` = cancelled.
 
 `auto`, `new-milestone --auto`, `parallel start` and workflows with shell checks need your yes for the commands of the project. Auto mode and a parallel start can start without one in a new, empty project, under [these conditions](./auto-mode.md#commands-need-your-yes). A folder that already holds the brief, such as `brief.md` above, is not empty. Without a yes they stop with `10` before the first model request and are not restarted. For a scheduled run or CI, put the flag before the command: `gsd --approve headless auto`. `--approve` is a yes for the whole project for this run, with its settings and extensions.
+
+`new-milestone` checks that the session reads the brief of this run. Otherwise it stops with exit code `1` and says `The brief of this run is missing or was changed. Start gsd headless new-milestone again.`
 
 With `--json` or `--output-format stream-json`, the session event stream ends with a
 `headless_result` object. Its `status` and `exitCode` are the authoritative
