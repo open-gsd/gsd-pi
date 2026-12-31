@@ -221,6 +221,7 @@ export function commandsQuestion(root: string, { commands, unreadable }: Project
     : "No check commands found.";
   return [
     `Run the check commands in this project?   ${plainText(root)}`,
+    ...(who === "The hook" ? ["The hook sends its prompt to the model."] : []),
     ...(shown.length > 0
       ? [`${who} runs them with your rights:`, ...shown.map(({ command, source }) => `  ${command.padEnd(width)}   ${source}`)]
       : unreadable ? [] : [none]),

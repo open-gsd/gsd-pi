@@ -3,10 +3,17 @@
 
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
+import { PROJECT_YES_REFUSAL } from "@opengsd/contracts";
+
+import { commandsTrust, decideProjectTrust } from "../../../shared/project-trust.ts";
+import { COMMANDS_ONCE } from "../project-commands-start.ts";
+import { projectYesMissingText } from "../project-commands.ts";
+import { approvedProject } from "./helpers/approved-project.ts";
 import { handleRunHook, validateRunHookUnitId } from "../commands-handlers.ts";
 import { getActiveHook, resetHookState } from "../post-unit-hooks.ts";
 
@@ -102,6 +109,9 @@ describe("handleRunHook", () => {
   const HOOK_TRIGGERED = new Error("hook triggered — stop before dispatch");
 
   function setupHookProject(t: any): { ctx: any; notifications: Notification[] } {
+    const shared = globalThis as Record<symbol, unknown>;
+    delete shared[Symbol.for("gsd.projectCommandsRoot")];
+    (shared[Symbol.for("gsd.projectTrust")] as Map<string, unknown>).clear();
     const prevCwd = process.cwd();
     const prevHome = process.env.GSD_HOME;
     const project = mkdtempSync(join(tmpdir(), "gsd-run-hook-"));
@@ -158,6 +168,7 @@ describe("handleRunHook", () => {
   async function assertHookTriggered(t: any, args: string): Promise<void> {
     const [, unitType, unitId] = args.split(" ");
     const { ctx, notifications } = setupHookProject(t);
+    approvedProject(process.cwd());
     await assert.rejects(handleRunHook(args, ctx, {} as any), HOOK_TRIGGERED);
     assert.deepEqual(notifications, [
       { message: `Manually triggering hook: review for ${unitType} ${unitId}`, level: "info" },
@@ -167,6 +178,92 @@ describe("handleRunHook", () => {
     assert.equal(active?.triggerUnitType, unitType);
     assert.equal(active?.triggerUnitId, unitId);
   }
+
+  for (const flag of [undefined, false]) {
+    test(`a noninteractive hook leaves state unchanged with ${flag === false ? "a no" : "no answer"}`, async (t) => {
+      const { ctx, notifications } = setupHookProject(t);
+      const folder = process.cwd();
+      decideProjectTrust({ folder, agentDir: join(process.env.GSD_HOME!, "agent"), flag });
+      ctx.newSession = t.mock.fn();
+      await handleRunHook("review plan-slice M001/S01", ctx, {} as any).catch(error => {
+        if (error !== HOOK_TRIGGERED) throw error;
+      });
+      assert.equal(getActiveHook(), null, "a refusal leaves the hook inactive");
+      assert.equal(ctx.newSession.mock.callCount(), 0);
+      assert.deepEqual(notifications, [{ message: projectYesMissingText(folder), level: "error" }]);
+    });
+  }
+
+  /** Runs a hook of the user in `start`, below a checkout with a project. `app` has a `.gsd` of its own. */
+  async function runInCheckout(t: any, start: string, options: { answers?: (repo: string, app: string) => object; flag?: true; initialized?: boolean }) {
+    const { ctx, notifications } = setupHookProject(t);
+    const home = process.env.GSD_HOME!;
+    const repo = realpathSync.native(process.cwd());
+    const app = join(repo, "app");
+    const preferences = join(repo, ".gsd", "PREFERENCES.md");
+    execFileSync("git", ["init", "-q"], { cwd: repo });
+    for (const folder of [join(app, ".gsd"), join(app, "src"), join(home, "agent")]) mkdirSync(folder, { recursive: true });
+    renameSync(preferences, join(home, "PREFERENCES.md"));
+    writeFileSync(preferences, "---\nversion: 1\n---\n");
+    if (options.initialized) writeFileSync(join(app, ".gsd", "PREFERENCES.md"), "---\nversion: 1\n---\n");
+    writeFileSync(join(home, "agent", "trust.json"), JSON.stringify(options.answers?.(repo, app) ?? {}));
+    process.chdir(join(repo, start));
+    decideProjectTrust({ folder: process.cwd(), agentDir: join(home, "agent"), flag: options.flag });
+    ctx.newSession = t.mock.fn();
+    await handleRunHook("review plan-slice M001/S01", ctx, {} as any).catch(error => {
+      if (error !== HOOK_TRIGGERED) throw error;
+    });
+    return { repo, app, notifications, sessions: ctx.newSession.mock.callCount() };
+  }
+
+  function assertHookRefused({ notifications, sessions }: Awaited<ReturnType<typeof runInCheckout>>, folder: string): void {
+    assert.equal(getActiveHook(), null, "a refusal leaves the hook inactive");
+    assert.equal(sessions, 0);
+    assert.deepEqual(notifications.map(({ level }) => level), ["error"]);
+    assert.ok(notifications[0]!.message.startsWith(`${PROJECT_YES_REFUSAL} Folder: ${folder}. `), notifications[0]!.message);
+  }
+
+  test("a hook in a subfolder follows a saved no for the checkout, also with a yes for the subfolder", async (t) => {
+    const result = await runInCheckout(t, "app", { answers: (repo, app) => ({ [repo]: false, [app]: true }) });
+    assertHookRefused(result, result.repo);
+  });
+
+  test("a hook does not start when the commands belong to another project than the yes for this run", async (t) => {
+    const result = await runInCheckout(t, join("app", "src"), { flag: true, initialized: true });
+    assertHookRefused(result, result.app);
+  });
+
+  test("a hook in a subfolder follows a saved yes for the checkout", async (t) => {
+    await runInCheckout(t, "app", { answers: (repo) => ({ [repo]: true }) });
+    assert.equal(getActiveHook()?.hookName, "review");
+  });
+
+  test("the hook asks for the commands and follows a yes for this run", async (t) => {
+    const { ctx } = setupHookProject(t);
+    const folder = process.cwd();
+    writeFileSync(join(folder, "package.json"), JSON.stringify({ scripts: { test: "node test.js" } }));
+    decideProjectTrust({ folder, agentDir: join(process.env.GSD_HOME!, "agent") });
+    ctx.isLocalInteractiveDesktop = true;
+    ctx.ui.select = t.mock.fn(async () => COMMANDS_ONCE);
+    await assert.rejects(handleRunHook("review plan-slice M001/S01", ctx, {} as any), HOOK_TRIGGERED);
+    assert.equal(ctx.ui.select.mock.callCount(), 1);
+    assert.match(ctx.ui.select.mock.calls[0].arguments[0], /The hook sends its prompt to the model\./);
+    assert.match(ctx.ui.select.mock.calls[0].arguments[0], /The hook runs them with your rights/);
+    assert.equal(commandsTrust(folder)?.trusted, true);
+  });
+
+  test("an empty project runs a user hook with the automatic yes and no question", async (t) => {
+    const { ctx } = setupHookProject(t);
+    const folder = process.cwd();
+    const home = process.env.GSD_HOME!;
+    renameSync(join(folder, ".gsd", "PREFERENCES.md"), join(home, "PREFERENCES.md"));
+    decideProjectTrust({ folder, agentDir: join(home, "agent") });
+    ctx.isLocalInteractiveDesktop = true;
+    ctx.ui.select = t.mock.fn();
+    await assert.rejects(handleRunHook("review plan-slice M001/S01", ctx, {} as any), HOOK_TRIGGERED);
+    assert.equal(commandsTrust(folder)?.source, "empty");
+    assert.equal(ctx.ui.select.mock.callCount(), 0);
+  });
 
   test("triggers a milestone-scoped hook for a milestone ID", async (t) => {
     await assertHookTriggered(t, "review complete-milestone M001");

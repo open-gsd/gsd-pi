@@ -132,6 +132,16 @@ function plan({ root }: Setup, verify: string): void {
 }
 
 const preferences = (lines: string[]) => `---\nversion: 1\n${lines.join('\n')}\n---\n`
+
+test('headless run-hook reports a refusal before a session starts', async (t) => {
+  const project = await setup(t)
+  project.write(join(project.root, '.gsd', 'PREFERENCES.md'), preferences([
+    'post_unit_hooks:', '  - name: review', '    after: [plan-slice]', '    prompt: Review {milestoneId}',
+  ]))
+  const result = await project.run(['--no-approve', 'headless', 'run-hook', 'review', 'plan-slice', 'M001/S01', '--max-restarts', '0', '--timeout', '15000'])
+  assertRefused(project, result, '--no-approve was given for this run.')
+})
+
 const globalCommand = preferences(['verification_commands:', '  - node mark.cjs'])
 
 /** Each place that can name a check command. */
