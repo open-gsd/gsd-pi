@@ -42,7 +42,10 @@ projects (the web interface, the MCP server package, the daemon) leaves the deci
 sessions that it starts.
 
 **Files and commands can have two roots.** GSD fixes the project for check commands, the command
-root, at its start. Inside a Git checkout it is the nearest initialized GSD project: a folder
+root, at its start. GSD takes the real path of the folder first, so a link or a mapped drive
+gives the same project as the folder itself. A worktree that GSD made belongs to its project.
+
+Inside a Git checkout the command root is the nearest initialized GSD project: a folder
 whose `.gsd` has `gsd.db`, `PREFERENCES.md` or, in the older spelling, `preferences.md`. When
 there is none up to the root of the checkout, it is that root. The folder that holds the home
 of GSD does not count for a start below it. Outside Git, the command root is the folder of the
@@ -70,9 +73,9 @@ again.
 
 One place gives the command root and its answer: `commandsDecision` in `project-trust.ts`. The
 start of auto mode, every runner of a check command, the texts of a refusal and `/trust` use it.
-It gives the same result for the project and for any folder in it. The answer for the files never
-takes the place of an answer for the commands, and a yes for commands is saved only for the
-command root that the question named.
+It gives the same result for the project and for any folder in it. Each caller passes the folder in
+which it works. The answer for the files never takes the place of an answer for the commands, and a
+yes for commands is saved only for the command root that the question named.
 
 **Where the answer is.** Saved answers are in `agent/trust.json` in the home of GSD, by
 default `~/.gsd`. Only the lasting answers of the two questions and `/trust` write there. A
@@ -235,6 +238,19 @@ refused start of auto mode ends before the first model request with exit code `1
 refused turn of an external program the code is normally `1`, also in a new, empty folder,
 where auto mode itself may start. The two kinds of refusal contain fixed text from
 `packages/contracts`, so the hosts know them.
+
+## Limits
+
+- An answer belongs to a path. When other content takes the place of a project at the same path,
+  the answer still counts.
+- The user's own computer is trusted input: the environment, links and mapped drives, the state
+  folder of GSD, the saved answers and the flags.
+- A project with a yes can name other folders for its work, for example in `workspace` or in its
+  stored state. Its yes covers what it starts there, within the checks of this decision.
+- A yes for a folder also covers agents in `.gsd/agents` and `.pi/agents` of the folders above it,
+  and skills in `.agents/skills` up to the root of its checkout.
+- When GSD cannot find the real path of a folder, it runs no check command there.
+- The search for the root of a checkout ends after 30 levels.
 
 ## Alternatives considered
 

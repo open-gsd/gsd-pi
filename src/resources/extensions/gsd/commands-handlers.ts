@@ -649,8 +649,8 @@ Examples:
   }
 
   const { allowProjectCommands } = await import("./project-commands-start.js");
-  // The commands of a subfolder belong to its checkout. The hook itself works in the current folder.
-  if (!await allowProjectCommands(ctx, projectRoot(), { who: "The hook" })) return;
+  // The hook works in this folder. GSD finds the project of its commands from it.
+  if (!await allowProjectCommands(ctx, basePath, { who: "The hook" })) return;
 
   // Trigger the hook manually
   const hookUnit = triggerHookManually(hookName, unitType, unitId, basePath);

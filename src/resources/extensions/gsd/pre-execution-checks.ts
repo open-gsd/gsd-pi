@@ -1386,7 +1386,7 @@ export async function runPreExecutionChecks(
   allChecks.push(...pathChecks, ...contractChecks, ...verificationChecks);
 
   // Run async package checks
-  const packageChecks = await checkPackageExistence(tasks, context?.canonicalProjectRoot ?? basePath);
+  const packageChecks = await checkPackageExistence(tasks, basePath);
   allChecks.push(...packageChecks);
 
   const durationMs = Date.now() - startTime;

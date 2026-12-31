@@ -32,7 +32,8 @@
  *   as the folder that it copies.
  * - `gsdRoot()` looks at the path as it is written and keeps its first answer per
  *   folder. So pass every folder exactly as the start or GSD's own code has it.
- *   This module passes it on unchanged, and compares only real paths.
+ *   For the files this module passes it on unchanged, and compares only real paths.
+ *   For the commands it takes the real path first. No variable names a project there.
  * - Without such a root there is no decision (`source: 'none'`): no saved answer
  *   and no `--approve` counts. Git settings and environment variables never give
  *   the yes of a project.
@@ -43,7 +44,8 @@ import { ProjectTrustStore } from '@gsd/pi-coding-agent/core/trust-manager.js'
 import { resolvePath } from '@gsd/pi-coding-agent/utils/paths.js'
 import { gsdHome } from '../extensions/gsd/gsd-home.js'
 import { gsdRoot, withFreshGsdRoot } from '../extensions/gsd/paths.js'
-import { resolveWorktreeOwningProjectRoot, resolveWorktreeProjectRoot, worktreeRootFromWorktreePath } from '../extensions/gsd/worktree-root.js'
+import { worktreesDirs } from '../extensions/gsd/worktree-placement.js'
+import { resolveWorktreeOwningProjectRoot, worktreeRootFromWorktreePath } from '../extensions/gsd/worktree-root.js'
 
 export interface ProjectTrust {
   /** The project. Without a root for the start folder, the start folder itself. */
@@ -356,7 +358,7 @@ function belongsTo(folder: string, root: string): boolean {
 
 /**
  * In a checkout, the project for check commands is the nearest initialized one, else the
- * root of the checkout (`resolveWorktreeProjectRoot`). When it is not the root of the start
+ * root of the checkout (`commandsRootNow`). When it is not the root of the start
  * but contains that root in the same checkout, decide for it now, together with the start:
  * a flag of this run counts there too, else its own saved answer, else the answer of the
  * start, but not an automatic yes. A yes is for commands only. When it is another project
@@ -379,9 +381,33 @@ function forCommands(root: string, first: ProjectTrust): ProjectTrust {
   return first.trusted ? { root, trusted: true, source: 'run', commandsOnly: true, ...answerOf } : { ...first, root, ...answerOf }
 }
 
-/** The root in which a command in `folder` would run now. Keeps nothing of this look: GSD looks there again. */
+/**
+ * The worktree with `folder`, a real path, when it lies in a worktree folder of the start project
+ * and Git lists it there. The path alone does not show this when the state folder is a link.
+ */
+function ownWorktree(folder: string): string | null {
+  const project = start[commandsRootKey]
+  if (!project) return null
+  let checkout = project
+  while (!existsSync(join(checkout, '.git')) && dirname(checkout) !== checkout) checkout = dirname(checkout)
+  for (const container of worktreesDirs(project).map(realPath)) {
+    const way = relative(container, folder)
+    const [name] = way.split(sep)
+    if (!name || name === '..' || isAbsolute(way)) continue
+    if (repositoryListsWorktree(checkout, join(container, name))) return join(container, name)
+  }
+  return null
+}
+
+/**
+ * The root in which a command in `folder` would run now, or null when `folder` has no real path.
+ * Keeps nothing of this look: GSD looks there again.
+ */
 function commandsRootNow(folder: string): string | null {
-  return withFreshGsdRoot(() => projectTrustRoot(resolveWorktreeProjectRoot(folder)))
+  const real = realPathOrNull(folder)
+  if (!real) return null
+  const own = ownWorktree(real)
+  return withFreshGsdRoot(() => projectTrustRoot(own ? start[commandsRootKey]! : resolveWorktreeOwningProjectRoot(real)))
 }
 
 /**

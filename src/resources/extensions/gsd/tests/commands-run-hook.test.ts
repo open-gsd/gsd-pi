@@ -14,6 +14,7 @@ import { commandsTrust, decideProjectTrust } from "../../../shared/project-trust
 import { COMMANDS_ONCE } from "../project-commands-start.ts";
 import { projectYesMissingText } from "../project-commands.ts";
 import { approvedProject } from "./helpers/approved-project.ts";
+import { startBesideOtherProject } from "./helpers/two-projects.ts";
 import { handleRunHook, validateRunHookUnitId } from "../commands-handlers.ts";
 import { getActiveHook, resetHookState } from "../post-unit-hooks.ts";
 
@@ -216,7 +217,7 @@ describe("handleRunHook", () => {
     return { repo, app, notifications, sessions: ctx.newSession.mock.callCount() };
   }
 
-  function assertHookRefused({ notifications, sessions }: Awaited<ReturnType<typeof runInCheckout>>, folder: string): void {
+  function assertHookRefused({ notifications, sessions }: { notifications: Notification[]; sessions: number }, folder: string): void {
     assert.equal(getActiveHook(), null, "a refusal leaves the hook inactive");
     assert.equal(sessions, 0);
     assert.deepEqual(notifications.map(({ level }) => level), ["error"]);
@@ -236,6 +237,20 @@ describe("handleRunHook", () => {
   test("a hook in a subfolder follows a saved yes for the checkout", async (t) => {
     await runInCheckout(t, "app", { answers: (repo) => ({ [repo]: true }) });
     assert.equal(getActiveHook()?.hookName, "review");
+  });
+
+  test("a hook in a worktree of another project does not follow the yes for the project of the start", async (t) => {
+    const { ctx, notifications } = setupHookProject(t);
+    const base = realpathSync.native(process.cwd());
+    const home = process.env.GSD_HOME!;
+    renameSync(join(base, ".gsd", "PREFERENCES.md"), join(home, "PREFERENCES.md"));
+    const { other, worktree } = startBesideOtherProject(t, base, {}, join(home, "agent"));
+    process.chdir(worktree);
+    ctx.newSession = t.mock.fn();
+    await handleRunHook("review plan-slice M001/S01", ctx, {} as any).catch(error => {
+      if (error !== HOOK_TRIGGERED) throw error;
+    });
+    assertHookRefused({ notifications, sessions: ctx.newSession.mock.callCount() }, other);
   });
 
   test("the hook asks for the commands and follows a yes for this run", async (t) => {

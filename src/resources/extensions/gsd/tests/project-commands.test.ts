@@ -17,10 +17,10 @@ import { _clearGsdRootCache } from "../paths.ts";
 import { setPlanningDepth } from "../planning-depth.ts";
 import { describeTrust, registerTrust } from "../commands-trust.ts";
 import { gitRemote } from "./helpers/git-remote.ts";
-import { startWithTwoProjects, type TwoProjects } from "./helpers/two-projects.ts";
+import { initializedProject, startBesideOtherProject, startWithAnswers, startWithTwoProjects, testGit, type TwoProjects } from "./helpers/two-projects.ts";
 import { checkEnvironmentHealth, runFullEnvironmentChecks, runSlowEnvironmentChecks } from "../doctor-environment.ts";
 import { closeDatabase, insertMilestone, insertSlice, insertTask, openDatabase } from "../gsd-db.ts";
-import { checkPackageExistence } from "../pre-execution-checks.ts";
+import { checkPackageExistence, runPreExecutionChecks } from "../pre-execution-checks.ts";
 import { handleDoctor } from "../commands-handlers.ts";
 import { startAuto } from "../auto.ts";
 import { autoSession } from "../auto-runtime-state.ts";
@@ -39,7 +39,7 @@ import type { TaskRow } from "../db-task-slice-rows.ts";
 import { probeAndCacheWorkflowMcp } from "../workflow-mcp-readiness-cache.ts";
 import { discoverCommands, runDependencyAudit, runVerificationGate, runVerificationGateForTargets } from "../verification-gate.ts";
 
-const variables = ["HOME", "USERPROFILE", "GSD_HOME", "GSD_CODING_AGENT_DIR", "GSD_NO_FROM_PARENT"];
+const variables = ["HOME", "USERPROFILE", "GSD_HOME", "GSD_CODING_AGENT_DIR", "GSD_NO_FROM_PARENT", "GSD_PROJECT_ROOT"];
 let base: string;
 let root: string;
 const cwd = process.cwd();
@@ -61,6 +61,7 @@ beforeEach(() => {
   const home = join(base, "home");
   Object.assign(process.env, { HOME: home, USERPROFILE: home, GSD_HOME: join(home, ".gsd"), GSD_CODING_AGENT_DIR: join(home, ".gsd", "agent") });
   delete process.env.GSD_NO_FROM_PARENT;
+  delete process.env.GSD_PROJECT_ROOT;
 });
 
 afterEach(() => {
@@ -887,6 +888,245 @@ describe("the answer for the commands is the same from the folder of the start a
       assert.deepEqual(commandsDecision(folder), commandsDecision(project));
       assert.equal(projectYesMissingText(folder), projectYesMissingText(project));
       assert.equal(mayRunProjectCommands(folder), allowed);
+    });
+  }
+});
+
+describe("a start through another path of the same folder", () => {
+  const link = (folder: string) => {
+    const path = join(base, "alias");
+    symlinkSync(folder, path, "junction");
+    return path;
+  };
+  const MARK = "node mark.cjs";
+
+  /** A free drive letter that stands for `folder`, or the reason why there is none. */
+  function drive(t: TestContext, folder: string): { path: string } | { reason: string } {
+    for (const letter of "ZYXWVUTSRQPONMLKJIHG") {
+      if (existsSync(`${letter}:\\`)) continue;
+      try {
+        execFileSync("subst", [`${letter}:`, folder], { stdio: "pipe" });
+      } catch {
+        continue;
+      }
+      t.after(() => {
+        process.chdir(cwd);
+        execFileSync("subst", [`${letter}:`, "/D"], { stdio: "pipe" });
+      });
+      return { path: `${letter}:\\` };
+    }
+    return { reason: "no drive letter is free" };
+  }
+
+  /** The files belong to `app`, the commands to `root`. The answers are saved for these folders. */
+  function assertBothProjects(folder: string, app: string, commandsAllowed: boolean): void {
+    assert.deepEqual(projectTrust(folder), { root: app, trusted: !commandsAllowed, source: "saved" });
+    assert.equal(isProjectTrusted(folder), !commandsAllowed);
+    const { root: commandsRoot, trust } = commandsDecision(folder);
+    assert.equal(commandsRoot, root);
+    assert.equal(trust?.root, root);
+    assert.equal(trust?.trusted, commandsAllowed);
+    assert.equal(trust?.source, "saved");
+    assert.equal(mayRunProjectCommands(folder), commandsAllowed);
+  }
+
+  for (const [kind, allowed] of [["outer no", false], ["inner no", true]] as const) {
+    test(`a link outside the checkout: ${allowed ? "a yes" : "a no"} for the checkout counts for the commands`, () => {
+      const { folder, app } = startWithTwoProjects(root, kind, link);
+      assert.equal(folder, join(base, "alias"));
+      assertBothProjects(folder, app, allowed);
+    });
+
+    test(`a mapped drive: ${allowed ? "a yes" : "a no"} for the checkout counts for the commands`, { skip: process.platform !== "win32" && "needs the drives of Windows" }, async (t) => {
+      const app = join(root, "app");
+      const marker = join(base, "marker");
+      write(join(app, "mark.cjs"), `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "ran")\n`);
+      write(join(app, "package.json"), { scripts: { build: MARK } });
+      const mapped = drive(t, app);
+      if ("reason" in mapped) return t.skip(mapped.reason);
+      const { folder } = startWithTwoProjects(root, kind, () => mapped.path);
+      assertBothProjects(folder, app, allowed);
+      if (allowed) return;
+      const issues: Parameters<typeof checkEnvironmentHealth>[1] = [];
+      await checkEnvironmentHealth(folder, issues, { includeBuild: true });
+      assert.equal(existsSync(marker), false, "the build does not run");
+      const notRun = issues.filter(({ code }) => code === "env_check_not_run").map(({ message }) => message);
+      assert.equal(notRun.length, 1, notRun.join("\n"));
+      assert.ok(notRun[0].startsWith(`Build check not run: this project has no yes for its commands. Folder: ${root}. The saved answer is no.`), notRun[0]);
+    });
+  }
+});
+
+describe("a worktree of another project than that of the start", () => {
+  const REFUSAL = "Auto-mode stopped — blocked: this project has no yes for its commands.";
+  const files = {
+    "mark.cjs": `require("node:fs").writeFileSync(require("node:path").join(__dirname, "marker"), "ran")\n`,
+    "package.json": JSON.stringify({ scripts: { build: "node mark.cjs", test: "node mark.cjs" } }),
+    ".git-origin": "",
+    ".npmrc": "registry=http://127.0.0.1:9/\nfetch-retries=0\n",
+  };
+  const notRun = (issues: ReadonlyArray<{ code: string; message: string }>) =>
+    issues.filter(({ code }) => code === "env_check_not_run").map(({ message }) => message);
+
+  test("the commands there belong to the other project", (t) => {
+    const { own, other, worktree } = startBesideOtherProject(t, base);
+    assert.equal(mayRunProjectCommands(own), true);
+    assert.deepEqual(commandsDecision(worktree), { root: other, trust: { root: other, trusted: false, source: "changed", commandsRoot: own } });
+    assert.ok(projectYesMissingText(worktree).startsWith(`${REFUSAL} Folder: ${other}. `), projectYesMissingText(worktree));
+  });
+
+  test("a new start there does not follow the project that GSD_PROJECT_ROOT names", async (t) => {
+    const { own, other, worktree } = startBesideOtherProject(t, base, files);
+    startWithAnswers(worktree, { [own]: true, [other]: false });
+    // The state of GSD is that of the project in the variable, so the worktree has no project that a yes could belong to.
+    assert.equal(isProjectTrusted(worktree), false);
+    const issues: Parameters<typeof checkEnvironmentHealth>[1] = [];
+    await checkEnvironmentHealth(worktree, issues, { includeBuild: true });
+    assert.equal(existsSync(join(worktree, "marker")), false);
+    assert.equal(notRun(issues).length, 1);
+    assert.ok(notRun(issues)[0].startsWith(`Build check not run: this project has no yes for its commands. Folder: ${worktree}. `), notRun(issues)[0]);
+  });
+
+  test("the doctor runs no script there", async (t) => {
+    const { other, worktree } = startBesideOtherProject(t, base, files);
+    const issues: Parameters<typeof checkEnvironmentHealth>[1] = [];
+    await assert.doesNotReject(checkEnvironmentHealth(worktree, issues, { includeBuild: true }), "the doctor reports, and starts no check");
+    assert.equal(notRun(issues).length, 1);
+    assert.ok(notRun(issues)[0].startsWith(`Build check not run: this project has no yes for its commands. Folder: ${other}. `), notRun(issues)[0]);
+    assert.throws(() => runSlowEnvironmentChecks(worktree, { includeTests: true }), ProjectYesMissingError);
+    assert.throws(() => runFullEnvironmentChecks(worktree), ProjectYesMissingError);
+    assert.equal(existsSync(join(worktree, "marker")), false);
+  });
+
+  test("the doctor does not check the remote there", { skip: process.platform === "win32" && "the Git stand-in is a shell script" }, async (t) => {
+    const { worktree } = startBesideOtherProject(t, base, files);
+    const checked = gitRemote(t, base, process.env);
+    const issues: Parameters<typeof checkEnvironmentHealth>[1] = [];
+    await checkEnvironmentHealth(worktree, issues, { includeRemote: true });
+    assert.equal(checked(), false);
+    assert.equal(notRun(issues)[0], "Git remote: not run, needs the project yes.");
+  });
+
+  test("the doctor names the project of a worktree, not that of GSD_PROJECT_ROOT", (t) => {
+    const { own, other } = startBesideOtherProject(t, base);
+    const worktree = join(own, ".gsd-worktrees", "M001");
+    testGit(own, "worktree", "add", "-q", worktree);
+    write(join(worktree, "package.json"), { scripts: { build: 5 } });
+    process.env.GSD_PROJECT_ROOT = other;
+    assert.deepEqual(runSlowEnvironmentChecks(worktree, { includeBuild: true }).map(({ message }) => message), [
+      `Build check not run: the script "build" in package.json is not a text. Folder: ${own}.`,
+    ]);
+  });
+
+  test("the look for packages before a task does not start npm there", async (t) => {
+    const { own, worktree } = startBesideOtherProject(t, base, files);
+    process.chdir(worktree);
+    const task = { id: "T01", description: "npm install left-pad", files: [], inputs: [], expected_output: [], verify: "" } as unknown as TaskRow;
+    const { checks } = await runPreExecutionChecks([task], worktree, { canonicalProjectRoot: own });
+    assert.deepEqual(checks.filter(({ category }) => category === "package").map(({ message }) => message), [
+      "Warning: not checked on npm, because this project has no yes for its commands",
+    ]);
+  });
+});
+
+describe("a worktree that GSD made for the project of the start", () => {
+  const stateFolder = (gsd: string) => {
+    const state = join(gsd, "projects", "abc123");
+    mkdirSync(state, { recursive: true });
+    return state;
+  };
+  /** Makes the state folder the `.gsd` of `project`. */
+  const useState = (project: string, state: string) => {
+    renameSync(join(project, ".gsd", "PREFERENCES.md"), join(state, "PREFERENCES.md"));
+    rmSync(join(project, ".gsd"), { recursive: true });
+    symlinkSync(state, join(project, ".gsd"), "junction");
+  };
+  const add = (repository: string, worktree: string) => { testGit(repository, "worktree", "add", "-q", worktree); return worktree; };
+
+  // Each gives the project and the worktree, as GSD writes its path.
+  const places: Record<string, () => [project: string, worktree: string]> = {
+    "in the project": () => {
+      const project = initializedProject(join(base, "own"));
+      return [project, add(project, join(project, ".gsd-worktrees", "M001"))];
+    },
+    "in the state folder": () => {
+      const project = initializedProject(join(base, "own"));
+      useState(project, stateFolder(process.env.GSD_HOME!));
+      return [project, add(project, join(project, ".gsd", "worktrees", "M001"))];
+    },
+    "in a state folder behind a link": () => {
+      const project = initializedProject(join(base, "own"));
+      const real = join(base, "elsewhere");
+      mkdirSync(real);
+      mkdirSync(dirname(process.env.GSD_HOME!), { recursive: true });
+      symlinkSync(real, process.env.GSD_HOME!, "junction");
+      useState(project, stateFolder(process.env.GSD_HOME!));
+      return [project, add(project, join(project, ".gsd", "worktrees", "M001"))];
+    },
+    "in the state folder of a project in a subfolder of its repository": () => {
+      const repository = join(base, "own");
+      const project = join(repository, "app");
+      write(join(project, "file.txt"), "text\n");
+      testGit(repository, "init", "-q", "-b", "main");
+      testGit(repository, "add", "--all");
+      testGit(repository, "commit", "-q", "-m", "first");
+      write(join(project, ".gsd", "PREFERENCES.md"), preferences());
+      useState(project, stateFolder(process.env.GSD_HOME!));
+      return [project, add(repository, join(project, ".gsd", "worktrees", "M001"))];
+    },
+    "in a .gsd-worktrees that is a link": () => {
+      const project = initializedProject(join(base, "own"));
+      mkdirSync(join(base, "elsewhere"));
+      symlinkSync(join(base, "elsewhere"), join(project, ".gsd-worktrees"), "junction");
+      return [project, add(project, join(project, ".gsd-worktrees", "M001"))];
+    },
+  };
+  for (const [place, make] of Object.entries(places)) {
+    test(`keeps the yes for its commands ${place}`, () => {
+      const [project, worktree] = make();
+      const another = initializedProject(join(base, "another"));
+      for (const variable of [undefined, project, another]) {
+        if (variable) process.env.GSD_PROJECT_ROOT = variable;
+        startWithAnswers(project, { [project]: true, [another]: false });
+        for (const folder of [worktree, realpathSync.native(worktree)]) {
+          assert.deepEqual(commandsDecision(folder), { root: project, trust: { root: project, trusted: true, source: "saved" } }, `${folder}, GSD_PROJECT_ROOT ${variable}`);
+        }
+      }
+    });
+  }
+
+  test("a worktree of a second clone in the same state folder belongs to that clone", () => {
+    const state = stateFolder(process.env.GSD_HOME!);
+    const project = initializedProject(join(base, "own"));
+    const clone = join(base, "clone");
+    testGit(base, "clone", "-q", project, clone);
+    useState(project, state);
+    symlinkSync(state, join(clone, ".gsd"), "junction");
+    const worktree = add(clone, join(state, "worktrees", "M002"));
+    startWithAnswers(project, { [project]: true });
+    for (const folder of [worktree, join(project, ".gsd", "worktrees", "M002")]) {
+      assert.deepEqual(commandsDecision(folder), { root: clone, trust: { root: clone, trusted: false, source: "changed", commandsRoot: project } });
+      assert.equal(mayRunProjectCommands(folder), false);
+    }
+  });
+});
+
+describe("a folder without a real path", () => {
+  const kinds: Record<string, (path: string) => void> = {
+    "a missing folder": () => {},
+    "a broken link": (path) => { symlinkSync(join(base, "gone"), path, "junction"); },
+  };
+  for (const [kind, make] of Object.entries(kinds)) {
+    test(`runs no command, and the text names it (${kind})`, () => {
+      const project = initializedProject(join(base, "own"));
+      startWithAnswers(project, { [project]: true });
+      const folder = join(project, "part");
+      make(folder);
+      assert.equal(mayRunProjectCommands(folder), false);
+      assert.deepEqual(commandsDecision(folder), { trust: undefined });
+      assert.ok(projectYesMissingText(folder).includes(` Folder: ${folder}. `), projectYesMissingText(folder));
+      assert.throws(() => requireProjectYes(folder), ProjectYesMissingError);
+      assert.equal(mayRunProjectCommands(project), true);
     });
   }
 });

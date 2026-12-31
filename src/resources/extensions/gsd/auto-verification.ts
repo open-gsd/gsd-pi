@@ -1014,7 +1014,7 @@ async function verifyCurrentUnit(
       const reuseEnabled = prefs?.verification_reuse_exec_evidence === true;
       result = await (vctx.runVerificationGate ?? runVerificationGate)({
         cwd: verificationTargets[0]?.cwd ?? s.basePath,
-        projectFolder: s.canonicalProjectRoot,
+        projectFolder: s.basePath,
         preferenceCommands: prefs?.verification_commands ?? verificationTargets[0]?.preferenceCommands,
         taskPlanVerify,
         taskEvidence,
@@ -1031,7 +1031,7 @@ async function verifyCurrentUnit(
     } else {
       result = await runVerificationGateForTargets({
         targets: verificationTargets,
-        projectFolder: s.canonicalProjectRoot,
+        projectFolder: s.basePath,
         preferenceCommands: prefs?.verification_commands,
         taskPlanVerify,
         taskEvidence,
@@ -1052,7 +1052,7 @@ async function verifyCurrentUnit(
       }
 
       // Dependency audit
-      const auditWarnings = runDependencyAudit(s.basePath, s.canonicalProjectRoot);
+      const auditWarnings = runDependencyAudit(s.basePath, s.basePath);
       if (auditWarnings.length > 0) {
         result.auditWarnings = auditWarnings;
         process.stderr.write(
