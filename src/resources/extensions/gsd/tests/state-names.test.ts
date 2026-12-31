@@ -1,8 +1,9 @@
 // gsd-pi — An id or name from the project state that cannot name a file: each builder refuses it.
 
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import fs, { existsSync, mkdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { join, sep } from "node:path";
 import { describe, test, type TestContext } from "node:test";
 
 import { ensurePreconditions } from "../auto.ts";
@@ -31,20 +32,26 @@ import { executeInject, executeReplan } from "../triage-resolution.ts";
 import { verificationFileName, writePreExecutionEvidence, writeVerificationJSON } from "../verification-evidence.ts";
 import { workflowEventArchivePath } from "../workflow-event-ledger.ts";
 import { _resetLogs, peekLogs } from "../workflow-logger.ts";
-import { contents, makeLinkedState } from "./helpers/linked-state.ts";
+import { contents, linkFolder, makeLinkedState } from "./helpers/linked-state.ts";
 
 const bad = "../../../outside/x";
 const text = (value: string) => `\`${value}\` cannot be used as a file name. GSD writes no file with this name.`;
 const refused = (run: () => unknown, value = bad) =>
   assert.throws(run, (error: unknown) => error instanceof UnsafeStateNameError && error.message === text(value));
 
-/** A project with a `.gsd` in the layout of `kind`, and a look at all files around it. */
-function project(t: TestContext, kind: "flat" | "legacy" = "flat") {
+const roadmaps = { flat: join(".gsd", "phases", "01-one", "01-ROADMAP.md"), legacy: join(".gsd", "milestones", "M001", "M001-ROADMAP.md") };
+
+/**
+ * A project with a `.gsd` in the layout of `kind`, and a look at all files around it. Git changes its own folder in the
+ * background, so the look leaves out that folder. `prepare` runs before the first look.
+ */
+function project(t: TestContext, kind: "flat" | "legacy" = "flat", prepare: (base: string) => void = () => {}) {
   const { top, project: base } = makeLinkedState(t);
   _resetLogs();
   mkdirSync(join(base, ".gsd", ...(kind === "flat" ? ["phases", "01-one"] : ["milestones", "M001", "slices", "S01", "tasks"])), { recursive: true });
-  writeFileSync(kind === "flat" ? join(base, ".gsd", "phases", "01-one", "01-ROADMAP.md") : join(base, ".gsd", "milestones", "M001", "M001-ROADMAP.md"), "# One\n");
-  const files = () => Object.fromEntries(Object.entries(contents(top)).filter(([name]) => !/^project[\\/]\.git([\\/]|$)/.test(name)));
+  writeFileSync(join(base, roadmaps[kind]), "# One\n");
+  prepare(base);
+  const files = () => contents(top, join(base, ".git"));
   const before = files();
   return { base, unchanged: () => assert.deepEqual(files(), before) };
 }
@@ -56,6 +63,105 @@ const report = (basePath: string, milestoneId: string) => writeReportSnapshot({
 const anchor = (phase: string) => ({ phase, milestoneId: "M001", generatedAt: "", intent: "", decisions: [], blockers: [], nextSteps: [] });
 const capture = { id: "CAP-1", text: "Example", timestamp: "", status: "resolved" } as never;
 const result = { passed: true, checks: [], discoverySource: "none", timestamp: 1 } as never;
+
+describe("the look at all files around a project", () => {
+  /** The paths at which the look differs from the first one. */
+  function changed(unchanged: () => void): string[] {
+    try {
+      unchanged();
+    } catch (error) {
+      if (!(error instanceof assert.AssertionError)) throw error;
+      const [now, before] = [error.actual, error.expected] as Array<Record<string, string>>;
+      return Object.keys({ ...before, ...now }).filter((name) => now![name] !== before![name]).sort();
+    }
+    return [];
+  }
+
+  test("is not disturbed by a file of Git that goes away", (t) => {
+    const { base, unchanged } = project(t);
+    // Listed, but not there for a read. Git does not use this name.
+    linkFolder(join(base, ".git", "objects", "example-gone"), join(base, "missing"));
+    assert.doesNotThrow(unchanged);
+  });
+
+  test("lists and reads nothing in the folder of Git", (t) => {
+    const spies = (["readdirSync", "statSync", "lstatSync", "readFileSync"] as const).map((name) => t.mock.method(fs, name));
+    syncBuiltinESMExports();
+    t.after(() => { for (const spy of spies) spy.mock.restore(); syncBuiltinESMExports(); });
+    const { base, unchanged } = project(t);
+    unchanged();
+    const [lists, stats, , reads] = spies.map((spy) => spy.mock.calls.map((call) => String(call.arguments[0])));
+    const times = (paths: string[] | undefined, path: string) => paths!.filter((one) => one === path).length;
+    for (const folder of [join(base, ".."), base]) assert.equal(times(lists, folder), 2, `both looks list ${folder}`);
+    assert.equal(times(stats, join(base, ".gsd")), 2);
+    assert.equal(times(reads, join(base, roadmaps.flat)), 2);
+    const recursive = spies[0]!.mock.calls.filter((call) => (call.arguments[1] as { recursive?: boolean } | undefined)?.recursive);
+    assert.deepEqual(recursive.map((call) => call.arguments[0]), []);
+    const git = join(base, ".git");
+    assert.deepEqual(spies.flatMap((spy) => spy.mock.calls.map((call) => String(call.arguments[0]))).filter((path) => path === git || path.startsWith(git + sep)), []);
+  });
+
+  test("sees each new file and folder outside the folder of Git", (t) => {
+    const { base, unchanged } = project(t, "flat", (folder) => mkdirSync(join(folder, "sub")));
+    const names = ["new", ".gitignore", ".gitattributes", ".github", ".git-other", join("sub", ".git")].map((name) => join("project", name));
+    // Here a backslash is part of the name.
+    if (process.platform !== "win32") names.push("project\\.git");
+    for (const name of ["new", join("home", "new"), join("outside", "new"), ...names]) {
+      const path = join(base, "..", name);
+      writeFileSync(path, "");
+      assert.deepEqual(changed(unchanged), [name]);
+      rmSync(path);
+      mkdirSync(path);
+      assert.deepEqual(changed(unchanged), [name]);
+      rmSync(path, { recursive: true });
+      unchanged();
+    }
+  });
+
+  test("sees new bytes in a file, also in another folder named .git", (t) => {
+    const names = [join("project", "sub", ".git", "config"), join("home", ".git", "config"), join("outside", ".git", "config"), join("project", ".github", "workflows", "check.yml")];
+    const { base, unchanged } = project(t, "flat", (folder) => {
+      for (const name of names) {
+        mkdirSync(join(folder, "..", name, ".."), { recursive: true });
+        writeFileSync(join(folder, "..", name), "one");
+      }
+    });
+    for (const name of names) {
+      writeFileSync(join(base, "..", name), "two");
+      assert.deepEqual(changed(unchanged), [name]);
+      writeFileSync(join(base, "..", name), "one");
+      unchanged();
+    }
+  });
+
+  for (const kind of ["flat", "legacy"] as const) {
+    test(`sees an edited and a deleted roadmap: ${kind}`, (t) => {
+      const { base, unchanged } = project(t, kind);
+      writeFileSync(join(base, roadmaps[kind]), "# Two\n");
+      assert.deepEqual(changed(unchanged), [join("project", roadmaps[kind])]);
+      unlinkSync(join(base, roadmaps[kind]));
+      assert.deepEqual(changed(unchanged), [join("project", roadmaps[kind])]);
+    });
+  }
+
+  test("names a link, does not follow it to a folder, and stops at one without a target", (t) => {
+    const { base, unchanged } = project(t);
+    linkFolder(join(base, "..", "outside", "alias"), base);
+    assert.deepEqual(changed(unchanged), [join("outside", "alias")]);
+    const gone = join(base, "..", "outside", "gone");
+    linkFolder(gone, join(base, "missing"));
+    assert.throws(unchanged, { code: "ENOENT", syscall: "stat", path: gone });
+  });
+
+  test("has a folder named .git when nothing is left out", (t) => {
+    const outside = join(project(t).base, "..", "outside");
+    mkdirSync(join(outside, ".git", "objects"), { recursive: true });
+    writeFileSync(join(outside, ".git", "config"), "one");
+    assert.deepEqual(contents(outside), {
+      ".git": "folder", [join(".git", "config")]: Buffer.from("one").toString("base64"), [join(".git", "objects")]: "folder",
+    });
+  });
+});
 
 describe("a name that leads to another folder is refused, and nothing is written", () => {
   const throwing: Record<string, (base: string) => unknown> = {

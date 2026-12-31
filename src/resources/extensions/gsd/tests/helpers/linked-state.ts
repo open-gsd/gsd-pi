@@ -72,10 +72,20 @@ export function makeLinkedState(t: TestContext): LinkedStateFixture {
   return { top, home: home!, project: project!, outside: outside! };
 }
 
-/** Each path below `folder`, with the content of each file. */
-export function contents(folder: string): Record<string, string> {
+/** The names of all entries below `folder`. The walk stops at the path `omit` and at links. */
+function namesWithout(folder: string, omit: string): string[] {
+  return readdirSync(folder, { withFileTypes: true }).flatMap((entry) => {
+    const path = join(folder, entry.name);
+    if (path === omit) return [];
+    return entry.isDirectory() ? [entry.name, ...namesWithout(path, omit).map((name) => join(entry.name, name))] : [entry.name];
+  });
+}
+
+/** Each path below `folder`, with the content of each file. Exactly the path `omit` is left out, and nothing in it is listed or read. */
+export function contents(folder: string, omit?: string): Record<string, string> {
   const found: Record<string, string> = {};
-  for (const name of (readdirSync(folder, { recursive: true }) as string[]).sort()) {
+  const names = omit === undefined ? readdirSync(folder, { recursive: true }) as string[] : namesWithout(folder, omit);
+  for (const name of names.sort()) {
     const path = join(folder, name);
     found[name] = statSync(path).isFile() ? readFileSync(path, "base64") : "folder";
   }
