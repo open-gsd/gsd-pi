@@ -3,7 +3,7 @@
 
 import type { ExtensionAPI, ExtensionCommandContext } from "@gsd/pi-coding-agent";
 
-import { GSDNoProjectError, projectRoot, withCommandCwd } from "./context.js";
+import { GSDNoProjectError, GSDStateFolderError, projectRoot, withCommandCwd } from "./context.js";
 import { handleAutoCommand } from "./handlers/auto.js";
 import { handleCoreCommand } from "./handlers/core.js";
 import { handleOpsCommand } from "./handlers/ops.js";
@@ -102,6 +102,12 @@ export async function handleGSDCommand(
       return false;
     });
   } catch (err) {
+    if (err instanceof GSDStateFolderError) {
+      // The doctor names the problem in its own form.
+      if (/^doctor(\s|$)/.test(trimmed)) await (await import("../commands-handlers.js")).reportUnusableState(trimmed, ctx);
+      else ctx.ui.notify(err.message, "error");
+      return;
+    }
     if (err instanceof GSDNoProjectError) {
       ctx.ui.notify(
         `${err.message} \`cd\` into a project directory first.`,

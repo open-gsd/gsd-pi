@@ -251,6 +251,13 @@ export async function formatCompatHealthLine(basePath: string): Promise<string> 
   }
 }
 
+/** The report of the doctor when GSD may not use the state folder: it has only that problem. */
+export async function reportUnusableState(args: string, ctx: ExtensionCommandContext): Promise<void> {
+  const report = await runGSDDoctor(ctx.cwd);
+  const jsonMode = parseDoctorArgs(args.replace(/^doctor\s*/, "")).jsonMode;
+  ctx.ui.notify(jsonMode ? formatDoctorReportJson(report) : formatDoctorReport(report), jsonMode ? "info" : "warning");
+}
+
 export async function handleDoctor(args: string, ctx: ExtensionCommandContext, pi: ExtensionAPI): Promise<void> {
   const resolution = /^resolve-evidence\s+(evidence:sha256:[0-9a-f]{64})\s+--action=(discard|preserve|restore)\s+--consent=(\2:sha256:[0-9a-f]{64})$/u.exec(args.trim());
   if (resolution) {

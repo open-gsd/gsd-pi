@@ -73,6 +73,7 @@ import { initNotificationWidget } from "../notification-widget.js";
 import { notifyPreferenceDiagnostics } from "../preferences-diagnostics.js";
 import { resolveEffectivePlanningToolsPolicy } from "../planning-subagent-policy.js";
 import { resolveWorktreeProjectRoot } from "../worktree-root.js";
+import { projectStateProblem } from "../paths.js";
 import { getPendingLlmMerge } from "../worktree-session-state.js";
 import { extractSubagentAgentClasses } from "./subagent-input.js";
 import {
@@ -1320,6 +1321,38 @@ export function registerHooks(
     }
   };
 
+  // Why this session does not use the `.gsd` of its project, or undefined when it does. The normal
+  // chat works without it. Looked at when a session starts and before each run.
+  let stateProblem: string | undefined;
+  let shownStateProblem: string | undefined;
+  const checkState = (ctx: ExtensionContext): boolean => {
+    try {
+      stateProblem = projectStateProblem(contextBasePath(ctx));
+    } catch {
+      stateProblem = undefined; // no project here
+    }
+    if (stateProblem !== undefined && stateProblem !== shownStateProblem) {
+      if (ctx.hasUI) ctx.ui.notify(stateProblem, "warning");
+      else process.stderr.write(`[gsd] ${stateProblem}\n`);
+    }
+    shownStateProblem = stateProblem;
+    return stateProblem === undefined;
+  };
+  /** The parts of a session start that need no project state. */
+  const startWithoutState = async (ctx: ExtensionContext) => {
+    resetToolCallLoopGuard();
+    clearPendingModelRouting();
+    approvalQuestionAbortInFlight = false;
+    clearDeferredApprovalGate();
+    clearDeferredDestructiveConfirmationPause();
+    await resetAskUserQuestionsTurnCache();
+    await syncServiceTierStatus(ctx);
+    triggerCopilotCatalogSessionRefresh(ctx, contextBasePath(ctx));
+    await applyDisabledModelProviderPolicy(ctx);
+    await applyCompactionThresholdOverride(ctx);
+    await loadToolApiKeysForSession();
+  };
+
   pi.on("session_start", async (_event, ctx) => {
     // Capture the RPC channel before the notification store wraps notify.
     const moveSignal = initialMoveSignal;
@@ -1327,6 +1360,7 @@ export function registerHooks(
     const reportMove = moveSignal && ctx.ui.notify.bind(ctx.ui);
     retry = undefined;
     const basePath = contextBasePath(ctx);
+    if (!checkState(ctx)) return startWithoutState(ctx);
     await refreshQuickOwner(ctx, basePath);
     const preserveCloseoutSurface = isAutoCompletionStopInProgress();
     initSessionNotifications(ctx);
@@ -1440,6 +1474,7 @@ export function registerHooks(
   pi.on("session_switch", async (event, ctx) => {
     retry = undefined;
     const basePath = contextBasePath(ctx);
+    if (!checkState(ctx)) return startWithoutState(ctx);
     const preserveCloseoutSurface = isAutoCompletionStopInProgress();
     initSessionNotifications(ctx);
     resetToolCallLoopGuard();
@@ -1477,6 +1512,9 @@ export function registerHooks(
     resetPendingGatePauseGuard();
     resetLoopGuardAbortGuard();
     applyMinimalGsdToolSurface(pi);
+    const hadNoState = stateProblem !== undefined;
+    if (!checkState(ctx)) return undefined;
+    if (hadNoState) initSessionNotifications(ctx);
 
     // Wait for ecosystem loader to finish (no-op after first turn).
     const { getEcosystemReadyPromise } = await import("../ecosystem/loader.js");
@@ -1594,6 +1632,10 @@ export function registerHooks(
     resetLoopGuardAbortGuard();
     clearPendingModelRouting();
     await resetAskUserQuestionsTurnCache();
+    if (stateProblem !== undefined) {
+      clearDeferredDestructiveConfirmationPause(contextBasePath(ctx));
+      return;
+    }
     const { handleAgentEnd } = await import("./agent-end-recovery.js");
     const agentEndBasePath = contextBasePath(ctx);
     try {
@@ -1724,6 +1766,7 @@ export function registerHooks(
   // tells the user (#3307). The same message is shown once, not on every turn.
   let lastQuickCloseoutError = "";
   pi.on("agent_end", async (_event, ctx: ExtensionContext) => {
+    if (stateProblem !== undefined) return;
     try {
       const sessionId = ctx?.sessionManager?.getSessionId?.();
       const { cleanupQuickBranch } = await import("../quick.js");
@@ -1747,6 +1790,7 @@ export function registerHooks(
   // Registered AFTER the recovery agent_end above so a deferred approval
   // gate armed in its finally-block is visible to the fresh predicate read.
   pi.on("before_agent_start", async (_event, ctx) => {
+    if (stateProblem !== undefined) return;
     const ui = extractTurnStatusUi(ctx);
     if (!turnStatus) {
       turnStatus = new TurnStatusTracker({
@@ -1761,6 +1805,7 @@ export function registerHooks(
   });
 
   pi.on("agent_end", async (event, ctx) => {
+    if (stateProblem !== undefined) return;
     turnStatus?.turnEnded({
       willRetry: event.willRetry === true,
       waitingNow: isUserBoundaryPending() || getPendingGate(contextBasePath(ctx)) !== null,
@@ -1773,8 +1818,10 @@ export function registerHooks(
     const basePath = contextBasePath(ctx);
     // Context Mode is default-on. Write the resumable snapshot before any
     // active-auto cancel return so auto sessions still leave re-entry context.
-    const { writeContextModeCompactionSnapshot } = await import("../context-mode-snapshot.js");
-    await writeContextModeCompactionSnapshot(basePath);
+    if (stateProblem === undefined) {
+      const { writeContextModeCompactionSnapshot } = await import("../context-mode-snapshot.js");
+      await writeContextModeCompactionSnapshot(basePath);
+    }
 
     const prep = event?.preparation;
     if (prep && prep.messagesToSummarize?.length === 0 && prep.turnPrefixMessages?.length === 0) {
@@ -1807,6 +1854,7 @@ export function registerHooks(
     // milestone/slice early-return below so it runs on every compaction.
     const { resetMemoryReinjectionState } = await import("./system-context.js");
     resetMemoryReinjectionState();
+    if (stateProblem !== undefined) return;
 
     const { ensureDbOpen } = await import("./dynamic-tools.js");
     await ensureDbOpen(basePath);
@@ -1855,7 +1903,7 @@ export function registerHooks(
   });
 
   pi.on("message_update", async (event, ctx: ExtensionContext) => {
-    if (approvalQuestionAbortInFlight) return;
+    if (approvalQuestionAbortInFlight || stateProblem !== undefined) return;
     // If the model asked via ask_user_questions, that in-flight elicitation IS
     // the human boundary. Arming the pause/gate here (and emitting the "waiting
     // for your approval - pausing" notice) would tear it down and trigger the
@@ -1930,6 +1978,15 @@ export function registerHooks(
     // stream aborted by caller" instead of the question.
   });
 
+  // ── Single-writer engine: block direct writes to STATE.md, gsd.db and
+  // managed projections. Covers write, edit, and bash to prevent bypass vectors.
+  function blockedDirectWrite(event: ToolCallEvent): ToolCallEventResult | undefined {
+    let reason: string | null | undefined;
+    if (isToolCallEventType("write", event) || isToolCallEventType("edit", event)) reason = blockedWriteReason(event.input.path);
+    else if (isToolCallEventType("bash", event)) reason = blockedBashWriteReason(event.input.command);
+    return reason ? { block: true, reason } : undefined;
+  }
+
   pi.on("session_shutdown", async (_event, ctx: ExtensionContext) => {
     retry = undefined;
     clearPendingModelRouting();
@@ -2003,6 +2060,9 @@ export function registerHooks(
       }
       return { block: true, reason: blockReasonText };
     }
+
+    // The gates below read the project state.
+    if (stateProblem !== undefined) return blockedDirectWrite(event);
 
     const deferredGateGuard = shouldBlockDeferredApprovalTool(
       toolName,
@@ -2191,17 +2251,7 @@ export function registerHooks(
       }
     }
 
-    // ── Single-writer engine: block direct writes to STATE.md, gsd.db and
-    // managed projections. Covers write, edit, and bash to prevent bypass vectors.
-    if (isToolCallEventType("write", event) || isToolCallEventType("edit", event)) {
-      const reason = blockedWriteReason(event.input.path);
-      if (reason) return { block: true, reason };
-    }
-
-    if (isToolCallEventType("bash", event)) {
-      const reason = blockedBashWriteReason(event.input.command);
-      if (reason) return { block: true, reason };
-    }
+    return blockedDirectWrite(event);
   }));
 
   // ── Safety harness: evidence collection + destructive command blocking ──
@@ -2288,6 +2338,13 @@ export function registerHooks(
     }
     if (toolName !== "ask_user_questions") return;
     const basePath = contextBasePath(ctx);
+    if (stateProblem !== undefined) {
+      const answered = resolveAskUserQuestionsGateDetails(event);
+      if (!event.isError && answered?.response) {
+        settleDestructiveAnswer(asQuestionArray((event.input as { questions?: unknown }).questions), (id) => answered.response.answers?.[id]?.selected, basePath);
+      }
+      return;
+    }
     const milestoneId = await getDiscussionMilestoneIdFor(basePath);
 
     const details = resolveAskUserQuestionsGateDetails(event);
@@ -2412,7 +2469,7 @@ export function registerHooks(
     if (toolName === "ask_user_questions") {
       askUserQuestionsInputByCallId.set(event.toolCallId, (event.args as { questions?: unknown } | undefined)?.questions);
       const questionId = extractGateQuestionId(event.args);
-      if (typeof questionId === "string") {
+      if (typeof questionId === "string" && stateProblem === undefined) {
         // External engines (claude-code-cli) ingest the SDK turn's tool blocks
         // post-hoc, so this event can fire AFTER the workflow MCP child already
         // verified this gate and allowed the CONTEXT save. Arming also revokes
@@ -2453,7 +2510,7 @@ export function registerHooks(
     markToolEnd(event.toolCallId);
     const inputQuestions = askUserQuestionsInputByCallId.get(event.toolCallId);
     askUserQuestionsInputByCallId.delete(event.toolCallId);
-    if (toolName === "ask_user_questions" && !event.isError) {
+    if (toolName === "ask_user_questions" && !event.isError && stateProblem === undefined) {
       // A failed capture must not skip the error classification below.
       await runHostWritesForPiSession(ctx, () =>
         captureAnsweredQuestionRound(contextBasePath(ctx), event.toolCallId, inputQuestions, event.result),

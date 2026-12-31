@@ -51,7 +51,11 @@ import {
   collectTestOnlyFallbackAutoDashboardData,
 } from "./auto-dashboard-service.ts";
 import type { AutoDashboardData, RtkSessionSavings } from "./auto-dashboard-types.ts";
-import { resolveGsdCliEntry } from "./cli-entry.ts";
+import { resolveGsdCliEntry, webHostTrustArgs } from "./cli-entry.ts";
+
+// Each page starts helper processes with this environment. They decide about the `.gsd` of a project
+// with the answer that the host got, see `hasFilesYes` in project-trust-decisions.ts.
+process.env.GSD_HOST_TRUST_ARGS = JSON.stringify(webHostTrustArgs());
 
 // The standalone Next.js bundle bakes import.meta.url at build time with the
 // CI runner's absolute path.  On Windows, fileURLToPath() rejects a Linux

@@ -29,6 +29,7 @@ import { agentDir } from './app-paths.js'
 import { decideProjectTrust, otherCommandsTrust, projectTrustChildArgs, projectTrustFlag } from './resources/shared/project-trust.js'
 import { printProjectNoticeOnce, projectNotice, selectedModel, skippedProjectFiles, type NoticeModel } from './resources/shared/project-notice.js'
 import { followTrustForGit } from './resources/shared/project-trust-files.js'
+import { isPresent } from './resources/shared/git-limits.js'
 import { loadAndValidateAnswerFile, AnswerInjector } from './headless-answers.js'
 
 import {
@@ -508,20 +509,13 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number, t
       process.exit(1)
     }
 
-    // Bootstrap .gsd/ if needed
-    const gsdDir = join(process.cwd(), '.gsd')
-    if (!existsSync(gsdDir)) {
+    // Bootstrap .gsd/ if needed. A link with a missing target is checked below.
+    if (!isPresent(join(process.cwd(), '.gsd'))) {
       if (!options.json) {
         process.stderr.write('[headless] Bootstrapping .gsd/ project structure...\n')
       }
       bootstrapGsdProject(process.cwd())
     }
-
-    // Write context to temp file for the RPC child to read
-    const runtimeDir = join(gsdDir, 'runtime')
-    mkdirSync(runtimeDir, { recursive: true })
-    writeFileSync(join(runtimeDir, 'headless-context.md'), brief.bytes)
-    briefHash = createHash('sha256').update(brief.bytes).digest('hex')
   }
 
   // Not earlier: with the .gsd of new-milestone, a subfolder is a project of its
@@ -530,6 +524,22 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number, t
   // Never the settings of the project: they are not trusted yet.
   const own = SettingsManager.create(process.cwd(), agentDir, { projectTrusted: false })
   const { source } = decideProjectTrust({ folder: process.cwd(), agentDir, flag, defaultProjectTrust: own.getDefaultProjectTrust() })
+  // The doctor reports this problem itself.
+  if (options.command !== 'doctor' || options.commandArgs[0] === 'rescue') {
+    const { projectStateProblem } = await import('./resources/extensions/gsd/paths.js')
+    const problem = projectStateProblem(process.cwd())
+    if (problem) {
+      process.stderr.write(`[headless] Error: ${problem}\n`)
+      process.exit(EXIT_BLOCKED)
+    }
+  }
+  if (isNewMilestone && brief.bytes) {
+    // Write context to temp file for the RPC child to read
+    const runtimeDir = join(process.cwd(), '.gsd', 'runtime')
+    mkdirSync(runtimeDir, { recursive: true })
+    writeFileSync(join(runtimeDir, 'headless-context.md'), brief.bytes)
+    briefHash = createHash('sha256').update(brief.bytes).digest('hex')
+  }
   // An empty project gets the yes for its commands here, so a restarted child has it
   // too. A child looks at another folder for commands itself.
   if (source === 'undecided' && !otherCommandsTrust(process.cwd()) && (options.command === 'auto' || isNewMilestone)) {

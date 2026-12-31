@@ -2,6 +2,7 @@
 export type DoctorSeverity = "info" | "warning" | "error";
 export type DoctorIssueCode =
   | "invalid_preferences"
+  | "state_folder_not_usable"
   | "missing_roadmap"
   | "planning_blocked"
   | "missing_tasks_dir"

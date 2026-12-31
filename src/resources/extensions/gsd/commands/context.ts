@@ -1,7 +1,7 @@
 import type { ExtensionAPI, ExtensionCommandContext } from "@gsd/pi-coding-agent";
 
 import { checkRemoteAutoSession, forceStopAutoRemote, isAutoActive, isAutoPaused, stopAutoRemote } from "../auto.js";
-import { validateDirectory } from "../validate-directory.js";
+import { validateDirectory, type DirectoryValidationResult } from "../validate-directory.js";
 import { resolveProjectRoot } from "../worktree.js";
 import { showNextAction } from "../../shared/tui.js";
 import { handleStatus } from "./handlers/core.js";
@@ -23,6 +23,15 @@ export class GSDNoProjectError extends Error {
     super(reason);
     this.name = "GSDNoProjectError";
   }
+}
+
+/** The project folder is fine, but GSD may not use its `.gsd`. The message says why. */
+export class GSDStateFolderError extends GSDNoProjectError {}
+
+function stopWhenBlocked(result: DirectoryValidationResult): void {
+  if (result.severity !== "blocked") return;
+  const reason = result.reason ?? "GSD must be run inside a project directory.";
+  throw result.stateProblem ? new GSDStateFolderError(reason) : new GSDNoProjectError(reason);
 }
 
 let commandCwdOverride: string | null = null;
@@ -51,10 +60,7 @@ export function projectRoot(): string {
   }
   const root = resolveProjectRoot(cwd);
   const pathToCheck = root !== cwd ? cwd : root;
-  const result = validateDirectory(pathToCheck);
-  if (result.severity === "blocked") {
-    throw new GSDNoProjectError(result.reason ?? "GSD must be run inside a project directory.");
-  }
+  stopWhenBlocked(validateDirectory(pathToCheck));
   return root;
 }
 
@@ -71,10 +77,7 @@ export function currentDirectoryRoot(explicitCwd?: string): string {
       cwd = homedir();
     }
   }
-  const result = validateDirectory(cwd);
-  if (result.severity === "blocked") {
-    throw new GSDNoProjectError(result.reason ?? "GSD must be run inside a project directory.");
-  }
+  stopWhenBlocked(validateDirectory(cwd));
   return cwd;
 }
 
