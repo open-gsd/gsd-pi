@@ -14,9 +14,10 @@
  */
 
 import { readFileSync, existsSync } from "node:fs";
-import { join, resolve, sep } from "node:path";
+import { join } from "node:path";
 import type { StepDefinition } from "./definition-loader.js";
 import { readFrozenDefinition } from "./definition-io.js";
+import { isInsideFolder } from "./safe-path.js";
 
 /** Maximum characters per artifact to prevent context window blowout. */
 const MAX_CONTEXT_CHARS = 10_000;
@@ -63,14 +64,14 @@ export function injectContext(
     }
 
     for (const relPath of refStep.produces) {
-      const absPath = resolve(runDir, relPath);
-      // Path traversal guard: ensure resolved path stays within runDir
-      if (!absPath.startsWith(resolve(runDir) + sep) && absPath !== resolve(runDir)) {
+      // Artifacts stay inside runDir, also through links
+      if (!isInsideFolder(runDir, relPath, "read")) {
         console.warn(
           `context-injector: artifact path "${relPath}" resolves outside runDir — skipping`,
         );
         continue;
       }
+      const absPath = join(runDir, relPath);
       if (!existsSync(absPath)) {
         // Artifact not yet produced or optional — skip silently
         continue;

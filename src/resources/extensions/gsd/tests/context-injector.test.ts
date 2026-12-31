@@ -8,7 +8,7 @@
 
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, mkdirSync } from "node:fs";
+import { mkdtempSync, writeFileSync, mkdirSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { stringify } from "yaml";
@@ -311,6 +311,25 @@ describe("unknown step in contextFrom", () => {
     // Should include step-1 content despite nonexistent-step being in contextFrom
     assert.ok(result.includes("Research content."));
     assert.ok(result.endsWith("Write the report"));
+  });
+});
+
+// ─── places outside the run directory ───────────────────────────────────
+
+describe("artifacts outside the run directory", () => {
+  it("skips an artifact that a link leads outside", () => {
+    const outside = mkdtempSync(join(tmpdir(), "ci-test-outside-"));
+    writeFileSync(join(outside, "notes.md"), "Outside content.");
+    const step = { requires: [], produces: [] };
+    const runDir = makeTempRun(makeDef([
+      { ...step, id: "step-1", name: "Research", prompt: "Research", produces: ["linked/notes.md", "output.md"] },
+      { ...step, id: "step-2", name: "Write", prompt: "Write", contextFrom: ["step-1"] },
+    ]), { "output.md": "Research content." });
+    symlinkSync(outside, join(runDir, "linked"), "junction");
+
+    const result = injectContext(runDir, "step-2", "Write");
+    assert.ok(result.includes("Research content."));
+    assert.ok(!result.includes("Outside content."));
   });
 });
 

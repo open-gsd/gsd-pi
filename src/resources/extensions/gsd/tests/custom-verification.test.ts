@@ -9,7 +9,7 @@
 
 import { describe, it, before, after, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, writeFileSync, mkdirSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, writeFileSync, mkdirSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { stringify } from "yaml";
@@ -130,6 +130,19 @@ describe("content-heuristic policy", () => {
       path: "report.md",
       reads: [{ path: "report.md", exists: false }],
     });
+  });
+
+  it("returns 'pause' when a link leads the file outside the run directory", () => {
+    const outside = mkdtempSync(join(tmpdir(), "cv-test-outside-"));
+    writeFileSync(join(outside, "report.md"), "Outside content.");
+    const runDir = makeTempRun(makeDef([
+      { id: "step-1", name: "Report", prompt: "Report", requires: [], produces: ["linked/report.md"], verify: { policy: "content-heuristic" } },
+    ]));
+    symlinkSync(outside, join(runDir, "linked"), "junction");
+
+    const { outcome, inputPayload } = runCustomVerificationWithEvidence(runDir, "step-1", approvedProject(runDir));
+    assert.equal(outcome, "pause");
+    assert.equal(JSON.parse(inputPayload).failure, "path-outside-run-directory");
   });
 
   it("returns 'pause' when file exists but below minSize", () => {

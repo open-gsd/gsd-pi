@@ -24,7 +24,7 @@
 import { logWarning } from "./workflow-logger.js";
 import { createHash } from "node:crypto";
 import { readFileSync, existsSync, statSync } from "node:fs";
-import { join, resolve, sep } from "node:path";
+import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import type { StepDefinition, VerifyPolicy } from "./definition-loader.js";
 import { customWorkflowRunId } from "./db/custom-workflow-runs.js";
@@ -33,6 +33,7 @@ import { insertCustomWorkflowStepVerification } from "./db/writers/custom-workfl
 import { readDomainOperationFence } from "./db/writers/lifecycle-commands.js";
 import { readFrozenDefinition } from "./custom-workflow-engine.js";
 import { mayRunProjectCommands, requireProjectYes } from "./project-commands.js";
+import { isInsideFolder } from "./safe-path.js";
 import { parseUnitId } from "./unit-id.js";
 import { rewriteCommandWithRtk } from "../shared/rtk.js";
 import { userCommandEnv } from "../../shared/windows-program-lookup.js";
@@ -191,9 +192,8 @@ function handleContentHeuristic(
   const reads: Array<{ path: string; exists: boolean; size?: number; digest?: string }> = [];
 
   for (const relPath of produces) {
-    const absPath = resolve(runDir, relPath);
-    // Path traversal guard
-    if (!absPath.startsWith(resolve(runDir) + sep) && absPath !== resolve(runDir)) {
+    // Artifacts stay inside the run directory, also through links
+    if (!isInsideFolder(runDir, relPath, "read")) {
       return verificationResult("pause", {
         policy: "content-heuristic",
         failure: "path-outside-run-directory",
@@ -201,6 +201,8 @@ function handleContentHeuristic(
         ...(reads.length > 0 ? { reads } : {}),
       });
     }
+
+    const absPath = join(runDir, relPath);
 
     // 1. File existence
     if (!existsSync(absPath)) {

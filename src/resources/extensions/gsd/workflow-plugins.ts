@@ -25,6 +25,8 @@ import { parse as parseYaml } from "yaml";
 
 import { loadRegistry, type TemplateEntry, type WorkflowMode } from "./workflow-templates.js";
 import { gsdHome } from "./gsd-home.js";
+import { isPlainRelativePath } from "./safe-path.js";
+import { plainText } from "../../shared/plain-text.js";
 
 export type { WorkflowMode } from "./workflow-templates.js";
 
@@ -141,6 +143,7 @@ function loadMarkdownPlugin(filePath: string, source: PluginSource): WorkflowPlu
     : undefined;
 
   const artifactDirValue = meta.artifact_dir === "null" || meta.artifact_dir === "" ? null : meta.artifact_dir;
+  const badArtifactDir = artifactDirValue != null && !isPlainRelativePath(artifactDirValue);
 
   return {
     name,
@@ -157,6 +160,7 @@ function loadMarkdownPlugin(filePath: string, source: PluginSource): WorkflowPlu
       artifactDir: artifactDirValue ?? undefined,
       requiresProject: meta.requires_project === "true",
     },
+    ...(badArtifactDir ? { error: `artifact_dir must be a folder inside the project: ${plainText(artifactDirValue)}` } : {}),
   };
 }
 
@@ -341,7 +345,7 @@ export function listPluginsFormatted(basePath: string): string {
     for (const p of list) {
       const tag = `${p.source}/${p.format}`;
       const desc = p.meta.description ? ` — ${p.meta.description}` : "";
-      lines.push(`    ${p.name.padEnd(22)} ${tag.padEnd(16)}${desc}`);
+      lines.push(`    ${p.name.padEnd(22)} ${tag.padEnd(16)}${desc}${p.error ? ` ⚠ ${p.error}` : ""}`);
     }
     lines.push("");
   }

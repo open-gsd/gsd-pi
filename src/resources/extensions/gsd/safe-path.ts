@@ -68,6 +68,22 @@ export function isStrictlyBelow(root: string, path: string, use: "read" | "mutat
   }
 }
 
+/**
+ * True when `value` names a place below a folder in the same way on every system: not absolute in
+ * the form of any system, without `..`, and each part a safe name. A `.` part and a `/` at the end
+ * are fine. This looks only at the text, not at links.
+ */
+export function isPlainRelativePath(value: unknown): value is string {
+  if (typeof value !== "string" || /^(?:[\\/]|[a-z]:)/i.test(value)) return false;
+  const parts = value.split(/[\\/]/).filter((part) => part !== "" && part !== ".");
+  return parts.length > 0 && parts.every((part) => isSafePathSegment(part));
+}
+
+/** True when `value` is a plain relative path and leads to a place below `folder`, also through links. */
+export function isInsideFolder(folder: string, value: unknown, use: "read" | "mutation" = "mutation"): value is string {
+  return isPlainRelativePath(value) && isStrictlyBelow(folder, join(folder, value), use);
+}
+
 export const isMilestoneFileId = (id: string) => isSafePathSegment(id) || /^M\d{3}(?:-[a-z0-9]{6})?\/S\d+$/i.test(id);
 
 export function nonPlainStatePath(root: string, target: string, kind: "file" | "directory" | "links" = "file"): string | undefined {

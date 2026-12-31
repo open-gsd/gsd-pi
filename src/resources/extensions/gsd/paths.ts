@@ -17,6 +17,7 @@ import { spawnSync } from "node:child_process";
 import { nativeScanGsdTree, type GsdTreeEntry } from "./native-parser-bridge.js";
 import { DIR_CACHE_MAX } from "./constants.js";
 import { gsdHome } from "./gsd-home.js";
+import { isInsideFolder, isPlainRelativePath, isStrictlyBelow } from "./safe-path.js";
 import { findWorktreeSegment, isGsdWorktreePath, resolveExternalStateProjectGsdFromWorktreePath, resolveWorktreeProjectRoot } from "./worktree-root.js";
 import {
   LAYOUT_SEGMENTS,
@@ -549,6 +550,20 @@ export function gsdRoot(basePath: string): string {
 
   gsdRootCache.set(cacheKey, result);
   return result;
+}
+
+/**
+ * True when `value` is the path of a file or folder inside the project in `basePath`, relative to
+ * it. `.gsd` can lead to a state folder outside, so a value below `.gsd/` may also be in there.
+ */
+export function isInsideProject(basePath: string, value: unknown): value is string {
+  if (isInsideFolder(basePath, value)) return true;
+  if (!isPlainRelativePath(value) || value.split(/[\\/]/).find((part) => part !== "" && part !== ".") !== ".gsd") return false;
+  try {
+    return isStrictlyBelow(gsdRoot(basePath), join(basePath, value));
+  } catch {
+    return false;
+  }
 }
 
 function assertNotGlobalGsdHome(basePath: string, result: string): void {
