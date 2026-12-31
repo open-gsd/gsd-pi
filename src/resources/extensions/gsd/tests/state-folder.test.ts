@@ -1,7 +1,7 @@
 // gsd-pi — When GSD does not use the `.gsd` of a project, and what it says.
 
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { describe, test } from "node:test";
 
@@ -123,6 +123,52 @@ describe("a .gsd link that needs a yes", () => {
     approvedProject(project);
     assert.equal(projectStateProblem(worktree), undefined);
   });
+
+  for (const saved of [false, true]) {
+    const give = (home: string, folder: string) => {
+      if (!saved) return void approvedProject(folder);
+      mkdirSync(join(home, "agent"));
+      writeFileSync(join(home, "agent", "trust.json"), JSON.stringify({ [folder]: true }));
+    };
+    const answer = saved ? "a saved yes" : "a yes for this run";
+
+    test(`in a repository inside a worktree of GSD, ${answer} for the project does not count`, (t) => {
+      const { home, project, outside } = makeLinkedState(t);
+      mkdirSync(join(project, ".gsd"));
+      const worktree = join(project, ".gsd-worktrees", "M001");
+      git(project, "worktree", "add", "-q", "--detach", worktree);
+      const part = join(worktree, "vendor", "part");
+      linkFolder(join(part, ".gsd"), outside);
+      give(home, project);
+      assert.equal(projectStateProblem(part), undefined, "a plain folder of the worktree belongs to the project");
+      git(part, "init", "-q", "-b", "main");
+      assertNotUsed(part, rootText(outside));
+      assert.equal(projectStateProblem(worktree), undefined);
+    });
+
+    test(`in a repository that only the copy of a subagent has, ${answer} for the folder in the project does not count`, (t) => {
+      const { home, project, outside } = makeLinkedState(t);
+      const app = join(project, "app");
+      mkdirSync(join(app, ".gsd"), { recursive: true });
+      const copy = join(home, "wt", Buffer.from(project).toString("base64url"), "task-1");
+      git(project, "worktree", "add", "-q", "--detach", copy);
+      const part = join(copy, "app");
+      give(home, app);
+      for (const target of [outside, join(app, ".gsd")]) {
+        linkFolder(join(part, ".gsd"), target);
+        _clearGsdRootCache();
+        assert.equal(projectStateProblem(part), undefined, "a plain folder of the copy counts as the one in the project");
+        git(part, "init", "-q", "-b", "main");
+        assertNotUsed(part, rootText(target));
+        // A repository that the project has too counts as the one in the project.
+        git(app, "init", "-q", "-b", "main");
+        _clearGsdRootCache();
+        assert.equal(projectStateProblem(part), undefined);
+        for (const folder of [app, part]) rmSync(join(folder, ".git"), { recursive: true });
+        unlinkSync(join(part, ".gsd"));
+      }
+    });
+  }
 
   test("names the target in the project and one that does not exist", (t) => {
     const { top, project } = makeLinkedState(t);
