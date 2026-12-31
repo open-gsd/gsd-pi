@@ -139,6 +139,51 @@ that `.gsd` leads to counts as part of the project. GSD checks this again direct
 the folder. In the same way, the files that a workflow step names stay inside the folder of its
 run.
 
+**The state folder.** `.gsd` is the place of GSD's own files, so GSD checks where it leads
+(`state-folder.ts`). Without a yes, `.gsd` may be a real folder or one of these links:
+
+- to the state folder of this project in `projects/` of the GSD home, or of `GSD_STATE_DIR`
+- to a kept folder in `projects/` whose `repo-meta.json` names this checkout or its remote
+- in a worktree that GSD made, to the state of its project
+
+Every other target needs the yes for the files, and the question at the start names it. This is so
+for a target inside the project too. A yes for commands only does not count. Without the yes, a
+session goes on without the state of the project and says so once. Only the question at the start
+reads the preferences there, to name the worktree hook that a yes would allow. A command that needs
+the state stops with the same text. `gsd headless` ends with exit code `10`, and a session command
+with structured output gives one blocked result with the reason. `query`, `recover`, `migrate`,
+`discard-milestone` and `doctor rescue` print nothing on stdout then. Plain `gsd headless doctor`
+reports the problem and ends with `1`. A wrong argument or a brief that cannot be read ends a
+command earlier, with `1`. GSD changes nothing in the target. The marker `.gsd-id` alone does not
+make a target the state of a project: the `repo-meta.json` there must name the project. The other
+links above `.gsd`, such as a linked GSD home, are the user's own.
+
+One level deeper, the entries that GSD writes itself are real files and folders, also with a yes.
+Examples are `activity`, `debug`, `runtime`, `milestones` and `gsd.db`; `OWN_STATE_ENTRIES` is the
+list. GSD stops and names an entry that is a link. The folders that the user fills, such as
+`skills`, may be links.
+
+Below these entries, the shared writers (`atomic-write.ts` and `json-persistence.ts`), the cleanup of
+logs and runtime files and the repairs of the doctor check each folder on the way before they write,
+delete or move something. A link there stops only this one operation, and the message names it. A file
+can have a second name, a hard link: GSD replaces or removes only its own name, and does not use such a
+file as the brief of a run or as the saved forensics prompt. A path does not always show that it is
+state, because the user chooses the name of a linked folder. So the writers ask `stateRootOf()` in
+`paths.ts`, which knows each state folder that `gsdRoot()` gave out, also for another checkout. The
+settings in the GSD home and the project files of a worktree are no state, and their links stay as the
+user made them.
+
+**Names and paths from the state.** A value of the state becomes a file name only through
+`stateName()` in `state-name.ts`, which refuses a value that is not one plain name. A builder that
+refuses writes no file, and a reader finds none; what the database already holds stays. The doctor
+reports each row with such an ID, also when it has no file. GSD follows a saved path only when it belongs
+to this project: a quick task of another repository stays as it is, and a paused session with a
+folder that is not a worktree of this project is not used. Checkouts that share a state folder
+share one record of parallel work, and each of them can read, take up, save and remove it. GSD does
+not trust the saved folder in it: no milestone worker starts there and no slice worktree is removed
+unless it is the worktree of this checkout, and `/gsd parallel status` names a folder of another one.
+GSD opens only a regular file below the state folder in the browser.
+
 **Rules and the forensics prompt.** Rules in `.gsd/rules` need the yes for the files. Without it,
 GSD uses the user's own rules in `~/.gsd/agent/rules`. At a start in the home folder,
 `~/.gsd/rules` holds the user's own rules too. They load without a question and take precedence
@@ -294,4 +339,13 @@ where auto mode itself may start. The two kinds of refusal contain fixed text fr
   `projectWorkflowDirs()` for the folders with workflow files of the project,
   `project-commands.ts` before it runs a command, and `projectRefusal()` before it uses an MCP
   server from a project file.
+- New code gets the state folder from `gsdRoot()`, never from a joined `.gsd` path of its own, and
+  changes files there with the shared writers or after `statePath()`. A new file or folder directly in
+  `.gsd` goes into `OWN_STATE_ENTRIES`; a test compares the list with the code that writes.
+- A project whose `.gsd` leads to a free folder needs the yes once, also in CI.
+- Known limits of the state folder: code that appends to a file or writes it directly, such as the
+  journal, the notifications and the worker logs, checks the folder and its first level, not the links
+  below. Another process of the same user can change an entry between the check and the use. Checkouts
+  that share a state folder also share the status and the signals of a parallel milestone, so a stop in
+  one can reach the worker of another.
 - Hooks and filters that Git itself runs are outside this decision.

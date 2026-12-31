@@ -852,6 +852,24 @@ For non-TTY environments (CI, cron, scripted automation), `gsd headless recover`
 
 **Fix:** Follow the end of the message. Start gsd in the named folder in a terminal on the same computer, type `/trust` and answer yes. Then start gsd again and repeat your command. For CI, put `--approve` before the command word, for example `gsd --approve headless auto`. A web interface or VS Code session that already runs must start again to see the answer. See [Commands Need Your Yes](./auto-mode.md#commands-need-your-yes).
 
+### GSD says that `.gsd` or an entry in it is a link
+
+**Symptoms:** GSD says `.gsd is a link to <target>, a different folder than GSD selected for this project.` Or it says `.gsd/activity is a link.`, with the name of any folder or file that GSD writes. `gsd headless` ends with exit code `10`; plain `gsd headless doctor` reports the problem and ends with `1`.
+
+**Cause:** GSD keeps its own files inside the project's `.gsd` folder. It changed nothing in the target of the link. A project that was moved, or whose state folder has no readable `repo-meta.json`, can need the yes too.
+
+**Fix:** When the whole `.gsd` is a link that you want, start `gsd` in the project folder in a terminal, type `/trust` and answer yes, then start `gsd` again. For one run, for example in a shell without a prompt, put `--approve` before the command word: `gsd --approve headless query`. A yes moves no data. To use a real folder instead, first copy the state from the target, then put the copy in the place of the link. An empty folder does not have your state.
+
+When an entry in `.gsd` is a link, put the real file or folder in its place; a yes does not change this. `gsd.db` is always a file. To keep the state on another disk, link the whole `.gsd` folder. See [The `.gsd` folder](./configuration.md#the-gsd-folder).
+
+### GSD says that a value cannot be used as a file name
+
+**Symptoms:** A command stops with `<value> cannot be used as a file name. GSD writes no file with this name.`, or `/gsd doctor` reports such a value.
+
+**Cause:** The ID of a milestone, slice or task becomes part of a file name. This one has a character that a file name cannot have, such as `/`. Only the file is missing: the work and its status are in the database, and a task can be complete there without a summary file.
+
+**Fix:** First make a backup: end all GSD sessions of the project, then copy `.gsd/gsd.db` together with `gsd.db-wal` and `gsd.db-shm` beside it, if they exist, to a safe place. A copy of `gsd.db` alone can miss the newest work. Run `/gsd doctor` to see which ID it is, and `gsd headless query` to see what is complete. Plan only unfinished work again, under an ID such as `M001`, `S01` or `T01`; to plan completed work again can do it twice.
+
 ### A check stops because of the path of the Python environment
 
 **Symptoms:** The message says that the path of the project's Python environment has characters that GSD cannot put into the command.

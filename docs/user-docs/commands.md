@@ -53,6 +53,7 @@
 | `/gsd rate` | Rate last unit's model tier (over/ok/under) or reset the routing history — improves adaptive routing |
 | `/gsd changelog` | Show categorized release notes |
 | `/gsd logs` | Browse activity logs, debug logs, exec output logs, and metrics |
+| `/gsd logs clear` | Remove old activity and debug logs. If GSD names a link, see [The `.gsd` folder](./configuration.md#the-gsd-folder) |
 | `/gsd remote` | Control remote auto-mode |
 | `/gsd help` | Categorized command reference with descriptions for all GSD subcommands |
 
@@ -919,6 +920,14 @@ With `--json` or `--output-format stream-json`, the session event stream ends wi
 terminal result for automation; human-readable output is diagnostic only.
 With `--output-format json`, the result has a `reason` when GSD refused to run the
 commands of the project.
+
+When GSD may not use the [`.gsd` folder](./configuration.md#the-gsd-folder) of the project, no session starts and nothing is
+started again. Commands with a session, such as `auto`, `next`, `status` and `new-milestone`, end with `10`. With `--json`,
+`--output-format stream-json`, `--output-format json` or `--events` their only output on stdout is the blocked result with
+a `reason`. `query`, `recover`, `migrate`, `discard-milestone` and `doctor rescue` also end with `10`, but print nothing on
+stdout: the reason is on standard error. Plain `doctor` reports the problem and ends with `1`. A wrong argument, or a brief
+or an answer file that cannot be read, ends a command earlier, with `1`.
+
 Headless can return `status: "no-work-deterministic"` for repeatable no-progress
 tails (for example select → input → cancelled). This status exits with code `1`
 and suppresses automatic restart loops.
@@ -938,7 +947,7 @@ gsd headless discard-milestone M015 --orphan-only
 gsd headless discard-milestone M015 M016 --orphan-only
 ```
 
-The command always writes one structured JSON object with `before` and `after` snapshots. Exit `0` means every requested row was removed and the canonical post-delete query found none; exit `1` is a refusal or error.
+When it can use the project state, the command writes one structured JSON object with `before` and `after` snapshots. Exit `0` means every requested row was removed and the canonical post-delete query found none; exit `1` is a refusal or error.
 
 ### `gsd headless recover`
 

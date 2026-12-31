@@ -40,6 +40,7 @@ With `--json` or `--output-format stream-json`, the final JSONL record has
 | `branch` | `string \| undefined` | Branch used to execute a quick task. |
 | `artifacts` | `string[] \| undefined` | Paths to artifacts created or modified during the session. |
 | `commits` | `string[] \| undefined` | Git commit SHAs created during the session. |
+| `reason` | `string \| undefined` | Why GSD did not run the commands of the project or did not use its `.gsd` folder, and how to allow it. |
 
 ### Status → Exit Code Mapping
 
