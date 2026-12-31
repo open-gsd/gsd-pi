@@ -21,6 +21,7 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gsdRoot } from "./paths.js";
 import { assertRealParallelFolder } from "./state-folder.js";
+import { stateName } from "./state-name.js";
 import { assertWorktreeCreatable, createWorktree, KeptWorktreeFolderError, worktreePath } from "./worktree-manager.js";
 import { autoWorktreeBranch, fastForwardReusedMilestoneBranchIfSafe } from "./auto-worktree-branch-lifecycle.js";
 import { syncGsdStateToWorktreeByScope } from "./auto-worktree-sync.js";
@@ -208,16 +209,17 @@ export function restoreState(basePath: string): PersistedState | null {
 }
 
 function workerLogPath(basePath: string, milestoneId: string): string {
-  return join(gsdRoot(basePath), "parallel", `${milestoneId}.stderr.log`);
+  return join(gsdRoot(basePath), "parallel", `${stateName(milestoneId)}.stderr.log`);
 }
 
 /** Adds to the log of a worker. A failure only costs the log. */
 export function appendWorkerLog(basePath: string, milestoneId: string, chunk: string): void {
   try {
     const dir = join(gsdRoot(basePath), "parallel");
+    const path = workerLogPath(basePath, milestoneId);
     assertRealParallelFolder(gsdRoot(basePath));
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-    appendFileSync(workerLogPath(basePath, milestoneId), chunk, "utf-8");
+    appendFileSync(path, chunk, "utf-8");
   } catch (e) {
     logWarning("parallel", `appendFileSync worker log failed for ${milestoneId}: ${(e as Error).message}`);
   }

@@ -43,7 +43,7 @@ import {
   hostRecordedTaskEvidence,
 } from "./verification-gate.js";
 import type { VerificationTarget, TaskVerificationEvidence } from "./verification-gate.js";
-import { evidenceChecks, writeVerificationJSON, type PostExecutionCheckJSON, type EvidenceJSON } from "./verification-evidence.js";
+import { evidenceChecks, verificationFileName, writeVerificationJSON, type PostExecutionCheckJSON, type EvidenceJSON } from "./verification-evidence.js";
 import { logWarning } from "./workflow-logger.js";
 import { runPostExecutionChecks, type PostExecutionResult } from "./post-execution-checks.js";
 import type { AutoSession } from "./auto/session.js";
@@ -1663,7 +1663,6 @@ function writeVerificationJSONWithPostExec(
     }));
   }
 
-  const fileName = sliceId ? `${sliceId}-${taskId}-VERIFY.json` : `${taskId}-VERIFY.json`;
-  const filePath = join(tasksDir, fileName);
+  const filePath = join(tasksDir, verificationFileName(taskId, sliceId));
   writeFileSync(filePath, JSON.stringify(evidence, null, 2) + "\n", "utf-8");
 }

@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 
 import { atomicWriteSync } from "./atomic-write.js";
 import { resolveGsdPathContract } from "./paths.js";
+import { stateName } from "./state-name.js";
 import { buildAuditEnvelope, emitUokAuditEvent } from "./uok/audit.js";
 import { isUnifiedAuditEnabled } from "./uok/audit-toggle.js";
 import { normalizeWorkflowEventCommand } from "./workflow-event-vocabulary.js";
@@ -50,7 +51,7 @@ export function workflowEventLogPath(basePath: string): string {
 
 export function workflowEventArchivePath(basePath: string, milestoneId: string): string {
   const location = resolveWorkflowEventLedgerLocation(basePath);
-  return join(location.projectGsd, `event-log-${milestoneId}.jsonl.archived`);
+  return join(location.projectGsd, `event-log-${stateName(milestoneId)}.jsonl.archived`);
 }
 
 export function readWorktreeEventLogPath(worktreeBasePath: string): string {

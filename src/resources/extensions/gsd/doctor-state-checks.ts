@@ -13,6 +13,7 @@ import { isSkippedForDispatch, toStatus } from "./status-guards.js";
 import type { DoctorIssue, DoctorIssueCode } from "./doctor-types.js";
 import type { Requirement, RoadmapSliceEntry } from "./types.js";
 import { runProviderChecksAsync } from "./doctor-providers.js";
+import { stateNameProblem } from "./state-name.js";
 import { validateTitle } from "./validation.js";
 
 function matchesScope(unitId: string, scope?: string): boolean {
@@ -84,6 +85,13 @@ function detectCircularDependencies(slices: RoadmapSliceEntry[]): string[][] {
   return cycles;
 }
 
+/** Reports an id that cannot name a file. The other checks look for files with that name. */
+function hasUnusableName(id: string, scope: "milestone" | "slice" | "task", unitId: string, issues: DoctorIssue[]): boolean {
+  const message = stateNameProblem(id);
+  if (message) issues.push({ severity: "error", code: "unusable_name", scope, unitId, message, fixable: false });
+  return message !== undefined;
+}
+
 export async function checkGsdStateHealth(
   basePath: string,
   issues: DoctorIssue[],
@@ -142,6 +150,7 @@ export async function checkGsdStateHealth(
 
   for (const milestone of milestoneEntries) {
     const milestoneId = milestone.id;
+    if (hasUnusableName(milestoneId, "milestone", milestoneId, issues)) continue;
     const milestonePath = resolveMilestonePath(basePath, milestoneId);
 
     // Validate milestone title for delimiter characters that break state documents.
@@ -295,6 +304,9 @@ export async function checkGsdStateHealth(
     for (const slice of roadmap.slices) {
       const unitId = `${milestoneId}/${slice.id}`;
       if (scope && !matchesScope(unitId, scope) && scope !== milestoneId) continue;
+      if (hasUnusableName(slice.id, "slice", unitId, issues)) continue;
+      const dbTasks = readSliceTasks(milestoneId, slice.id)
+        .filter((task) => !hasUnusableName(task.id, "task", `${unitId}/${task.id}`, issues));
 
       // Validate slice title for delimiter characters.
       const sliceTitleIssue = validateTitle(slice.title);
@@ -405,7 +417,6 @@ export async function checkGsdStateHealth(
 
       // Plan tasks come from the DB (ADR-017): the PLAN projection is display only.
       let plan: { tasks: Array<{ id: string; done: boolean; title: string; estimate?: string }> } | null = null;
-      const dbTasks = readSliceTasks(milestoneId, slice.id);
       if (dbTasks.length > 0) {
         plan = { tasks: dbTasks.map(t => ({ id: t.id, done: t.done, title: t.title, estimate: t.estimate || undefined })) };
       }

@@ -18,6 +18,7 @@ import {
   resolveMilestonePath,
   resolveSlicePath,
 } from "../paths.js";
+import { stateName } from "../state-name.js";
 import { resolveCanonicalMilestoneRoot } from "../worktree-manager.js";
 import type { CompleteTaskParams } from "../types.js";
 
@@ -27,6 +28,7 @@ function taskSummaryPath(
   sliceId: string,
   taskId: string,
 ): string {
+  for (const id of [milestoneId, sliceId, taskId]) stateName(id);
   // Layout-aware: avoid creating a milestones/ directory for flat-phase projects.
   // When that directory is created as a side effect, milestonesDir() detects it as
   // a legacy layout and breaks all subsequent path resolution for the session.

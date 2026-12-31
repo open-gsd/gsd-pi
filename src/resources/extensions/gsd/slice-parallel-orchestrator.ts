@@ -30,6 +30,7 @@ import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gsdRoot } from "./paths.js";
 import { assertRealParallelFolder } from "./state-folder.js";
+import { stateName } from "./state-name.js";
 import { isSamePath } from "./safe-path.js";
 import {
   assertWorktreeCreatable, createWorktree, isEphemeralGhostWorktreeContents, KeptWorktreeFolderError, removeWorktree, resolveGitDir,
@@ -972,8 +973,9 @@ export function appendSliceWorkerLog(
   try {
     assertRealParallelFolder(gsdRoot(basePath));
     const dir = sliceLogDir(basePath);
+    const path = join(dir, `${stateName(milestoneId)}-${stateName(sliceId)}.log`);
     mkdirSync(dir, { recursive: true });
-    appendFileSync(join(dir, `${milestoneId}-${sliceId}.log`), text);
+    appendFileSync(path, text);
   } catch (error) {
     logWarningOnce("parallel", `The log of ${milestoneId}/${sliceId} was not written: ${(error as Error).message}`);
   }

@@ -17,8 +17,9 @@ import { spawnSync } from "node:child_process";
 import { nativeScanGsdTree, type GsdTreeEntry } from "./native-parser-bridge.js";
 import { DIR_CACHE_MAX } from "./constants.js";
 import { gsdHome } from "./gsd-home.js";
-import { isInsideFolder, isPlainRelativePath, isStrictlyBelow } from "./safe-path.js";
+import { isInsideFolder, isPlainRelativePath, isSafePathSegment, isStrictlyBelow } from "./safe-path.js";
 import { checkStatePlace, type StatePlace } from "./state-folder.js";
+import { stateName } from "./state-name.js";
 import { hasFilesYes } from "../../shared/project-trust-decisions.js";
 import { findWorktreeSegment, isGsdWorktreePath, resolveExternalStateProjectGsdFromWorktreePath, resolveWorktreeProjectRoot } from "./worktree-root.js";
 import {
@@ -246,7 +247,7 @@ export function buildSliceFileName(sliceId: string, suffix: string): string {
   // but this helper only has the sliceId. Callers needing the full name should
   // use slicePlanFileName() from layout-policy. This returns MM-SUFFIX.md for
   // any incremental callers that haven't migrated yet.
-  return `${slicePlanSegment(sliceId)}-${suffix}.md`;
+  return `${slicePlanSegment(stateName(sliceId))}-${suffix}.md`;
 }
 
 /**
@@ -257,7 +258,7 @@ export function buildSliceFileName(sliceId: string, suffix: string): string {
 export function buildTaskFileName(taskId: string, suffix: string): string {
   // Flat-phase: tasks are checkboxes inside plan files, not separate files.
   // This helper is deprecated but kept for backward-compat callers.
-  return `${taskId}-${suffix}.md`;
+  return `${stateName(taskId)}-${suffix}.md`;
 }
 
 /**
@@ -265,7 +266,8 @@ export function buildTaskFileName(taskId: string, suffix: string): string {
  * ("S06", "T03", "SUMMARY") → "S06-T03-SUMMARY.md"
  */
 export function buildFlatTaskFileName(sliceId: string, taskId: string, suffix: string): string {
-  const redundantPrefix = `${sliceId}-`;
+  stateName(taskId);
+  const redundantPrefix = `${stateName(sliceId)}-`;
   const bareTaskId = taskId.toUpperCase().startsWith(redundantPrefix.toUpperCase())
     ? taskId.slice(redundantPrefix.length)
     : taskId;
@@ -1067,7 +1069,7 @@ export function resolveSliceFile(
   basePath: string, milestoneId: string, sliceId: string, suffix: string
 ): string | null {
   const phaseDir = resolveMilestonePath(basePath, milestoneId);
-  if (!phaseDir) return null;
+  if (!phaseDir || !isSafePathSegment(sliceId)) return null;
   // Flat-phase: plan files are NN-MM-SUFFIX.md inside the phase dir.
   // The segment comes from the canonical layout mapping, never from digits
   // guessed out of a non-canonical slice id (#1975): R01 must not resolve
@@ -1128,7 +1130,7 @@ export function resolveTaskFile(
   taskId: string, suffix: string
 ): string | null {
   const phaseDir = resolveMilestonePath(basePath, milestoneId);
-  if (!phaseDir) return null;
+  if (!phaseDir || !isSafePathSegment(sliceId) || !isSafePathSegment(taskId)) return null;
 
   const legacyBase = legacyMilestonesDir(basePath);
   const isLegacy = phaseDir.startsWith(legacyBase + "/") || phaseDir.startsWith(legacyBase + "\\");
@@ -1188,6 +1190,7 @@ export function relMilestonePath(basePath: string, milestoneId: string, title?: 
 export function targetMilestoneFile(
   basePath: string, milestoneId: string, suffix: string, title?: string
 ): string {
+  stateName(milestoneId);
   const mDir = resolveMilestonePath(basePath, milestoneId);
   const legacyBase = legacyMilestonesDir(basePath);
   const isLegacy = mDir
@@ -1239,7 +1242,7 @@ export function relSlicePath(
       const mRel = relMilestonePath(basePath, milestoneId);
       const slicesDir = join(mDir, "slices");
       const dir = resolveDir(slicesDir, sliceId);
-      return `${mRel}/slices/${dir ?? sliceId}`;
+      return `${mRel}/slices/${dir ?? stateName(sliceId)}`;
     }
   }
   // Flat-phase: plans are files inside the phase dir, no slices/ subdir.
@@ -1261,6 +1264,7 @@ export function targetSliceFile(
     : isLegacyMilestonesLayout(basePath);
   const milestoneDir = mDir
     ?? dirname(targetMilestoneFile(basePath, milestoneId, "ROADMAP", milestoneTitle));
+  stateName(sliceId);
   const slicesDir = join(milestoneDir, "slices");
   const dir = isLegacy
     ? join(slicesDir, resolveDir(slicesDir, sliceId) ?? sliceId)
@@ -1293,7 +1297,7 @@ export function targetTaskFile(
 
   if (isLegacy) {
     const slicesDir = join(milestoneDir, "slices");
-    const sliceDir = join(slicesDir, resolveDir(slicesDir, sliceId) ?? sliceId);
+    const sliceDir = join(slicesDir, resolveDir(slicesDir, sliceId) ?? stateName(sliceId));
     return join(sliceDir, "tasks", buildTaskFileName(taskId, suffix));
   }
 
@@ -1332,7 +1336,7 @@ export function relTaskFile(
   // Legacy: slice path is a slices/SID/ subdir inside the milestone dir
   if (sDir && phaseDir && sDir !== phaseDir) {
     const relS = relSlicePath(basePath, milestoneId, sliceId);
-    return `${relS}/tasks/${taskId}-${suffix}.md`;
+    return `${relS}/tasks/${buildTaskFileName(taskId, suffix)}`;
   }
   // Flat-phase: task plans are checkboxes inside the slice plan file
   if (suffix === "PLAN") {

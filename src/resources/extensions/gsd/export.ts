@@ -11,6 +11,7 @@ import {
 } from "./metrics.js";
 import type { UnitMetrics } from "./metrics.js";
 import { gsdRoot } from "./paths.js";
+import { stateName } from "./state-name.js";
 import { formatDuration, fileLink } from "../shared/format-utils.js";
 import { getErrorMessage } from "./error-utils.js";
 import { isDbAvailable } from "./gsd-db.js";
@@ -245,6 +246,8 @@ export async function handleExport(args: string, ctx: ExtensionCommandContext, b
           return;
         }
 
+        // Before the first file: a refused name leaves nothing behind.
+        for (const { id } of targets) stateName(id);
         const html = generateHtmlReport(data, htmlOpts);
         const paths: string[] = [];
 

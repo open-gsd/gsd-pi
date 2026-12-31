@@ -62,6 +62,7 @@ export type DoctorIssueCode =
   | "circular_slice_dependency"
   | "orphaned_slice_directory"
   | "missing_slice_dir"
+  | "unusable_name"
   | "duplicate_task_id"
   | "task_file_not_in_plan"
   | "stale_replan_file"

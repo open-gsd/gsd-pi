@@ -22,6 +22,8 @@ import {
 } from "node:fs";
 import { basename, join, dirname } from "node:path";
 import { randomBytes } from "node:crypto";
+import { stateName, UnsafeStateNameError } from "../state-name.js";
+import { logWarningOnce } from "../workflow-logger.js";
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
@@ -123,7 +125,7 @@ export function isExecutionToolName(name: unknown): boolean {
  * Lives under .gsd/safety/ which is gitignored and session-scoped.
  */
 function evidencePath(basePath: string, milestoneId: string, sliceId: string, taskId: string): string {
-  return join(basePath, ".gsd", "safety", `evidence-${milestoneId}-${sliceId}-${taskId}.json`);
+  return join(basePath, ".gsd", "safety", `evidence-${stateName(milestoneId)}-${stateName(sliceId)}-${stateName(taskId)}.json`);
 }
 
 /**
@@ -173,7 +175,8 @@ export function saveEvidenceToDisk(
     renameSync(tmp, path);
     lastWritePath = path;
     lastWriteSig = body;
-  } catch {
+  } catch (error) {
+    if (error instanceof UnsafeStateNameError) logWarningOnce("safety", `The evidence was not saved: ${error.message}`);
     // Non-fatal — don't let persistence failures break unit execution
   }
 }

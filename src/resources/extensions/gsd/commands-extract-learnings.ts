@@ -26,6 +26,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join, basename, relative } from "node:path";
 
 import { gsdRoot, resolveMilestonePath } from "./paths.js";
+import { stateName } from "./state-name.js";
 import { projectRoot } from "./commands/context.js";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -143,7 +144,7 @@ export function parseExtractLearningsArgs(args: string): { milestoneId: string |
  * written for the given milestone.
  */
 export function buildLearningsOutputPath(milestoneDir: string, milestoneId: string): string {
-  return join(milestoneDir, `${milestoneId}-LEARNINGS.md`);
+  return join(milestoneDir, `${stateName(milestoneId)}-LEARNINGS.md`);
 }
 
 /**

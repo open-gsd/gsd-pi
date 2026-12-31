@@ -7,6 +7,8 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { gsdRoot } from "./paths.js";
+import { isSafePathSegment } from "./safe-path.js";
+import { stateName } from "./state-name.js";
 
 export interface PhaseAnchor {
   phase: string;
@@ -19,11 +21,11 @@ export interface PhaseAnchor {
 }
 
 function anchorsDir(basePath: string, milestoneId: string): string {
-  return join(gsdRoot(basePath), "runtime", "anchors", milestoneId);
+  return join(gsdRoot(basePath), "runtime", "anchors", stateName(milestoneId));
 }
 
 function anchorPath(basePath: string, milestoneId: string, phase: string): string {
-  return join(anchorsDir(basePath, milestoneId), `${phase}.json`);
+  return join(anchorsDir(basePath, milestoneId), `${stateName(phase)}.json`);
 }
 
 function legacyAnchorPath(basePath: string, milestoneId: string, phase: string): string {
@@ -32,13 +34,15 @@ function legacyAnchorPath(basePath: string, milestoneId: string, phase: string):
 
 export function writePhaseAnchor(basePath: string, milestoneId: string, anchor: PhaseAnchor): void {
   const dir = anchorsDir(basePath, milestoneId);
+  const path = anchorPath(basePath, milestoneId, anchor.phase);
   if (!existsSync(dir)) {
     mkdirSync(dir, { recursive: true });
   }
-  writeFileSync(anchorPath(basePath, milestoneId, anchor.phase), JSON.stringify(anchor, null, 2), "utf-8");
+  writeFileSync(path, JSON.stringify(anchor, null, 2), "utf-8");
 }
 
 export function readPhaseAnchor(basePath: string, milestoneId: string, phase: string): PhaseAnchor | null {
+  if (!isSafePathSegment(milestoneId) || !isSafePathSegment(phase)) return null;
   const path = existsSync(anchorPath(basePath, milestoneId, phase))
     ? anchorPath(basePath, milestoneId, phase)
     : legacyAnchorPath(basePath, milestoneId, phase);

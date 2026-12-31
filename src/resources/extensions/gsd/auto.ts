@@ -163,6 +163,7 @@ import {
   formatTokenCount,
 } from "./metrics.js";
 import { readUnitSpend } from "./db/unit-metrics.js";
+import { stateName } from "./state-name.js";
 import { setLogBasePath, logWarning, logError } from "./workflow-logger.js";
 import { preflightCleanRoot, postflightPopStash } from "./clean-root-preflight.js";
 import { isAbsolute, join } from "node:path";
@@ -3954,7 +3955,7 @@ export function ensurePreconditions(
     // (e.g. "01-foundation") that resolveMilestonePath will later find by prefix.
     // Legacy layout keeps the raw milestone id (e.g. "M001").
     const dirName = isLegacyLayout
-      ? mid
+      ? stateName(mid)
       : canonicalPhaseDirName(mid, getMilestone(mid)?.title);
     const newDir = join(targetBase, dirName);
     // Legacy projects use a slices/ subdir; flat-phase uses top-level plan files (no slices/).
@@ -3971,7 +3972,7 @@ export function ensurePreconditions(
       const slicesDir = join(mDirResolved, "slices");
       const sDir = resolveDir(slicesDir, sid);
       if (!sDir) {
-        mkdirSync(join(slicesDir, sid, "tasks"), { recursive: true });
+        mkdirSync(join(slicesDir, stateName(sid), "tasks"), { recursive: true });
       }
       const resolvedSliceDir = resolveDir(slicesDir, sid) ?? sid;
       const tasksDir = join(slicesDir, resolvedSliceDir, "tasks");

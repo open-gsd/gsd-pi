@@ -11,6 +11,7 @@
 
 import { join } from "node:path";
 import { atomicWriteSync } from "./atomic-write.js";
+import { stateName } from "./state-name.js";
 import type { VerificationCheckReusedRun, VerificationResult } from "./types.ts";
 
 // ─── JSON Evidence Artifact ──────────────────────────────────────────────────
@@ -202,9 +203,13 @@ export function writeVerificationJSON(
     }));
   }
 
-  const fileName = sliceId ? `${sliceId}-${taskId}-VERIFY.json` : `${taskId}-VERIFY.json`;
-  const filePath = join(tasksDir, fileName);
+  const filePath = join(tasksDir, verificationFileName(taskId, sliceId));
   atomicWriteSync(filePath, JSON.stringify(evidence, null, 2) + "\n", "utf-8");
+}
+
+/** The name of the file with the result of the checks of a task. */
+export function verificationFileName(taskId: string, sliceId?: string): string {
+  return `${sliceId ? `${stateName(sliceId)}-` : ""}${stateName(taskId)}-VERIFY.json`;
 }
 
 // ─── Pre-Execution Evidence ──────────────────────────────────────────────────
@@ -240,7 +245,7 @@ export function writePreExecutionEvidence(
     checks: result.checks,
   };
 
-  const filePath = join(sliceDir, `${sliceId}-PRE-EXEC-VERIFY.json`);
+  const filePath = join(sliceDir, `${stateName(sliceId)}-PRE-EXEC-VERIFY.json`);
   atomicWriteSync(filePath, JSON.stringify(evidence, null, 2) + "\n", "utf-8");
 }
 

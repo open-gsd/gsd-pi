@@ -1,6 +1,7 @@
 import { getDbOrNull } from "./db/engine.js";
 import { readDomainOperationFence } from "./db/writers/lifecycle-commands.js";
 import { executeDomainOperation } from "./gsd-db.js";
+import { isSafePathSegment } from "./safe-path.js";
 import { workflowEventArchivePath, workflowEventLogPath } from "./workflow-event-ledger.js";
 import { readEvents } from "./workflow-events.js";
 import { normalizeWorkflowEventCommand } from "./workflow-event-vocabulary.js";
@@ -93,7 +94,7 @@ export function unimportedLegacyMilestoneEvents(basePath: string): LegacyMilesto
   const unimported: LegacyMilestoneEvent[] = [];
   for (const row of db.prepare("SELECT id FROM milestones ORDER BY id").all()) {
     const milestoneId = String(row["id"]);
-    const fileEvents = [...activeLog, ...readEvents(workflowEventArchivePath(basePath, milestoneId))];
+    const fileEvents = [...activeLog, ...(isSafePathSegment(milestoneId) ? readEvents(workflowEventArchivePath(basePath, milestoneId)) : [])];
     for (const kind of ["completed", "reopened"] as const) {
       if (latestMilestoneEventAt(kind, milestoneId)) continue;
       let latest: string | null = null;
