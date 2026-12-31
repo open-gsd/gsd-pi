@@ -62,6 +62,7 @@ function makeTempRun(
     graph.steps.push({ id, title: id, status: "pending", prompt: id, dependsOn: [] });
   }
   writeGraph(runDir, graph);
+  approvedProject(runDir);
   importRunDirectory(runDir);
 
   return runDir;

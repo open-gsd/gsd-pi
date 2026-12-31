@@ -51,6 +51,10 @@ test('each kind of project file alone is in the list with its name', (t) => {
   const files: Array<[string, string]> = [
     ['.gsd/settings.json', '.gsd/settings.json'],
     ['.gsd/extensions/a.js', '.gsd/extensions'],
+    ['.gsd/workflows/a.md', '.gsd/workflows'],
+    ['.gsd/workflows/a.yaml', '.gsd/workflows'],
+    ['.gsd/workflows/a.YML', '.gsd/workflows'],
+    ['.gsd/workflow-defs/a.yaml', '.gsd/workflow-defs'],
     ['.gsd/agents/a.md', '.gsd/agents'],
     ['.pi/agents/a.md', '.pi/agents'],
     ['.gsd/skills/a/SKILL.md', '.gsd/skills'],
@@ -76,9 +80,14 @@ test('files that need no yes are not in the list', (t) => {
   write(join(root, 'package.json'), '{}')
   write(join(root, 'AGENTS.md'))
   write(join(root, '.gsd', 'PREFERENCES.md'), '---\nversion: 1\n---\n')
+  // GSD keeps the artifacts of workflows beside the definitions.
+  write(join(root, '.gsd', 'workflows', 'bugfixes', '261231-1-example', 'STATE.json'), '{}')
+  write(join(root, '.gsd', 'workflows', 'bugfixes', 'notes.md'))
+  write(join(root, '.gsd', 'workflows', '.installed.json'), '{}')
+  write(join(root, '.gsd', 'workflows', 'notes.md', 'one.txt'))
   assert.deepEqual(protectedProjectFiles(root), [])
   // The files of the user, seen from the home folder.
-  for (const file of ['.gsd/skills/a/SKILL.md', '.gsd/extensions/a.js', '.gsd/agents/a.md', '.pi/agents/a.md', '.agents/skills/a/SKILL.md', '.claude/skills/a/SKILL.md']) write(join(home, file))
+  for (const file of ['.gsd/skills/a/SKILL.md', '.gsd/extensions/a.js', '.gsd/workflows/a.md', '.gsd/workflow-defs/a.yaml', '.gsd/agents/a.md', '.pi/agents/a.md', '.agents/skills/a/SKILL.md', '.claude/skills/a/SKILL.md']) write(join(home, file))
   assert.deepEqual(protectedProjectFiles(home), [])
 })
 

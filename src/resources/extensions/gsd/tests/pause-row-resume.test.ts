@@ -506,7 +506,7 @@ test("restart resumes a pause of a milestone that has a row and no directory", a
 
 test("restart resumes the named run of a custom-engine pause from the pause row", async (t) => {
   const base = makeProject(t);
-  const runDir = join(base, ".gsd", "workflow-runs", "release-notes-1");
+  const runDir = join(base, ".gsd", "workflow-runs", "release-notes", "2026-01-01T00-00-00");
   autoSession.active = true;
   autoSession.basePath = base;
   autoSession.originalBasePath = base;

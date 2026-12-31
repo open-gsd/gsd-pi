@@ -401,9 +401,18 @@ describe("workflow command handler", () => {
     });
   }
 
-  it("'/gsd workflow run' makes no run and starts nothing without the yes of the project", async () => {
+  it("'/gsd workflow run' makes no run and starts nothing without the yes of the project", async (t) => {
+    const home = makeTmpBase();
+    mkdirSync(join(home, "workflows"));
+    const priorHome = process.env.GSD_HOME;
+    process.env.GSD_HOME = home;
+    t.after(() => {
+      if (priorHome === undefined) delete process.env.GSD_HOME;
+      else process.env.GSD_HOME = priorHome;
+    });
     const base = refusedProject(realpathSync(makeTmpBase()));
-    writeDefinition(base, "checked", `${SIMPLE_DEF.replace("test-workflow", "checked").trimEnd()}\n    verify:\n      policy: shell-command\n      command: echo ran\n`);
+    mkdirSync(join(base, ".gsd"));
+    writeFileSync(join(home, "workflows", "checked.yaml"), `${SIMPLE_DEF.replace("test-workflow", "checked").trimEnd()}\n    verify:\n      policy: shell-command\n      command: echo ran\n`);
     process.chdir(base);
     const { handleWorkflowCommand } = await import("../commands/handlers/workflow.ts");
     const ctx = createMockCtx();

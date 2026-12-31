@@ -98,6 +98,7 @@ Write the file to `.gsd/workflow-defs/<name>.yaml`.
 Tell the user:
 
 - "Definition saved to `.gsd/workflow-defs/<name>.yaml`."
+- "If GSD says that the file needs the project's yes, type `/trust`, answer yes and start gsd again."
 - "Run `/gsd workflow validate <name>` to check it against the schema."
 - "Run `/gsd workflow run <name>` to execute it."
 </phase>

@@ -29,7 +29,7 @@ const tmpDirs: string[] = [];
 function makeTmpDir(): string {
   const dir = mkdtempSync(join(tmpdir(), "engine-test-"));
   tmpDirs.push(dir);
-  return dir;
+  return approvedProject(dir);
 }
 
 before(() => {
@@ -81,7 +81,7 @@ function setupEngine(
       id: s.id,
       name: s.title,
       prompt: s.prompt,
-      requires: s.dependsOn,
+      requires: [], // The graph has the dependencies.
       produces: [],
     })),
   };

@@ -323,9 +323,11 @@ import {
 import { WorktreeStateProjection } from "./worktree-state-projection.js";
 import { customWorkflowRunId } from "./db/custom-workflow-runs.js";
 import { readFrozenDefinition } from "./definition-io.js";
+import type { WorkflowDefinition } from "./definition-loader.js";
 import { mayRunProjectCommands } from "./project-commands.js";
 import { allowProjectCommands } from "./project-commands-start.js";
-import { openRunForResume } from "./run-manager.js";
+import { openRunForResume, runDirectory } from "./run-manager.js";
+import { projectWorkflowDirs, ProjectWorkflowError } from "./workflow-plugins.js";
 import { reorderForCaching } from "./prompt-ordering.js";
 import { initTokenCounter } from "./token-counter.js";
 
@@ -3268,11 +3270,20 @@ async function startAutoImplementation(
   }
 
   // The database is open, so the commands of a stored plan are known.
-  if (!mayRunProjectCommands(base)) {
+  const mayRunCommands = mayRunProjectCommands(base);
+  // Without a yes for the files of the project, a stored workflow run needs a look too.
+  if (!mayRunCommands || projectWorkflowDirs(base).length === 0) {
     // A workflow that an earlier process paused has no run in this session yet.
     const run = s.activeRunDir ?? (s.paused ? null : readPausedSessionMetadata(base)?.activeRunDir);
-    const workflow = run ? { definition: readFrozenDefinition(openRunForResume(base, customWorkflowRunId(run))) } : undefined;
-    if (!(await allowProjectCommands(ctx, base, { workflow })) || !isAutoStartCurrent(startup)) return;
+    let workflow: { definition: WorkflowDefinition } | undefined;
+    try {
+      if (run) workflow = { definition: readFrozenDefinition(openRunForResume(base, customWorkflowRunId(run))) };
+    } catch (err) {
+      if (!(err instanceof ProjectWorkflowError)) throw err;
+      ctx.ui.notify(err.message, "error");
+      return;
+    }
+    if (!mayRunCommands && (!(await allowProjectCommands(ctx, base, { workflow })) || !isAutoStartCurrent(startup))) return;
   }
 
   const scopeId = normalizeRealPath(base) || base;
@@ -3395,15 +3406,16 @@ async function startAutoImplementation(
         clearPausedSession("paused-session DB cleanup failed (named workflow run)");
       } else if (meta?.activeEngineId && meta.activeEngineId !== "dev") {
         // Custom workflow resume — restore engine state
+        // The record names the run. Its folder is the one of that run in this project.
+        s.activeRunDir = meta.activeRunDir ? runDirectory(base, customWorkflowRunId(meta.activeRunDir)) : null;
         s.activeEngineId = meta.activeEngineId;
-        s.activeRunDir = meta.activeRunDir ?? null;
-        s.originalBasePath = meta.originalBasePath || base;
+        s.originalBasePath = base;
         s.stepMode = meta.stepMode ?? requestedStepMode;
         s.autoStartTime = meta.autoStartTime || Date.now();
         s.sessionMilestoneLock = meta.milestoneLock ?? null;
         s.paused = true;
         ctx.ui.notify(
-          `Resuming paused custom workflow${meta.activeRunDir ? ` (${meta.activeRunDir})` : ""}.`,
+          `Resuming paused custom workflow${s.activeRunDir ? ` (${s.activeRunDir})` : ""}.`,
           "info",
         );
       } else if (meta?.milestoneId) {

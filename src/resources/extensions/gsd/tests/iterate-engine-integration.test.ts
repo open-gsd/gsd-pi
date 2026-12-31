@@ -37,7 +37,7 @@ const tmpDirs: string[] = [];
 function makeTmpDir(): string {
   const dir = mkdtempSync(join(tmpdir(), "iterate-test-"));
   tmpDirs.push(dir);
-  return dir;
+  return approvedProject(dir);
 }
 
 before(() => {

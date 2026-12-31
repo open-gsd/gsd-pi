@@ -62,6 +62,7 @@ describe("custom workflow runs in the database", () => {
 
   beforeEach(() => {
     base = realpathSync(mkdtempSync(join(tmpdir(), "gsd-custom-workflow-db-")));
+    approvedProject(base);
     mkdirSync(join(base, ".gsd", "workflow-defs"), { recursive: true });
     writeFileSync(join(base, ".gsd", "workflow-defs", "pipeline.yaml"), PIPELINE, "utf-8");
     assert.equal(openDatabase(join(base, ".gsd", "gsd.db")), true);
@@ -84,7 +85,7 @@ describe("custom workflow runs in the database", () => {
 
   /** Verify the step, then mark it complete, as the auto loop does. */
   async function complete(engine: CustomWorkflowEngine, runDir: string, stepId: string): Promise<void> {
-    assert.equal(runCustomVerificationWithEvidence(runDir, stepId, approvedProject(runDir)).outcome, "continue");
+    assert.equal(runCustomVerificationWithEvidence(runDir, stepId, base).outcome, "continue");
     await engine.reconcile(await engine.deriveState(base), {
       unitType: "custom-step",
       unitId: `pipeline/${stepId}`,
@@ -138,7 +139,7 @@ describe("custom workflow runs in the database", () => {
     const engine = new CustomWorkflowEngine(runDir);
     await dispatch(engine);
 
-    const result = runCustomVerificationWithEvidence(runDir, "draft", approvedProject(runDir));
+    const result = runCustomVerificationWithEvidence(runDir, "draft", base);
 
     assert.equal(result.outcome, "continue");
     assert.deepEqual(getLatestCustomWorkflowStepVerification(runId, "draft"), {
@@ -166,7 +167,7 @@ describe("custom workflow runs in the database", () => {
 
     // review must produce review.md; the file is missing, so the result is a fail.
     await dispatch(engine);
-    assert.equal(runCustomVerificationWithEvidence(runDir, "review", approvedProject(runDir)).outcome, "pause");
+    assert.equal(runCustomVerificationWithEvidence(runDir, "review", base).outcome, "pause");
     assert.equal(getLatestCustomWorkflowStepVerification(runId, "review")?.verdict, "fail");
     await assert.rejects(
       engine.reconcile(await engine.deriveState(base), { ...draftDone, unitId: "pipeline/review" }),
@@ -213,12 +214,12 @@ describe("custom workflow runs in the database", () => {
     // scan failed its check (scan.md is missing): a failed check is not approved.
     await dispatch(engine);
     await assert.rejects(engine.approveStep("scan"), /verification result is missing/);
-    assert.equal(runCustomVerificationWithEvidence(runDir, "scan", approvedProject(runDir)).outcome, "pause");
+    assert.equal(runCustomVerificationWithEvidence(runDir, "scan", base).outcome, "pause");
     await assert.rejects(engine.approveStep("scan"), /verification result is fail/);
     assert.equal(statuses(readGraph(runDir))["scan"], "active");
 
     writeFileSync(join(runDir, "scan.md"), "No findings.", "utf-8");
-    assert.equal(runCustomVerificationWithEvidence(runDir, "scan", approvedProject(runDir)).outcome, "continue");
+    assert.equal(runCustomVerificationWithEvidence(runDir, "scan", base).outcome, "continue");
     await engine.reconcile(await engine.deriveState(base), {
       unitType: "custom-step",
       unitId: "audit/scan",
@@ -228,7 +229,7 @@ describe("custom workflow runs in the database", () => {
 
     // judge waits for a decision: the operator can decide.
     await dispatch(engine);
-    assert.equal(runCustomVerificationWithEvidence(runDir, "judge", approvedProject(runDir)).outcome, "pause");
+    assert.equal(runCustomVerificationWithEvidence(runDir, "judge", base).outcome, "pause");
     assert.equal(statuses(readGraph(runDir))["judge"], "active");
     assert.deepEqual(await engine.approveStep("judge"), { outcome: "milestone-complete" });
     assert.deepEqual(getLatestCustomWorkflowStepVerification(runId, "judge"), {
@@ -338,7 +339,7 @@ describe("custom workflow runs in the database", () => {
     rmSync(join(runDir, "DEFINITION.yaml"));
     writeGraph(runDir, { ...fileGraph, steps: fileGraph.steps.map((step) => ({ ...step, status: "complete" as const })) });
     assert.equal(dispatchedStep(await dispatch(engine)), "a");
-    assert.equal(runCustomVerificationWithEvidence(runDir, "a", approvedProject(runDir)).outcome, "continue");
+    assert.equal(runCustomVerificationWithEvidence(runDir, "a", base).outcome, "continue");
     await engine.reconcile(await engine.deriveState(base), {
       unitType: "custom-step",
       unitId: "legacy/a",

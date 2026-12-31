@@ -1,7 +1,9 @@
 /** The one text that says which project files a start skipped, why, and with which model it runs. */
 import { writeSync } from 'node:fs'
+import { relative } from 'node:path'
+import { withFreshGsdRoot } from '../extensions/gsd/paths.js'
 import { plainText } from './plain-text.js'
-import { INHERITED_NO, isProjectTrusted, projectRefusal, projectTrust, type ProjectTrust } from './project-trust.js'
+import { INHERITED_NO, isProjectTrusted, projectRefusal, projectTrust, projectTrustRoot, type ProjectTrust } from './project-trust.js'
 import { projectMcpFiles, protectedProjectFiles } from './project-trust-files.js'
 
 /**
@@ -52,6 +54,18 @@ export function trustReason({ root, source, error, commandsOnly }: ProjectTrust)
     case 'empty': return `${folder} was empty when this run started, so GSD runs its commands, but uses none of its files that need a yes. Run gsd there and type /trust, or ${once}`
     case 'undecided': return `${folder} is not trusted. Run gsd there once and answer yes, or ${once}`
   }
+}
+
+/**
+ * Why GSD does not use the files of the project of `folder`, and how to change that. The yes for
+ * the files belongs to the project of the start. A command can work for a project above it, and
+ * then only a start there helps.
+ */
+export function filesReason(folder: string): string {
+  const [trust, start, own] = withFreshGsdRoot(() => [projectTrust(folder), projectTrustRoot(process.cwd()), projectTrustRoot(folder)])
+  if (trust && (!start || relative(start, trust.root) === '')) return trustReason(trust)
+  const root = plainText(trust?.root ?? own ?? folder)
+  return `this gsd works with the files of another project. To use those of ${root}, start gsd in ${root}.`
 }
 
 function modelSentence(model: NoticeModel): string {

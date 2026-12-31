@@ -49,7 +49,7 @@ const tmpDirs: string[] = [];
 function makeTmpDir(): string {
   const dir = mkdtempSync(join(tmpdir(), "e2e-pipeline-"));
   tmpDirs.push(dir);
-  return dir;
+  return approvedProject(dir);
 }
 
 afterEach(() => {

@@ -29,11 +29,15 @@ import { validateDefinition } from "../../definition-loader.js";
 import {
   formatPluginInfo,
   listPluginsFormatted,
+  projectWorkflowDirs,
+  ProjectWorkflowError,
   resolvePlugin,
+  skippedWorkflow,
   type WorkflowPlugin,
 } from "../../workflow-plugins.js";
 import { dispatchOneshot } from "../../workflow-dispatch.js";
 import { showConfirm } from "../../../shared/tui.js";
+import { filesReason } from "../../../../shared/project-notice.js";
 import {
   fetchWorkflowSource,
   globalInstallDir,
@@ -249,6 +253,12 @@ export function parseWorkflowOverridesOnly(args: string): Record<string, string>
   return overrides;
 }
 
+/** The message about an error. A text about the project's yes stands alone. */
+function failureText(prefix: string, err: unknown): string {
+  if (err instanceof ProjectWorkflowError) return err.message;
+  return `${prefix}: ${err instanceof Error ? err.message : String(err)}`;
+}
+
 /**
  * Dispatch a resolved plugin according to its declared mode.
  */
@@ -282,8 +292,7 @@ async function dispatchPluginByMode(
       } catch (err) {
         setActiveEngineId(null);
         setActiveRunDir(null);
-        const msg = err instanceof Error ? err.message : String(err);
-        ctx.ui.notify(`Failed to run workflow "${plugin.name}": ${msg}`, "error");
+        ctx.ui.notify(failureText(`Failed to run workflow "${plugin.name}"`, err), "error");
       }
       return;
     }
@@ -360,8 +369,7 @@ async function handleCustomWorkflow(
     } catch (err) {
       setActiveEngineId(null);
       setActiveRunDir(null);
-      const msg = err instanceof Error ? err.message : String(err);
-      ctx.ui.notify(`Failed to run workflow "${defName}": ${msg}`, "error");
+      ctx.ui.notify(failureText(`Failed to run workflow "${defName}"`, err), "error");
     }
     return true;
   }
@@ -394,7 +402,8 @@ async function handleCustomWorkflow(
     const base = projectRoot();
     const plugin = resolvePlugin(base, rest);
     if (!plugin) {
-      ctx.ui.notify(`Plugin not found: ${rest}\nRun /gsd workflow to list plugins.`, "error");
+      const skipped = skippedWorkflow(base, rest, "is not shown");
+      ctx.ui.notify(skipped?.message ?? `Plugin not found: ${rest}\nRun /gsd workflow to list plugins.`, "error");
       return true;
     }
     ctx.ui.notify(formatPluginInfo(plugin), "info");
@@ -427,6 +436,14 @@ async function handleCustomWorkflow(
     }
 
     const base = projectRoot();
+    if (scope === "project" && projectWorkflowDirs(base).length === 0) {
+      ctx.ui.notify(
+        `Nothing was installed: the workflow files of a project need the project's yes. Reason: ${filesReason(base)}\n` +
+        "Without --project, GSD installs the workflow for you, in all projects.",
+        "error",
+      );
+      return true;
+    }
     try {
       const url = resolveSourceUrl(source);
       ctx.ui.notify(`Fetching ${url}…`, "info");
@@ -498,44 +515,31 @@ async function handleCustomWorkflow(
     const base = projectRoot();
     const plugin = resolvePlugin(base, rest);
 
-    let raw: string;
-    let sourceLabel: string;
+    if (plugin?.format !== "yaml") {
+      const skipped = plugin ? undefined : skippedWorkflow(base, rest, "is not checked");
+      ctx.ui.notify(
+        skipped?.message ?? `Definition not found: no YAML workflow has the name "${rest}". Run /gsd workflow to list workflows.`,
+        "error",
+      );
+      return true;
+    }
 
-    if (plugin && plugin.format === "yaml") {
-      try {
-        raw = readFileSync(plugin.path, "utf-8");
-        sourceLabel = plugin.path;
-      } catch (err) {
-        ctx.ui.notify(
-          `Failed to read definition: ${err instanceof Error ? err.message : String(err)}`,
-          "error",
-        );
-        return true;
-      }
-    } else {
-      // Legacy fallback path for names that don't resolve via plugins.
-      const defPath = join(base, ".gsd", "workflow-defs", `${rest}.yaml`);
-      if (!existsSync(defPath)) {
-        ctx.ui.notify(`Definition not found: ${defPath}`, "error");
-        return true;
-      }
-      try {
-        raw = readFileSync(defPath, "utf-8");
-        sourceLabel = defPath;
-      } catch (err) {
-        ctx.ui.notify(
-          `Failed to read definition: ${err instanceof Error ? err.message : String(err)}`,
-          "error",
-        );
-        return true;
-      }
+    let raw: string;
+    try {
+      raw = readFileSync(plugin.path, "utf-8");
+    } catch (err) {
+      ctx.ui.notify(
+        `Failed to read definition: ${err instanceof Error ? err.message : String(err)}`,
+        "error",
+      );
+      return true;
     }
 
     try {
       const parsed = parseYaml(raw);
       const result = validateDefinition(parsed);
       if (result.valid) {
-        ctx.ui.notify(`✓ "${rest}" is a valid workflow definition (${sourceLabel}).`, "info");
+        ctx.ui.notify(`✓ "${rest}" is a valid workflow definition (${plugin.path}).`, "info");
       } else {
         ctx.ui.notify(`✗ "${rest}" has errors:\n  - ${result.errors.join("\n  - ")}`, "error");
       }
@@ -579,8 +583,7 @@ async function handleCustomWorkflow(
     } catch (err) {
       setActiveEngineId(null);
       setActiveRunDir(null);
-      const msg = err instanceof Error ? err.message : String(err);
-      ctx.ui.notify(`Failed to resume workflow run "${rest}": ${msg}`, "error");
+      ctx.ui.notify(failureText(`Failed to resume workflow run "${rest}"`, err), "error");
     }
     return true;
   }
@@ -602,8 +605,7 @@ async function handleCustomWorkflow(
         "info",
       );
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      ctx.ui.notify(`Failed to approve step "${stepId}" of workflow run "${runId}": ${msg}`, "error");
+      ctx.ui.notify(failureText(`Failed to approve step "${stepId}" of workflow run "${runId}"`, err), "error");
     }
     return true;
   }
@@ -628,6 +630,11 @@ async function handleCustomWorkflow(
     const plugin = resolvePlugin(base, head);
     if (plugin) {
       await dispatchPluginByMode(plugin, rest, ctx, pi);
+      return true;
+    }
+    const skipped = skippedWorkflow(base, head, "did not start");
+    if (skipped) {
+      ctx.ui.notify(skipped.message, "error");
       return true;
     }
   }

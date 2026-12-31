@@ -51,6 +51,9 @@ You are a workflow definition author. You help users create valid V1 YAML workfl
   this when the user says "global" or "--global".
 - Legacy location `.gsd/workflow-defs/<name>.yaml` still works but is being
   phased out — only write there if the user explicitly asks.
+- GSD uses the workflow files of a project only with the user's yes for the
+  project. In a project without it, say so and offer the global location, or
+  tell the user to type `/trust`, answer yes and start gsd again.
 - After writing, tell the user to validate with `/gsd workflow validate <name>`
   and run with `/gsd workflow <name>`.
 
@@ -128,4 +131,6 @@ When assembling the final YAML:
    when the user says "global" or passes `--global`.
 8. After writing, tell the user: "Run `/gsd workflow validate <name>` to check the
    definition, then `/gsd workflow <name>` to run it."
+   For a file in the project, add: "If GSD says that the file needs the project's yes,
+   type `/trust`, answer yes and start gsd again."
 </output_conventions>

@@ -12,6 +12,7 @@ import { readFrozenDefinition } from "../definition-io.ts";
 import { initializeGraph, writeGraph } from "../graph.ts";
 import { closeDatabase, openDatabase } from "../gsd-db.ts";
 import { importRunDirectory } from "../run-manager.ts";
+import { approvedProject } from "./helpers/approved-project.ts";
 
 function createTmpDir(): string {
   return realpathSync(mkdtempSync(join(tmpdir(), "gsd-defio-test-")));
@@ -31,7 +32,7 @@ describe("readFrozenDefinition", () => {
   let runDir: string;
 
   beforeEach(() => {
-    runDir = createTmpDir();
+    runDir = approvedProject(createTmpDir());
     assert.equal(openDatabase(":memory:"), true);
   });
 

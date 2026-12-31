@@ -17,6 +17,7 @@ import type { WorkflowDefinition } from "../definition-loader.ts";
 import { initializeGraph, writeGraph } from "../graph.ts";
 import { closeDatabase, openDatabase } from "../gsd-db.ts";
 import { importRunDirectory } from "../run-manager.ts";
+import { approvedProject } from "./helpers/approved-project.ts";
 
 before(() => {
   assert.equal(openDatabase(":memory:"), true);
@@ -45,6 +46,7 @@ function makeTempRun(
 
   // The run is database rows: import the run directory.
   writeGraph(runDir, initializeGraph(def));
+  approvedProject(runDir);
   importRunDirectory(runDir);
 
   return runDir;

@@ -100,7 +100,7 @@ function makeGraph(steps: GraphStep[], name = "test-wf"): WorkflowGraph {
   };
 }
 
-/** Write a minimal DEFINITION.yaml that matches the graph steps (needed by resolveDispatch since S06). */
+/** Write a minimal DEFINITION.yaml that matches the graph steps (needed by resolveDispatch since S06). The graph has the dependencies. */
 function writeDefinition(runDir: string, steps: GraphStep[], name = "test-wf"): void {
   const def = {
     version: 1,
@@ -111,7 +111,6 @@ function writeDefinition(runDir: string, steps: GraphStep[], name = "test-wf"): 
       name: s.title ?? s.id,
       prompt: s.prompt ?? `Do ${s.id}`,
       produces: `${s.id}/output.md`,
-      ...(s.dependsOn?.length ? { requires: s.dependsOn } : {}),
     })),
   };
   writeFileSync(join(runDir, "DEFINITION.yaml"), stringify(def));

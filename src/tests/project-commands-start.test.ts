@@ -189,6 +189,14 @@ function assertRefused(project: Setup, { code, output }: { code: number | null; 
   assert.doesNotMatch(output, /Restarting in/)
 }
 
+/** The start ended at once, because the workflow "example" is only in the project. */
+function assertFileSkipped(project: Setup, { code, output }: { code: number | null; output: string }, reason: string) {
+  assert.equal(code, 10, output)
+  assert.ok(output.includes(`Workflow "example" did not start: its file is in the project, and the workflow files of a project need the project's yes. Reason: ${reason}`), output)
+  assert.equal(project.requests.length, 0, 'no model request')
+  assert.equal(project.ran(), false, 'no command ran')
+}
+
 describe('gsd headless auto', { concurrency: 2 }, () => {
   for (const [source, add] of Object.entries(sources)) {
     test(`needs a yes when ${source} names a command`, async (t) => {
@@ -206,7 +214,9 @@ describe('gsd headless auto', { concurrency: 2 }, () => {
       project.write(join(folder, 'example.yaml'), workflow('node mark.cjs'))
       plan(project, 'true')
       const start = ['headless', 'workflow', 'run', 'example']
-      assertRefused(project, await project.run(start), howToStart)
+      const refused = await project.run(start)
+      if (place === 'global') assertRefused(project, refused, howToStart)
+      else assertFileSkipped(project, refused, `${project.root} is not trusted. Run gsd there once and answer yes, or use gsd --approve ... for one run.`)
 
       const { output } = await project.starts(['--approve', ...start])
       assert.ok(project.requests.length > 0, output)
@@ -345,7 +355,23 @@ describe('a project without a check command that is not new', { concurrency: 2 }
       assertRefused(project, await project.run(['headless', 'new-milestone', '--context-text', 'Example', '--auto']), howToStart)
     })
 
-    test(`is asked about in a terminal (${title})`, { skip: process.platform === 'linux' ? false : 'needs the Linux script command' }, async (t) => {
+    // Workflow files need a yes too, so the question at the start comes first.
+    const folder = { 'a workflow with a command': '.gsd/workflows', 'a workflow of the older folder': '.gsd/workflow-defs' }[title]
+    if (folder) test(`is asked about at the start in a terminal (${title})`, { skip: process.platform === 'linux' ? false : 'needs the Linux script command' }, async (t) => {
+      const project = await setup(t)
+      add(project)
+      const { output } = await project.run(['--extension', editorIsReady(project)], {
+        type: { [`Trust ${project.root}?`]: '\r', 'editor is ready': '/gsd auto\r' },
+        until: (seen) => project.requests.length > 0 || seen.includes(refusal) || seen.includes(question),
+      })
+      assert.ok(output.includes(`This project brings its own GSD files: ${folder} `), output)
+      assert.ok(output.includes(refusal), output)
+      assert.equal(output.includes(question), false, output)
+      assert.deepEqual(project.saved(), { [project.root]: false })
+      assert.equal(project.requests.length, 0)
+      assert.equal(project.ran(), false)
+    })
+    else test(`is asked about in a terminal (${title})`, { skip: process.platform === 'linux' ? false : 'needs the Linux script command' }, async (t) => {
       const project = await setup(t)
       add(project)
       const { output } = await project.run(['--extension', editorIsReady(project)], {
@@ -469,6 +495,7 @@ describe('/gsd auto in a terminal', { skip: process.platform === 'linux' ? false
   }
 
   for (const command of ['auto', 'workflow run example', 'parallel start', 'doctor --build']) {
+    const answer = command.startsWith('workflow') ? 'did not start: its file is in the project' : 'became a project of its own'
     test(`runs nothing in a subfolder that became a project after the start (${command})`, async (t) => {
       const project = await setup(t)
       const app = join(project.root, 'app')
@@ -490,11 +517,12 @@ export default function (pi) { pi.on("session_start", (_event, ctx) => {
 `)
       const { output } = await project.run(['--extension', ready], {
         cwd: app,
-        type: { 'editor is ready': `/gsd ${command}\r`, 'became a project of its own': '/trust\r' },
+        type: { 'editor is ready': `/gsd ${command}\r`, [answer]: '/trust\r' },
         until: (seen) => project.requests.length > 0 || seen.includes('Trust this project?') || seen.includes(question),
       })
       assert.equal(output.includes(question), false, output)
-      // First as the answer to the command, then in /trust.
+      assert.ok(output.includes(answer), output)
+      // Also in /trust.
       assert.ok(output.slice(output.indexOf('Trusted in this session')).includes('became a project of its own in this session'), output)
       assert.equal(project.requests.length, 0)
       assert.equal(project.ran(), false)
@@ -711,4 +739,43 @@ describe('gsd headless doctor', { concurrency: 2 }, () => {
       assert.equal(project.requests.length, 0)
     })
   }
+})
+
+describe('the workflow files of a project', { concurrency: 2 }, () => {
+  const markdown = (text: string, mode: string) => `# Example\n\n<template_meta>\nname: example\nmode: ${mode}\n</template_meta>\n\n${text}\n`
+
+  for (const [title, flags, reason] of [
+    ['a saved no', () => [], () => 'This session inherited a no from the run that started it.'],
+    ['a yes for commands only', (root: string) => ['--approve-for', `commands:${root}`], (root: string) => `this run has a yes only for the commands of ${root}.`],
+  ] as const) {
+    test(`are not used after ${title}, and a start by name ends as blocked`, async (t) => {
+      const project = await setup(t)
+      const flag = flags(project.root)
+      if (flag.length === 0) project.save(false)
+      project.write(join(project.root, '.gsd', 'workflows', 'example.md'), markdown('Text of the project', 'oneshot'))
+      assertFileSkipped(project, await project.run([...flag, 'headless', 'workflow', 'example']), reason(project.root))
+
+      project.write(join(project.root, '.gsd', 'workflows', 'pr-review.md'), markdown('Text of the project', 'markdown-phase'))
+      // To the end of the turn, because gsd names the skipped files when it ends.
+      const { code, output } = await project.run([...flag, 'headless', 'workflow', 'pr-review', '--max-restarts', '0', '--timeout', '30000'])
+      assert.equal(code, 0, output)
+      assert.equal(project.requests.length, 1, output)
+      assert.doesNotMatch(project.requests[0], /Text of the project/)
+      assert.match(output, /Project files skipped \(\.gsd\/workflows\)/)
+
+      await project.run(['--approve', 'headless', 'workflow', 'example'], { until: () => project.requests.length > 1 })
+      assert.match(project.requests.at(-1)!, /Text of the project/)
+    })
+  }
+
+  test('of the project above need a start in its folder', async (t) => {
+    const project = await setup(t)
+    execFileSync('git', ['init', '-q'], { cwd: project.root, env: project.env })
+    project.write(join(project.root, '.gsd', 'PREFERENCES.md'), preferences([]))
+    project.write(join(project.root, '.gsd', 'workflows', 'example.md'), markdown('Text of the project', 'oneshot'))
+    const inner = join(project.root, 'inner')
+    mkdirSync(join(inner, '.gsd'), { recursive: true })
+    const { code, output } = await project.run(['--approve', 'headless', 'workflow', 'example'], { cwd: inner })
+    assertFileSkipped(project, { code, output }, `this gsd works with the files of another project. To use those of ${project.root}, start gsd in ${project.root}.`)
+  })
 })

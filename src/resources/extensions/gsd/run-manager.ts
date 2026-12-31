@@ -14,7 +14,8 @@
  */
 
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { parse } from "yaml";
 import {
   customWorkflowRunId,
@@ -26,10 +27,12 @@ import {
 import { insertCustomWorkflowRun } from "./db/writers/custom-workflow-runs.js";
 import { readDomainOperationFence } from "./db/writers/lifecycle-commands.js";
 import { renderRunDirectory } from "./definition-io.js";
-import { loadDefinition, loadDefinitionFromFile, substituteParams } from "./definition-loader.js";
+import { loadDefinitionFromFile, substituteParams, validateDefinition } from "./definition-loader.js";
 import { initializeGraph, readGraph } from "./graph.js";
 import { isDbAvailable } from "./gsd-db.js";
-import { resolvePlugin } from "./workflow-plugins.js";
+import { isInsideProject } from "./paths.js";
+import { isSafePathSegment } from "./safe-path.js";
+import { projectWorkflowDirs, ProjectWorkflowError, resolvePlugin, skippedWorkflow } from "./workflow-plugins.js";
 import type { WorkflowDefinition } from "./definition-loader.js";
 import type { WorkflowGraph } from "./graph.js";
 
@@ -53,7 +56,6 @@ export interface RunMetadata {
 // ─── Constants ───────────────────────────────────────────────────────────
 
 const RUNS_DIR = "workflow-runs";
-const DEFS_DIR = "workflow-defs";
 
 // ─── Helpers ─────────────────────────────────────────────────────────────
 
@@ -84,6 +86,17 @@ function subDirectories(dir: string): string[] {
   return readdirSync(dir).filter((entry) => statSync(join(dir, entry)).isDirectory());
 }
 
+/** Whether every system can use `name` as the name of a folder. */
+const isFolderName = (name: string) => isSafePathSegment(name, "win32");
+
+/** The directory of the run `runId` ("<name>/<timestamp>"). Throws when it is not inside the project. */
+export function runDirectory(basePath: string, runId: string): string {
+  if (!isInsideProject(basePath, `.gsd/${RUNS_DIR}/${runId}`)) {
+    throw new Error(`the folder of the run is not inside the project: ${join(basePath, ".gsd", RUNS_DIR, runId)}`);
+  }
+  return join(basePath, ".gsd", RUNS_DIR, runId);
+}
+
 /** Create the run rows of a substituted definition and render its run directory. */
 function createRunRows(
   basePath: string,
@@ -93,8 +106,9 @@ function createRunRows(
 ): string {
   if (!isDbAvailable()) throw new Error("A workflow run requires the GSD database");
   const def = overrides ? substituteParams(rawDef, overrides) : substituteParams(rawDef);
-  const timestamp = makeTimestamp();
-  const runId = `${defName}/${timestamp}`;
+  if (!isFolderName(defName)) throw new Error(`the name of the workflow cannot be the name of a folder: "${defName}"`);
+  const runId = `${defName}/${makeTimestamp()}`;
+  const runDir = runDirectory(basePath, runId);
   insertCustomWorkflowRun({
     fence: readDomainOperationFence(),
     operationType: "run.create",
@@ -103,7 +117,6 @@ function createRunRows(
     params: overrides && Object.keys(overrides).length > 0 ? overrides : null,
     graph: initializeGraph(def),
   });
-  const runDir = join(basePath, ".gsd", RUNS_DIR, defName, timestamp);
   renderRunDirectory(runDir, getCustomWorkflowRun(runId)!);
   return runDir;
 }
@@ -113,12 +126,15 @@ function createRunRows(
 /**
  * Load the definition that a run of `defName` starts from.
  *
- * The resolved plugin takes precedence, including when it shadows a legacy
- * YAML definition. Only unresolved names fall back to .gsd/workflow-defs.
+ * It comes from the lookup of workflow plugins, so a file of the project needs
+ * the yes for the files of the project.
  */
 export function loadRunDefinition(basePath: string, defName: string): WorkflowDefinition {
   const plugin = resolvePlugin(basePath, defName);
-  if (!plugin) return loadDefinition(join(basePath, ".gsd", DEFS_DIR), defName);
+  if (!plugin) {
+    throw skippedWorkflow(basePath, defName, "did not start")
+      ?? new Error(`Definition not found: "${defName}". Run /gsd workflow to list workflows.`);
+  }
   if (plugin.format === "yaml") return loadDefinitionFromFile(plugin.path);
 
   if (plugin.meta.mode === "yaml-step") {
@@ -148,14 +164,42 @@ export function createRun(
   return createRunRows(basePath, defName, loadRunDefinition(basePath, defName), overrides);
 }
 
+/** The project folder of a run directory. A directory at another place counts as its own project. */
+function projectOfRun(runDir: string): string {
+  const runs = dirname(dirname(runDir));
+  return basename(runs) === RUNS_DIR && basename(dirname(runs)) === ".gsd" ? dirname(dirname(runs)) : runDir;
+}
+
+/**
+ * Whether the run may go on. The answer of this process counts, not the one from the time when the
+ * run was made: the run rows are in the project too. Without a yes for the files, the frozen
+ * definition must be the one that the bundled workflow or the user's own file gives now.
+ */
+function mayContinue(basePath: string, { runId, definition, params }: CustomWorkflowRun): boolean {
+  if (projectWorkflowDirs(basePath).length > 0) return true;
+  try {
+    const now = substituteParams(loadRunDefinition(basePath, runId.split("/")[0]), params ?? undefined);
+    // The stored definition went through JSON, which leaves out undefined values.
+    return isDeepStrictEqual(definition, JSON.parse(JSON.stringify(now)));
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Map a run directory that has no run row to database rows: the frozen
  * DEFINITION.yaml, the GRAPH.yaml step statuses and PARAMS.json. An unknown
  * step status fails loud and writes nothing.
  *
+ * The files are of the project, so this needs the yes for the files of the
+ * project. The engine imports too, so the check is here.
+ *
  * @returns the run row
  */
 export function importRunDirectory(runDir: string): CustomWorkflowRun {
+  const runId = customWorkflowRunId(runDir);
+  const project = projectOfRun(runDir);
+  if (projectWorkflowDirs(project).length === 0) throw new ProjectWorkflowError(project, runId, "did not start", "definition");
   const fence = readDomainOperationFence();
   const graph = readGraph(runDir);
   const unknown = graph.steps.find((step) => !["pending", "active", "complete", "expanded"].includes(step.status));
@@ -163,12 +207,14 @@ export function importRunDirectory(runDir: string): CustomWorkflowRun {
     throw new Error(`Cannot import ${runDir}: step "${unknown.id}" has unknown status "${unknown.status}"`);
   }
   const paramsPath = join(runDir, "PARAMS.json");
-  const runId = customWorkflowRunId(runDir);
+  const definition: unknown = parse(readFileSync(join(runDir, "DEFINITION.yaml"), "utf-8"), { schema: "core" });
+  const { valid, errors } = validateDefinition(definition);
+  if (!valid) throw new Error(`Cannot import ${runDir}: ${errors.join("; ")}`);
   insertCustomWorkflowRun({
     fence,
     operationType: "run.import",
     runId,
-    definition: parse(readFileSync(join(runDir, "DEFINITION.yaml"), "utf-8"), { schema: "core" }) as WorkflowDefinition,
+    definition: definition as WorkflowDefinition,
     params: existsSync(paramsPath) ? JSON.parse(readFileSync(paramsPath, "utf-8")) as Record<string, string> : null,
     graph,
   });
@@ -177,20 +223,21 @@ export function importRunDirectory(runDir: string): CustomWorkflowRun {
 
 /**
  * The run directory of a run to resume. `runId` is "<name>/<timestamp>". A run
- * directory with no run row is imported first.
+ * directory with no run row is imported first. Everything that goes on with a
+ * stored run gets it here.
  *
- * @throws Error when no such run exists.
+ * @throws Error when no such run exists, and `ProjectWorkflowError` when it needs the project's yes.
  */
 export function openRunForResume(basePath: string, runId: string): string {
   const segments = runId.split("/");
-  if (segments.length !== 2 || segments.some((segment) => segment === "" || segment === "." || segment === "..")) {
+  if (segments.length !== 2 || !segments.every(isFolderName)) {
     throw new Error("name the run as <name>/<timestamp> (see /gsd workflow list)");
   }
-  const runDir = join(basePath, ".gsd", RUNS_DIR, runId);
-  if (!getCustomWorkflowRun(runId)) {
-    if (!existsSync(join(runDir, "GRAPH.yaml"))) throw new Error("no such run (see /gsd workflow list)");
-    importRunDirectory(runDir);
-  }
+  const runDir = runDirectory(basePath, runId);
+  const run = getCustomWorkflowRun(runId);
+  if (!run && !existsSync(join(runDir, "GRAPH.yaml"))) throw new Error("no such run (see /gsd workflow list)");
+  if (!run) importRunDirectory(runDir);
+  else if (!mayContinue(basePath, run)) throw new ProjectWorkflowError(basePath, runId, "did not start", "definition");
   return runDir;
 }
 

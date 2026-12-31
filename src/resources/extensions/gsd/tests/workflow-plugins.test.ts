@@ -23,6 +23,7 @@ import {
   listPluginsFormatted,
   formatPluginInfo,
 } from "../workflow-plugins.ts";
+import { approvedProject } from "./helpers/approved-project.ts";
 
 // ─── Test setup ──────────────────────────────────────────────────────────
 
@@ -32,7 +33,8 @@ let savedGsdHome: string | undefined;
 function makeTmpBase(): string {
   const dir = mkdtempSync(join(tmpdir(), "wf-plugins-test-"));
   tmpDirs.push(dir);
-  return dir;
+  // The files of the project count only with the user's yes.
+  return approvedProject(dir);
 }
 
 beforeEach(() => {
