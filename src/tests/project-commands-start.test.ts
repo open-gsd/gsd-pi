@@ -143,6 +143,25 @@ test('headless run-hook reports a refusal before a session starts', async (t) =>
   assertRefused(project, result, '--no-approve was given for this run.')
 })
 
+test('headless new-milestone keeps preferences on a changed brief with --deep', async (t) => {
+  const project = await setup(t)
+  const prefs = join(project.root, '.gsd', 'PREFERENCES.md')
+  const original = preferences(['planning_depth: standard'])
+  project.write(prefs, original)
+  const file = join(project.root, '.gsd', 'runtime', 'headless-context.md')
+  project.write(join(project.agent, 'extensions', 'brief.js'), `import { writeFileSync } from "node:fs"
+export default function (pi) {
+  pi.on("session_start", () => writeFileSync(${JSON.stringify(file)}, "Another brief"))
+}
+`)
+  const { code, output } = await project.run(['--approve', 'headless', 'new-milestone', '--deep', '--context-text', 'Example', '--max-restarts', '0', '--timeout', '15000'])
+  assert.equal(code, 1, output)
+  assert.ok(output.includes('The brief of this run is missing or was changed. Start `gsd headless new-milestone` again.'), output)
+  assert.equal(project.requests.length, 0)
+  assert.deepEqual(readFileSync(prefs), Buffer.from(original), 'a changed brief leaves preferences byte-identical')
+  assert.equal(readFileSync(file, 'utf8'), 'Another brief')
+})
+
 const globalCommand = preferences(['verification_commands:', '  - node mark.cjs'])
 
 /** Each place that can name a check command. */

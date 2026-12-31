@@ -8,7 +8,6 @@ import { parse as parseYaml } from "yaml";
 import { handleQuick } from "../../quick.js";
 import { showDiscuss, showHeadlessMilestoneCreation, showQueue } from "../../guided-flow.js";
 import { handleStart, handleTemplates, dispatchMarkdownPhasePlugin } from "../../commands-workflow-templates.js";
-import { gsdRoot } from "../../paths.js";
 import { deriveState } from "../../state.js";
 import { discardMilestone, isParked, parkMilestone, unparkMilestone } from "../../milestone-actions.js";
 import { setPlanningDepth } from "../../planning-depth.js";
@@ -695,16 +694,29 @@ export async function handleWorkflowCommand(trimmed: string, ctx: ExtensionComma
     if (requireNotAutoActive("/gsd new-milestone", ctx)) return true;
     const basePath = projectRoot();
     const args = trimmed.replace(/^new-milestone\s*/, "").trim();
-    if (/(^|\s)--deep(\s|$)/.test(args)) {
+    const words = args.split(/\s+/);
+    const hashIndex = words.indexOf("--headless-context-sha256");
+    let verified: { path: string; bytes: Buffer } | undefined;
+    if (hashIndex !== -1) {
+      const { createHash } = await import("node:crypto");
+      // The parent writes in the launch folder, including in a subfolder or worktree.
+      const headlessContextPath = join(currentDirectoryRoot(), ".gsd", "runtime", "headless-context.md");
+      let brief: Buffer | undefined;
+      try { brief = readFileSync(headlessContextPath); } catch { /* Report a missing brief below. */ }
+      if (!brief || createHash("sha256").update(brief).digest("hex") !== words[hashIndex + 1]) {
+        ctx.ui.notify("The brief of this run is missing or was changed. Start `gsd headless new-milestone` again.", "error");
+        return true;
+      }
+      verified = { path: headlessContextPath, bytes: brief };
+    }
+    if (words.includes("--deep")) {
       setPlanningDepth(basePath, "deep");
       ctx.ui.notify("Deep planning mode enabled (.gsd/PREFERENCES.md updated).", "info");
     }
-    const headlessChainAuto = args.split(/\s+/).includes(HEADLESS_CHAIN_AUTO_FLAG);
-    const headlessContextPath = join(gsdRoot(basePath), "runtime", "headless-context.md");
-    if (existsSync(headlessContextPath)) {
-      const seedContext = readFileSync(headlessContextPath, "utf-8");
-      try { unlinkSync(headlessContextPath); } catch { /* non-fatal */ }
-      await showHeadlessMilestoneCreation(ctx, pi, basePath, seedContext, {
+    if (verified) {
+      try { unlinkSync(verified.path); } catch { /* non-fatal */ }
+      const headlessChainAuto = words.includes(HEADLESS_CHAIN_AUTO_FLAG);
+      await showHeadlessMilestoneCreation(ctx, pi, basePath, verified.bytes.toString("utf8"), {
         startAutoAfterReady: !headlessChainAuto,
         autoWillFollow: headlessChainAuto,
       });

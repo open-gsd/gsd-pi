@@ -12,7 +12,7 @@
  *   11 — cancelled (SIGINT/SIGTERM received)
  */
 
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, writeFileSync, writeSync } from 'node:fs'
 import { join } from 'node:path'
 import { resolve } from 'node:path'
@@ -117,6 +117,7 @@ export interface HeadlessOptions {
 type TrustFlags = { approve?: boolean; approveFor?: string }
 
 const HEADLESS_CHAIN_AUTO_FLAG = '--headless-chain-auto'
+const HEADLESS_CONTEXT_FLAG = '--headless-context-sha256'
 type HeadlessThinkingLevel = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 const VALID_THINKING_LEVELS = new Set<HeadlessThinkingLevel>(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
 
@@ -168,10 +169,18 @@ export async function waitForExtensionReadiness(opts: {
   return "timeout";
 }
 
-export function buildHeadlessSlashCommand(options: Pick<HeadlessOptions, 'command' | 'commandArgs' | 'auto'>): string {
-  const commandArgs = [...options.commandArgs]
-  if (options.command === 'new-milestone' && options.auto && !commandArgs.includes(HEADLESS_CHAIN_AUTO_FLAG)) {
-    commandArgs.push(HEADLESS_CHAIN_AUTO_FLAG)
+export function buildHeadlessSlashCommand(
+  options: Pick<HeadlessOptions, 'command' | 'commandArgs' | 'auto'>,
+  briefHash?: string,
+): string {
+  let commandArgs = [...options.commandArgs]
+  if (options.command === 'new-milestone') {
+    // The session uses the first hash in the command, so put this attempt’s hash first.
+    commandArgs = commandArgs.filter((arg, index, args) =>
+      arg !== HEADLESS_CONTEXT_FLAG && !arg.startsWith(HEADLESS_CONTEXT_FLAG + '=') &&
+      (args[index - 1] !== HEADLESS_CONTEXT_FLAG || arg.startsWith('--')))
+    if (briefHash) commandArgs.unshift(HEADLESS_CONTEXT_FLAG, briefHash)
+    if (options.auto && !commandArgs.includes(HEADLESS_CHAIN_AUTO_FLAG)) commandArgs.push(HEADLESS_CHAIN_AUTO_FLAG)
   }
   const serializedArgs = commandArgs.map(arg => /\s/.test(arg) ? JSON.stringify(arg) : arg)
   return `/gsd ${options.command}${serializedArgs.length > 0 ? ' ' + serializedArgs.join(' ') : ''}`
@@ -376,11 +385,13 @@ export async function runHeadless(options: HeadlessOptions, trustFlags: TrustFla
     process.exit(EXIT_ERROR)
   }
 
+  // All attempts use the same bytes, including when the brief comes from stdin.
+  const brief: { bytes?: Buffer } = {}
   const maxRestarts = options.maxRestarts ?? 3
   let restartCount = 0
 
   while (true) {
-    const result = await runHeadlessOnce(options, restartCount, trustFlags)
+    const result = await runHeadlessOnce(options, restartCount, trustFlags, brief)
 
     // Success or blocked — exit normally
     if (result.exitCode === EXIT_SUCCESS || result.exitCode === EXIT_BLOCKED) {
@@ -436,7 +447,7 @@ function folderRefusal(event: Record<string, unknown>): string | undefined {
   return typeof reason === 'string' && reason.includes(FOLDER_NOT_TRUSTED) ? reason : undefined
 }
 
-async function runHeadlessOnce(options: HeadlessOptions, restartCount: number, trustFlags: TrustFlags): Promise<{ exitCode: number; interrupted: boolean; refusedCallStop?: boolean; totalEvents: number; toolCallCount: number; recentEvents: TrackedEvent[]; status: string }> {
+async function runHeadlessOnce(options: HeadlessOptions, restartCount: number, trustFlags: TrustFlags, brief: { bytes?: Buffer }): Promise<{ exitCode: number; interrupted: boolean; refusedCallStop?: boolean; totalEvents: number; toolCallCount: number; recentEvents: TrackedEvent[]; status: string }> {
   let interrupted = false
   const startTime = Date.now()
   const isNewMilestone = options.command === 'new-milestone'
@@ -483,15 +494,15 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number, t
   }
 
   // For new-milestone, load context and bootstrap .gsd/ before spawning RPC child
+  let briefHash: string | undefined
   if (isNewMilestone) {
     if (!options.context && !options.contextText) {
       process.stderr.write('[headless] Error: new-milestone requires --context <file> or --context-text <text>\n')
       process.exit(1)
     }
 
-    let contextContent: string
     try {
-      contextContent = await loadContext(options)
+      brief.bytes ??= Buffer.from(await loadContext(options), 'utf8')
     } catch (err) {
       process.stderr.write(`[headless] Error loading context: ${err instanceof Error ? err.message : String(err)}\n`)
       process.exit(1)
@@ -509,7 +520,8 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number, t
     // Write context to temp file for the RPC child to read
     const runtimeDir = join(gsdDir, 'runtime')
     mkdirSync(runtimeDir, { recursive: true })
-    writeFileSync(join(runtimeDir, 'headless-context.md'), contextContent, 'utf-8')
+    writeFileSync(join(runtimeDir, 'headless-context.md'), brief.bytes)
+    briefHash = createHash('sha256').update(brief.bytes).digest('hex')
   }
 
   // Not earlier: with the .gsd of new-milestone, a subfolder is a project of its
@@ -1376,7 +1388,7 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number, t
     : null
 
   // Send the command
-  const command = buildHeadlessSlashCommand(options)
+  const command = buildHeadlessSlashCommand(options, briefHash)
   if (!options.json) {
     process.stderr.write(`[headless] Running ${command}...\n`)
   }
