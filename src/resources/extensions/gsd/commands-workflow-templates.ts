@@ -31,6 +31,7 @@ import { getErrorMessage } from "./error-utils.js";
 import { resolvePlugin, type WorkflowPlugin } from "./workflow-plugins.js";
 import { currentDirectoryRoot } from "./commands/context.js";
 import { formatRecommendedProcessPaths } from "./process-task-path.js";
+import { whyNoTaskBranch } from "./task-branch.js";
 import { incrementLegacyTelemetry } from "./legacy-telemetry.js";
 import { plainText } from "../../shared/plain-text.js";
 
@@ -492,7 +493,9 @@ export async function handleStart(
       "warning",
     );
   }
-  const skipBranch = !wantsBranch || !isRepo;
+  const noBranch = wantsBranch && isRepo ? whyNoTaskBranch(basePath) : undefined;
+  if (noBranch) ctx.ui.notify(noBranch, "warning");
+  const skipBranch = !wantsBranch || !isRepo || noBranch !== undefined;
   const slug = slugify(description || templateId);
   const branchName = `gsd/${templateId}/${slug}`;
   let branchCreated = false;
@@ -676,7 +679,9 @@ export function dispatchMarkdownPhasePlugin(
   }
   const wantsBranch = getIsolationMode(basePath) !== "none";
   const isRepo = nativeIsRepo(basePath);
-  if (wantsBranch && isRepo && !isPlainBranchPart(templateId)) {
+  const noBranch = wantsBranch && isRepo ? whyNoTaskBranch(basePath) : undefined;
+  const skipBranch = !wantsBranch || !isRepo || noBranch !== undefined;
+  if (!skipBranch && !isPlainBranchPart(templateId)) {
     ctx.ui.notify(
       `Workflow "${plainText(templateId)}" did not start: its file name cannot be part of a branch name. ` +
       "Use letters, digits, dot, underscore and hyphen, or set git.isolation to none.",
@@ -694,7 +699,7 @@ export function dispatchMarkdownPhasePlugin(
       "warning",
     );
   }
-  const skipBranch = !wantsBranch || !isRepo;
+  if (noBranch) ctx.ui.notify(noBranch, "warning");
   const slug = slugify(description || templateId);
   const branchName = `gsd/${templateId}/${slug}`;
   let branchCreated = false;

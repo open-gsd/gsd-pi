@@ -11,7 +11,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -76,11 +76,11 @@ function workIn(t: After, repo: string): void {
 }
 
 /** Run every registered handler for one event, then settle async work. */
-async function fire(repo: string, event: string): Promise<void> {
+async function fire(repo: string, event: string, messages: string[] = []): Promise<void> {
 	for (const { handler } of event === "agent_end" ? agentEndHandlers : turnEndHandlers) {
 		try {
 			if (event === "agent_end") {
-				await handler(AGENT_END_EVENT, { cwd: repo, sessionManager: { getSessionId: () => "owner" } });
+				await handler(AGENT_END_EVENT, { cwd: repo, sessionManager: { getSessionId: () => "owner" }, ui: { notify: (message: string) => messages.push(message) } });
 			} else {
 				await handler();
 			}
@@ -109,6 +109,26 @@ describe("quick task agent_end cleanup (#2791)", () => {
 		assert.equal(git(repo, ["branch", "--show-current"]), "main");
 		assert.throws(() => git(repo, ["rev-parse", "--verify", "quick/Q1-test"]));
 		assert.equal(existsSync(join(repo, ".gsd", "runtime", "quick-return.json")), false);
+	});
+
+	it("firing agent_end without a yes keeps the task of a project inside another repository, and says so once", async (t) => {
+		const repo = makeQuickTaskRepo(t);
+		const project = join(repo, "app");
+		mkdirSync(join(project, ".gsd", "runtime"), { recursive: true });
+		const state = join(project, ".gsd", "runtime", "quick-return.json");
+		const pending = JSON.parse(readFileSync(join(repo, ".gsd", "runtime", "quick-return.json"), "utf-8"));
+		rmSync(join(repo, ".gsd"), { recursive: true });
+		writeFileSync(state, JSON.stringify({ ...pending, basePath: project }) + "\n");
+		writeFileSync(join(repo, "quick.txt"), "not committed\n");
+		const before = [git(repo, ["for-each-ref"]), git(repo, ["status", "--porcelain"]), readFileSync(state, "utf-8")];
+		workIn(t, project);
+		const messages: string[] = [];
+		await fire(project, "agent_end", messages);
+		await fire(project, "agent_end", messages);
+
+		assert.equal(git(repo, ["branch", "--show-current"]), "quick/Q1-test");
+		assert.deepEqual([git(repo, ["for-each-ref"]), git(repo, ["status", "--porcelain"]), readFileSync(state, "utf-8")], before);
+		assert.equal(messages.filter((message) => message.includes("only with the project's yes")).length, 1, messages.join("\n"));
 	});
 
 	it("firing turn_end leaves pending quick-return state untouched", async (t) => {
