@@ -25,7 +25,7 @@ import { DEFAULT_COMMAND_TIMEOUT_MS } from "./constants.js";
 import { redactSecrets } from "./redact-secrets.js";
 import { rewriteCommandWithRtk } from "../shared/rtk.js";
 import { getPathValue, prependPathEntry, resolvePathCandidates } from "../shared/rtk-shared.js";
-import { normalizePythonCommand, resolveVenvInterpreter, venvBinDirectory, formatPythonInvocation } from "./python-resolver.js";
+import { assertPlannedInterpreterPaths, InterpreterPathError, interpreterInvocation, normalizePythonCommand, resolveVenvInterpreter, venvBinDirectory } from "./python-resolver.js";
 import { execRunSucceeded, type ExecRunRow } from "./db/writers/exec-runs.js";
 import {
   isWorkflowSurfaceAliasTool,
@@ -34,9 +34,12 @@ import {
 } from "./workflow-tool-surface.js";
 import {
   detectPackageManager,
+  readPackageFile,
   buildScriptCommand,
   normalizeWindowsPackageManagerCommand,
 } from "./package-manager.js";
+import { mayRunProjectCommands, requireProjectYes } from "./project-commands.js";
+import { userCommandEnv } from "../../shared/windows-program-lookup.js";
 
 /** Maximum bytes of stdout/stderr to retain per command (10 KB). */
 const MAX_OUTPUT_BYTES = 10 * 1024;
@@ -340,25 +343,14 @@ export function discoverCommands(options: DiscoverCommandsOptions): DiscoveredCo
   }
 
   // 3. package.json scripts
-  const pkgPath = join(options.cwd, "package.json");
-  if (existsSync(pkgPath)) {
-    try {
-      const raw = readFileSync(pkgPath, "utf-8");
-      const pkg = JSON.parse(raw);
-      if (pkg && typeof pkg === "object" && pkg.scripts && typeof pkg.scripts === "object") {
-        const pm = detectPackageManager(options.cwd) ?? "npm";
-        const commands: string[] = [];
-        for (const key of PACKAGE_SCRIPT_KEYS) {
-          if (typeof pkg.scripts[key] === "string") {
-            commands.push(buildScriptCommand(pm, key));
-          }
-        }
-        if (commands.length > 0) {
-          return { commands, source: "package-json" };
-        }
-      }
-    } catch {
-      // Malformed package.json — fall through to "none"
+  const packageFile = readPackageFile(options.cwd);
+  if (packageFile !== null && packageFile !== "unreadable") {
+    const pm = detectPackageManager(options.cwd, packageFile) ?? "npm";
+    const commands = PACKAGE_SCRIPT_KEYS
+      .filter((key) => typeof packageFile.scripts[key] === "string")
+      .map((key) => buildScriptCommand(pm, key));
+    if (commands.length > 0) {
+      return { commands, source: "package-json" };
     }
   }
 
@@ -431,7 +423,8 @@ function discoverPythonPytestCommand(cwd: string): string | null {
 
 function resolvedPytestCommand(cwd: string): string {
   const venv = resolveVenvInterpreter(cwd);
-  return venv ? `${formatPythonInvocation(venv)} -m pytest` : "python3 -m pytest";
+  // Without a text for the interpreter, the run loop reports why the check cannot run.
+  return `${(venv && interpreterInvocation(venv, verificationShellKind)) ?? "python3"} -m pytest`;
 }
 
 function hasPythonTests(dir: string): boolean {
@@ -1252,6 +1245,8 @@ export function preExecutionVerifyProblem(verify: string, taskId: string): strin
 
 export interface RunVerificationGateOptions {
   cwd: string;
+  /** The project that the user's yes is for. Not `cwd`, which can be a worktree or another repository. */
+  projectFolder: string;
   preferenceCommands?: string[];
   taskPlanVerify?: string;
   /** Structured task-specific evidence supplied at completion (#1591). */
@@ -1275,7 +1270,7 @@ export interface VerificationTarget {
 }
 
 export function verificationChildEnvironment(cwd: string): NodeJS.ProcessEnv {
-  const env = { ...process.env };
+  const env = userCommandEnv();
   for (const key of [
     "GSD_PROJECT_ROOT",
     "GSD_MILESTONE_LOCK",
@@ -1348,9 +1343,11 @@ function verificationContractDigest(parts: {
  * The gate's exact invocation of one Verify command, built with the gate's own
  * steps (rtk rewrite, shell choice, python normalization, child environment).
  * On a POSIX host `runVerificationGate` spawns exactly this, so the digest
- * describes what the gate runs. Git Bash (script file) and cmd have no stable
- * contract and never reuse: this returns null there, and for the POSIX-authored
- * command that a cmd-only host cannot run.
+ * describes what the gate runs. Throws `InterpreterPathError` when the command
+ * needs an interpreter whose path is not plain text for the shell. Git Bash
+ * (script file) and cmd have no stable contract and never reuse: this returns
+ * null there, and for the POSIX-authored command that a cmd-only host cannot
+ * run.
  */
 export function verificationCommandInvocation(
   command: string,
@@ -1504,7 +1501,14 @@ function tryReuseExecRuns(
   const limitMs = commandTimeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS;
   const checks: VerificationCheck[] = [];
   for (const command of commands) {
-    const invocation = verificationCommandInvocation(command, cwd);
+    let invocation: VerificationCommandInvocation | null;
+    try {
+      invocation = verificationCommandInvocation(command, cwd);
+    } catch (error) {
+      // The run loop reports this command as a check that cannot run.
+      if (error instanceof InterpreterPathError) return null;
+      throw error;
+    }
     const entry = invocation ? newestByDigest.get(invocation.digest) : undefined;
     const run = entry && !entry.ambiguous ? entry.run : undefined;
     if (
@@ -1695,6 +1699,11 @@ export function shellForCommand(hostShell: VerificationShell, command: string): 
   return hostShell;
 }
 
+/** The shell that would run this Verify command on this host. */
+export function verificationShellKind(command: string): VerificationShellKind {
+  return shellForCommand(resolveVerificationShell(), command).kind;
+}
+
 function appendPathEntry(env: NodeJS.ProcessEnv, entry: string): void {
   const pathKey = Object.keys(env).find((key) => key.toLowerCase() === "path") ?? "Path";
   const currentPath = env[pathKey] ?? "";
@@ -1831,6 +1840,12 @@ async function spawnVerificationCommand(
   });
 }
 
+/** The check of a command that was not run because of an interpreter path; rethrows any other error. */
+function interpreterPathCheck(command: string, error: unknown): VerificationCheck {
+  if (!(error instanceof InterpreterPathError)) throw error;
+  return { command, exitCode: 126, stdout: "", stderr: error.message, durationMs: 0, failureClass: "interpreter-path" };
+}
+
 /**
  * Run the verification gate: discover commands, execute each as a child
  * process, and return a structured result.
@@ -1839,9 +1854,19 @@ async function spawnVerificationCommand(
  * - The event loop stays free while a command runs.
  * - `passed` is true when every command exits 0 (or no commands are discovered).
  * - stdout/stderr per command are truncated to 10 KB.
+ * - Throws `ProjectYesMissingError` when commands exist and the project has no yes.
  */
 export async function runVerificationGate(options: RunVerificationGateOptions): Promise<VerificationResult> {
   const timestamp = Date.now();
+
+  if (options.taskPlanVerify) {
+    try {
+      assertPlannedInterpreterPaths(options.taskPlanVerify, verificationShellKind);
+    } catch (error) {
+      const check = interpreterPathCheck(options.taskPlanVerify.trim(), error);
+      return { passed: false, checks: [check], discoverySource: "task-plan", timestamp };
+    }
+  }
 
   const { commands, source } = discoverCommands({
     preferenceCommands: options.preferenceCommands,
@@ -1871,6 +1896,8 @@ export async function runVerificationGate(options: RunVerificationGateOptions): 
     };
   }
 
+  requireProjectYes(options.projectFolder);
+
   if (options.reuseExecRuns) {
     const reused = tryReuseExecRuns(commands, options.reuseExecRuns, options.cwd, options.commandTimeoutMs, source);
     if (reused) {
@@ -1895,9 +1922,15 @@ export async function runVerificationGate(options: RunVerificationGateOptions): 
     // One canonical invocation on a POSIX host (#2982): the spawn below uses
     // exactly what verificationCommandInvocation computes, so a contract
     // digest can never drift from what the gate actually runs.
-    const posixInvocation = hostShell.kind === "posix"
-      ? verificationCommandInvocation(command, options.cwd)
-      : null;
+    let posixInvocation: VerificationCommandInvocation | null;
+    try {
+      posixInvocation = hostShell.kind === "posix"
+        ? verificationCommandInvocation(command, options.cwd)
+        : null;
+    } catch (error) {
+      checks.push(interpreterPathCheck(command, error));
+      continue;
+    }
     const authoredCommand = posixInvocation?.rewrittenCommand ?? rewriteCommandWithRtk(command);
     if (hostShell.kind === "cmd" && !looksLikeCmdCommand(authoredCommand) && looksLikePosixAuthoredCommand(authoredCommand)) {
       checks.push({
@@ -1914,11 +1947,17 @@ export async function runVerificationGate(options: RunVerificationGateOptions): 
     // for that shell — a native `D:\...\python.exe` must not drag a POSIX
     // `python -c '...'` check onto cmd, where its quotes would be literal.
     const shell = shellForCommand(hostShell, authoredCommand);
-    const pythonNormalized = posixInvocation?.rewrittenCommand ?? normalizePythonCommand(
-      authoredCommand,
-      options.cwd,
-      shell.kind === "git-bash" ? "posix" : "native",
-    );
+    let pythonNormalized: string;
+    try {
+      pythonNormalized = posixInvocation?.rewrittenCommand ?? normalizePythonCommand(
+        authoredCommand,
+        options.cwd,
+        shell.kind === "git-bash" ? "posix" : "native",
+      );
+    } catch (error) {
+      checks.push(interpreterPathCheck(authoredCommand, error));
+      continue;
+    }
     // The `.\app\pnpm.cmd` rewrite is cmd-only; bash runs `app/pnpm.cmd` as is.
     const rewrittenCommand = shell.kind === "cmd"
       ? normalizeWindowsPackageManagerCommand(pythonNormalized)
@@ -2031,6 +2070,7 @@ export async function runVerificationGate(options: RunVerificationGateOptions): 
 
 export async function runVerificationGateForTargets(options: {
   targets: VerificationTarget[];
+  projectFolder: string;
   preferenceCommands?: string[];
   taskPlanVerify?: string;
   /** Structured task-specific evidence supplied at completion (#1591). */
@@ -2054,6 +2094,7 @@ export async function runVerificationGateForTargets(options: {
   for (const target of options.targets) {
     const result = await runVerificationGate({
       cwd: target.cwd,
+      projectFolder: options.projectFolder,
       preferenceCommands: options.preferenceCommands ?? target.preferenceCommands,
       taskPlanVerify: options.taskPlanVerify,
       ...(options.taskEvidence ? { taskEvidence: options.taskEvidence } : {}),
@@ -2293,6 +2334,7 @@ function defaultGitDiff(cwd: string): string[] {
   try {
     const result = spawnSync("git", ["diff", "--name-only", "HEAD"], {
       cwd,
+      env: userCommandEnv(),
       encoding: "utf-8",
       timeout: 10_000,
     });
@@ -2330,8 +2372,11 @@ function defaultNpmAudit(cwd: string): { stdout: string; exitCode: number } {
  */
 export function runDependencyAudit(
   cwd: string,
+  projectFolder: string,
   options?: DependencyAuditOptions,
 ): AuditWarning[] {
+  // npm runs in the project folder, so this check needs the yes for the project.
+  if (!mayRunProjectCommands(projectFolder)) return [];
   try {
     const gitDiff = options?.gitDiff ?? defaultGitDiff;
     const npmAudit = options?.npmAudit ?? defaultNpmAudit;

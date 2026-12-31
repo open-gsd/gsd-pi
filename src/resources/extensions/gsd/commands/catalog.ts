@@ -5,6 +5,7 @@ import { getModels } from "@gsd/pi-ai";
 
 import { loadRegistry } from "../workflow-templates.js";
 import { gsdHome } from "../gsd-home.js";
+import { discoverPlugins } from "../workflow-plugins.js";
 import { resolveWorktreeProjectRoot } from "../worktree-root.js";
 import { VISUAL_BRIEF_MODES } from "../../visual-brief/prompts.js";
 import { GSD_CORE_ALIAS_CATALOG } from "./gsd-core-aliases.js";
@@ -521,62 +522,32 @@ export function getGsdArgumentCompletions(prefix: string) {
   // Workflow definition-name completion for `workflow run <name>` and `workflow validate <name>`
   if (command === "workflow" && (subcommand === "run" || subcommand === "validate") && parts.length <= 3) {
     try {
-      const defsDir = join(resolveProjectRootForCompletion(process.cwd()), ".gsd", "workflow-defs");
-      if (existsSync(defsDir)) {
-        return readdirSync(defsDir)
-          .filter((f) => f.endsWith(".yaml") && f.startsWith(third))
-          .map((f) => {
-            const name = f.replace(/\.yaml$/, "");
-            return {
-              value: `workflow ${subcommand} ${name}`,
-              label: name,
-              description: `Workflow definition: ${name}`,
-            };
-          });
-      }
+      return [...discoverPlugins(resolveProjectRootForCompletion(process.cwd())).values()]
+        .filter(({ name, format }) => format === "yaml" && name.startsWith(third))
+        .map(({ name }) => ({
+          value: `workflow ${subcommand} ${name}`,
+          label: name,
+          description: `Workflow definition: ${name}`,
+        }));
     } catch {
       // ignore filesystem errors during completion
     }
     return [];
   }
 
-  // Completion for `/gsd workflow info <name>` — list all discoverable plugins (project + global).
+  // Completion for `/gsd workflow info <name>` — list all discoverable plugins (project + global + bundled).
   if (command === "workflow" && subcommand === "info" && parts.length <= 3) {
-    const results: GsdCommandDefinition[] = [];
-    const seen = new Set<string>();
-    const scanDir = (dir: string, source: string) => {
-      if (!existsSync(dir)) return;
-      try {
-        for (const f of readdirSync(dir)) {
-          if (!/\.(ya?ml|md)$/i.test(f)) continue;
-          const name = f.replace(/\.(ya?ml|md)$/i, "");
-          if (!name.startsWith(third)) continue;
-          if (seen.has(name)) continue;
-          seen.add(name);
-          results.push({ cmd: name, desc: `Workflow plugin (${source})` });
-        }
-      } catch { /* ignore */ }
-    };
     try {
-      const base = resolveProjectRootForCompletion(process.cwd());
-      scanDir(join(base, ".gsd", "workflows"), "project");
-      scanDir(join(base, ".gsd", "workflow-defs"), "project-legacy");
-      scanDir(join(gsdHome(), "workflows"), "global");
-    } catch { /* ignore */ }
-    // Also include bundled template names.
-    try {
-      const registry = loadRegistry();
-      for (const id of Object.keys(registry.templates)) {
-        if (seen.has(id) || !id.startsWith(third)) continue;
-        seen.add(id);
-        results.push({ cmd: id, desc: "Workflow plugin (bundled)" });
-      }
-    } catch { /* ignore */ }
-    return results.map((r) => ({
-      value: `workflow info ${r.cmd}`,
-      label: r.cmd,
-      description: r.desc,
-    }));
+      return [...discoverPlugins(resolveProjectRootForCompletion(process.cwd())).values()]
+        .filter(({ name }) => name.startsWith(third))
+        .map(({ name, source }) => ({
+          value: `workflow info ${name}`,
+          label: name,
+          description: `Workflow plugin (${source})`,
+        }));
+    } catch {
+      return [];
+    }
   }
 
   const nested = NESTED_COMPLETIONS[command];

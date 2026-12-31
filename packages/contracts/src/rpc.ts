@@ -359,6 +359,8 @@ export interface RpcSessionState {
 	messageCount: number;
 	pendingMessageCount: number;
 	extensionsReady: boolean;
+	/** Text for the user about project files that the session skipped. Absent when it skipped nothing. */
+	projectNotice?: string;
 }
 
 export type RpcResponse =
@@ -422,6 +424,10 @@ export interface RpcInitResult {
 export const REFUSED_CALL_STOP = Symbol.for("gsd.refusedCallStop");
 export const REFUSED_CALL_REASON =
 	"GSD ended this turn after refusing the same tool call in at least three responses.";
+
+// Part of the error text when GSD does not start a program because the project
+// has no yes. The text itself is the mark, so it also works across RPC.
+export const FOLDER_NOT_TRUSTED = "in a folder that you have not trusted";
 
 export interface RpcExecutionCompleteEvent {
 	type: "execution_complete";
@@ -502,6 +508,24 @@ export function parseWorkflowOutcomeCustomMessage(event: {
 	} catch {
 		return null;
 	}
+}
+
+/**
+ * How the message starts with which GSD refuses to run the commands of a project
+ * that has no yes of the user. The same words in GSD and in all hosts.
+ */
+export const PROJECT_YES_REFUSAL = "Auto-mode stopped — blocked: this project has no yes for its commands.";
+
+/**
+ * The whole message when `event` is such a refusal, else null. An answer cannot
+ * continue it: the user gives the yes in a terminal, and then starts again.
+ */
+export function projectYesRefusal(event: unknown): string | null {
+	if (!event || typeof event !== "object") return null;
+	const { type, method, message } = event as Record<string, unknown>;
+	return type === "extension_ui_request" && method === "notify" && typeof message === "string" && message.startsWith(PROJECT_YES_REFUSAL)
+		? message
+		: null;
 }
 
 /** Agent event — a loosely typed record from the RPC event stream. */

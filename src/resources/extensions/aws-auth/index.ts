@@ -48,6 +48,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import type { ExtensionAPI } from "@gsd/pi-coding-agent";
+import { userCommandEnv } from "../../shared/windows-program-lookup.js";
 
 /** Matches AWS SDK / Bedrock / SSO credential and token errors. */
 const AWS_AUTH_ERROR_RE =
@@ -55,12 +56,13 @@ const AWS_AUTH_ERROR_RE =
 
 /**
  * Reads the `awsAuthRefresh` command from settings.json.
- * Checks project-level first, then global (~/.gsd/agent/settings.json).
+ * Checks project-level first when the project is trusted, then global
+ * (~/.gsd/agent/settings.json).
  */
-function getAwsAuthRefreshCommand(): string | undefined {
+function getAwsAuthRefreshCommand(projectTrusted: boolean): string | undefined {
 	const configDir = process.env.PI_CONFIG_DIR || ".gsd";
 	const paths = [
-		join(process.cwd(), configDir, "settings.json"),
+		...(projectTrusted ? [join(process.cwd(), configDir, "settings.json")] : []),
 		join(homedir(), configDir, "agent", "settings.json"),
 	];
 	for (const settingsPath of paths) {
@@ -85,7 +87,7 @@ async function runRefresh(
 	notify("Refreshing AWS credentials...", "info");
 	try {
 		await new Promise<void>((resolve, reject) => {
-			const child = exec(command, { timeout: 120_000, env: { ...process.env } });
+			const child = exec(command, { timeout: 120_000, env: userCommandEnv() });
 			const onData = (data: Buffer | string) => {
 				const text = data.toString();
 				const urlMatch = text.match(/https?:\/\/\S+/);
@@ -121,7 +123,7 @@ async function runRefresh(
 
 export default function (pi: ExtensionAPI) {
 	pi.on("agent_end", async (event, ctx) => {
-		const refreshCommand = getAwsAuthRefreshCommand();
+		const refreshCommand = getAwsAuthRefreshCommand(ctx.isProjectTrusted());
 		if (!refreshCommand) return;
 
 		const messages = event.messages;

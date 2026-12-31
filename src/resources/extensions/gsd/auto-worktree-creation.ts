@@ -147,10 +147,10 @@ export function createAutoWorktree(
   );
 
   // Run user-configured post-create hook (#597) — e.g. copy .env, symlink assets.
-  const hookError = runWorktreePostCreateHook(basePath, info.path);
-  if (hookError) {
+  const hookProblem = runWorktreePostCreateHook(basePath, info.path);
+  if (hookProblem) {
     // Non-fatal — log but don't prevent worktree usage.
-    logWarning("reconcile", hookError, { worktree: info.name });
+    logWarning("reconcile", hookProblem.message, { worktree: info.name });
   }
 
   const previousCwd = process.cwd();

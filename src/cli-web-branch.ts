@@ -23,6 +23,14 @@ export interface CliFlags {
   tools?: string[]
   /** --bare: minimal context — suppress CLAUDE.md/AGENTS.md, user skills, prompt templates, themes */
   bare?: boolean
+  /** --approve (true) or --no-approve (false): use the project's settings and resources in this run */
+  approve?: boolean
+  /** --approve-for <root>: a parent GSD process has a yes for this project in this run. Not for users. */
+  approveFor?: string
+  /** The command line starts with a command word, trust flags aside. Then `messages` is that word and all its arguments. */
+  startsWithCommand?: boolean
+  /** For `gsd headless`: the whole command line without the trust flags. */
+  headlessArgs?: string[]
   messages: string[]
   web?: boolean
   /** Optional project path for web mode: `gsd --web <path>` or `gsd web start <path>` */
@@ -76,6 +84,48 @@ const PASSTHROUGH_SUBCOMMANDS = new Set([
   'wt',
 ])
 
+// After these commands, the trust flags may also follow the word. The other
+// commands parse their own arguments, so a trust flag after the word is an error.
+const COMMANDS_WITH_APPROVE_FLAGS = new Set(['config', 'install', 'list', 'remove', 'sessions', 'web'])
+
+// The value of these options may be missing.
+const OPTIONS_WITH_OPTIONAL_VALUE = new Set(['--list-models', '--web', '--worktree', '-w'])
+
+const TRUST_FLAGS = new Set(['--approve', '--no-approve', '--approve-for'])
+
+type TrustFlags = Pick<CliFlags, 'approve' | 'approveFor'>
+
+/**
+ * Takes the trust flag at `index` out of `args` and notes it in `flags`.
+ * `--approve-for` goes with its value; a missing value is no error. Returns
+ * false when no trust flag is there.
+ */
+function takeTrustFlag(args: string[], index: number, flags: TrustFlags): boolean {
+  const arg = args[index]
+  if (arg === '--approve-for') {
+    const value = args[index + 1]
+    const found = value !== undefined && !value.startsWith('-')
+    if (found) flags.approveFor = value
+    args.splice(index, found ? 2 : 1)
+    return true
+  }
+  if (arg !== '--approve' && arg !== '--no-approve') return false
+  const approve = arg === '--approve'
+  if (flags.approve === !approve) throw new Error('Use --approve or --no-approve, not both.')
+  flags.approve = approve
+  args.splice(index, 1)
+  return true
+}
+
+/** Takes all trust flags out of `args` and notes them in `flags`. */
+function takeTrustFlags(args: string[], flags: TrustFlags): string[] {
+  let i = 0
+  while (i < args.length) {
+    if (!takeTrustFlag(args, i, flags)) i++
+  }
+  return args
+}
+
 function isThinkingLevel(value: string): value is CliThinkingLevel {
   return VALID_THINKING_LEVELS.has(value as CliThinkingLevel)
 }
@@ -88,13 +138,23 @@ export interface RunWebCliBranchDeps {
   baseSessionsDir?: string
   agentDir?: string
   webPreferencesPath?: string
+  /** Runs after the decision about the project that the browser opens. It gets the folder of that project. */
+  prepareLaunch?: (folder: string) => Promise<void>
 }
 
 export function parseCliArgs(argv: string[]): CliFlags {
   const flags: CliFlags = { extensions: [], messages: [] }
   const args = argv.slice(2)
   for (let i = 0; i < args.length; i++) {
+    if (takeTrustFlag(args, i, flags)) {
+      i--
+      continue
+    }
     const arg = args[i]
+    if (OPTIONS_WITH_OPTIONAL_VALUE.has(arg)) {
+      // A trust flag between the option and its value must not hide the value.
+      while (takeTrustFlag(args, i + 1, flags)) continue
+    }
     if (arg === '--mode' && i + 1 < args.length) {
       const mode = args[++i]
       if (mode === 'text' || mode === 'json' || mode === 'rpc' || mode === 'mcp') flags.mode = mode
@@ -162,8 +222,17 @@ export function parseCliArgs(argv: string[]): CliFlags {
     } else if (arg === '--list-models') {
       flags.listModels = (i + 1 < args.length && !args[i + 1].startsWith('-')) ? args[++i] : true
     } else if (!arg.startsWith('--') && !arg.startsWith('-')) {
+      if (flags.messages.length === 0 && PASSTHROUGH_SUBCOMMANDS.has(arg) && !COMMANDS_WITH_APPROVE_FLAGS.has(arg)) {
+        // For these commands the trust flags count only before the command word: they get
+        // their arguments as text, so a trust flag after the word is an error.
+        const late = args.slice(i + 1).find((next) => TRUST_FLAGS.has(next))
+        if (late) throw new Error(`${late} must stand before the command: gsd ${late}${late === '--approve-for' ? ' <project>' : ''} ${arg} ...`)
+        if (arg === 'headless') flags.headlessArgs = args
+      }
       if (flags.messages.length === 0 && PASSTHROUGH_SUBCOMMANDS.has(arg) && !flags.print && flags.mode === undefined) {
-        flags.messages.push(arg, ...args.slice(i + 1))
+        if (i === 0) flags.startsWithCommand = true
+        const rest = args.slice(i + 1)
+        flags.messages.push(arg, ...(COMMANDS_WITH_APPROVE_FLAGS.has(arg) ? takeTrustFlags(rest, flags) : rest))
         break
       }
       flags.messages.push(arg)
@@ -370,6 +439,12 @@ export async function runWebCliBranch(
   const baseSessionsDir = deps.baseSessionsDir ?? defaultSessionsDir
   const agentDir = deps.agentDir ?? defaultAgentDir
   const projectSessionsDir = getProjectSessionsDir(currentCwd, baseSessionsDir)
+  // The decision, also a flag, is for the project that the browser opens, not for
+  // the current folder. The terminal does not ask: each session of the web host
+  // tells in the browser what it skips.
+  const { decideProjectTrust, projectTrustFlag } = await import('./resources/shared/project-trust.js')
+  decideProjectTrust({ folder: currentCwd, agentDir, flag: projectTrustFlag({ ...flags, noApprove: flags.approve === false }) })
+  await deps.prepareLaunch?.(currentCwd)
 
   migrateLegacyFlatSessions(baseSessionsDir, projectSessionsDir)
   const launchOptions: Parameters<typeof launchWebMode>[0] = {

@@ -330,9 +330,9 @@ async function handleCreate(
     const info = createWorktree(mainBase, name);
 
     // Run user-configured post-create hook (#597) — e.g. copy .env, symlink assets
-    const hookError = runWorktreePostCreateHook(mainBase, info.path);
-    if (hookError) {
-      ctx.ui.notify(hookError, "warning");
+    const hookProblem = runWorktreePostCreateHook(mainBase, info.path);
+    if (hookProblem) {
+      ctx.ui.notify(hookProblem.message, "warning");
     }
 
     // Track original cwd before switching

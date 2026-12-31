@@ -20,10 +20,15 @@ test("getCursorAgentCommandCandidates includes Windows shims", () => {
 	assert.deepEqual(getCursorAgentCommandCandidates("linux"), ["cursor-agent"]);
 });
 
-test("buildCursorAgentSpawnInvocation uses cmd /c on Windows", () => {
-	assert.deepEqual(buildCursorAgentSpawnInvocation("cursor-agent.cmd", ["--version"], "win32"), {
-		command: "cmd",
-		args: ["/c", "cursor-agent.cmd", "--version"],
+test("buildCursorAgentSpawnInvocation starts the shim on PATH through cmd.exe on Windows", () => {
+	const lookup = {
+		env: { PATH: "C:\\tools", ComSpec: "C:\\Windows\\System32\\cmd.exe" },
+		isFile: (path: string) => path === "C:\\tools\\cursor-agent.cmd",
+	};
+	assert.deepEqual(buildCursorAgentSpawnInvocation("cursor-agent.cmd", ["--version"], "win32", lookup), {
+		command: "C:\\Windows\\System32\\cmd.exe",
+		args: ["/d", "/e:on", "/v:off", "/s", "/c", '""C:\\tools\\cursor-agent.cmd" --version"'],
+		windowsVerbatimArguments: true,
 	});
 });
 

@@ -993,6 +993,8 @@ interface BuildResourceLoaderOptions {
   extensionFactories?: ConstructorParameters<typeof DefaultResourceLoaderType>[0]['extensionFactories']
   /** --bare: minimal context (see bareResourceLoaderOptions) */
   bare?: boolean
+  /** Settings of the current folder. They also say if project resources may load. */
+  settingsManager?: ConstructorParameters<typeof DefaultResourceLoaderType>[0]['settingsManager']
 }
 
 // The package manager applies these overrides before the transform adds installed
@@ -1023,7 +1025,7 @@ export async function buildResourceLoader(
   const { sortExtensionPaths } = await import('./extension-sort.js')
   const cwd = process.cwd()
   const installedDir = join(dirname(agentDir), 'extensions')
-  const settingsManager = SettingsManager.create(cwd, agentDir)
+  const settingsManager = options.settingsManager ?? SettingsManager.create(cwd, agentDir)
 
   // Match only the entry files GSD syncs into the agent directory.
   bundledEntries ??= discoverExtensionEntryPaths(bundledExtensionsDir)

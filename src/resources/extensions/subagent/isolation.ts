@@ -13,7 +13,9 @@ import * as path from "node:path";
 import { promisify } from "node:util";
 
 const execFile = promisify(execFileCb);
+import { OVERLAY_RECORD, type OverlayRecord } from "../../shared/project-trust.js";
 import { gsdHome } from "../gsd/gsd-home.js";
+import { userCommandEnv } from "../../shared/windows-program-lookup.js";
 
 // ============================================================================
 // Types
@@ -65,6 +67,18 @@ function getIsolationBaseDir(cwd: string, taskId: string): string {
 	return path.join(gsdHome(), "wt", encodeCwd(cwd), taskId);
 }
 
+/**
+ * Clean-up deletes the record before anything else: the rest can fail while the
+ * overlay is mounted, and without the record the folder is no copy of a project.
+ */
+function removeOverlayRecord(baseDir: string): void {
+	try {
+		fs.rmSync(path.join(baseDir, OVERLAY_RECORD), { force: true });
+	} catch {
+		// Best effort
+	}
+}
+
 // Track active isolation dirs for cleanup on exit
 const activeIsolations = new Set<string>();
 let exitHandlerRegistered = false;
@@ -75,6 +89,7 @@ function registerExitHandler(): void {
 
 	const cleanup = () => {
 		for (const dir of activeIsolations) {
+			removeOverlayRecord(dir);
 			try {
 				// Best-effort sync cleanup: remove git worktree
 				const { execFileSync } = require("node:child_process");
@@ -103,6 +118,7 @@ function registerExitHandler(): void {
 async function git(args: string[], cwd: string): Promise<string> {
 	const { stdout } = await execFile("git", args, {
 		cwd,
+		env: userCommandEnv(),
 		maxBuffer: 50 * 1024 * 1024, // 50MB for large diffs
 	});
 	return stdout;
@@ -307,9 +323,11 @@ async function findBinary(name: string): Promise<string | null> {
 }
 
 export async function createFuseOverlayIsolation(
-	repoRoot: string,
+	startFolder: string,
 	taskId: string,
 ): Promise<IsolationEnvironment> {
+	// One folder has one real path, so a link to it gives the same isolation dir.
+	const repoRoot = fs.realpathSync.native(startFolder);
 	const baseDir = getIsolationBaseDir(repoRoot, taskId);
 	const upperDir = path.join(baseDir, "upper");
 	const workDir = path.join(baseDir, "work");
@@ -325,20 +343,35 @@ export async function createFuseOverlayIsolation(
 	registerExitHandler();
 	activeIsolations.add(baseDir);
 
-	// Clean up any stale mount/directory
-	fs.rmSync(baseDir, { recursive: true, force: true });
+	try {
+		// Clean up any stale mount/directory
+		fs.rmSync(baseDir, { recursive: true, force: true });
 
-	// Create directory structure
-	fs.mkdirSync(upperDir, { recursive: true });
-	fs.mkdirSync(workDir, { recursive: true });
-	fs.mkdirSync(mergedDir, { recursive: true });
+		// Create directory structure
+		fs.mkdirSync(upperDir, { recursive: true });
+		fs.mkdirSync(workDir, { recursive: true });
+		fs.mkdirSync(mergedDir, { recursive: true });
 
-	// Mount the overlay
-	await execFile(fuseBin, [
-		"-o",
-		`lowerdir=${repoRoot},upperdir=${upperDir},workdir=${workDir}`,
-		mergedDir,
-	]);
+		// The decision about project trust reads this to find the start folder.
+		const record: OverlayRecord = { folder: repoRoot, mount: fs.realpathSync.native(mergedDir) };
+		fs.writeFileSync(path.join(baseDir, OVERLAY_RECORD), JSON.stringify(record));
+
+		// Mount the overlay
+		await execFile(fuseBin, [
+			"-o",
+			`lowerdir=${repoRoot},upperdir=${upperDir},workdir=${workDir}`,
+			mergedDir,
+		]);
+	} catch (error) {
+		removeOverlayRecord(baseDir);
+		try {
+			fs.rmSync(baseDir, { recursive: true, force: true });
+			activeIsolations.delete(baseDir);
+		} catch {
+			// The exit handler tries again.
+		}
+		throw error;
+	}
 
 	// Capture the parent's dirty file set so we can exclude them from the delta.
 	// Upper dir will contain both parent-dirty files (visible through overlay) and
@@ -391,6 +424,7 @@ export async function createFuseOverlayIsolation(
 		},
 
 		async cleanup(): Promise<void> {
+			removeOverlayRecord(baseDir);
 			activeIsolations.delete(baseDir);
 			try {
 				// Unmount

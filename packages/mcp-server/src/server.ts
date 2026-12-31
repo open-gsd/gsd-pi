@@ -217,8 +217,10 @@ function getSessionStatusPayload(session: ManagedSession): Record<string, unknow
           message: session.pendingBlocker.message,
         }
       : null,
+    error: session.error ?? null,
     cost: session.cost,
     durationMs,
+    ...(session.projectNotice ? { projectNotice: session.projectNotice } : {}),
   };
 }
 
@@ -1274,9 +1276,11 @@ export async function createMcpServer(
           return errorContent('gsd_execute aborted by client before returning');
         }
 
+        const projectNotice = sessionManager.getSession(sessionId)?.projectNotice;
         return jsonContent({
           sessionId,
           status: 'started',
+          ...(projectNotice ? { projectNotice } : {}),
           ...(discloseConnectionLifetime
             ? { lifetime: 'client-connection', lifetimeGuidance }
             : {}),

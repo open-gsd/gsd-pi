@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 
@@ -419,6 +419,51 @@ test('gsd web <path> is handled as web start with path', async (t) => {
   if (!result.handled) throw new Error('expected web branch to be handled')
   assert.equal(result.exitCode, 0)
   assert.equal(launchedCwd, projectDir)
+})
+
+test('the decision, also a flag, is for the project that the browser opens', async (t) => {
+  const tmp = realpathSync.native(mkdtempSync(join(tmpdir(), 'gsd-web-approve-')))
+  t.after(() => { rmSync(tmp, { recursive: true, force: true }) });
+  const { projectTrust } = await import('../../resources/shared/project-trust.ts')
+  const devRoot = join(tmp, 'dev')
+  const webPreferencesPath = join(tmp, 'web-preferences.json')
+  writeFileSync(webPreferencesPath, JSON.stringify({ devRoot }))
+
+  for (const [name, args, expected] of [
+    ['one', ['--approve', '--web'], true],
+    ['two', ['web', 'start', join(devRoot, 'two', 'src'), '--no-approve'], false],
+    ['three', ['--web'], false],
+    ['four', ['--approve-for', join(devRoot, 'four'), '--web'], true],
+    ['five', ['web', '--approve-for', join(devRoot, 'one')], false],
+  ] as const) {
+    const start = join(devRoot, name, 'src')
+    mkdirSync(start, { recursive: true })
+    let atLaunch: boolean | undefined
+    const result = await cliWeb.runWebCliBranch(cliWeb.parseCliArgs(['node', 'dist/loader.js', ...args]), {
+      cwd: () => start,
+      baseSessionsDir: join(tmp, 'sessions'),
+      agentDir: join(tmp, 'agent'),
+      webPreferencesPath,
+      stderr: { write: () => true },
+      // This step reads preferences.
+      prepareLaunch: async (folder) => {
+        assert.equal(folder, join(devRoot, name))
+        assert.equal(projectTrust(folder)?.trusted, expected)
+      },
+      runWebMode: async (options) => {
+        assert.equal(options.cwd, join(devRoot, name))
+        atLaunch = projectTrust(options.cwd)?.trusted
+        return {
+          mode: 'web', ok: true, cwd: options.cwd, projectSessionsDir: options.projectSessionsDir,
+          host: '127.0.0.1', port: 43126, url: 'http://127.0.0.1:43126',
+          hostKind: 'source-dev', hostPath: '/tmp/fake-web/package.json', hostRoot: '/tmp/fake-web',
+        }
+      },
+    })
+    assert.equal(result.handled && result.exitCode, 0)
+    assert.equal(atLaunch, expected)
+    assert.equal(projectTrust(start), undefined)
+  }
 })
 
 test('gsd web start <path> resolves path and launches', async (t) => {

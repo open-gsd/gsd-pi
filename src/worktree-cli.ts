@@ -107,7 +107,7 @@ interface ExtensionModules {
   diffWorktreeNumstat: (basePath: string, name: string, branch?: string) => Array<{ added: number; removed: number }>
   worktreeBranchName: (name: string) => string
   worktreePath: (basePath: string, name: string) => string
-  runWorktreePostCreateHook: (basePath: string, wtPath: string) => string | null
+  runWorktreePostCreateHook: (basePath: string, wtPath: string) => { message: string } | null
   nativeHasChanges: (path: string) => boolean
   nativeDetectMainBranch: (basePath: string) => string
   nativeCommitCountBetween: (basePath: string, from: string, to: string) => number
@@ -449,7 +449,10 @@ async function handleStatusBanner(basePath: string): Promise<void> {
 
 // ─── -w flag: create/resume worktree for interactive session ────────────────
 
-async function handleWorktreeFlag(worktreeFlag: boolean | string): Promise<void> {
+async function handleWorktreeFlag(
+  worktreeFlag: boolean | string,
+  beforeHook?: (worktree: string) => Promise<unknown>,
+): Promise<void> {
   const ext = await loadExtensionModules()
   const basePath = ext.resolveWorktreeProjectRoot(process.cwd())
   const existing = ext.listWorktrees(basePath)
@@ -469,12 +472,17 @@ async function handleWorktreeFlag(worktreeFlag: boolean | string): Promise<void>
     process.exit(0)
   }
 
-  await createAndEnter(ext, basePath, plan.name)
+  await createAndEnter(ext, basePath, plan.name, beforeHook)
 }
 
-async function createAndEnter(ext: ExtensionModules, basePath: string, name: string): Promise<void> {
+async function createAndEnter(
+  ext: ExtensionModules,
+  basePath: string,
+  name: string,
+  beforeHook?: (worktree: string) => Promise<unknown>,
+): Promise<void> {
   try {
-    createAndEnterWorktree(ext, basePath, name)
+    await createAndEnterWorktree(ext, basePath, name, beforeHook)
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
     process.stderr.write(chalk.red(`[gsd] Failed to create worktree: ${msg}\n`))

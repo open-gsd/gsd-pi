@@ -23,6 +23,7 @@ import { GitServiceImpl, runGit, taskBranchArgs } from "./git-service.js";
 import { loadEffectiveGSDPreferences } from "./preferences.js";
 import { nativeBranchExists, nativeDetectMainBranch, nativeDiffNumstat } from "./native-git-bridge.js";
 import { nativeHasStagedChanges, nativeIsRepo } from "./native-git-bridge.js";
+import { whyNoTaskBranch } from "./task-branch.js";
 import { resolveUokFlags } from "./uok/flags.js";
 
 interface QuickRetry {
@@ -636,7 +637,8 @@ function finishPendingQuick(basePath: string, sessionId?: string, adopt?: boolea
   const unmerged = () => runGit(repoPath, ["ls-files", "-u", ":/"], { allowFailure: true }) !== "";
   const unmergedBefore = unmerged();
   try {
-    return closeOutQuickBranch(state);
+    return closeOutQuickBranch(state, adopt ? undefined : () =>
+      whyNoTaskBranch(basePath, "commits and merges a quick task by itself only with the project's yes."));
   } catch (err) {
     // Unmerged paths from before the closeout are not this task's conflict.
     state.conflict ||= !unmergedBefore && unmerged();
@@ -648,7 +650,8 @@ function finishPendingQuick(basePath: string, sessionId?: string, adopt?: boolea
   }
 }
 
-function closeOutQuickBranch(state: QuickReturnState): boolean {
+/** `whyNot` gives the reason to leave an open branch as it is. The user's own merge has none. */
+function closeOutQuickBranch(state: QuickReturnState, whyNot?: () => string | undefined): boolean {
   const repoPath = state.basePath;
   const gitPrefs = loadEffectiveGSDPreferences()?.preferences?.git ?? {};
   const git = new GitServiceImpl(repoPath, gitPrefs);
@@ -658,6 +661,8 @@ function closeOutQuickBranch(state: QuickReturnState): boolean {
     return false;
   }
   if (state.conflict) throw new Error("conflict");
+  const reason = whyNot?.();
+  if (reason) throw new Error(reason);
 
   // Killed between merge and commit: the index already holds the squash.
   const squashed = hasStagedChanges(repoPath) && git.getCurrentBranch() === state.originalBranch
@@ -765,7 +770,9 @@ export async function handleQuick(
       "warning",
     );
   }
-  const usesBranch = wantsBranch && isRepo;
+  const noBranch = wantsBranch && isRepo ? whyNoTaskBranch(basePath) : undefined;
+  if (noBranch) ctx.ui.notify(noBranch, "warning");
+  const usesBranch = wantsBranch && isRepo && noBranch === undefined;
 
   // Probe once, guarded (#2678): getCurrentBranch throws outside a repository,
   // and the old code called it unconditionally before the usesBranch check.

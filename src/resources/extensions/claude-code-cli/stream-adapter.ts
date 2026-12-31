@@ -29,6 +29,16 @@ import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { PartialMessageBuilder, ZERO_USAGE, mapUsage } from "./partial-builder.js";
 import type { ClaudeCodeModelMetadata } from "./models.js";
+import {
+	allowForSession,
+	announceUntrustedProject,
+	hasManagedMcpFile,
+	isClaudeCodeProjectTrusted,
+	managedMcpRefusal,
+	managedMcpSentence,
+	sessionBashAllowRules,
+	sessionPermissionSettings,
+} from "./untrusted-project.js";
 import { createLegacySkillGuardHook, isLegacySkillGuardDisabled } from "./legacy-skill-guard.js";
 import { createTreeTerminatingClaudeCodeSpawn } from "./windows-process-spawn.js";
 import { destructiveCommandGuard } from "./destructive-command-guard.js";
@@ -48,10 +58,11 @@ import type {
 import {
 	buildWorkflowMcpServers,
 	getRequiredWorkflowToolsForAutoUnit,
+	isWorkflowMcpSurfaceTool,
 	resolveWorkflowMcpProjectRoot,
 } from "../gsd/workflow-mcp.js";
 import { resolveWorkflowQuestionToolSurface } from "../gsd/question-transport.js";
-import { buildProjectGsdMcpServers, ensureProjectWorkflowMcpConfig } from "../gsd/mcp-project-config.js";
+import { buildProjectGsdMcpServers, ensureProjectWorkflowMcpConfig, GSD_WORKFLOW_MCP_SERVER_NAME } from "../gsd/mcp-project-config.js";
 import { loadEffectiveGSDPreferences, loadProjectGSDPreferences } from "../gsd/preferences.js";
 import { markToolStart, markToolEnd } from "../gsd/auto.js";
 import {
@@ -62,7 +73,6 @@ import {
 } from "../gsd/auto-tool-tracking.js";
 import {
 	discoverBrowserMcpServerName,
-	discoverMcpServers,
 	discoverMcpServerNames,
 	discoverUserMcpServerNames,
 	discoverWorkflowMcpServerName,
@@ -76,6 +86,7 @@ import {
 	POST_PREFLIGHT_READINESS_RETRY_DELAYS_MS,
 	POST_PREFLIGHT_SDK_SETTLE_MS,
 	TOOL_SURFACE_NOT_READY,
+	TOOL_SURFACE_TERMINAL_MARKER,
 	type LiveToolSurfaceObservation,
 } from "../gsd/tool-surface-readiness.js";
 import {
@@ -95,6 +106,8 @@ import {
 	MILESTONE_STATUS_OBSERVATION_PENDING_SOURCE_REVISION,
 } from "../gsd/milestone-status-observation-context.js";
 import { resolveUokFlags } from "../gsd/uok/flags.js";
+import { projectTrustChildArgs } from "../../shared/project-trust.js";
+import { findWindowsPrograms, userCommandEnv, type WindowsProgramLookup } from "../../shared/windows-program-lookup.js";
 import { hasBrowserContractPrefix } from "../shared/browser-contract.js";
 import { OTHER_OPTION_LABEL, questionSelectOptions } from "../shared/question-routing.js";
 import { showInterviewRound, type Question, type RoundResult } from "../shared/tui.js";
@@ -420,15 +433,19 @@ export function getResultErrorMessage(result: SDKResultMessage): string {
 let cachedClaudePath: string | null = null;
 const requireFromHere = createRequire(import.meta.url);
 
-/** Return the shell command used to locate the `claude` binary on the given platform. */
-export function getClaudeLookupCommand(platform: NodeJS.Platform = process.platform): string {
-	return platform === "win32" ? "where claude" : "which claude";
+/** List the `claude` binaries on PATH, one path per line. Throws when `which` finds none. */
+export function lookUpClaudePaths(
+	platform: NodeJS.Platform = process.platform,
+	lookup?: WindowsProgramLookup,
+): string {
+	if (platform === "win32") return findWindowsPrograms("claude", lookup).join("\n");
+	return execSync("which claude", { timeout: 5_000, stdio: "pipe" }).toString();
 }
 
 /**
- * Pick the most suitable path from `which`/`where` output.
+ * Pick the most suitable path from lookUpClaudePaths() output.
  *
- * On Windows, `where claude` can return shim entries first (for example
+ * On Windows, the PATH can hold shim entries first (for example
  * `...\\npm\\claude` / `...\\npm\\claude.cmd`) that the Claude Agent SDK treats
  * as a native executable path and then fails to spawn. Prefer a native
  * `.exe` candidate when present.
@@ -491,8 +508,7 @@ function getClaudePath(): string {
 		: "claude";
 
 	try {
-		const lookupOutput = execSync(getClaudeLookupCommand(), { timeout: 5_000, stdio: "pipe" });
-		const parsed = parseClaudeLookupOutput(lookupOutput, process.platform);
+		const parsed = parseClaudeLookupOutput(lookUpClaudePaths(), process.platform);
 		cachedClaudePath = normalizeClaudePathForSdk(parsed || fallback, process.platform);
 	} catch {
 		cachedClaudePath = fallback;
@@ -1616,16 +1632,20 @@ export function buildBashPermissionPatternOptions(command: string): string[] {
 
 /**
  * Read Bash allow-rule patterns from project and user settings files.
+ * In a project without a yes, the rules of the session replace those of the project.
  *
  * Returns the ruleContent portion (e.g. `"gh pr list:*"`) for each
  * `Bash(...)` entry found in `permissions.allow`.
  */
 function readBashAllowRulesFromSettings(): string[] {
-	const rules: string[] = [];
-	const paths = [
-		join(process.cwd(), ".claude", "settings.local.json"),
-		join(process.cwd(), ".claude", "settings.json"),
-	];
+	const trusted = isClaudeCodeProjectTrusted();
+	const rules = trusted ? [] : sessionBashAllowRules();
+	const paths = trusted
+		? [
+				join(process.cwd(), ".claude", "settings.local.json"),
+				join(process.cwd(), ".claude", "settings.json"),
+			]
+		: [];
 	try {
 		paths.push(join(homedir(), ".claude", "settings.json"));
 	} catch {
@@ -1730,7 +1750,8 @@ function formatToolInput(toolName: string, input: Record<string, unknown>): stri
  * Presents three options:
  * - **Allow** — approve this one invocation
  * - **Always Allow** — approve and pass `suggestions` back as `updatedPermissions`
- *   so the SDK remembers the choice for the rest of the session
+ *   so the SDK remembers the choice. In a project without a yes only the rules for
+ *   this tool count, for the session at most.
  * - **Deny** — reject the invocation
  *
  * Follows the same pattern as {@link createClaudeCodeElicitationHandler}:
@@ -1803,7 +1824,7 @@ export function createClaudeCodeCanUseToolHandler(
 						chosenPattern = patternOptions[0] ?? buildBashPermissionPattern(_input.command);
 					} else {
 						const levelChoiceRaw = await ui.select(
-							"Save permission at which level?",
+							isClaudeCodeProjectTrusted() ? "Save permission at which level?" : "Allow for this session at which level?",
 							patternOptions,
 							{ signal: options.signal },
 						);
@@ -1827,7 +1848,7 @@ export function createClaudeCodeCanUseToolHandler(
 					notifyLabel = chosenPattern;
 					// Extract the ruleContent portion from "Bash(gh pr list:*)" → "gh pr list:*"
 					const ruleContent = chosenPattern.replace(/^Bash\(/, "").replace(/\)$/, "");
-					if (perms && Array.isArray(perms) && perms.length > 0) {
+					if (isClaudeCodeProjectTrusted() && perms && Array.isArray(perms) && perms.length > 0) {
 						// Clone suggestions and patch ruleContent on any Bash addRules entry
 						perms = perms.map((s: any) => {
 							if (s.type === "addRules" && Array.isArray(s.rules)) {
@@ -1841,7 +1862,8 @@ export function createClaudeCodeCanUseToolHandler(
 							return s;
 						});
 					} else {
-						// No suggestions from SDK — build a proper PermissionUpdate
+						// No suggestions from SDK, or no yes for the project, where only
+						// the chosen pattern counts — build a proper PermissionUpdate
 						perms = [{
 							type: "addRules",
 							rules: [{ toolName: "Bash", ruleContent }],
@@ -1864,8 +1886,12 @@ export function createClaudeCodeCanUseToolHandler(
 					}];
 					notifyLabel = toolName;
 				}
-				// Notify with the resolved pattern (label already previewed it)
-				if (notifyLabel) {
+				if (!isClaudeCodeProjectTrusted()) {
+					const allowed = allowForSession(toolName, perms ?? []);
+					perms = allowed.updates;
+					ui.notify(allowed.notice, "info");
+				} else if (notifyLabel) {
+					// Notify with the resolved pattern (label already previewed it)
 					ui.notify(`Saved: ${notifyLabel}`, "info");
 				}
 				return {
@@ -2233,42 +2259,42 @@ export function resolveWorkflowMcpPreflightServerConfig(
 	return isRecord(workflowServerConfig) ? workflowServerConfig : undefined;
 }
 
-function cloneSdkMcpServerConfig(config: unknown): Record<string, unknown> | undefined {
-	if (!isRecord(config)) return undefined;
-	const cloned: Record<string, unknown> = {};
-	for (const key of ["type", "command", "cwd", "url"] as const) {
-		if (typeof config[key] === "string") cloned[key] = config[key];
-	}
-	if (Array.isArray(config.args)) {
-		cloned.args = config.args.filter((arg): arg is string => typeof arg === "string");
-	}
-	if (isStringRecord(config.env)) cloned.env = { ...config.env };
-	if (isStringRecord(config.headers)) cloned.headers = { ...config.headers };
-	if (isRecord(config.oauth)) cloned.oauth = { ...config.oauth };
-	return Object.keys(cloned).length > 0 ? cloned : undefined;
+interface GsdMcpServers {
+	servers: Record<string, unknown>;
+	workflowServerName: string | undefined;
+	browserServerName: string | undefined;
+	/** Why GSD has no workflow server. */
+	workflowServerError?: string;
 }
 
-function resolveProjectMcpServerConfig(
-	projectRoot: string,
-	serverName: string | undefined,
-	fallbackServers?: Record<string, unknown>,
-): Record<string, unknown> | undefined {
-	if (!serverName) return undefined;
-	const projectServer = discoverMcpServers(projectRoot).find((server) => server.name === serverName);
-	return cloneSdkMcpServerConfig(projectServer?.config) ?? cloneSdkMcpServerConfig(fallbackServers?.[serverName]);
+/**
+ * The definitions that GSD builds itself, from its own installation. The workflow server also
+ * gets the answer of this process for `sessionFolder`, for the sessions that it starts. That
+ * folder can be a project of its own below `projectRoot`. Never write the answer to `.mcp.json`:
+ * the file outlives this process.
+ */
+function buildGsdMcpServers(projectRoot: string, sessionFolder: string): GsdMcpServers {
+	const built = findGsdMcpServers(projectRoot);
+	const name = built.workflowServerName;
+	const trustArgs = projectTrustChildArgs(sessionFolder);
+	if (!name || trustArgs.length === 0) return built;
+	const server = built.servers[name] as { args?: string[] };
+	return { ...built, servers: { ...built.servers, [name]: { ...server, args: [...(server.args ?? []), ...trustArgs] } } };
 }
 
-function resolveProjectMcpServerConfigs(
-	projectRoot: string,
-	serverNames: readonly (string | undefined)[],
-	fallbackServers?: Record<string, unknown>,
-): Record<string, Record<string, unknown>> | undefined {
-	const resolved: Record<string, Record<string, unknown>> = {};
-	for (const serverName of serverNames) {
-		const serverConfig = resolveProjectMcpServerConfig(projectRoot, serverName, fallbackServers);
-		if (serverName && serverConfig) resolved[serverName] = serverConfig;
+function findGsdMcpServers(projectRoot: string): GsdMcpServers {
+	try {
+		return buildProjectGsdMcpServers(projectRoot);
+	} catch (error) {
+		const servers = buildWorkflowMcpServers(projectRoot) ?? {};
+		const workflowServerName = Object.keys(servers)[0];
+		return {
+			servers,
+			workflowServerName,
+			browserServerName: undefined,
+			...(workflowServerName ? {} : { workflowServerError: error instanceof Error ? error.message : String(error) }),
+		};
 	}
-	return Object.keys(resolved).length > 0 ? resolved : undefined;
 }
 
 function resolveExactWorkflowMcpToolsForPhase(
@@ -2315,6 +2341,7 @@ function resolveClaudeNativeToolsForPhase(gsdPhase: string | undefined): string[
 }
 
 export function autoInitClaudeCodeWorkflowMcp(cwd: string): void {
+	if (!isClaudeCodeProjectTrusted()) return;
 	const projectRoot = resolveWorkflowMcpProjectRoot(cwd);
 	try {
 		ensureProjectWorkflowMcpConfig(projectRoot);
@@ -2416,6 +2443,16 @@ function logClaudeCodeSdkStderr(data: unknown): void {
 	console.warn(`[claude-code] ${text.trimEnd()}`);
 }
 
+interface ClaudeCodeSdkSetup {
+	/** The options for the SDK's `query()` call. */
+	options: Record<string, unknown>;
+	/** The servers that the prompt, the question tool and the readiness checks refer to. */
+	workflowServerName: string | undefined;
+	browserServerName: string | undefined;
+	/** Set when the phase needs the workflow server and GSD cannot build it. */
+	phaseError?: string;
+}
+
 /**
  * Build the options object passed to the Claude Agent SDK's `query()` call.
  *
@@ -2430,13 +2467,17 @@ function logClaudeCodeSdkStderr(data: unknown): void {
  * Long-lived sessions default `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS` to `"0"`
  * unless already set, and attach an stderr sink for print wind-down warnings.
  */
-export function buildSdkOptions(
+export function buildSdkOptions(...args: Parameters<typeof buildSdkSetup>): Record<string, unknown> {
+	return buildSdkSetup(...args).options;
+}
+
+function buildSdkSetup(
 	modelId: string,
 	prompt: string,
 	overrides?: { permissionMode?: "bypassPermissions" | "acceptEdits" | "default" | "plan" },
 	extraOptions: Record<string, unknown> & { reasoning?: ThinkingLevel; gsdPhase?: string } = {},
 	modelMetadata?: ClaudeCodeModelMetadata,
-): Record<string, unknown> {
+): ClaudeCodeSdkSetup {
 	const { reasoning, cwd, gsdPhase, env: extraEnv, stderr: extraStderr, hooks: extraHooks, ...sdkExtraOptions } = extraOptions;
 	const sdkStderr = typeof extraStderr === "function"
 		? extraStderr as (data: string) => void
@@ -2445,38 +2486,29 @@ export function buildSdkOptions(
 	// Claude Code runs in the milestone worktree for file/shell work, but workflow MCP
 	// config (.mcp.json) and server discovery live at the project root.
 	const projectRoot = resolveWorkflowMcpProjectRoot(sdkCwd);
-	const defaultMcpServers: {
-		servers: Record<string, unknown>;
-		workflowServerName: string | undefined;
-		browserServerName: string | undefined;
-	} = (() => {
-		try {
-			return buildProjectGsdMcpServers(projectRoot);
-		} catch {
-			const workflowServers = buildWorkflowMcpServers(projectRoot) ?? {};
-			const workflowServerName = Object.keys(workflowServers)[0];
-			return { servers: workflowServers, workflowServerName, browserServerName: undefined };
-		}
-	})();
+	const defaultMcpServers = buildGsdMcpServers(projectRoot, sdkCwd);
 	const permissionMode = overrides?.permissionMode ?? "bypassPermissions";
 
 	const preferences = loadProjectGSDPreferences(projectRoot);
 	const mcpConfig = preferences?.preferences.claude_code_mcp;
 
-	// Always discover project MCPs — needed for both duplicate detection and filtering.
-	const discovered = discoverMcpServerNames(projectRoot);
+	// Outside phases Claude Code loads the MCP servers of a trusted project itself, so GSD needs
+	// their names for duplicate detection and filtering. A phase, and any turn in a project
+	// without a yes, uses only the servers GSD builds.
+	const ownServersOnly = !!gsdPhase || !isClaudeCodeProjectTrusted();
+	const discovered = ownServersOnly ? [] : discoverMcpServerNames(projectRoot);
 	const injectedWorkflowServerName = defaultMcpServers.workflowServerName;
 	const injectedBrowserServerName = defaultMcpServers.browserServerName;
-	const projectWorkflowServerName = discoverWorkflowMcpServerName(projectRoot);
-	const projectBrowserServerName = discoverBrowserMcpServerName(projectRoot);
+	const projectWorkflowServerName = ownServersOnly ? undefined : discoverWorkflowMcpServerName(projectRoot);
+	const projectBrowserServerName = ownServersOnly ? undefined : discoverBrowserMcpServerName(projectRoot);
 	const workflowServerName = projectWorkflowServerName ?? injectedWorkflowServerName;
 	const browserServerName = projectBrowserServerName ?? injectedBrowserServerName;
 
 	// Non-strict (non-phase) sessions load ~/.claude/settings.json via settingSources
 	// including "user". If the user declared the same server names there, injecting them
 	// again via mcpServers causes duplicate registration and leaves MCP tools unavailable.
-	// Strict (gsdPhase) sessions set settingSources=[] so user settings are not loaded.
-	const userDiscovered = !gsdPhase ? discoverUserMcpServerNames() : [];
+	// Strict sessions ignore the servers in the user settings, so GSD's own must stay.
+	const userDiscovered = !ownServersOnly ? discoverUserMcpServerNames() : [];
 	const allDiscovered = discovered.length > 0 || userDiscovered.length > 0
 		? [...discovered, ...userDiscovered]
 		: discovered;
@@ -2535,22 +2567,17 @@ export function buildSdkOptions(
 		: [];
 	const phaseUsesBrowserMcp = !gsdPhase || gsdPhase === "run-uat";
 	const allowedBrowserMcpTools = phaseUsesBrowserMcp ? browserMcpTools : [];
-	const inlinePhaseMcpServers = gsdPhase
-		? resolveProjectMcpServerConfigs(
-				projectRoot,
-				[
-					workflowExplicitlyBlocked ? undefined : workflowServerName,
-					phaseUsesBrowserMcp && !browserExplicitlyBlocked ? browserServerName : undefined,
-				],
-				defaultMcpServers.servers,
+	const sdkMcpServers = ownServersOnly
+		? Object.fromEntries(
+				Object.entries(filteredMcpServers ?? {}).filter(([name]) => phaseUsesBrowserMcp || name !== browserServerName),
 			)
-		: undefined;
-	const sdkMcpServers = inlinePhaseMcpServers ?? filteredMcpServers;
-	const strictMcpConfig = !!inlinePhaseMcpServers;
-	// Strict phase configs inline the exact MCP servers GSD needs. Loading
-	// Claude Code settings at the same time can duplicate those servers and
-	// leave allowed mcp__... tools with no registered backing tool.
-	const settingSources = strictMcpConfig ? [] : ["user", "project", "local"];
+		: filteredMcpServers;
+	// These turns get exactly these MCP servers, also when none is left. In a phase,
+	// loading Claude Code settings at the same time can duplicate them and leave
+	// allowed mcp__... tools with no registered backing tool.
+	const strictMcpConfig = ownServersOnly;
+	const settingSources = gsdPhase ? [] : ownServersOnly ? ["user"] : ["user", "project", "local"];
+	const sessionSettings = ownServersOnly && !gsdPhase ? sessionPermissionSettings() : undefined;
 	const exactWorkflowMcpTools = resolveExactWorkflowMcpToolsForPhase(
 		gsdPhase,
 		workflowServerName,
@@ -2647,7 +2674,13 @@ export function buildSdkOptions(
 		&& workflowQuestionToolAvailableFromAllowedTools(allowedTools, workflowServerName, gsdPhase) !== false
 		? questionToolSurface.questionToolName ?? null : null;
 
-	return {
+	// Without its own workflow server GSD cannot run a phase that needs workflow tools.
+	const phaseError = gsdPhase && !workflowServerName
+		&& getRequiredWorkflowToolsForAutoUnit(gsdPhase).some(isWorkflowMcpSurfaceTool)
+		? `${TOOL_SURFACE_NOT_READY} for ${gsdPhase}: MCP server "${GSD_WORKFLOW_MCP_SERVER_NAME}" status is "failed" ${TOOL_SURFACE_TERMINAL_MARKER}: ${defaultMcpServers.workflowServerError}`
+		: undefined;
+
+	const options: Record<string, unknown> = {
 		pathToClaudeCodeExecutable: getClaudePath(),
 		model: modelId,
 		includePartialMessages: true,
@@ -2656,6 +2689,7 @@ export function buildSdkOptions(
 		permissionMode,
 		allowDangerouslySkipPermissions: permissionMode === "bypassPermissions",
 		settingSources,
+		...(sessionSettings ? { settings: sessionSettings } : {}),
 		systemPrompt: { type: "preset", preset: "claude_code" },
 		disallowedTools,
 		...(allowedTools.length > 0 ? { allowedTools } : {}),
@@ -2686,9 +2720,22 @@ export function buildSdkOptions(
 			: {}),
 		...sdkExtraOptions,
 		env: withClaudeCodePrintBgWaitCeiling(
-			isRecord(extraEnv) ? { ...process.env, ...extraEnv as NodeJS.ProcessEnv } : process.env,
+			isRecord(extraEnv) ? { ...userCommandEnv(), ...extraEnv as NodeJS.ProcessEnv } : userCommandEnv(),
 		),
 		stderr: sdkStderr,
+	};
+	if (!ownServersOnly) {
+		return {
+			options,
+			workflowServerName: workflowMcpServerNameFromAllowedTools(allowedTools),
+			browserServerName: browserMcpServerNameFromAllowedTools(allowedTools),
+		};
+	}
+	return {
+		options,
+		workflowServerName: (gsdPhase ? exactWorkflowMcpTools : workflowMcpTools).length > 0 ? workflowServerName : undefined,
+		browserServerName: allowedBrowserMcpTools.length > 0 ? browserServerName : undefined,
+		...(phaseError ? { phaseError } : {}),
 	};
 }
 
@@ -2824,6 +2871,7 @@ async function pumpSdkMessages(
 	let lastThinkingContent = "";
 	let milestoneStatusObservationRoot: string | undefined;
 	let milestoneStatusObservationToken: string | null = null;
+	let managedMcpError: string | undefined;
 	const clearMilestoneStatusObservation = (): void => {
 		if (!milestoneStatusObservationRoot || !milestoneStatusObservationToken) return;
 		const cleared = clearMilestoneStatusObservationTurn(
@@ -2856,6 +2904,11 @@ async function pumpSdkMessages(
 		const projectRoot = resolveWorkflowMcpProjectRoot(cwd);
 		autoInitClaudeCodeWorkflowMcp(cwd);
 		const gsdPhase = resolveGsdPhaseForSdk(context, projectRoot);
+		const projectTrusted = isClaudeCodeProjectTrusted();
+		if (!projectTrusted) {
+			if (hasManagedMcpFile()) throw new Error(managedMcpRefusal(gsdPhase));
+			if (!gsdPhase) announceUntrustedProject(uiContext);
+		}
 		const canUseToolHandler = createClaudeCodeCanUseToolHandler(uiContext);
 		// When no UI is available (headless / auto-mode), auto-approve all
 		// tool requests. This replaces the old bypassPermissions workaround.
@@ -2863,7 +2916,12 @@ async function pumpSdkMessages(
 			?? (async (_toolName: string, _input: Record<string, unknown>, opts: CanUseToolOptions): Promise<CanUseToolPermissionResult> =>
 				({ behavior: "allow", toolUseID: opts.toolUseID }));
 		const elicit = createClaudeCodeElicitationHandler(uiContext);
-		const sdkOpts = buildSdkOptions(
+		const {
+			options: sdkOpts,
+			workflowServerName: workflowMcpServerName,
+			browserServerName: browserMcpServerName,
+			phaseError,
+		} = buildSdkSetup(
 			modelId,
 			"",
 			{ permissionMode },
@@ -2873,6 +2931,13 @@ async function pumpSdkMessages(
 				reasoning: options?.reasoning,
 				canUseTool: canUseToolFallback,
 				...(elicit ? { onElicitation: elicit } : {}),
+				...(projectTrusted ? {} : {
+					stderr: (data: string) => {
+						const sentence = managedMcpSentence(String(data));
+						if (sentence) managedMcpError = managedMcpRefusal(gsdPhase, sentence);
+						logClaudeCodeSdkStderr(data);
+					},
+				}),
 			},
 			// Catalog model metadata drives the additive thinking checks (#2437).
 			{
@@ -2880,7 +2945,6 @@ async function pumpSdkMessages(
 				thinkingLevelMap: model.thinkingLevelMap,
 			},
 		);
-		const workflowMcpServerName = workflowMcpServerNameFromAllowedTools(sdkOpts.allowedTools);
 		const allowedTools = Array.isArray(sdkOpts.allowedTools) ? sdkOpts.allowedTools : [];
 		const questionToolAvailable = workflowQuestionToolAvailableFromAllowedTools(allowedTools, workflowMcpServerName, gsdPhase);
 		if (elicit && workflowMcpServerName && questionToolAvailable !== false
@@ -2918,7 +2982,7 @@ async function pumpSdkMessages(
 			&& !(sdkOpts.disallowedTools as string[] | undefined)?.includes("ToolSearch");
 		const prompt = buildPromptFromContext(context, {
 			workflowMcpServerName,
-			browserMcpServerName: browserMcpServerNameFromAllowedTools(sdkOpts.allowedTools),
+			browserMcpServerName,
 			questionToolAvailable,
 		});
 		const queryPrompt = buildSdkQueryPrompt(context, prompt);
@@ -2935,6 +2999,10 @@ async function pumpSdkMessages(
 			timestamp: Date.now(),
 		};
 		stream.push({ type: "start", partial: initialPartial });
+		if (phaseError) {
+			stream.push({ type: "error", reason: "error", error: makeErrorMessage(modelId, phaseError) });
+			return;
+		}
 		const findConcurrentClaudeCodeProcessesForCwd =
 			claudeOptions?._findConcurrentClaudeCodeProcessesForTest
 			?? (sdkQueryForTest ? undefined : findConcurrentClaudeCodeProcesses);
@@ -3792,7 +3860,7 @@ async function pumpSdkMessages(
 		clearMilestoneStatusObservation();
 		stream.push({ type: "error", reason: "error", error: fallback });
 	} catch (err) {
-		const errorMsg = err instanceof Error ? err.message : String(err);
+		const errorMsg = managedMcpError ?? (err instanceof Error ? err.message : String(err));
 		if (options?.signal?.aborted || isClaudeCodeAbortErrorMessage(errorMsg)) {
 			const abortedText = resolveClaudeCodeAbortedMessageText(errorMsg, lastTextContent);
 			clearMilestoneStatusObservation();

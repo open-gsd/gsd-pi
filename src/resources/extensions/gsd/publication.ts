@@ -21,6 +21,7 @@ import { GIT_NO_PROMPT_ENV } from "./git-constants.js";
 import { emitJournalEvent } from "./journal.js";
 import { hasPendingIntegrationPush, settleIntegrationPush } from "./milestone-closeout-effects.js";
 import { logWarning } from "./workflow-logger.js";
+import { userCommandEnv } from "../../shared/windows-program-lookup.js";
 
 export interface PublicationPrefs {
   autoPush: boolean;
@@ -91,6 +92,7 @@ export function publishMilestone(request: PublicationRequest): PublicationResult
       // Push the milestone branch to remote first
       execFileSync("git", ["push", remote, request.milestoneBranch], {
         cwd: basePath,
+        env: userCommandEnv(),
         stdio: ["ignore", "pipe", "pipe"],
         encoding: "utf-8",
       });

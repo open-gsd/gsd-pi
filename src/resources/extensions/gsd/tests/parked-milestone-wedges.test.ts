@@ -28,10 +28,12 @@ import {
 } from "../auto-liveness-backstop.ts";
 import { insertLivenessWedgeRecord } from "../db/writers/liveness-backstop.ts";
 import { normalizeRealPath } from "../paths.ts";
+import { approvedProject } from "./helpers/approved-project.ts";
 
 function makeBase(): string {
   const base = join(tmpdir(), `gsd-parked-wedges-${randomUUID()}`);
   mkdirSync(join(base, ".gsd"), { recursive: true });
+  approvedProject(base);
   return base;
 }
 

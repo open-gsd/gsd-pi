@@ -57,17 +57,17 @@ export class CustomExecutionPolicy implements ExecutionPolicy {
   async verify(
     _unitType: string,
     unitId: string,
-    _context: { basePath: string },
+    context: { basePath: string },
   ): Promise<VerificationOutcome> {
-    return runCustomVerification(this.runDir, this.stepId(unitId));
+    return runCustomVerification(this.runDir, this.stepId(unitId), context.basePath);
   }
 
   async verifyWithEvidence(
     _unitType: string,
     unitId: string,
-    _context: { basePath: string },
+    context: { basePath: string },
   ): Promise<CustomVerificationResult> {
-    return runCustomVerificationWithEvidence(this.runDir, this.stepId(unitId));
+    return runCustomVerificationWithEvidence(this.runDir, this.stepId(unitId), context.basePath);
   }
 
   /** Default recovery: retry the step. */

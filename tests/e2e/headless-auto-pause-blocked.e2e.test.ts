@@ -256,6 +256,7 @@ describe("headless auto pause e2e (fake LLM)", () => {
 
 		const result = gsdSync(
 			[
+				"--approve",
 				"headless",
 				"--output-format",
 				"stream-json",
@@ -337,6 +338,7 @@ describe("headless auto pause e2e (fake LLM)", () => {
 		const transcript = writeTranscript([]);
 		const result = gsdSync(
 			[
+				"--approve",
 				"headless",
 				"--output-format",
 				"stream-json",
@@ -402,6 +404,7 @@ describe("headless auto pause e2e (fake LLM)", () => {
 
 		const resume = gsdSync(
 			[
+				"--approve",
 				"headless",
 				"--output-format",
 				"stream-json",

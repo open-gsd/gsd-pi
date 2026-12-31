@@ -13,7 +13,7 @@ import mcpClientExtension, {
   _resetMcpClientStateForTest,
 } from "../../mcp-client/index.ts";
 import type { ManagedMcpServerConfig } from "../../mcp-client/manager.ts";
-import { hasPersistedStdioTrust } from "../../mcp-client/stdio-trust-store.ts";
+import { hasPersistedStdioTrust, stdioPersistTrustKey } from "../../mcp-client/stdio-trust-store.ts";
 
 const originalGsdHome = process.env.GSD_HOME;
 const isolatedGsdHome = mkdtempSync(join(tmpdir(), "gsd-mcp-trust-home-"));
@@ -239,7 +239,7 @@ test("MCP stdio trust approval hard timeout rejects and releases the queue", asy
       25,
     );
     await waitForCondition("hanging trust prompt", () => hangingPromptCount === 1);
-    await assert.rejects(timedOut, /Timed out waiting for stdio MCP trust approval for "timeout-a"/);
+    await assert.rejects(timedOut, /Timed out waiting for MCP trust approval for "timeout-a"/);
 
     const harness = createConfirmHarness();
     const next = _assertTrustedStdioServerForTest(makeStdioConfig("timeout-b"), harness.ctx as any);
@@ -471,4 +471,64 @@ test("stdio trust never prompts in a subagent child (#1772)", async (t) => {
     /project-local stdio command.*Trust required/s,
   );
   assert.equal(promptCount, 0);
+});
+
+test("headless runs use only stdio servers the user approved", async (t) => {
+  const previousHeadless = process.env.GSD_HEADLESS;
+  t.after(async () => {
+    if (previousHeadless === undefined) delete process.env.GSD_HEADLESS;
+    else process.env.GSD_HEADLESS = previousHeadless;
+    await _resetMcpClientStateForTest();
+  });
+  const config = makeStdioConfig("headless-approved");
+  let promptCount = 0;
+  const ctx = {
+    hasUI: true,
+    ui: {
+      confirm: async () => {
+        promptCount += 1;
+        return true;
+      },
+    },
+  } as any;
+
+  process.env.GSD_HEADLESS = "1";
+  await assert.rejects(
+    _assertTrustedStdioServerForTest(config, ctx),
+    /run mcp_discover for "headless-approved" once in an interactive GSD session/,
+  );
+  assert.equal(promptCount, 0);
+  assert.equal(hasPersistedStdioTrust(config), false);
+
+  delete process.env.GSD_HEADLESS;
+  await _assertTrustedStdioServerForTest(config, ctx);
+  assert.equal(promptCount, 1);
+  await _resetMcpClientStateForTest();
+
+  process.env.GSD_HEADLESS = "1";
+  await _assertTrustedStdioServerForTest(config, ctx);
+  assert.equal(promptCount, 1);
+});
+
+test("an approval in the version 1 store is asked again and then saved as version 2", async (t) => {
+  t.after(_resetMcpClientStateForTest);
+  const config = makeStdioConfig("version-one");
+  const storePath = join(isolatedGsdHome, "mcp-stdio-trust.json");
+  const entry = stdioPersistTrustKey(config);
+  writeFileSync(storePath, JSON.stringify({ version: 1, entries: [entry] }), "utf-8");
+  assert.equal(hasPersistedStdioTrust(config), false);
+
+  let promptCount = 0;
+  await _assertTrustedStdioServerForTest(config, {
+    hasUI: true,
+    ui: {
+      confirm: async () => {
+        promptCount += 1;
+        return true;
+      },
+    },
+  } as any);
+  assert.equal(promptCount, 1);
+  assert.deepEqual(JSON.parse(readFileSync(storePath, "utf-8")), { version: 2, entries: [entry] });
+  assert.equal(hasPersistedStdioTrust(config), true);
 });

@@ -2,7 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
 import { once } from "node:events";
 import { serializeJsonLine, attachJsonlLineReader } from "./jsonl.js";
@@ -377,6 +377,22 @@ describe("RpcClient construction", () => {
 			await client.stop();
 			rmSync(dir, { recursive: true, force: true });
 		}
+	});
+
+	it("gives an agent in another folder the absolute path of a relative GSD_HOME", async (t) => {
+		const dir = mkdtempSync(join(tmpdir(), "rpc-client-"));
+		const scriptPath = join(dir, "agent.js");
+		writeFileSync(scriptPath, "process.stderr.write(`home:${process.env.GSD_HOME}\\n`); setInterval(() => {}, 1000);\n");
+		const client = new RpcClient({ cliPath: scriptPath, cwd: dir, env: { GSD_HOME: "relative-home" } });
+		t.after(async () => {
+			await client.stop();
+			rmSync(dir, { recursive: true, force: true });
+		});
+
+		await client.start();
+		const deadline = Date.now() + 10_000;
+		while (!client.getStderr().includes("\n") && Date.now() < deadline) await flushIO();
+		assert.equal(client.getStderr(), `home:${resolve("relative-home")}\n`);
 	});
 });
 

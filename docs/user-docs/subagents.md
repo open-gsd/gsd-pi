@@ -19,6 +19,8 @@ Agents are Markdown files loaded from:
 | `~/.gsd/agent/agents/` | User-wide agents |
 | `.gsd/agents/` | Project-local agents |
 
+GSD uses project-local agents only when you [trust the project](./configuration.md#project-trust). Otherwise they neither replace nor add to your own agents. A subagent that works in another project follows the answer for that project.
+
 Project-local agents are repository-controlled. For trusted-repo prompts, the parent can set `confirmProjectAgents: true` so GSD asks before running project-local agents.
 
 ## Invocation Modes
@@ -198,6 +200,27 @@ Subagent run records are JSON files stored under:
 | `failure` | Failure category and message when the run did not succeed |
 
 The persisted record is the operational source for `status` and `resume`. The child session JSONL file remains the source for conversation continuation.
+
+A child with `context: "fork"` keeps the history of its parent. Where it works depends on the project:
+
+- **In the project of the parent**, its tools start in the folder of the parent, also when `cwd` names another folder of this project. Its session belongs to the folder of the parent. Use full paths in such a task.
+- **In another project**, its tools start in its `cwd`, and its session belongs to that folder. With default storage, the child is then the newest session there: `gsd --continue` opens it, and your earlier session is in the list of `gsd sessions`.
+
+Where you find the session of such a child depends on where the parent keeps its sessions:
+
+| Parent | Child in the project of the parent | Child in another project |
+|--------|------------------------------------|--------------------------|
+| Terminal or web session | `gsd sessions` in the folder of the parent | `gsd sessions` in the folder of the child |
+| Print or RPC session | In no list of `gsd sessions`, like its parent | `gsd sessions` in the folder of the child |
+| Started with `--session-dir <dir>` | In `<dir>`, with the parent | In `<dir>`, with the parent |
+
+`gsd sessions` and `gsd --continue` do not look in a directory from `--session-dir`. To choose such a session, start `gsd --session-dir <dir>` in the folder that the session belongs to and type `/resume`.
+
+For an archive, give `--session-dir` the absolute path of a folder outside the session folders of GSD (`~/.gsd/sessions` and `~/.gsd/agent/sessions`). A `<dir>` that is GSD's own storage of another folder, for example `~/.gsd/sessions/--home-me-app--`, counts as default storage: a child in another project then uses the default directory of its own project. A child in another folder can lose the history of the parent if a relative session path resolves somewhere else.
+
+If the path of the folder in another project is too long for the name of a session directory (more than 252 bytes on most systems), the child is in no list. In these cases the `resume` action of the tool still finds the child, by its run record.
+
+A child in another project that an older version of GSD started cannot be resumed, because its session names the folder of the parent. Start a new one.
 
 ## Filesystem Isolation
 

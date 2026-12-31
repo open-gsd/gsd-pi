@@ -29,8 +29,8 @@ Use the full model name. `gsd --list-models` shows the names you can use. If a h
 ## Creating Milestones Headlessly
 
 ```bash
-# From a context file
-gsd headless new-milestone --context brief.md --auto
+# From a context file (a folder that already holds the brief is not a new, empty folder)
+gsd --approve headless new-milestone --context brief.md --auto
 
 # From inline text
 gsd headless new-milestone --context-text "Build a REST API with auth"
@@ -38,6 +38,8 @@ gsd headless new-milestone --context-text "Build a REST API with auth"
 # Pipe from stdin
 echo "Build a CLI tool" | gsd headless new-milestone --context -
 ```
+
+Auto mode needs your yes for the commands of the project, except in a new, empty folder. Save it with `/trust` in a terminal, or put `--approve` before `headless` for one run. `--approve` is a yes for the whole project for this run, with its settings and extensions. Without a yes the run ends with exit code `10`.
 
 ## CLI Flags
 

@@ -13,7 +13,7 @@
 
 import { describe, it, before, after, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { stringify } from "yaml";
@@ -28,6 +28,7 @@ import {
   type GraphStep,
 } from "../graph.ts";
 import type { WorkflowDefinition } from "../definition-loader.ts";
+import { approvedProject } from "./helpers/approved-project.ts";
 
 // ─── Helpers ─────────────────────────────────────────────────────────────
 
@@ -36,7 +37,7 @@ const tmpDirs: string[] = [];
 function makeTmpDir(): string {
   const dir = mkdtempSync(join(tmpdir(), "iterate-test-"));
   tmpDirs.push(dir);
-  return dir;
+  return approvedProject(dir);
 }
 
 before(() => {
@@ -111,7 +112,8 @@ async function dispatch(engine: CustomWorkflowEngine) {
 /** Drive a full deriveState→verify→reconcile cycle for a given unitId. */
 async function reconcile(engine: CustomWorkflowEngine, unitId: string) {
   const state = await engine.deriveState("/unused");
-  runCustomVerificationWithEvidence(runDirs.get(engine)!, unitId.slice(unitId.indexOf("/") + 1));
+  const runDir = runDirs.get(engine)!;
+  runCustomVerificationWithEvidence(runDir, unitId.slice(unitId.indexOf("/") + 1), approvedProject(runDir));
   return engine.reconcile(state, {
     unitType: "custom-step",
     unitId,
@@ -360,6 +362,23 @@ describe("iterate expansion — zero matches", () => {
       assert.equal(result.action, "stop");
     }
   });
+});
+
+describe("iterate expansion — source outside the run directory", () => {
+  for (const source of ["linked/items.md", "C:\\items.md"]) {
+    it(`does not read ${source}`, async () => {
+      const outside = makeTmpDir();
+      writeFileSync(join(outside, "items.md"), "- one\n");
+      const { runDir, engine } = makeTempRun({
+        version: 1,
+        name: "outside-wf",
+        steps: [{ id: "fan", name: "Fan", prompt: "Process {{item}}", requires: [], produces: [], iterate: { source, pattern: "^- (.+)$" } }],
+      }, [makeStep({ id: "fan", prompt: "Process {{item}}" })]);
+      symlinkSync(outside, join(runDir, "linked"), "junction");
+
+      await assert.rejects(dispatch(engine), /Iterate source is not inside the run directory/);
+    });
+  }
 });
 
 describe("iterate expansion — missing source artifact", () => {

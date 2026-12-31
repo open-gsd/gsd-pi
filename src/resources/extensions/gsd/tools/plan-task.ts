@@ -1,5 +1,6 @@
 import { clearParseCache } from "../files.js";
 import { normalizeVerifyCommandForVenv } from "../python-resolver.js";
+import { verificationShellKind } from "../verification-gate.js";
 import { UnknownLegacyStatusError, adoptionLifecycleStatus } from "../status-guards.js";
 import { readSlice, readTask } from "../db/lifecycle-read.js";
 import { isNonEmptyString, validateStringArray } from "../validation.js";
@@ -181,7 +182,7 @@ export async function handlePlanTask(
   let params: PlanTaskParams;
   try {
     params = validateParams(rawParams);
-    params = { ...params, verify: normalizeVerifyCommandForVenv(params.verify, basePath) };
+    params = { ...params, verify: normalizeVerifyCommandForVenv(params.verify, basePath, verificationShellKind) };
   } catch (err) {
     return { error: `validation failed: ${(err as Error).message}` };
   }

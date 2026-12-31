@@ -4,7 +4,8 @@ import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 
 import { resolveBridgeRuntimeConfig } from "./bridge-service.ts"
-import { resolveTypeStrippingFlag, resolveSubprocessModule, buildSubprocessPrefixArgs } from "./ts-subprocess-flags.ts"
+import { webHostTrustArgs } from "./cli-entry.ts"
+import { resolveSubprocessModule, buildSubprocessPrefixArgs } from "./ts-subprocess-flags.ts"
 import type { DoctorReport, DoctorFixResult } from "../../web/lib/diagnostics-types.ts"
 
 const DOCTOR_MAX_BUFFER = 2 * 1024 * 1024
@@ -37,6 +38,7 @@ function runDoctorChild(
         env: {
           ...process.env,
           [DOCTOR_MODULE_ENV]: doctorModulePath,
+          GSD_DOCTOR_TRUST_ARGS: JSON.stringify(webHostTrustArgs()),
           GSD_DOCTOR_BASE: projectCwd,
           GSD_DOCTOR_SCOPE: scope ?? "",
         },
@@ -63,7 +65,7 @@ export async function collectDoctorData(scope?: string, projectCwdOverride?: str
   const { packageRoot, projectCwd } = config
 
   const resolveTsLoader = resolveTsLoaderPath(packageRoot)
-  const moduleResolution = resolveSubprocessModule(packageRoot, "resources/extensions/gsd/doctor.ts")
+  const moduleResolution = resolveSubprocessModule(packageRoot, "resources/extensions/gsd/doctor-web.ts")
   const doctorModulePath = moduleResolution.modulePath
 
   if (!moduleResolution.useCompiledJs && (!existsSync(resolveTsLoader) || !existsSync(doctorModulePath))) {
@@ -80,7 +82,7 @@ export async function collectDoctorData(scope?: string, projectCwdOverride?: str
     `const mod = await import(pathToFileURL(process.env.${DOCTOR_MODULE_ENV}).href);`,
     'const basePath = process.env.GSD_DOCTOR_BASE;',
     'const scope = process.env.GSD_DOCTOR_SCOPE || undefined;',
-    'const report = await mod.runGSDDoctor(basePath, { fix: false, scope });',
+    'const report = await mod.runWebDoctor(basePath, { fix: false, scope });',
     'const summary = mod.summarizeDoctorIssues(report.issues);',
     'const result = {',
     '  ok: report.ok,',
@@ -113,7 +115,7 @@ export async function applyDoctorFixes(scope?: string, projectCwdOverride?: stri
   const { packageRoot, projectCwd } = config
 
   const resolveTsLoader = resolveTsLoaderPath(packageRoot)
-  const moduleResolution = resolveSubprocessModule(packageRoot, "resources/extensions/gsd/doctor.ts")
+  const moduleResolution = resolveSubprocessModule(packageRoot, "resources/extensions/gsd/doctor-web.ts")
   const doctorModulePath = moduleResolution.modulePath
 
   if (!moduleResolution.useCompiledJs && (!existsSync(resolveTsLoader) || !existsSync(doctorModulePath))) {
@@ -130,7 +132,7 @@ export async function applyDoctorFixes(scope?: string, projectCwdOverride?: stri
     `const mod = await import(pathToFileURL(process.env.${DOCTOR_MODULE_ENV}).href);`,
     'const basePath = process.env.GSD_DOCTOR_BASE;',
     'const scope = process.env.GSD_DOCTOR_SCOPE || undefined;',
-    'const report = await mod.runGSDDoctor(basePath, { fix: true, scope, importFileOverrides: true });',
+    'const report = await mod.runWebDoctor(basePath, { fix: true, scope, importFileOverrides: true });',
     'const result = {',
     '  ok: report.ok,',
     '  fixesApplied: report.fixesApplied,',

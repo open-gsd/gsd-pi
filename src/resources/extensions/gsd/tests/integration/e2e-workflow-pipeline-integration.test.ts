@@ -40,6 +40,7 @@ import { _getAdapter, closeDatabase, isDbAvailable, openDatabase } from "../../g
 import { createRun, listRuns } from "../../run-manager.ts";
 import { readGraph } from "../../graph.ts";
 import { validateDefinition } from "../../definition-loader.ts";
+import { approvedProject } from "../helpers/approved-project.ts";
 
 // ─── Helpers ─────────────────────────────────────────────────────────────
 
@@ -48,7 +49,7 @@ const tmpDirs: string[] = [];
 function makeTmpDir(): string {
   const dir = mkdtempSync(join(tmpdir(), "e2e-pipeline-"));
   tmpDirs.push(dir);
-  return dir;
+  return approvedProject(dir);
 }
 
 afterEach(() => {
@@ -196,6 +197,7 @@ describe("e2e-workflow-pipeline", () => {
 
     // Instantiate engine and policy
     const engine = new CustomWorkflowEngine(runDir);
+    approvedProject(basePath);
     const policy = new CustomExecutionPolicy(runDir);
 
     // Verify initial graph has 4 steps all pending
@@ -246,7 +248,7 @@ describe("e2e-workflow-pipeline", () => {
 
     // Verify gather: content-heuristic (minSize: 10) should pass
     const gatherVerify = await policy.verify("custom-step", "e2e-pipeline/gather", {
-      basePath: "/unused",
+      basePath,
     });
     assert.equal(
       gatherVerify,
@@ -376,7 +378,7 @@ describe("e2e-workflow-pipeline", () => {
 
     // Verify analyze: content-heuristic (minSize: 5) should pass
     const analyzeVerify = await policy.verify("custom-step", "e2e-pipeline/analyze", {
-      basePath: "/unused",
+      basePath,
     });
     assert.equal(
       analyzeVerify,
@@ -439,7 +441,7 @@ describe("e2e-workflow-pipeline", () => {
 
     // Verify shell-command policy works on the scan step (parent, not instance)
     const shellVerify = await policy.verify("custom-step", "e2e-pipeline/scan", {
-      basePath: "/unused",
+      basePath,
     });
     assert.equal(
       shellVerify,

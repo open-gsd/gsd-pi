@@ -36,6 +36,9 @@ if (firstArg === '--help' || firstArg === '-h') {
 // ---------------------------------------------------------------------------
 {
   const { MIN_NODE_MAJOR, MIN_NODE_VERSION, checkNodeVersion, gitAvailableOnPath } = await import('./runtime-checks.js')
+  const { limitWindowsProgramSearchToPath } = await import('./resources/shared/windows-program-lookup.js')
+  // Before anything can start a child process.
+  limitWindowsProgramSearchToPath()
   const red = '\x1b[31m'
   const bold = '\x1b[1m'
   const dim = '\x1b[2m'
@@ -253,6 +256,10 @@ if (missingPackages.length > 0) {
 // Register GSD agent packages for extension imports before CLI loads.
 const { registerAgentBundles } = await import('./register-agent-bundles.js')
 await registerAgentBundles()
+
+// Before the first Git command. Only a yes of the user for the project ends this.
+const { startGitLimits } = await import('./resources/shared/git-limits.js')
+startGitLimits()
 
 // Dynamic import defers ESM evaluation — config.js will see PI_PACKAGE_DIR above
 await import('./cli.js')

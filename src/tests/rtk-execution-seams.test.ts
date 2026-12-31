@@ -11,6 +11,7 @@ import { createAsyncBashTool } from "../resources/extensions/async-jobs/async-ba
 import { cleanupAll, startProcess } from "../resources/extensions/bg-shell/process-manager.ts";
 import { runOnSession } from "../resources/extensions/bg-shell/interaction.ts";
 import { createFakeRtk } from "./rtk-test-utils.ts";
+import { approvedProject } from "../resources/extensions/gsd/tests/helpers/approved-project.ts";
 
 const noopSignal = new AbortController().signal;
 
@@ -145,6 +146,7 @@ test("verification gate executes the RTK-rewritten command", async () => {
       basePath: process.cwd(),
       unitId: "T-RTK",
       cwd: process.cwd(),
+      projectFolder: approvedProject(process.cwd()),
       preferenceCommands: ["echo raw"],
     });
 

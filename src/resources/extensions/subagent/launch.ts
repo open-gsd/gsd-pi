@@ -2,8 +2,13 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { SessionManager } from "@gsd/pi-coding-agent";
+import { getAgentDir, SessionManager } from "@gsd/pi-coding-agent";
+import { getDefaultSessionDir } from "@gsd/pi-coding-agent/core/session-manager.js";
+import { canonicalizePath, pathsEqual } from "@gsd/pi-coding-agent/utils/paths.js";
+import { projectTrustChildArgs, projectTrustRoot } from "../../shared/project-trust.js";
 import { shellEscape } from "../cmux/index.js";
+import { gsdHome } from "../gsd/gsd-home.js";
+import { withFreshGsdRoot } from "../gsd/paths.js";
 import type { AgentConfig } from "./agents.js";
 
 export const SUBAGENT_CHILD_ENV_VAR = "GSD_SUBAGENT_CHILD";
@@ -122,6 +127,7 @@ export function buildSubagentProcessArgs(
 	modelOverride?: string,
 	thinkingOverride?: string,
 	session: SubagentSessionArgs = { mode: "fresh" },
+	trustArgs: string[] = [],
 ): string[] {
 	const args: string[] = ["--mode", "json", "-p"];
 	if (session.mode === "fork") {
@@ -138,13 +144,25 @@ export function buildSubagentProcessArgs(
 	if (effectiveThinking) args.push("--thinking", effectiveThinking);
 	if (agent.tools) args.push("--tools", agent.tools.join(","));
 	if (tmpPromptPath) args.push("--append-system-prompt", tmpPromptPath);
-	args.push(`Task: ${task}`);
+	args.push(...trustArgs, `Task: ${task}`);
 	return args;
 }
 
+/**
+ * True when GSD keeps sessions in `dir` by itself; any other directory is a choice of the
+ * user. The name can be that of another folder than the one of the session: in auto mode
+ * the folder of a session changes, and its directory does not.
+ */
+function isDefaultSessionDir(dir: string): boolean {
+	const parent = canonicalizePath(path.dirname(dir));
+	return /^--.*--$/.test(path.basename(dir))
+		&& [gsdHome(), getAgentDir()].some((home) => pathsEqual(parent, canonicalizePath(path.join(home, "sessions"))));
+}
+
 export function resolveSubagentSessionArgs(
-	contextMode: SubagentContextMode = "fresh",
-	parentSessionManager?: SubagentParentSessionManager,
+	contextMode: SubagentContextMode,
+	parentSessionManager: SubagentParentSessionManager | undefined,
+	cwd: string,
 ): SubagentSessionArgs {
 	if (contextMode === "fresh") return { mode: "fresh" };
 
@@ -165,9 +183,27 @@ export function resolveSubagentSessionArgs(
 		throw new Error("Forked subagent context requires a parent session leaf to branch from.");
 	}
 
-	const sessionDir = parentSessionManager.getSessionDir?.();
+	let sessionDir = parentSessionManager.getSessionDir?.();
 	const parentSession = SessionManager.open(parentSessionFile, sessionDir);
-	const childSessionFile = parentSession.createBranchedSession(leafId);
+	let childSessionFile: string | undefined;
+	if (withFreshGsdRoot(() => projectTrustRoot(parentSession.getCwd()) === projectTrustRoot(cwd))) {
+		childSessionFile = parentSession.createBranchedSession(leafId);
+	} else {
+		// The child is a process of another project, and it takes only a session of its own
+		// project. So this one names the folder of the child. It lies where the session lists
+		// of that folder look, or in the directory that the user chose for the parent.
+		const branch = (dir: string | undefined) => SessionManager.open(parentSessionFile, dir, cwd).createBranchedSession(leafId);
+		if (isDefaultSessionDir(parentSession.getSessionDir())) {
+			try {
+				const childDir = getDefaultSessionDir(cwd, gsdHome());
+				childSessionFile = branch(childDir);
+				sessionDir = childDir;
+			} catch {
+				// For example, the name of the directory is too long. The run record still finds the file.
+			}
+		}
+		childSessionFile ??= branch(sessionDir);
+	}
 	if (!childSessionFile) {
 		throw new Error("Forked subagent context could not create a branched child session.");
 	}
@@ -180,10 +216,10 @@ export function resolveSubagentSessionArgs(
 }
 
 export function createSubagentLaunchPlan(input: SubagentLaunchInput): SubagentLaunchPlan {
-	const session = input.session ?? resolveSubagentSessionArgs(input.contextMode ?? "fresh", input.parentSessionManager);
 	const requestedCwd = path.resolve(input.cwd ?? input.defaultCwd);
 	const resolvedCwd = resolveExistingPath(requestedCwd);
 	const cwd = resolvedCwd ?? requestedCwd;
+	const session = input.session ?? resolveSubagentSessionArgs(input.contextMode ?? "fresh", input.parentSessionManager, cwd);
 	const defaultCwd = resolveExistingPath(input.defaultCwd);
 	const candidateProjectRoot = input.projectRoot
 		? resolveExistingPath(input.projectRoot)
@@ -201,6 +237,7 @@ export function createSubagentLaunchPlan(input: SubagentLaunchInput): SubagentLa
 			input.modelOverride,
 			input.thinkingOverride,
 			session,
+			projectTrustChildArgs(cwd),
 		),
 		env: buildSubagentProcessEnv(process.env, projectRoot),
 		cwd,

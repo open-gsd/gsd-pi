@@ -10,7 +10,7 @@
 
 import type { ExtensionAPI, ExtensionCommandContext } from "@gsd/pi-coding-agent";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { isAbsolute, join, relative } from "node:path";
 import {
   resolveByName,
   autoDetect,
@@ -22,8 +22,8 @@ import {
   type TemplateMatch,
 } from "./workflow-templates.js";
 import { loadPrompt } from "./prompt-loader.js";
-import { gsdRoot } from "./paths.js";
-import { createGitService, runGit, taskBranchArgs } from "./git-service.js";
+import { gsdRoot, isInsideProject } from "./paths.js";
+import { createGitService, runGit, taskBranchArgs, VALID_BRANCH_NAME } from "./git-service.js";
 import { getIsolationMode } from "./preferences.js";
 import { nativeIsRepo } from "./native-git-bridge.js";
 import { isAutoActive, isAutoPaused } from "./auto.js";
@@ -31,7 +31,9 @@ import { getErrorMessage } from "./error-utils.js";
 import { resolvePlugin, type WorkflowPlugin } from "./workflow-plugins.js";
 import { currentDirectoryRoot } from "./commands/context.js";
 import { formatRecommendedProcessPaths } from "./process-task-path.js";
+import { whyNoTaskBranch } from "./task-branch.js";
 import { incrementLegacyTelemetry } from "./legacy-telemetry.js";
+import { plainText } from "../../shared/plain-text.js";
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -78,6 +80,36 @@ function datePrefix(): string {
   const mm = String(d.getMonth() + 1).padStart(2, "0");
   const dd = String(d.getDate()).padStart(2, "0");
   return `${yy}${mm}${dd}`;
+}
+
+/**
+ * The new folder for the artifacts of a workflow, relative to the project. Undefined when it, or
+ * the state file in it, is not inside the project. Creates nothing.
+ */
+function newArtifactDir(basePath: string, artifactDir: string, slug: string): string | undefined {
+  if (!isInsideProject(basePath, artifactDir)) return undefined;
+  const folder = `${artifactDir}${datePrefix()}-${getNextWorkflowNum(join(basePath, artifactDir))}-${slug}`;
+  return isInsideProject(basePath, `${folder}/STATE.json`) ? folder : undefined;
+}
+
+// The headless host takes "did not start:" as the end of a blocked run.
+const artifactDirText = (name: string, artifactDir: string) =>
+  `Workflow "${plainText(name)}" did not start: its artifact folder is not inside the project: ${plainText(artifactDir)}`;
+
+/** True when Git takes `name` as one part of a branch name, exactly as written. */
+function isPlainBranchPart(name: string): boolean {
+  return /^[a-zA-Z0-9._-]+$/.test(name) && !/^[-.]|\.\.|\.$|\.lock$/i.test(name);
+}
+
+/** The artifact folder and the branch of a stored state, "(none)" for a value that GSD does not write. */
+function storedPlaces(basePath: string, { artifactDir, branch }: WorkflowState): { artifactDir: string; branch: string } {
+  const folder = typeof artifactDir === "string" && isAbsolute(artifactDir) ? relative(basePath, artifactDir) : artifactDir;
+  const isBranch = typeof branch === "string" &&
+    (branch === "(detached)" || (VALID_BRANCH_NAME.test(branch) && branch.split("/").every(isPlainBranchPart)));
+  return {
+    artifactDir: isInsideProject(basePath, folder) ? artifactDir : "(none)",
+    branch: isBranch ? branch : "(none)",
+  };
 }
 
 // ─── State Types ─────────────────────────────────────────────────────────────
@@ -223,14 +255,15 @@ export async function handleStart(
     const wf = inProgress[0];
     const activePhase = wf.phases.find(p => p.status === "active");
     const completedCount = wf.phases.filter(p => p.status === "completed").length;
+    const { artifactDir, branch } = storedPlaces(basePath, wf);
 
     ctx.ui.notify(
       `Resuming: ${wf.templateName}\n` +
       `Description: ${wf.description}\n` +
       `Progress: ${completedCount}/${wf.phases.length} phases completed\n` +
       `Current phase: ${activePhase?.name ?? "unknown"}\n` +
-      `Branch: ${wf.branch}\n` +
-      `Artifacts: ${wf.artifactDir}`,
+      `Branch: ${branch}\n` +
+      `Artifacts: ${artifactDir}`,
       "info",
     );
 
@@ -246,8 +279,8 @@ export async function handleStart(
       templateDescription: `RESUMING — pick up from phase "${activePhase?.name ?? "unknown"}" (${completedCount}/${wf.phases.length} phases done)`,
       phases: wf.phases.map(p => `${p.name}${p.status === "completed" ? " ✓" : p.status === "active" ? " ←" : ""}`).join(" → "),
       complexity: "resume",
-      artifactDir: wf.artifactDir,
-      branch: wf.branch,
+      artifactDir,
+      branch,
       description: wf.description,
       issueRef: "(none)",
       date: new Date().toISOString().split("T")[0],
@@ -400,9 +433,7 @@ export async function handleStart(
       "",
     ];
     if (template.artifact_dir) {
-      const prefix = datePrefix();
-      const num = getNextWorkflowNum(join(basePath, template.artifact_dir));
-      lines.push(`Artifact dir: ${template.artifact_dir}${prefix}-${num}-${slug}`);
+      lines.push(`Artifact dir: ${newArtifactDir(basePath, template.artifact_dir, slug) ?? `${template.artifact_dir} (not inside the project)`}`);
     } else {
       lines.push("Artifact dir: (none — hotfix mode)");
     }
@@ -442,14 +473,14 @@ export async function handleStart(
 
   // ─── Create artifact directory ──────────────────────────────────────────
 
-  let artifactDir = "";
-  if (template.artifact_dir) {
-    const slug = slugify(description || templateId);
-    const prefix = datePrefix();
-    const num = getNextWorkflowNum(join(basePath, template.artifact_dir));
-    artifactDir = `${template.artifact_dir}${prefix}-${num}-${slug}`;
-    mkdirSync(join(basePath, artifactDir), { recursive: true });
+  const artifactDir = template.artifact_dir
+    ? newArtifactDir(basePath, template.artifact_dir, slugify(description || templateId))
+    : "";
+  if (artifactDir === undefined) {
+    ctx.ui.notify(artifactDirText(templateId, template.artifact_dir!), "error");
+    return;
   }
+  if (artifactDir) mkdirSync(join(basePath, artifactDir), { recursive: true });
 
   // ─── Create git branch (unless isolation: none) ─────────────────────────
 
@@ -462,7 +493,9 @@ export async function handleStart(
       "warning",
     );
   }
-  const skipBranch = !wantsBranch || !isRepo;
+  const noBranch = wantsBranch && isRepo ? whyNoTaskBranch(basePath) : undefined;
+  if (noBranch) ctx.ui.notify(noBranch, "warning");
+  const skipBranch = !wantsBranch || !isRepo || noBranch !== undefined;
   const slug = slugify(description || templateId);
   const branchName = `gsd/${templateId}/${slug}`;
   let branchCreated = false;
@@ -498,6 +531,11 @@ export async function handleStart(
   // ─── Write workflow state for resume support ────────────────────────────
 
   if (artifactDir) {
+    // The new branch can have other links than the one before.
+    if (!isInsideProject(basePath, `${artifactDir}/STATE.json`)) {
+      ctx.ui.notify(artifactDirText(templateId, template.artifact_dir!), "error");
+      return;
+    }
     writeWorkflowState(
       join(basePath, artifactDir),
       templateId,
@@ -632,26 +670,36 @@ export function dispatchMarkdownPhasePlugin(
   }
 
   // Create artifact directory.
-  let artifactDir = "";
-  if (plugin.meta.artifactDir) {
-    const slug = slugify(description || templateId);
-    const prefix = datePrefix();
-    const num = getNextWorkflowNum(join(basePath, plugin.meta.artifactDir));
-    artifactDir = `${plugin.meta.artifactDir}${prefix}-${num}-${slug}`;
-    mkdirSync(join(basePath, artifactDir), { recursive: true });
+  const artifactDir = plugin.meta.artifactDir
+    ? newArtifactDir(basePath, plugin.meta.artifactDir, slugify(description || templateId))
+    : "";
+  if (artifactDir === undefined) {
+    ctx.ui.notify(artifactDirText(templateId, plugin.meta.artifactDir!), "error");
+    return;
   }
+  const wantsBranch = getIsolationMode(basePath) !== "none";
+  const isRepo = nativeIsRepo(basePath);
+  const noBranch = wantsBranch && isRepo ? whyNoTaskBranch(basePath) : undefined;
+  const skipBranch = !wantsBranch || !isRepo || noBranch !== undefined;
+  if (!skipBranch && !isPlainBranchPart(templateId)) {
+    ctx.ui.notify(
+      `Workflow "${plainText(templateId)}" did not start: its file name cannot be part of a branch name. ` +
+      "Use letters, digits, dot, underscore and hyphen, or set git.isolation to none.",
+      "error",
+    );
+    return;
+  }
+  if (artifactDir) mkdirSync(join(basePath, artifactDir), { recursive: true });
 
   // Create git branch unless isolation: none.
   const git = createGitService(basePath);
-  const wantsBranch = getIsolationMode(basePath) !== "none";
-  const isRepo = nativeIsRepo(basePath);
   if (wantsBranch && !isRepo) {
     ctx.ui.notify(
       "Branch isolation is enabled, but this directory is not a git repository. Working on the current branch. Run /gsd doctor to check your project setup.",
       "warning",
     );
   }
-  const skipBranch = !wantsBranch || !isRepo;
+  if (noBranch) ctx.ui.notify(noBranch, "warning");
   const slug = slugify(description || templateId);
   const branchName = `gsd/${templateId}/${slug}`;
   let branchCreated = false;
@@ -683,6 +731,11 @@ export function dispatchMarkdownPhasePlugin(
 
   // Write STATE.json.
   if (artifactDir && plugin.meta.phases && plugin.meta.phases.length > 0) {
+    // The new branch can have other links than the one before.
+    if (!isInsideProject(basePath, `${artifactDir}/STATE.json`)) {
+      ctx.ui.notify(artifactDirText(templateId, plugin.meta.artifactDir!), "error");
+      return;
+    }
     writeWorkflowState(
       join(basePath, artifactDir),
       templateId,

@@ -3,15 +3,16 @@
 
 import { describe, test, mock } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 
 import { _awaitWorkflowMcpReadinessForTest as awaitWorkflowMcpReadiness } from "../guided-flow.ts";
-import { clearMcpConfigCache } from "../../mcp-client/manager.ts";
-import { clearWorkflowMcpProbeCache } from "../workflow-mcp-readiness-cache.ts";
+import { clearWorkflowMcpProbeCache, getCachedWorkflowMcpProbe } from "../workflow-mcp-readiness-cache.ts";
 
 function makeCtx(opts: { authMode?: string; baseUrl?: string; systemPrompt?: string } = {}) {
   const { authMode = "externalCli", baseUrl = "local://pipe", systemPrompt = "" } = opts;
@@ -34,6 +35,15 @@ function makePi(tools: string[] | (() => string[])) {
     getActiveTools: getTools,
     getAllTools: () => getTools().map((name: string) => ({ name })),
   } as any;
+}
+
+function isRunning(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 describe("awaitWorkflowMcpReadiness", () => {
@@ -78,52 +88,56 @@ describe("awaitWorkflowMcpReadiness", () => {
     }
   });
 
-  test("treats a successful direct probe as readiness when session tools are absent", async () => {
-    const previousGsdHome = process.env.GSD_HOME;
-    const projectDir = mkdtempSync(join(tmpdir(), "gsd-guided-mcp-probe-project-"));
+  test("treats a successful direct probe as readiness when session tools are absent", async (t) => {
+    clearWorkflowMcpProbeCache();
+    const envKeys = ["GSD_HOME", "GSD_WORKFLOW_MCP_COMMAND", "GSD_WORKFLOW_MCP_ARGS"] as const;
+    const previousEnv = envKeys.map((key) => [key, process.env[key]] as const);
+    const projectDir = realpathSync(mkdtempSync(join(tmpdir(), "gsd-guided-mcp-probe-project-")));
     const gsdHomeDir = mkdtempSync(join(tmpdir(), "gsd-guided-mcp-probe-home-"));
-    try {
-      process.env.GSD_HOME = gsdHomeDir;
-      mkdirSync(join(projectDir, ".gsd"), { recursive: true });
-
-      const require = createRequire(import.meta.url);
-      const mcpModuleUrl = pathToFileURL(require.resolve("@modelcontextprotocol/sdk/server/mcp.js")).href;
-      const stdioModuleUrl = pathToFileURL(require.resolve("@modelcontextprotocol/sdk/server/stdio.js")).href;
-      const serverPath = join(projectDir, "fake-workflow-mcp-server.mjs");
-      writeFileSync(
-        serverPath,
-        [
-          `const { McpServer } = await import(${JSON.stringify(mcpModuleUrl)});`,
-          `const { StdioServerTransport } = await import(${JSON.stringify(stdioModuleUrl)});`,
-          'const server = new McpServer({ name: "fake", version: "1.0.0" }, { capabilities: { tools: {} } });',
-          'server.tool("gsd_status", "Probe-visible workflow tool", {}, async () => ({ content: [{ type: "text", text: "ok" }] }));',
-          'await server.connect(new StdioServerTransport());',
-        ].join("\n"),
-        "utf-8",
-      );
-      writeFileSync(
-        join(projectDir, ".mcp.json"),
-        JSON.stringify({ mcpServers: { "gsd-workflow": { command: process.execPath, args: [serverPath] } } }),
-        "utf-8",
-      );
-
-      const ctx = makeCtx();
-      const pi = makePi(["read", "bash"]);
-
-      assert.equal(
-        await awaitWorkflowMcpReadiness(pi, ctx, projectDir, { timeoutMs: 15_000, pollMs: 100 }),
-        null,
-      );
-    } finally {
-      if (previousGsdHome === undefined) {
-        delete process.env.GSD_HOME;
-      } else {
-        process.env.GSD_HOME = previousGsdHome;
+    const startsPath = join(gsdHomeDir, "starts.txt");
+    const startedPids = () => existsSync(startsPath)
+      ? readFileSync(startsPath, "utf-8").trim().split("\n").map(Number)
+      : [];
+    t.after(async () => {
+      for (const [key, value] of previousEnv) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
       }
-      rmSync(projectDir, { recursive: true, force: true });
-      rmSync(gsdHomeDir, { recursive: true, force: true });
-      clearMcpConfigCache();
-    }
+      clearWorkflowMcpProbeCache();
+      // Windows cannot remove the working folder of a running process.
+      const deadline = Date.now() + 10_000;
+      while (startedPids().some(isRunning) && Date.now() < deadline) await delay(50);
+      for (const dir of [projectDir, gsdHomeDir]) await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    });
+    mkdirSync(join(projectDir, ".gsd"), { recursive: true });
+
+    const require = createRequire(import.meta.url);
+    const mcpModuleUrl = pathToFileURL(require.resolve("@modelcontextprotocol/sdk/server/mcp.js")).href;
+    const stdioModuleUrl = pathToFileURL(require.resolve("@modelcontextprotocol/sdk/server/stdio.js")).href;
+    const serverPath = join(projectDir, "fake-workflow-mcp-server.mjs");
+    writeFileSync(
+      serverPath,
+      [
+        `(await import("node:fs")).appendFileSync(${JSON.stringify(startsPath)}, process.pid + "\\n");`,
+        `const { McpServer } = await import(${JSON.stringify(mcpModuleUrl)});`,
+        `const { StdioServerTransport } = await import(${JSON.stringify(stdioModuleUrl)});`,
+        'const server = new McpServer({ name: "fake", version: "1.0.0" }, { capabilities: { tools: {} } });',
+        'server.tool("gsd_status", "Probe-visible workflow tool", {}, async () => ({ content: [{ type: "text", text: "ok" }] }));',
+        'await server.connect(new StdioServerTransport());',
+      ].join("\n"),
+      "utf-8",
+    );
+    process.env.GSD_HOME = gsdHomeDir;
+    process.env.GSD_WORKFLOW_MCP_COMMAND = process.execPath;
+    process.env.GSD_WORKFLOW_MCP_ARGS = JSON.stringify([serverPath]);
+
+    assert.equal(
+      await awaitWorkflowMcpReadiness(makePi(["read", "bash"]), makeCtx(), projectDir, { timeoutMs: 15_000, pollMs: 100 }),
+      null,
+    );
+    // The answer came from the server named in the environment, not from the installed one.
+    assert.ok(startedPids().length > 0);
+    assert.deepEqual(getCachedWorkflowMcpProbe(projectDir)?.tools, ["gsd_status"]);
   });
 
   test("returns server and probe error when workflow MCP never becomes ready", async () => {

@@ -35,6 +35,8 @@ import {
 import { createRun, listRuns } from "../run-manager.ts";
 import { recordNonAdvancingOutcome } from "../auto-liveness-backstop.js";
 import { stringify } from "yaml";
+import { approvedProject, refusedProject } from "./helpers/approved-project.ts";
+import { answerProjectTrust, projectTrust } from "../../../shared/project-trust.ts";
 
 // ─── Helpers ─────────────────────────────────────────────────────────────
 
@@ -43,6 +45,7 @@ const tmpDirs: string[] = [];
 function makeTmpDir(): string {
   const dir = mkdtempSync(join(tmpdir(), "loop-integ-"));
   tmpDirs.push(dir);
+  approvedProject(dir);
   return dir;
 }
 
@@ -97,7 +100,7 @@ function makeGraph(steps: GraphStep[], name = "test-wf"): WorkflowGraph {
   };
 }
 
-/** Write a minimal DEFINITION.yaml that matches the graph steps (needed by resolveDispatch since S06). */
+/** Write a minimal DEFINITION.yaml that matches the graph steps (needed by resolveDispatch since S06). The graph has the dependencies. */
 function writeDefinition(runDir: string, steps: GraphStep[], name = "test-wf"): void {
   const def = {
     version: 1,
@@ -108,7 +111,6 @@ function writeDefinition(runDir: string, steps: GraphStep[], name = "test-wf"): 
       name: s.title ?? s.id,
       prompt: s.prompt ?? `Do ${s.id}`,
       produces: `${s.id}/output.md`,
-      ...(s.dependsOn?.length ? { requires: s.dependsOn } : {}),
     })),
   };
   writeFileSync(join(runDir, "DEFINITION.yaml"), stringify(def));
@@ -901,6 +903,78 @@ describe("Custom engine loop integration", { concurrency: 1 }, () => {
     assert.equal(pi.calls.length, 2, "the step is dispatched again after the failed check");
     assert.deepEqual(listRuns(base)[0]?.steps, { total: 1, completed: 1, pending: 0, active: 0 });
     assert.equal(existsSync(join(runDir, "runtime")), false, "the retry count is on the step row");
+  });
+
+  it("a step whose check needs the yes of the project is not sent to the model without it", { timeout: 60_000 }, async () => {
+    _resetPendingResolve();
+
+    const base = realpathSync(makeTmpDir());
+    mkdirSync(join(base, ".gsd", "workflow-defs"), { recursive: true });
+    writeFileSync(join(base, ".gsd", "workflow-defs", "yes-run.yaml"), [
+      "version: 1",
+      "name: yes-run",
+      "steps:",
+      "  - id: step-a",
+      "    name: A",
+      "    prompt: Do step-a",
+      "    requires: []",
+      "    produces: []",
+      "    verify:",
+      "      policy: shell-command",
+      "      command: echo ran > marker",
+    ].join("\n"), "utf-8");
+    openDatabase(join(base, ".gsd", "gsd.db"));
+    const runDir = createRun(base, "yes-run");
+
+    const ctx = makeMockCtx();
+    const pi = makeMockPi();
+    const s = makeLoopSession({
+      activeEngineId: "custom",
+      activeRunDir: runDir,
+      basePath: base,
+      workerId: registerAutoWorker({ projectRootRealpath: base }),
+    });
+    const pauses: Array<[string, string]> = [];
+    const deps = makeMockDeps({
+      pauseAuto: async (_ctx, _pi, kind, context) => {
+        pauses.push([String(kind), context?.message ?? ""]);
+        s.active = false;
+      },
+      stopAuto: async (_ctx, _pi, reason) => {
+        deps.callLog.push(`stopAuto:${reason ?? "no-reason"}`);
+        s.active = false;
+      },
+    });
+
+    refusedProject(base);
+    await autoLoop(ctx, pi, s, deps);
+
+    assert.equal(pi.calls.length, 0, "no model turn");
+    assert.equal(existsSync(join(base, "marker")), false);
+    assert.equal(existsSync(join(runDir, "marker")), false);
+    assert.deepEqual(pauses.map(([kind]) => kind), ["consent"]);
+    assert.match(pauses[0][1], /this project has no yes for its commands/);
+    const reply: string[] = [];
+    const { handleWorkflowCommand } = await import("../commands/handlers/workflow.ts");
+    const { withCommandCwd } = await import("../commands/context.ts");
+    const commandCtx = { ui: { notify: (text: string) => reply.push(text) } };
+    await withCommandCwd(base, () => handleWorkflowCommand(`workflow approve ${customWorkflowRunId(runDir)} step-a`, commandCtx as any, pi));
+    assert.equal(_getAdapter()!.prepare("SELECT COUNT(*) AS n FROM custom_workflow_step_verifications").get()!["n"], 0, reply.join());
+    assert.equal(listRuns(base)[0]?.steps.completed, 0, "nothing to approve");
+
+    // The next start has the yes, and the step goes to the model. The loop ends with this
+    // step, before its check: that check needs a program `sh`, which Windows does not have.
+    answerProjectTrust({ folder: base, shownRoot: projectTrust(base)!.root, trusted: true });
+    s.active = true;
+    const { sendMessage } = pi;
+    pi.sendMessage = (...args: unknown[]) => {
+      sendMessage(...args);
+      s.active = false;
+    };
+    const loop = autoLoop(ctx, pi, s, deps);
+    await resolveNextAgentEnd();
+    await loop;
+    assert.equal(pi.calls.length, 1);
   });
 
   it("step mode stops after one custom workflow step", async () => {

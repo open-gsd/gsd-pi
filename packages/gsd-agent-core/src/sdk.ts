@@ -69,13 +69,25 @@ export interface CreateAgentSessionOptions {
 	/** Custom tools to register (in addition to built-in tools). */
 	customTools?: ToolDefinition[];
 
-	/** Resource loader. When omitted, DefaultResourceLoader is used. */
+	/**
+	 * Resource loader. When omitted, DefaultResourceLoader is used. Your own loader
+	 * keeps what it loaded: the session does not check its extensions, skills,
+	 * prompts and themes against the trust answer.
+	 */
 	resourceLoader?: ResourceLoader;
 
 	/** Session manager. Default: SessionManager.create(cwd) */
 	sessionManager?: SessionManager;
 
-	/** Settings manager. Default: SettingsManager.create(cwd, agentDir) */
+	/**
+	 * Settings manager. With a DefaultResourceLoader in `resourceLoader`, the default
+	 * is the settings manager of that loader, and another one must have the same
+	 * trust answer. Otherwise the project counts by default as not trusted: the
+	 * session does not use its settings, and the default loader does not load its
+	 * extensions, skills, prompts and themes. To use them when the user trusts the
+	 * project, pass
+	 * SettingsManager.create(cwd, agentDir, { projectTrusted: ctx.isProjectTrusted() }).
+	 */
 	settingsManager?: SettingsManager;
 	/** Session start event metadata for extension runtime startup. */
 	sessionStartEvent?: SessionStartEvent;
@@ -128,6 +140,22 @@ function getDefaultAgentDir(): string {
 }
 
 /**
+ * The settings of a session and its resources follow one trust answer. A
+ * DefaultResourceLoader has its answer in its settings manager.
+ */
+function sessionSettings(options: CreateAgentSessionOptions, cwd: string, agentDir: string): SettingsManager {
+	const loader = options.resourceLoader;
+	const ofLoader: SettingsManager | undefined = loader instanceof DefaultResourceLoader ? loader["settingsManager"] : undefined;
+	const settings = options.settingsManager ?? ofLoader ?? SettingsManager.create(cwd, agentDir, { projectTrusted: false });
+	if (ofLoader && ofLoader.isProjectTrusted() !== settings.isProjectTrusted()) {
+		throw new Error(
+			"createAgentSession: settingsManager and resourceLoader disagree about trusting the project. Create the loader with the same settingsManager.",
+		);
+	}
+	return settings;
+}
+
+/**
  * Create an AgentSession with the specified options.
  *
  * @example
@@ -147,16 +175,17 @@ function getDefaultAgentDir(): string {
  *   continueSession: true,
  * });
  *
- * // Full control
- * const loader = new DefaultResourceLoader({
- *   cwd: process.cwd(),
- *   agentDir: getAgentDir(),
- *   settingsManager: SettingsManager.create(),
+ * // Full control, here in an extension
+ * const settingsManager = SettingsManager.create(ctx.cwd, getAgentDir(), {
+ *   projectTrusted: ctx.isProjectTrusted(),
  * });
+ * const loader = new DefaultResourceLoader({ cwd: ctx.cwd, agentDir: getAgentDir(), settingsManager });
  * await loader.reload();
  * const { session } = await createAgentSession({
+ *   cwd: ctx.cwd,
  *   model: myModel,
  *   tools: ["read", "bash"],
+ *   settingsManager,
  *   resourceLoader: loader,
  *   sessionManager: SessionManager.inMemory(),
  * });
@@ -173,7 +202,7 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 	const authStorage = options.authStorage ?? AuthStorage.create(authPath);
 	const modelRegistry = options.modelRegistry ?? (await ModelRegistry.create(authStorage, modelsPath));
 
-	const settingsManager = options.settingsManager ?? SettingsManager.create(cwd, agentDir);
+	const settingsManager = sessionSettings(options, cwd, agentDir);
 	const sessionManager = options.sessionManager ?? SessionManager.create(cwd, getDefaultSessionDir(cwd, agentDir));
 
 	if (!resourceLoader) {
@@ -307,7 +336,9 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 				if (!cli?.streamSimple || !modelRegistry.isProviderRequestReady(model.provider)) {
 					throw new Error(`CLI provider is unavailable: ${model.provider}`);
 				}
-				return cli.streamSimple(model, context, options);
+				// The provider starts a program, which can read the project by itself.
+				const cliOptions = { ...options, projectTrusted: settingsManager.isProjectTrusted() };
+				return cli.streamSimple(model, context, cliOptions);
 			}
 			const auth = await modelRegistry.getApiKeyAndHeaders(model);
 			if (!auth.ok) {

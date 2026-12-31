@@ -1138,6 +1138,7 @@ test("resumeAutoAfterProviderDelay restarts paused auto-mode from the recorded b
       resetTransientRetryState: () => {},
       startAuto: async (_ctx, _pi, base, verboseMode, options) => {
         startCalls.push({ base, verboseMode, step: options?.step });
+        return true;
       },
     },
   );
@@ -1146,6 +1147,15 @@ test("resumeAutoAfterProviderDelay restarts paused auto-mode from the recorded b
   assert.deepEqual(startCalls, [
     { base: "/tmp/project", verboseMode: false, step: true },
   ]);
+});
+
+test("resumeAutoAfterProviderDelay does not report a refused start as resumed", async () => {
+  const result = await resumeAutoAfterProviderDelay({} as any, { ui: { notify() {} } } as any, {
+    getSnapshot: () => ({ active: false, paused: true, stepMode: false, basePath: "/tmp/project" }),
+    resetTransientRetryState: () => {},
+    startAuto: async () => false,
+  });
+  assert.equal(result, "refused");
 });
 
 test("resumeAutoAfterProviderDelay does not double-start when auto-mode is already active", async () => {
@@ -1163,6 +1173,7 @@ test("resumeAutoAfterProviderDelay does not double-start when auto-mode is alrea
       resetTransientRetryState: () => {},
       startAuto: async () => {
         startCalls += 1;
+        return true;
       },
     },
   );
@@ -1194,6 +1205,7 @@ test("resumeAutoAfterProviderDelay leaves auto paused when no base path is avail
       resetTransientRetryState: () => {},
       startAuto: async () => {
         startCalls += 1;
+        return true;
       },
     },
   );
@@ -1226,6 +1238,7 @@ test("resumeAutoAfterProviderDelay resets provider retry state without clearing 
       },
       startAuto: async () => {
         calls.push("start-auto");
+        return true;
       },
     },
   );

@@ -7,6 +7,7 @@
  */
 
 import { type ChildProcess, spawn } from "node:child_process";
+import { resolve } from "node:path";
 import { attachJsonlLineReader, serializeJsonLine } from "./jsonl.js";
 import { stopChildProcessTree } from "./process-tree.js";
 import type {
@@ -99,9 +100,13 @@ export class RpcClient {
 
 		let startupError: Error | null = null;
 
+		const env = { ...process.env, ...this.options.env };
+		// The agent runs in another folder, where a relative path means something else.
+		if (env.GSD_HOME) env.GSD_HOME = resolve(env.GSD_HOME);
+
 		this.process = spawn(process.execPath, [cliPath, ...args], {
 			cwd: this.options.cwd,
-			env: { ...process.env, ...this.options.env },
+			env,
 			stdio: ["pipe", "pipe", "pipe"],
 		});
 

@@ -3,6 +3,7 @@
 
 import { describe, test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -10,10 +11,12 @@ import {
 	artifactsFor,
 	commitProjectFiles,
 	createTmpProject,
+	gsdAsync,
 	gsdSync,
 	parseJsonEvents,
 	scalar,
 	smokeBinaryAvailable,
+	stripAnsi,
 	WorkflowOutcomeProbe,
 	WorkflowTranscriptBuilder,
 	writeTranscript,
@@ -93,17 +96,38 @@ function createPlannedProject(t: TestContext, verify = VERIFY): string {
 	return project.dir;
 }
 
-/** One `/gsd auto` process. */
-function runAuto(dir: string, slug: string, turns: TranscriptTurn[]): { code: number | null; outcome: WorkflowOutcomeProbe } {
-	const result = gsdSync(
-		["headless", "--output-format", "stream-json", "--model", "gsd-fake-model", "--timeout", "90000", "--max-restarts", "0", "auto"],
-		{ cwd: dir, timeoutMs: 120_000, env: { GSD_FAKE_LLM_TRANSCRIPT: writeTranscript(turns) } },
+/** One `/gsd auto` process. Ends it after 120 s, and always ends what it leaves: a child can outlive it. */
+async function runAuto(dir: string, slug: string, turns: TranscriptTurn[]): Promise<{ code: number | null; outcome: WorkflowOutcomeProbe }> {
+	const detached = process.platform !== "win32";
+	const run = gsdAsync(
+		["--approve", "headless", "--output-format", "stream-json", "--model", "gsd-fake-model", "--timeout", "90000", "--max-restarts", "0", "auto"],
+		{ cwd: dir, env: { GSD_FAKE_LLM_TRANSCRIPT: writeTranscript(turns) } },
+		{ detached },
 	);
+	const closed = once(run.child, "close");
+	const end = () => {
+		if (!detached) return run.child.kill("SIGKILL");
+		try {
+			process.kill(-run.child.pid!, "SIGKILL");
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+		}
+	};
+	let timedOut = false;
+	const limit = setTimeout(() => {
+		timedOut = true;
+		end();
+	}, 120_000);
+	run.child.stdin!.end();
+	const { code } = await run.done();
+	clearTimeout(limit);
+	end();
+	await closed;
 	const artifacts = artifactsFor(slug);
-	artifacts.write("stdout.jsonl", result.stdout);
-	artifacts.write("stderr.log", result.stderr);
-	assert.ok(!result.timedOut, `${slug} must exit before the harness timeout. artifacts: ${artifacts.dir}`);
-	return { code: result.code, outcome: new WorkflowOutcomeProbe(dir, parseJsonEvents(result.stdoutClean)) };
+	artifacts.write("stdout.jsonl", run.stdout());
+	artifacts.write("stderr.log", run.stderr());
+	assert.ok(!timedOut, `${slug} must exit before the harness timeout. artifacts: ${artifacts.dir}`);
+	return { code, outcome: new WorkflowOutcomeProbe(dir, parseJsonEvents(stripAnsi(run.stdout()))) };
 }
 
 function addBlocker(script: WorkflowTranscriptBuilder, id: string): void {
@@ -149,12 +173,12 @@ describe("blocked task automatic replan e2e (fake LLM)", () => {
 	const avail = smokeBinaryAvailable();
 	const skip = avail.ok ? false : avail.reason;
 
-	test("the first blocker replans and completes the task, also after a restart", { skip, timeout: 400_000 }, (t) => {
+	test("the first blocker replans and completes the task, also after a restart", { skip, timeout: 400_000 }, async (t) => {
 		const dir = createPlannedProject(t);
 
 		const blocked = new WorkflowTranscriptBuilder();
 		addBlocker(blocked, "blocker-1");
-		const first = runAuto(dir, "blocker-replan-first", stopHere(blocked));
+		const first = await runAuto(dir, "blocker-replan-first", stopHere(blocked));
 		assert.ok(
 			!first.outcome.notifications.some((message) => message.includes("reported a discovered blocker")),
 			`the first blocker must not stop for a person:\n${first.outcome.notifications.join("\n")}`,
@@ -176,7 +200,7 @@ describe("blocked task automatic replan e2e (fake LLM)", () => {
 			verificationEvidence: [{ command: VERIFY, exitCode: 0, verdict: "pass", durationMs: 100 }],
 		}, "complete", { hasToolResultFor: "bash" });
 		resumed.addText("Task T01 complete.", { hasToolResultFor: "gsd_task_complete" });
-		const second = runAuto(dir, "blocker-replan-resumed", stopHere(resumed));
+		const second = await runAuto(dir, "blocker-replan-resumed", stopHere(resumed));
 
 		second.outcome.assertNoToolErrors();
 		assert.equal(count(second.outcome, t, REPLAN_ROUTES), "1");
@@ -184,7 +208,7 @@ describe("blocked task automatic replan e2e (fake LLM)", () => {
 		assert.equal(count(second.outcome, t, "SELECT status AS value FROM tasks WHERE id = 'T01'"), "complete");
 	});
 
-	test("a blocker after one failed verification still replans in the same run", { skip, timeout: 400_000 }, (t) => {
+	test("a blocker after one failed verification still replans in the same run", { skip, timeout: 400_000 }, async (t) => {
 		const dir = createPlannedProject(t, "grep -q ready src/answer.js");
 
 		const script = new WorkflowTranscriptBuilder();
@@ -200,7 +224,7 @@ describe("blocked task automatic replan e2e (fake LLM)", () => {
 		script.addText("Task T01 claimed.", { hasToolResultFor: "gsd_task_complete" });
 		addBlocker(script, "blocker-1");
 		addReplan(script);
-		const { outcome } = runAuto(dir, "blocker-after-retry", stopHere(script));
+		const { outcome } = await runAuto(dir, "blocker-after-retry", stopHere(script));
 
 		assert.ok(
 			!outcome.notifications.some((message) => message.includes("failed finalize twice")),
@@ -214,17 +238,17 @@ describe("blocked task automatic replan e2e (fake LLM)", () => {
 		);
 	});
 
-	test("a second blocker stops for a person and does not replan again after a restart", { skip, timeout: 400_000 }, (t) => {
+	test("a second blocker stops for a person and does not replan again after a restart", { skip, timeout: 400_000 }, async (t) => {
 		const dir = createPlannedProject(t);
 
 		const first = new WorkflowTranscriptBuilder();
 		addBlocker(first, "blocker-1");
-		runAuto(dir, "blocker-stop-first", stopHere(first));
+		await runAuto(dir, "blocker-stop-first", stopHere(first));
 
 		const second = new WorkflowTranscriptBuilder();
 		addReplan(second);
 		addBlocker(second, "blocker-2");
-		const stopped = runAuto(dir, "blocker-stop-second", second.toTurns());
+		const stopped = await runAuto(dir, "blocker-stop-second", second.toTurns());
 
 		assert.equal(stopped.code, 10, "the second blocker must exit blocked");
 		const message = stopped.outcome.notifications.find((note) => note.includes("reported a discovered blocker"));
@@ -236,7 +260,7 @@ describe("blocked task automatic replan e2e (fake LLM)", () => {
 		assert.equal(count(stopped.outcome, t, REPLAN_ROUTES), "1");
 
 		// The printed first step: /gsd auto closes the pause and stops again. No model call is allowed.
-		const again = runAuto(dir, "blocker-stop-again", []);
+		const again = await runAuto(dir, "blocker-stop-again", []);
 		assert.equal(again.code, 10);
 		assert.ok(again.outcome.notifications.some((note) => note.includes(`/gsd recover ${recoverId}`)), again.outcome.notifications.join("\n"));
 		assert.equal(count(again.outcome, t, "SELECT COUNT(*) AS value FROM workflow_blockers WHERE blocker_status = 'open'"), "0");

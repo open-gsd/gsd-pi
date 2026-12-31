@@ -12,19 +12,23 @@
  *   11 — cancelled (SIGINT/SIGTERM received)
  */
 
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, writeFileSync, writeSync } from 'node:fs'
 import { join } from 'node:path'
 import { resolve } from 'node:path'
 import { ChildProcess } from 'node:child_process'
 
 import { RpcClient } from '@gsd/agent-modes/modes/rpc/rpc-client.js'
-import { REFUSED_CALL_REASON } from '@opengsd/contracts'
-import { SessionManager } from '@gsd/pi-coding-agent'
+import { FOLDER_NOT_TRUSTED, projectYesRefusal, REFUSED_CALL_REASON } from '@opengsd/contracts'
+import { SessionManager, SettingsManager } from '@gsd/pi-coding-agent'
 import type { SessionInfo } from '@gsd/pi-coding-agent'
 import { otherRoutesHint } from '@gsd/agent-core/named-provider.js'
 import { findModelOverride } from './cli-model-override.js'
 import { getProjectSessionsDir } from './project-sessions.js'
+import { agentDir } from './app-paths.js'
+import { decideProjectTrust, otherCommandsTrust, projectTrustChildArgs, projectTrustFlag } from './resources/shared/project-trust.js'
+import { printProjectNoticeOnce, projectNotice, selectedModel, skippedProjectFiles, type NoticeModel } from './resources/shared/project-notice.js'
+import { followTrustForGit } from './resources/shared/project-trust-files.js'
 import { loadAndValidateAnswerFile, AnswerInjector } from './headless-answers.js'
 
 import {
@@ -109,7 +113,11 @@ export interface HeadlessOptions {
   bare?: boolean         // --bare: suppress CLAUDE.md/AGENTS.md, user skills, project preferences
 }
 
+/** The trust flags of the command line, as parseCliArgs found them. */
+type TrustFlags = { approve?: boolean; approveFor?: string }
+
 const HEADLESS_CHAIN_AUTO_FLAG = '--headless-chain-auto'
+const HEADLESS_CONTEXT_FLAG = '--headless-context-sha256'
 type HeadlessThinkingLevel = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 const VALID_THINKING_LEVELS = new Set<HeadlessThinkingLevel>(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
 
@@ -161,10 +169,18 @@ export async function waitForExtensionReadiness(opts: {
   return "timeout";
 }
 
-export function buildHeadlessSlashCommand(options: Pick<HeadlessOptions, 'command' | 'commandArgs' | 'auto'>): string {
-  const commandArgs = [...options.commandArgs]
-  if (options.command === 'new-milestone' && options.auto && !commandArgs.includes(HEADLESS_CHAIN_AUTO_FLAG)) {
-    commandArgs.push(HEADLESS_CHAIN_AUTO_FLAG)
+export function buildHeadlessSlashCommand(
+  options: Pick<HeadlessOptions, 'command' | 'commandArgs' | 'auto'>,
+  briefHash?: string,
+): string {
+  let commandArgs = [...options.commandArgs]
+  if (options.command === 'new-milestone') {
+    // The session uses the first hash in the command, so put this attempt’s hash first.
+    commandArgs = commandArgs.filter((arg, index, args) =>
+      arg !== HEADLESS_CONTEXT_FLAG && !arg.startsWith(HEADLESS_CONTEXT_FLAG + '=') &&
+      (args[index - 1] !== HEADLESS_CONTEXT_FLAG || arg.startsWith('--')))
+    if (briefHash) commandArgs.unshift(HEADLESS_CONTEXT_FLAG, briefHash)
+    if (options.auto && !commandArgs.includes(HEADLESS_CHAIN_AUTO_FLAG)) commandArgs.push(HEADLESS_CHAIN_AUTO_FLAG)
   }
   const serializedArgs = commandArgs.map(arg => /\s/.test(arg) ? JSON.stringify(arg) : arg)
   return `/gsd ${options.command}${serializedArgs.length > 0 ? ' ' + serializedArgs.join(' ') : ''}`
@@ -341,7 +357,11 @@ export function parseHeadlessArgs(argv: string[]): HeadlessOptions {
 // Main Orchestrator
 // ---------------------------------------------------------------------------
 
-export async function runHeadless(options: HeadlessOptions): Promise<void> {
+/** The model that the session has selected. Unknown until the session answers. */
+let sessionModel: NoticeModel = { state: 'unused' }
+let reportSessionEvent: ReturnType<typeof printProjectNoticeOnce>
+
+export async function runHeadless(options: HeadlessOptions, trustFlags: TrustFlags = {}): Promise<void> {
   if (options.command === 'quick' && options.commandArgs.join(' ').trim().length === 0) {
     process.stderr.write('[headless] Error: quick requires a task description.\n')
     process.stderr.write('[headless] Usage: gsd headless quick "<task description>"\n')
@@ -365,11 +385,13 @@ export async function runHeadless(options: HeadlessOptions): Promise<void> {
     process.exit(EXIT_ERROR)
   }
 
+  // All attempts use the same bytes, including when the brief comes from stdin.
+  const brief: { bytes?: Buffer } = {}
   const maxRestarts = options.maxRestarts ?? 3
   let restartCount = 0
 
   while (true) {
-    const result = await runHeadlessOnce(options, restartCount)
+    const result = await runHeadlessOnce(options, restartCount, trustFlags, brief)
 
     // Success or blocked — exit normally
     if (result.exitCode === EXIT_SUCCESS || result.exitCode === EXIT_BLOCKED) {
@@ -405,7 +427,27 @@ export async function runHeadless(options: HeadlessOptions): Promise<void> {
   }
 }
 
-async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): Promise<{ exitCode: number; interrupted: boolean; refusedCallStop?: boolean; totalEvents: number; toolCallCount: number; recentEvents: TrackedEvent[]; status: string }> {
+/** How long a multi-turn command may report its own outcome after a refused turn. */
+const REFUSAL_OUTCOME_WAIT_MS = 10_000
+
+/**
+ * The error text of a turn that GSD refused because the project has no yes: the
+ * turn ended as an error, and the text has the mark. The failed message comes
+ * first. `agent_end` and, with protocol v2, `execution_complete` repeat it.
+ */
+function folderRefusal(event: Record<string, unknown>): string | undefined {
+  let reason: unknown
+  if (event.type === 'execution_complete') {
+    if (event.status === 'error') reason = event.reason
+  } else {
+    const messages = event.type === 'message_end' ? [event.message] : event.type === 'agent_end' && Array.isArray(event.messages) ? event.messages : []
+    const last = [...messages].reverse().find((message) => message?.role === 'assistant')
+    if (last?.stopReason === 'error') reason = last.errorMessage
+  }
+  return typeof reason === 'string' && reason.includes(FOLDER_NOT_TRUSTED) ? reason : undefined
+}
+
+async function runHeadlessOnce(options: HeadlessOptions, restartCount: number, trustFlags: TrustFlags, brief: { bytes?: Buffer }): Promise<{ exitCode: number; interrupted: boolean; refusedCallStop?: boolean; totalEvents: number; toolCallCount: number; recentEvents: TrackedEvent[]; status: string }> {
   let interrupted = false
   const startTime = Date.now()
   const isNewMilestone = options.command === 'new-milestone'
@@ -452,15 +494,15 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): 
   }
 
   // For new-milestone, load context and bootstrap .gsd/ before spawning RPC child
+  let briefHash: string | undefined
   if (isNewMilestone) {
     if (!options.context && !options.contextText) {
       process.stderr.write('[headless] Error: new-milestone requires --context <file> or --context-text <text>\n')
       process.exit(1)
     }
 
-    let contextContent: string
     try {
-      contextContent = await loadContext(options)
+      brief.bytes ??= Buffer.from(await loadContext(options), 'utf8')
     } catch (err) {
       process.stderr.write(`[headless] Error loading context: ${err instanceof Error ? err.message : String(err)}\n`)
       process.exit(1)
@@ -478,8 +520,24 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): 
     // Write context to temp file for the RPC child to read
     const runtimeDir = join(gsdDir, 'runtime')
     mkdirSync(runtimeDir, { recursive: true })
-    writeFileSync(join(runtimeDir, 'headless-context.md'), contextContent, 'utf-8')
+    writeFileSync(join(runtimeDir, 'headless-context.md'), brief.bytes)
+    briefHash = createHash('sha256').update(brief.bytes).digest('hex')
   }
+
+  // Not earlier: with the .gsd of new-milestone, a subfolder is a project of its
+  // own, and --approve is for that project.
+  const flag = projectTrustFlag({ ...trustFlags, noApprove: trustFlags.approve === false })
+  // Never the settings of the project: they are not trusted yet.
+  const own = SettingsManager.create(process.cwd(), agentDir, { projectTrusted: false })
+  const { source } = decideProjectTrust({ folder: process.cwd(), agentDir, flag, defaultProjectTrust: own.getDefaultProjectTrust() })
+  // An empty project gets the yes for its commands here, so a restarted child has it
+  // too. A child looks at another folder for commands itself.
+  if (source === 'undecided' && !otherCommandsTrust(process.cwd()) && (options.command === 'auto' || isNewMilestone)) {
+    const { settleEmptyProject } = await import('./resources/extensions/gsd/project-commands-start.js')
+    settleEmptyProject(process.cwd(), { wroteBrief: isNewMilestone })
+  }
+  followTrustForGit(process.cwd())
+  const trustArgs = projectTrustChildArgs(process.cwd())
 
   // Migrate: preview or apply a v1 .planning migration, with no RPC child
   // needed. A v1 project has no .gsd/ yet, so this runs before the .gsd/ check.
@@ -533,6 +591,11 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): 
   // The interactive `/gsd doctor` command lives in the GSD extension; this CLI
   // path lets non-interactive callers (CI, recovery scripts, the live-regression
   // suite) get the same diagnostic without a TTY.
+  if (options.command === 'doctor') {
+    // In a skipped bare repository the Git checks find nothing.
+    const notice = projectNotice(skippedProjectFiles(process.cwd()))
+    if (notice) process.stderr.write(`${notice}\n`)
+  }
   if (options.command === 'doctor' && options.commandArgs[0] === 'rescue') {
     const { handleDoctorRescue } = await import('./resources/extensions/gsd/doctor-rescue.js')
     const ui = { notify: (message: string) => process.stdout.write(`${message}\n`) }
@@ -545,7 +608,8 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): 
     const { formatDoctorReport, formatDoctorReportJson } = await import('./resources/extensions/gsd/doctor-format.js')
     let exitCode = 1
     try {
-      const report = await runGSDDoctor(process.cwd())
+      const checks = { includeBuild: options.commandArgs.includes('--build'), includeTests: options.commandArgs.includes('--test') }
+      const report = await runGSDDoctor(process.cwd(), checks)
       const out = wantsJson ? formatDoctorReportJson(report) : formatDoctorReport(report)
       process.stdout.write(`${out}\n`)
       exitCode = report.ok ? 0 : 1
@@ -588,8 +652,13 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): 
   if (options.bare) {
     clientOptions.args = [...((clientOptions.args as string[]) || []), '--bare']
   }
+  if (trustArgs.length > 0) {
+    clientOptions.args = [...((clientOptions.args as string[]) || []), ...trustArgs]
+  }
 
   const client = new RpcClient(clientOptions)
+  // The session does not tell the user itself. One text for all restarts.
+  reportSessionEvent ??= printProjectNoticeOnce(skippedProjectFiles(process.cwd()), () => sessionModel)
 
   // Event tracking
   let totalEvents = 0
@@ -597,6 +666,9 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): 
   let blocked = false
   let completed = false
   let refusedCallStop = false
+  // The error text of a turn that GSD refused because the project has no yes.
+  let refusedFolder: string | undefined
+  let refusalTimer: ReturnType<typeof setTimeout> | undefined
   let exitCode = 0
   let milestoneReady = false  // tracks "Milestone X ready." for auto-chaining
   const recentEvents: TrackedEvent[] = []
@@ -611,6 +683,8 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): 
   let lastSessionId: string | undefined
   let quickTaskMetadata: QuickTaskMetadata | undefined
   let quickTaskDetails: QuickTaskResultDetails | undefined
+  // Why GSD did not run the commands of the project
+  let commandsRefusal: string | undefined
 
   // Verbose text-mode state
   const toolStartTimes = new Map<string, number>()
@@ -642,6 +716,8 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): 
       branch: quickTaskDetails?.branch ?? quickTaskMetadata?.branch,
       artifacts: quickTaskDetails?.artifacts ?? (quickTaskMetadata ? [quickTaskMetadata.artifact] : undefined),
       commits: quickTaskDetails?.commits,
+      // The other formats show it as an event.
+      reason: options.outputFormat === 'json' ? commandsRefusal : undefined,
     }
   }
 
@@ -759,6 +835,7 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): 
   let finishMove: (() => void) | undefined
   // Event handler
   client.onEvent((event) => {
+    reportSessionEvent?.(event)
     if (commandSettled || refusedCallStop) return
     const eventObj = event as unknown as Record<string, unknown>
     // Readiness also ends the wait if the move's end notice never arrives.
@@ -786,6 +863,14 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): 
       return
     }
     trackEvent(eventObj)
+    commandsRefusal ??= projectYesRefusal(eventObj) ?? undefined
+
+    // Say it once, as soon as it is known.
+    const refusal = folderRefusal(eventObj)
+    if (refusal && !refusedFolder) {
+      refusedFolder = refusal
+      process.stderr.write(`[headless] ${refusal}\n`)
+    }
 
     const eventType = String(eventObj.type ?? '')
     if (isQuickTask && !quickTaskMetadata && eventType === 'extension_ui_request' && eventObj.method === 'notify') {
@@ -951,7 +1036,9 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): 
       }
 
       const streamOpen = !!options.verbose && (inTextBlock || inThinkingBlock)
-      const output = formatProgressOutput(eventObj, ctx, streamOpen)
+      let output = formatProgressOutput(eventObj, ctx, streamOpen)
+      // The pause notice of auto mode repeats the text.
+      if (output && refusedFolder) output = output.replaceAll(refusedFolder, 'see the reason above')
       if (output) {
         process.stderr.write(output)
         if (streamOpen) {
@@ -959,6 +1046,22 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): 
           inThinkingBlock = false
         }
       }
+    }
+
+    // Later turns are refused too, so no other result can follow. A command with
+    // several turns still saves its state and reports a typed outcome: give it time
+    // for that. Its pause notice comes before that and does not end the run then.
+    const waitsForOutcome = refusedFolder !== undefined && isMultiTurnCommand
+    if (refusedFolder && !completed) {
+      const end = () => {
+        if (completed) return
+        refusedCallStop = true
+        completed = true
+        exitCode = blocked ? EXIT_BLOCKED : EXIT_ERROR
+        resolveCompletion()
+      }
+      if (waitsForOutcome) refusalTimer ??= setTimeout(end, REFUSAL_OUTCOME_WAIT_MS)
+      else if (refusal && eventType !== 'message_end') return end()
     }
 
     // Multi-turn commands normally wait for a workflow outcome. A repeated
@@ -1000,7 +1103,7 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): 
       if (isBlockedNotification(eventObj)) {
         blocked = true
       }
-      if (isTerminalNotification(eventObj)) {
+      if (isTerminalNotification(eventObj) && !waitsForOutcome) {
         const reason = getCommandBlockContent(eventObj)
         if (reason && !completed && !options.json) process.stderr.write(`${reason}\n`)
         completed = true
@@ -1024,7 +1127,7 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): 
         milestoneReady = true
       }
 
-      if (isTerminalNotification(eventObj)) {
+      if (isTerminalNotification(eventObj) && !waitsForOutcome) {
         completed = true
       }
 
@@ -1142,10 +1245,11 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): 
     process.stderr.write('[headless] Warning: v2 init failed, falling back to v1 string-matching\n')
   }
 
-  // The RPC child chose the startup profile. Its stderr is otherwise buffered.
+  // The RPC child chose the startup profile and checked the providers. Its stderr is otherwise buffered.
   for (const line of client.getStderr().split(/\r?\n/)) {
-    if (line.startsWith('[gsd] Bedrock profile for ') || line.startsWith('[gsd] Bedrock: ')) {
-      process.stderr.write(`${line}\n`)
+    if (line.startsWith('[gsd] Bedrock profile for ') || line.startsWith('[gsd] Bedrock: ') || line.startsWith('[gsd] Could not check ')) {
+      // --model is applied below, so the child's own replacement is not what runs.
+      process.stderr.write(`${options.model ? line.replace(/; this start uses .*$/, '.') : line}\n`)
     }
   }
   clientStarted = true
@@ -1274,12 +1378,17 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): 
     }
   }
 
+  if (reportSessionEvent && extensionReadiness !== 'terminated') {
+    // Without an answer the text only names no model.
+    sessionModel = await client.getState().then(({ model }) => selectedModel(model), () => sessionModel)
+  }
+
   const preRunMilestoneSnapshot = isNewMilestone && options.auto
     ? captureMilestoneExecutionSnapshot(process.cwd())
     : null
 
   // Send the command
-  const command = buildHeadlessSlashCommand(options)
+  const command = buildHeadlessSlashCommand(options, briefHash)
   if (!options.json) {
     process.stderr.write(`[headless] Running ${command}...\n`)
   }
@@ -1310,7 +1419,7 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): 
     ? isMilestoneExecutableInDb(process.cwd(), { changedSince: preRunMilestoneSnapshot })
     : false
   const shouldChainAuto =
-    isNewMilestone && options.auto && !blocked && exitCode === EXIT_SUCCESS &&
+    isNewMilestone && options.auto && !blocked && !refusedFolder && exitCode === EXIT_SUCCESS &&
     (milestoneReady || dbMilestoneReady)
   if (shouldChainAuto) {
     if (!options.json) {
@@ -1345,9 +1454,13 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): 
     }
   }
 
+  // Whatever ended the run, a refused turn is a failure.
+  if (refusedFolder && exitCode === EXIT_SUCCESS) exitCode = EXIT_ERROR
+
   // Cleanup
   if (timeoutTimer) clearTimeout(timeoutTimer)
   if (idleTimer) clearTimeout(idleTimer)
+  if (refusalTimer) clearTimeout(refusalTimer)
   pendingResponseTimers.forEach((timer) => clearTimeout(timer))
   pendingResponseTimers.clear()
   stopSupervisedReader?.()
@@ -1404,7 +1517,9 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): 
   const duration = ((Date.now() - startTime) / 1000).toFixed(1)
   const status = classifyHeadlessFinalStatus({ blocked, exitCode, timedOut, recentEvents })
 
-  if (refusedCallStop) process.stderr.write(`[headless] ${REFUSED_CALL_REASON}\n`)
+  if (refusedCallStop && !refusedFolder) {
+    process.stderr.write(`[headless] ${REFUSED_CALL_REASON}\n`)
+  }
   process.stderr.write(`[headless] Status: ${status}\n`)
   process.stderr.write(`[headless] Duration: ${duration}s\n`)
   process.stderr.write(`[headless] Events: ${totalEvents} total, ${toolCallCount} tool calls\n`)
@@ -1424,9 +1539,11 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): 
     }
   }
 
-  // On failure, print last 5 events for diagnostics
-  if (exitCode !== 0) {
-    const lastFive = recentEvents.slice(-5)
+  // On failure, print last 5 events for diagnostics. A refused turn has its reason already.
+  if (exitCode !== 0 && !refusedFolder) {
+    // A refusal is there already: as progress, as an event on stdout, or in the result.
+    const refusalShown = options.outputFormat !== 'stream-json' || !options.eventFilter || options.eventFilter.has('extension_ui_request')
+    const lastFive = recentEvents.slice(-5).filter(({ detail }) => !commandsRefusal || !refusalShown || detail !== `notify: ${commandsRefusal}`)
     if (lastFive.length > 0) {
       process.stderr.write('[headless] Last events:\n')
       for (const e of lastFive) {
@@ -1442,5 +1559,5 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number): 
     process.stderr.write('', () => { clearTimeout(deadline); resolve() })
   })
 
-  return { exitCode, interrupted, refusedCallStop, totalEvents, toolCallCount, recentEvents: [...recentEvents], status }
+  return { exitCode, interrupted, refusedCallStop: refusedCallStop || refusedFolder !== undefined, totalEvents, toolCallCount, recentEvents: [...recentEvents], status }
 }

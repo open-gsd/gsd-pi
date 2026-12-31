@@ -18,6 +18,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { gsdProjectionRoot, legacyMilestonesDir, resolveMilestonePath, resolveSliceFile, resolveSlicePath } from "./paths.js";
 import { resolveMilestoneValidationVerdict } from "./milestone-validation-verdict.js";
 import { hasPendingMilestoneSubjectiveUat } from "./milestone-subjective-uat-domain-operation.js";
+import { ProjectYesMissingError } from "./project-commands.js";
 import { parseUnitId } from "./unit-id.js";
 import {
   getTask,
@@ -790,6 +791,12 @@ export async function runPostUnitVerification(
   try {
     return await verifyCurrentUnit(vctx, pauseAuto);
   } catch (err) {
+    if (err instanceof ProjectYesMissingError) {
+      // Nothing ran, so there is no verdict and no used retry. The next start checks again.
+      vctx.ctx.ui.notify(err.message, "error");
+      await pauseAuto(vctx.ctx, vctx.pi, "consent", { message: err.message, category: "unknown" });
+      return "pause";
+    }
     if (!(err instanceof TaskRouteConflictError)) throw err;
     // The verdict is stored; only its route is refused, on every retry.
     logWarning("engine", `verification-gate error: ${err.message}`);
@@ -1007,6 +1014,7 @@ async function verifyCurrentUnit(
       const reuseEnabled = prefs?.verification_reuse_exec_evidence === true;
       result = await (vctx.runVerificationGate ?? runVerificationGate)({
         cwd: verificationTargets[0]?.cwd ?? s.basePath,
+        projectFolder: s.basePath,
         preferenceCommands: prefs?.verification_commands ?? verificationTargets[0]?.preferenceCommands,
         taskPlanVerify,
         taskEvidence,
@@ -1023,6 +1031,7 @@ async function verifyCurrentUnit(
     } else {
       result = await runVerificationGateForTargets({
         targets: verificationTargets,
+        projectFolder: s.basePath,
         preferenceCommands: prefs?.verification_commands,
         taskPlanVerify,
         taskEvidence,
@@ -1043,7 +1052,7 @@ async function verifyCurrentUnit(
       }
 
       // Dependency audit
-      const auditWarnings = runDependencyAudit(s.basePath);
+      const auditWarnings = runDependencyAudit(s.basePath, s.basePath);
       if (auditWarnings.length > 0) {
         result.auditWarnings = auditWarnings;
         process.stderr.write(
@@ -1527,7 +1536,7 @@ async function verifyCurrentUnit(
     }
     throw new Error("Failed host verification is missing its durable recovery action");
   } catch (err) {
-    if (err instanceof TaskRouteConflictError) throw err;
+    if (err instanceof TaskRouteConflictError || err instanceof ProjectYesMissingError) throw err;
     const message = (err as Error).message;
     logWarning("engine", `verification-gate error: ${message}`);
     ctx.ui.notify(

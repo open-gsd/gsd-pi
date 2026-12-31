@@ -21,13 +21,17 @@ import { resolve } from "node:path";
 import { ensureProjectWorkflowMcpConfig } from "./mcp-project-config.js";
 import {
   deleteProjectLocalMcpServer,
+  isHttpServerApproved,
+  projectRefusalMessage,
   readMcpManagementStatus,
   setProjectLocalMcpServerDisabled,
   testMcpServerConnection,
   upsertProjectLocalMcpServer,
   type ManagedMcpConnectionTestResult,
+  type ManagedMcpServerConfig,
   type ManagedMcpTransport,
 } from "../mcp-client/manager.js";
+import { trustRequiredMessage } from "../mcp-client/stdio-trust-store.js";
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
@@ -39,6 +43,10 @@ export interface McpServerStatus {
   toolCount: number;
   error: string | undefined;
   disabled?: boolean;
+  /** GSD does not start or contact the server until the user approves it; `error` says how to. */
+  notApproved?: boolean;
+  /** GSD does not start or contact the server, because the user said no to the project; `error` says why. */
+  skipped?: boolean;
   sourcePath?: string;
   envWarnings?: string[];
 }
@@ -94,9 +102,13 @@ export function formatMcpStatusReport(servers: McpServerStatus[]): string {
   const lines: string[] = [`MCP Server Status — ${servers.length} server(s)\n`];
 
   for (const s of servers) {
-    const icon = s.disabled ? "⊘" : s.error ? "✗" : s.connected || s.available ? "✓" : "○";
+    const icon = s.disabled ? "⊘" : s.notApproved || s.skipped ? "○" : s.error ? "✗" : s.connected || s.available ? "✓" : "○";
     const status = s.disabled
       ? "disabled"
+      : s.skipped
+      ? "skipped"
+      : s.notApproved
+      ? "not approved"
       : s.error
       ? `error: ${s.error}`
       : s.connected
@@ -106,6 +118,15 @@ export function formatMcpStatusReport(servers: McpServerStatus[]): string {
         : "disconnected";
     const warningText = s.envWarnings?.length ? ` — ${s.envWarnings.length} warning(s)` : "";
     lines.push(`  ${icon} ${s.name} (${s.transport}) — ${status}${warningText}`);
+  }
+
+  if (servers.some((s) => s.notApproved && !s.disabled)) {
+    lines.push("");
+    lines.push("Not approved: start gsd in a terminal in this folder, or open this folder in gsd --web, ask it to run mcp_discover for the server, and answer yes.");
+  }
+  if (servers.some((s) => s.skipped && !s.disabled)) {
+    lines.push("");
+    lines.push("Skipped: this project is not trusted. /gsd mcp check <server> says why.");
   }
 
   lines.push("");
@@ -124,6 +145,12 @@ export function formatMcpServerDetail(server: McpServerDetail): string {
 
   if (server.disabled) {
     lines.push(`  Status:    disabled`);
+  } else if (server.skipped) {
+    lines.push(`  Status:    skipped`);
+    lines.push(`  Reason:    ${server.error}`);
+  } else if (server.notApproved) {
+    lines.push(`  Status:    not approved`);
+    lines.push(`  Approve:   ${server.error}`);
   } else if (server.error) {
     lines.push(`  Status:    error`);
     lines.push(`  Error:     ${server.error}`);
@@ -218,23 +245,28 @@ function shouldProbeConfiguredServer(config: { disabled?: boolean; transport: Ma
 }
 
 async function resolveMcpRuntimeStatus(
-  config: {
-    name: string;
-    transport: ManagedMcpTransport;
-    disabled?: boolean;
-    envWarnings?: string[];
-  },
+  config: ManagedMcpServerConfig,
   systemPrompt: string,
 ): Promise<{
   connected: boolean;
   available: boolean;
   tools: string[];
   error?: string;
+  notApproved?: boolean;
+  skipped?: boolean;
 }> {
+  // The connection test below says it for the other servers.
+  const refusal = config.transport === "http" || config.envWarnings.length > 0 ? projectRefusalMessage(config) : undefined;
+  if (refusal) return { connected: false, available: false, tools: [], error: refusal, skipped: true };
+  if (config.transport === "http" && !isHttpServerApproved(config)) {
+    return { connected: false, available: false, tools: [], error: trustRequiredMessage(config), notApproved: true };
+  }
   const live = await readLiveConnectionStatus(config.name);
   let connected = live.connected;
   let tools = live.tools;
   let error = live.error;
+  let notApproved: boolean | undefined;
+  let skipped: boolean | undefined;
 
   if (!connected && !error && hasHostMcpTool(systemPrompt, config.name)) connected = true;
 
@@ -248,6 +280,8 @@ async function resolveMcpRuntimeStatus(
       };
     }
     error = probed.error;
+    notApproved = probed.notApproved;
+    skipped = probed.skipped;
   }
 
   return {
@@ -255,6 +289,8 @@ async function resolveMcpRuntimeStatus(
     available: false,
     tools,
     error,
+    notApproved,
+    skipped,
   };
 }
 // ─── Command handler ────────────────────────────────────────────────────────
@@ -427,6 +463,8 @@ export async function handleMcpStatus(
         toolCount: runtime.tools.length,
         tools: runtime.tools,
         error: runtime.error,
+        notApproved: runtime.notApproved,
+        skipped: runtime.skipped,
         disabled: config.disabled,
         sourcePath: config.sourcePath,
         envWarnings: config.envWarnings,
@@ -447,6 +485,8 @@ export async function handleMcpStatus(
         available: runtime.available,
         toolCount: runtime.tools.length,
         error: runtime.error,
+        notApproved: runtime.notApproved,
+        skipped: runtime.skipped,
         disabled: config.disabled,
         sourcePath: config.sourcePath,
         envWarnings: config.envWarnings,

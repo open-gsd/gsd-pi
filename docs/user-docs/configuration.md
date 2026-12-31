@@ -57,6 +57,36 @@ planning_depth: deep
 - **Array fields** (`always_use_skills`, etc.): concatenated (global first, then project)
 - **Object fields** (`models`, `git`, `auto_supervisor`): shallow-merged, project overrides per-key
 
+### Project trust
+
+A project can bring its own GSD files: settings, extensions, agents, skills, prompts, workflow files, rules, themes, system prompt files in `.gsd/`, and a `git.worktree_post_create` hook. A bare Git repository that you start GSD in counts too. They can run programs on your computer, so GSD uses them only after you say yes.
+
+When you start `gsd` in a terminal in such a project, it asks once:
+
+| Answer | Effect |
+|--------|--------|
+| Yes, always for this project | GSD uses the files, now and at later starts |
+| Only this time | GSD uses the files in this run |
+| No | GSD skips the files, now and at later starts |
+
+GSD also asks when your provider is Claude Code, Cursor, Gemini CLI or Antigravity, because these programs read the files of a project by themselves.
+
+- GSD's own MCP client needs separate approval to use each project MCP server ([Verifying a server](#verifying-a-server)). A yes for the project does not approve a server. A no also stops the servers from `.mcp.json` and `.gsd/mcp.json`, even one that you approved before. That approval stays saved and counts again after a yes for the project. Servers from your own `~/.gsd/mcp.json` are not affected. A project server with the same name as one of yours hides yours, also after a no. Give yours another name then.
+- An answer counts for one project. It does not count for its subfolders that are projects of their own.
+- Without an answer the project is not trusted. Print mode, `gsd headless`, `--mode rpc`, `--mode mcp`, the web interface and pipes cannot ask. They skip the files and say so in one line. When they skip settings or extensions, the line can also say which model they use.
+- For runs without a terminal, such as headless and CI runs, no answer counts as no yes. In a project without a saved yes, they do not write or refresh `.mcp.json` and `.claude/settings.local.json`, and they do not start Cursor, Gemini CLI or Antigravity for a turn. To get this back, put `--approve` before the command word, for example `gsd --approve headless auto`, or save a yes in a terminal. A saved yes counts only for the same user account and the same project folder. For CI under another account or in another checkout, use `--approve`. `/gsd mcp init` still writes the two files.
+- `--approve` trusts the project for one run, `--no-approve` skips its files for one run. Put them before a command: `gsd --approve headless status`.
+- One run of GSD works for one project. GSD stops with a message when `--session` names a session of another project, when the folder of that session does not exist any more, and when you start `gsd -w` in a subfolder that is a project of its own. Worktrees and other subfolders belong to the same project. In a running session you cannot switch to a session of another project.
+- `/trust` in a terminal session shows the answer and changes it for the next start. The running session keeps what it loaded, also after `/reload`. After you take back a yes, that still includes project commands and the worktree hook until you start `gsd` again, and `/reload` loads nothing more.
+- The answers are by default in `~/.gsd/agent/trust.json`. With `"defaultProjectTrust": "never"` in `~/.gsd/agent/settings.json`, GSD does not ask. It uses the files only of projects with a saved yes, or with `--approve`.
+- Until you say yes, GSD starts Git with `core.fsmonitor=false`. When you start GSD inside a bare Git repository, it also sets `safe.bareRepository=explicit`, so Git does not use that repository. Both settings also count for the Git commands that you or the model run in the session. A yes for the project files that GSD has at its start removes both settings; your own `GIT_CONFIG_*` entries stay as they are. Git older than 2.31 ignores both settings, older than 2.38 the second one.
+- Git itself runs the hooks and filters of a repository, for example Git LFS. The answer does not change that.
+- `PREFERENCES.md` of a project needs no answer, except for its `git.worktree_post_create` hook, the skills that it names, its check commands, and `experimental.rtk: true`.
+- Workflow files of a project need the project's yes: the YAML and Markdown files directly in `.gsd/workflows/` and `.gsd/workflow-defs/`. Without it, `/gsd workflow` and `/gsd start` use the workflows of GSD and your own ([Custom Workflows](./commands.md#custom-workflows)).
+- Rules in `.gsd/rules` need your yes for the project's files. Without it, GSD uses your own rules in `~/.gsd/agent/rules`. When you start GSD in your home folder, rules in `~/.gsd/rules` load without a question and take precedence over rules of the same name in `~/.gsd/agent/rules`. A project below your home folder still needs your yes for project rules. GSD uses the saved prompt of `/gsd forensics` on a follow-up only with that yes, or when the same run of GSD wrote it.
+- In a project inside another repository, GSD makes a branch for a workflow or a quick task, and merges a quick task by itself, only with a yes for the project. Without it, GSD works on the current branch, and an open quick task stays open until you give the yes or merge it.
+- Auto mode and workflows run check commands only in a project with a yes ([Commands Need Your Yes](./auto-mode.md#commands-need-your-yes)).
+
 ### Invalid or malformed preferences
 
 Preference loading never throws. When a `PREFERENCES.md` file is malformed or contains invalid settings, GSD keeps running with safe defaults but attaches diagnostics so the problem is visible instead of silently ignored:
@@ -126,7 +156,23 @@ If both files exist, server names are merged and the first definition found wins
 - `.mcp.json` for repo-shared MCP configuration you may want to commit
 - `.gsd/mcp.json` for local-only MCP configuration you do **not** want to share
 
-For existing GSD projects, GSD also auto-prepares the repo-shared `.mcp.json` on session startup. The auto-prep runs regardless of the selected model provider, but only when the project root already contains `.gsd/`; non-GSD repositories are left untouched. It writes the managed `gsd-workflow` entry and, unless `GSD_BROWSER_MCP_ENABLED=0`, the managed `gsd-browser` entry for external MCP clients such as Claude Code.
+For existing GSD projects, GSD also auto-prepares the repo-shared `.mcp.json` on session startup. The auto-prep runs regardless of the selected model provider, but only when the project root already contains `.gsd/`; non-GSD repositories and projects that you have not trusted are left untouched. It writes the managed `gsd-workflow` entry and, unless `GSD_BROWSER_MCP_ENABLED=0`, the managed `gsd-browser` entry for external MCP clients such as Claude Code.
+
+GSD keeps one entry for each of its own servers in `.mcp.json`. When it writes the file, it removes an entry whose name differs only in letter case from the name of a server that it writes: `gsd-workflow` and `gsd-browser`, or the names in `GSD_WORKFLOW_MCP_NAME` and `GSD_BROWSER_MCP_NAME`. It does not do this for the browser server when `GSD_BROWSER_MCP_ENABLED=0`. To keep a server of your own, give it another name.
+
+To use your own program as the workflow server, set `GSD_WORKFLOW_MCP_COMMAND`, and `GSD_WORKFLOW_MCP_ARGS` for its arguments as a JSON array. When GSD starts this program for Claude Code, it can add the [answer for the project](#project-trust) at the end: `--no-approve`, or `--approve-for <value>`. The value is the project folder, sometimes with `commands:` or `empty:` before it. Your program must accept these arguments. It can ignore them when it starts no GSD sessions.
+
+With Claude Code as the provider, a guided or automatic GSD phase uses the workflow and browser servers of the GSD installation. It does not use a workflow or browser server that the project configures itself. In a trusted project, a chat outside a phase still does, and so do automatic steps that run with the chat options, such as quick tasks and parallel task runs.
+
+In a project that you have not trusted, a chat with Claude Code and these automatic steps start with your own Claude Code settings only:
+
+- The project's Claude Code settings, hooks, MCP servers and skills are off. Your own MCP servers and claude.ai connectors are off too. The workflow and browser servers of the GSD installation stay.
+- GSD can still put project instructions from `AGENTS.md` or `CLAUDE.md` into the prompt, even after a no.
+- "Always Allow" counts only for the tool that GSD asks about, at most for this session, and is not saved.
+- GSD does not write `.mcp.json` or `.claude/settings.local.json` into the project. `/gsd mcp init` still does.
+- When an organisation manages the MCP servers of the computer with a `managed-mcp.json` file, Claude Code does not start, and GSD says why. In a GSD phase it does not start there with a yes either: choose another provider with `/gsd model`.
+
+GSD shows this once. To trust the project, answer `/trust` in a terminal and start `gsd` again. For one run, put the flag before the command: `gsd --approve`, or `gsd --approve headless status`. Project text that the model reads, and commands that it runs, are not limited by this.
 
 ### Supported transports
 
@@ -212,6 +258,12 @@ Recommended verification order:
 1. `mcp_servers` — confirms GSD can see the config file and parse the server entry
 2. `mcp_discover` — confirms the server process starts and responds to `tools/list`
 3. `mcp_call` — confirms at least one real tool invocation works
+
+The first `mcp_discover` or `mcp_call` for a `stdio` server asks you to approve it. GSD saves the approval for this project folder in `~/.gsd/mcp-stdio-trust.json` (or `$GSD_HOME/mcp-stdio-trust.json`); delete an entry there to be asked again. The approval covers the command, arguments, working folder and environment entries of the server; if one of them changes, GSD asks again. Headless runs, with or without `--supervised`, and connection tests (`/gsd mcp test`, `/gsd mcp discover`, `/gsd mcp status`, web settings) use only servers you approved, so approve each server once first: in a terminal session, or in the chat of the web interface. `/gsd mcp status` shows other servers as "not approved". Connection tests need no approval for the servers GSD sets up itself.
+
+An HTTP server from `.mcp.json` or `.gsd/mcp.json` follows the same rule: GSD contacts it only after you approved it once in a terminal session or in the chat of the web interface. The question shows the scheme, host and port, the names of your environment variables that are sent, the header names, and the config file. Values are not shown. The approval covers the address, the headers and the `oauth` entry as they are written in the file; if one of them changes, GSD asks again. HTTP servers in your own `~/.gsd/mcp.json` need no approval.
+
+In a run that cannot ask and has no saved approvals, there is no way to approve a `stdio` server that you configured or an HTTP server from a project file: this is so in CI with a new GSD home, in headless auto mode with `git.isolation: worktree`, and in parallel workers. An HTTP server in your own `~/.gsd/mcp.json` needs no approval, so it works there too.
 
 ### Notes
 
@@ -370,6 +422,7 @@ Set `PI_TOKEN_TELEMETRY=1` when you need raw per-call token and cache data for c
 
 ```bash
 # Capture telemetry separately from headless JSONL events
+# (auto mode needs your yes for the project, see Project trust)
 PI_TOKEN_TELEMETRY=1 gsd headless --json auto \
   > gsd-events.jsonl \
   2> token-telemetry.jsonl
@@ -764,6 +817,8 @@ An explicit `timeout_ms` on a `gsd_exec` / `gsd_uat_exec` call, and `context_mod
 For task-level `verify` commands (`taskPlanVerify`), GSD splits checks on newlines. `<item>...</item>` wrappers around commands are treated as separators, not shell syntax. `&&` chains stay within a single shell invocation, so commands such as `cd path && npm test` preserve directory context. If a task names verify commands but every one is rejected as shell-unsafe (unquoted redirects, `;`, `$(...)`, backticks), GSD does not fall back to preference or `package.json` checks; the task fails with a `task-plan-unsafe` discovery source. To repair old Verify data, use `gsd_replan_task` outside the current attempt, then resume with `/gsd next`.
 
 Slice planning rejects a Verify field when the host would classify it as `task-plan-unsafe`. The pre-execution check also stops a field with at least one unsafe line and no runnable command, even when the field includes a label or prose. The host can still find runnable commands in fields that also contain labels or prose. Individual task planning also checks that the field reads as a shell command or a block of shell commands. For a rejected command chain, use the script path from the diagnostic. For example, name `./verify-T02.sh` in task T02’s description and `expectedOutput` so the task creates it, and set Verify to `sh ./verify-T02.sh`. Keep the chain together in the script so it preserves its working directory and exit status.
+
+GSD runs these commands only in a project with a yes, also those of your global preferences. See [Commands Need Your Yes](./auto-mode.md#commands-need-your-yes).
 
 When `verification_commands` is empty and no task-level `verify` command is available, GSD can auto-discover project checks. JavaScript projects use `package.json` scripts in this order: `typecheck`, `lint`, `test`. GSD selects the package manager from lock files in this order: `pnpm-lock.yaml`, `yarn.lock`, `bun.lockb` or `bun.lock`, then `package-lock.json`. If no lock file exists, it uses the supported manager named by the `packageManager` field and otherwise defaults to npm. Discovered scripts use each manager's command form: `npm test` for npm's test script, `npm run <script>` for other npm scripts, `<manager> <script>` for pnpm and Yarn, and `bun run <script>` for Bun. Python projects use the `python-project` discovery source and run `python3 -m pytest` when GSD finds files matching pytest's default test file patterns (`test_*.py` or `*_test.py`) under `tests/` or an explicit pytest configuration marker: `pytest.ini`, `[tool.pytest]`, `[tool.pytest.*]`, `[pytest]`, or `[tool:pytest]` in `pyproject.toml`.
 
@@ -1206,7 +1261,7 @@ prefer_skills:
 avoid_skills: []
 ```
 
-Skills can be bare names (looked up in priority order from `~/.gsd/agent/skills/`, `~/.agents/skills/`, `.agents/skills/`, then Claude compatibility skill directories) or absolute paths.
+Skills can be bare names (looked up in priority order from `~/.gsd/agent/skills/`, `~/.agents/skills/`, `.agents/skills/`, then Claude compatibility skill directories) or absolute paths. The skills that a project names in its preferences count only when you [trust the project](#project-trust). Your own global preferences always count, wherever a path points.
 
 ### `skill_rules`
 

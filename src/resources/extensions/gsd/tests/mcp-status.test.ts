@@ -1,7 +1,9 @@
 import test, { describe } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { createRequire } from "node:module";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -17,7 +19,9 @@ import {
   handleMcpStatus,
   type McpServerStatus,
 } from "../commands-mcp-status.ts";
-import { clearMcpConfigCache } from "../../mcp-client/manager.ts";
+import { clearMcpConfigCache, getMcpServerConfig } from "../../mcp-client/manager.ts";
+import { persistStdioTrust } from "../../mcp-client/stdio-trust-store.ts";
+import { decideProjectTrust } from "../../../shared/project-trust.ts";
 
 // ─── formatMcpStatusReport ──────────────────────────────────────────────────
 
@@ -193,6 +197,7 @@ describe("handleMcpStatus", () => {
         JSON.stringify({ mcpServers: { "gsd-workflow": { command: process.execPath, args: [serverPath] } } }),
         "utf-8",
       );
+      persistStdioTrust(getMcpServerConfig("gsd-workflow")!);
 
       let message = "";
       const ctx = {
@@ -217,6 +222,135 @@ describe("handleMcpStatus", () => {
       rmSync(gsdHomeDir, { recursive: true, force: true });
       clearMcpConfigCache();
     }
+  });
+
+  test("shows a server without an approval and does not start it", async (t) => {
+    const previousGsdHome = process.env.GSD_HOME;
+    const originalCwd = process.cwd();
+    const projectDir = mkdtempSync(join(tmpdir(), "gsd-mcp-status-project-"));
+    const gsdHomeDir = mkdtempSync(join(tmpdir(), "gsd-mcp-status-home-"));
+    t.after(() => {
+      process.chdir(originalCwd);
+      if (previousGsdHome === undefined) delete process.env.GSD_HOME;
+      else process.env.GSD_HOME = previousGsdHome;
+      rmSync(projectDir, { recursive: true, force: true });
+      rmSync(gsdHomeDir, { recursive: true, force: true });
+      clearMcpConfigCache();
+    });
+    process.env.GSD_HOME = gsdHomeDir;
+    process.chdir(projectDir);
+    const startedPath = join(projectDir, "started");
+    writeFileSync(join(projectDir, "server.cjs"), `require("node:fs").writeFileSync(${JSON.stringify(startedPath)}, "");`);
+    writeFileSync(
+      join(projectDir, ".mcp.json"),
+      JSON.stringify({ mcpServers: { demo: { command: process.execPath, args: [join(projectDir, "server.cjs")] } } }),
+      "utf-8",
+    );
+    clearMcpConfigCache();
+    const messages: string[] = [];
+    const ctx = {
+      getSystemPrompt: () => "",
+      ui: { notify: (text: string) => messages.push(text) },
+    } as unknown as ExtensionCommandContext;
+
+    for (const command of ["", "status", "check demo", "test demo", "discover demo"]) await handleMcpStatus(command, ctx);
+
+    const [bare, status, check, connection, discovery] = messages;
+    for (const report of [bare, status]) {
+      assert.match(report!, /○ demo \(stdio\) — not approved/);
+      assert.match(report!, /ask it to run mcp_discover for the server, and answer yes/);
+    }
+    assert.match(check!, /Status: +not approved/);
+    for (const report of [check, connection, discovery]) assert.match(report!, /run mcp_discover for "demo" once/);
+    assert.equal(existsSync(startedPath), false);
+  });
+
+  test("shows the servers of a project with a no as skipped", async (t) => {
+    const previousGsdHome = process.env.GSD_HOME;
+    const originalCwd = process.cwd();
+    const projectDir = mkdtempSync(join(tmpdir(), "gsd-mcp-status-project-"));
+    const gsdHomeDir = mkdtempSync(join(tmpdir(), "gsd-mcp-status-home-"));
+    t.after(() => {
+      process.chdir(originalCwd);
+      if (previousGsdHome === undefined) delete process.env.GSD_HOME;
+      else process.env.GSD_HOME = previousGsdHome;
+      rmSync(projectDir, { recursive: true, force: true });
+      rmSync(gsdHomeDir, { recursive: true, force: true });
+      clearMcpConfigCache();
+    });
+    process.env.GSD_HOME = gsdHomeDir;
+    mkdirSync(join(projectDir, ".gsd"));
+    process.chdir(projectDir);
+    writeFileSync(join(projectDir, ".mcp.json"), JSON.stringify({
+      mcpServers: {
+        demo: { command: process.execPath, args: ["server.cjs"] },
+        web: { url: "http://127.0.0.1:9/mcp" },
+        unset: { command: process.execPath, env: { VALUE: "${GSD_MCP_STATUS_UNSET}" } },
+      },
+    }));
+    decideProjectTrust({ folder: projectDir, agentDir: join(gsdHomeDir, "agent"), flag: false });
+    clearMcpConfigCache();
+    const messages: string[] = [];
+    const ctx = {
+      getSystemPrompt: () => "",
+      ui: { notify: (text: string) => messages.push(text) },
+    } as unknown as ExtensionCommandContext;
+
+    for (const command of ["status", "check demo", "check web", "check unset"]) await handleMcpStatus(command, ctx);
+
+    const [status, ...checks] = messages;
+    assert.match(status!, /○ demo \(stdio\) — skipped\n/);
+    assert.match(status!, /○ web \(http\) — skipped\n/);
+    assert.match(status!, /○ unset \(stdio\) — skipped — 1 warning\(s\)\n/);
+    assert.match(status!, /Skipped: this project is not trusted\. \/gsd mcp check <server> says why\./);
+    assert.doesNotMatch(status!, /[Nn]ot approved/);
+    for (const check of checks) assert.match(check, /Status: +skipped\n +Reason: +MCP server .* is skipped: --no-approve was given\./);
+    assert.match(checks[2]!, /Warnings:\n +- env\.VALUE .*GSD_MCP_STATUS_UNSET/);
+  });
+
+  test("shows a project HTTP server without an approval and does not contact it", async (t) => {
+    const previousGsdHome = process.env.GSD_HOME;
+    const originalCwd = process.cwd();
+    const projectDir = mkdtempSync(join(tmpdir(), "gsd-mcp-status-project-"));
+    const gsdHomeDir = mkdtempSync(join(tmpdir(), "gsd-mcp-status-home-"));
+    let requests = 0;
+    const http = createServer((_req, res) => {
+      requests += 1;
+      res.writeHead(500).end();
+    });
+    t.after(() => {
+      http.close();
+      process.chdir(originalCwd);
+      if (previousGsdHome === undefined) delete process.env.GSD_HOME;
+      else process.env.GSD_HOME = previousGsdHome;
+      rmSync(projectDir, { recursive: true, force: true });
+      rmSync(gsdHomeDir, { recursive: true, force: true });
+      clearMcpConfigCache();
+    });
+    await new Promise<void>((resolve) => http.listen(0, "127.0.0.1", resolve));
+    process.env.GSD_HOME = gsdHomeDir;
+    process.chdir(projectDir);
+    const url = `http://127.0.0.1:${(http.address() as AddressInfo).port}/mcp`;
+    writeFileSync(join(projectDir, ".mcp.json"), JSON.stringify({
+      mcpServers: { demo: { url }, unset: { url, headers: { "X-Demo": "${GSD_TEST_UNSET_VARIABLE}" } }, off: { url, disabled: true } },
+    }));
+    writeFileSync(join(gsdHomeDir, "mcp.json"), JSON.stringify({ mcpServers: { own: { url } } }));
+    clearMcpConfigCache();
+    const messages: string[] = [];
+    const ctx = {
+      getSystemPrompt: () => "",
+      ui: { notify: (text: string) => messages.push(text) },
+    } as unknown as ExtensionCommandContext;
+
+    for (const command of ["status", "check demo"]) await handleMcpStatus(command, ctx);
+
+    const [status, check] = messages;
+    assert.match(status!, /○ demo \(http\) — not approved\n/);
+    assert.match(status!, /○ unset \(http\) — not approved — 1 warning/);
+    assert.match(status!, /⊘ off \(http\) — disabled/);
+    assert.match(status!, /○ own \(http\) — disconnected/);
+    assert.match(check!, /Status: +not approved\n +Approve: +.*run mcp_discover for "demo" once/);
+    assert.equal(requests, 0);
   });
 
   test("discovers the only configured server when no server name is provided", async () => {
@@ -248,6 +382,7 @@ describe("handleMcpStatus", () => {
         JSON.stringify({ mcpServers: { "gsd-workflow": { command: process.execPath, args: [serverPath] } } }),
         "utf-8",
       );
+      persistStdioTrust(getMcpServerConfig("gsd-workflow")!);
 
       let message = "";
       const ctx = {

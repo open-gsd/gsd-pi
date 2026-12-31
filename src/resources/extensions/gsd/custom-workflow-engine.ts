@@ -53,6 +53,7 @@ import { readDomainOperationFence } from "./db/writers/lifecycle-commands.js";
 import type { StepDefinition } from "./definition-loader.js";
 import { readFrozenDefinition, renderRunDirectory } from "./definition-io.js";
 import { importRunDirectory } from "./run-manager.js";
+import { isInsideFolder } from "./safe-path.js";
 import { parseUnitId } from "./unit-id.js";
 
 // Re-export for downstream consumers
@@ -198,6 +199,9 @@ export class CustomWorkflowEngine implements WorkflowEngine {
       const iterate = stepDef.iterate;
 
       // Read source artifact
+      if (!isInsideFolder(this.runDir, iterate.source, "read")) {
+        throw new Error(`Iterate source is not inside the run directory (step "${parentId}", source: "${iterate.source}")`);
+      }
       const sourcePath = join(this.runDir, iterate.source);
       let sourceContent: string;
       try {

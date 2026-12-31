@@ -18,6 +18,7 @@ import { runVerificationGate, verificationCommandInvocation, execRunContractStor
 import type { ExecRunRow } from "../db/writers/exec-runs.ts";
 import { executeGsdExec } from "../tools/exec-tool.ts";
 import { captureMilestoneVerificationSourceRevision } from "../verification-source-integrity.ts";
+import { approvedProject } from "./helpers/approved-project.ts";
 
 let base: string;
 const markers: string[] = [];
@@ -105,6 +106,7 @@ describePosix("gate reuse of recorded exec runs (#2982)", () => {
     writeCounterScript();
     const run = matchingRun("run-1", "sha256:rev-a");
     const result = await runVerificationGate({
+      projectFolder: approvedProject(base),
       cwd: base,
       taskPlanVerify: "./count.sh",
       commandTimeoutMs: 60_000,
@@ -140,6 +142,7 @@ describePosix("gate reuse of recorded exec runs (#2982)", () => {
       source_revision: "sha256:rev-a",
     });
     const result = await runVerificationGate({
+      projectFolder: approvedProject(base),
       cwd: base,
       taskPlanVerify: "./count.sh",
       reuseExecRuns: { runs: [mismatched], sourceRevision: "sha256:rev-a" },
@@ -151,6 +154,7 @@ describePosix("gate reuse of recorded exec runs (#2982)", () => {
   test("a run on a different source revision re-runs", async () => {
     writeCounterScript();
     const result = await runVerificationGate({
+      projectFolder: approvedProject(base),
       cwd: base,
       taskPlanVerify: "./count.sh",
       reuseExecRuns: { runs: [matchingRun("run-stale", "sha256:old")], sourceRevision: "sha256:rev-a" },
@@ -162,6 +166,7 @@ describePosix("gate reuse of recorded exec runs (#2982)", () => {
   test("a run that took at least the gate timeout re-runs", async () => {
     writeCounterScript();
     const result = await runVerificationGate({
+      projectFolder: approvedProject(base),
       cwd: base,
       taskPlanVerify: "./count.sh",
       commandTimeoutMs: 60_000,
@@ -184,6 +189,7 @@ describePosix("gate reuse of recorded exec runs (#2982)", () => {
       started_at: "2026-10-22T10:01:00.000Z",
     });
     const result = await runVerificationGate({
+      projectFolder: approvedProject(base),
       cwd: base,
       taskPlanVerify: "./count.sh",
       reuseExecRuns: { runs: [olderPass, newerFailed], sourceRevision: "sha256:rev-a" },
@@ -200,6 +206,7 @@ describePosix("gate reuse of recorded exec runs (#2982)", () => {
       started_at: "2026-10-22T10:00:00.000Z",
     });
     const result = await runVerificationGate({
+      projectFolder: approvedProject(base),
       cwd: base,
       taskPlanVerify: "./count.sh",
       reuseExecRuns: { runs: [pass, fail], sourceRevision: "sha256:rev-a" },
@@ -213,6 +220,7 @@ describePosix("gate reuse of recorded exec runs (#2982)", () => {
     const run = matchingRun("run-no-output", "sha256:rev-a");
     rmSync(join(base, ".gsd", "exec"), { recursive: true, force: true });
     const result = await runVerificationGate({
+      projectFolder: approvedProject(base),
       cwd: base,
       taskPlanVerify: "./count.sh",
       reuseExecRuns: { runs: [run], sourceRevision: "sha256:rev-a" },
@@ -226,6 +234,7 @@ describePosix("gate reuse of recorded exec runs (#2982)", () => {
     const run = matchingRun("run-tampered", "sha256:rev-a");
     writeFileSync(join(base, ".gsd", "exec", "run-tampered.stderr"), "rewritten after the fact\n");
     const result = await runVerificationGate({
+      projectFolder: approvedProject(base),
       cwd: base,
       taskPlanVerify: "./count.sh",
       reuseExecRuns: { runs: [run], sourceRevision: "sha256:rev-a" },
@@ -241,6 +250,7 @@ describePosix("gate reuse of recorded exec runs (#2982)", () => {
       stderr: "tail\n[truncated: verification output cap reached]\n",
     });
     const result = await runVerificationGate({
+      projectFolder: approvedProject(base),
       cwd: base,
       taskPlanVerify: "./count.sh",
       reuseExecRuns: { runs: [run], sourceRevision: "sha256:rev-a" },
@@ -260,6 +270,7 @@ describePosix("gate reuse of recorded exec runs (#2982)", () => {
     writeFileSync(join(base, ".gsd", "exec", "run-moved.stdout"), "sh: gsd_missing_verify_tool: command not found\n");
     writeFileSync(join(base, ".gsd", "exec", "run-moved.stderr"), "");
     const result = await runVerificationGate({
+      projectFolder: approvedProject(base),
       cwd: base,
       taskPlanVerify: "./count.sh",
       reuseExecRuns: { runs: [run], sourceRevision: "sha256:rev-a" },
@@ -277,6 +288,7 @@ describePosix("gate reuse of recorded exec runs (#2982)", () => {
       stderr: "sh: gsd_missing_verify_tool: command not found\n",
     });
     const result = await runVerificationGate({
+      projectFolder: approvedProject(base),
       cwd: base,
       taskPlanVerify: "./count.sh",
       reuseExecRuns: { runs: [run], sourceRevision: "sha256:rev-a" },
@@ -288,6 +300,7 @@ describePosix("gate reuse of recorded exec runs (#2982)", () => {
   test("one command without a matching run runs every command as today", async () => {
     writeCounterScript();
     const result = await runVerificationGate({
+      projectFolder: approvedProject(base),
       cwd: base,
       taskPlanVerify: "./count.sh\nnpm test | tail -20",
       reuseExecRuns: { runs: [matchingRun("run-1", "sha256:rev-a")], sourceRevision: "sha256:rev-a" },
@@ -300,6 +313,7 @@ describePosix("gate reuse of recorded exec runs (#2982)", () => {
   test("without the reuse option the gate always runs (default off)", async () => {
     writeCounterScript();
     const result = await runVerificationGate({
+      projectFolder: approvedProject(base),
       cwd: base,
       taskPlanVerify: "./count.sh",
     });
@@ -407,6 +421,7 @@ describePosix("gsd_exec records verification contracts (#2982)", () => {
 
     // The real executor-produced row stands in for the gate end to end.
     const gate = await runVerificationGate({
+      projectFolder: approvedProject(base),
       cwd: base,
       taskPlanVerify: verify,
       reuseExecRuns: { runs: [row], sourceRevision: sourceRevision() },
@@ -443,6 +458,7 @@ describePosix("gsd_exec records verification contracts (#2982)", () => {
         assert.equal(row.source_revision, revision);
 
         const reused = await runVerificationGate({
+          projectFolder: approvedProject(base),
           cwd: base,
           taskPlanVerify: verify,
           reuseExecRuns: { runs: [row], sourceRevision: revision },
@@ -450,7 +466,7 @@ describePosix("gsd_exec records verification contracts (#2982)", () => {
         assert.equal(reused.passed, true, `reused run must pass under umask ${umask.toString(8)}`);
         assert.equal(reused.checks[0]?.reusedRun?.runId, id);
 
-        const fresh = await runVerificationGate({ cwd: base, taskPlanVerify: verify });
+        const fresh = await runVerificationGate({ projectFolder: approvedProject(base), cwd: base, taskPlanVerify: verify });
         assert.equal(fresh.passed, true, `fresh gate must match the sandbox under umask ${umask.toString(8)}`);
         assert.match(fresh.checks[0]?.stdout ?? "", /384:384/);
       }

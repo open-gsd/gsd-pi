@@ -9,6 +9,7 @@ import { getDb } from "./db/engine.js";
 import type { TaskTechnicalVerdictSnapshot } from "./task-verification-domain-operation.js";
 import { execRunSucceeded, type ExecRunRow } from "./db/writers/exec-runs.js";
 import { readExecRunOfRef } from "./uat-run.js";
+import { userCommandEnv } from "../../shared/windows-program-lookup.js";
 
 export interface ExactMergedUatClosureInput {
   basePath: string;
@@ -95,7 +96,7 @@ function requiredEnvironmentString(
 }
 
 function gitOutput(basePath: string, args: string[]): string {
-  const result = spawnSync("git", args, { cwd: basePath, encoding: "utf8" });
+  const result = spawnSync("git", args, { cwd: basePath, env: userCommandEnv(), encoding: "utf8" });
   if (result.error) throw result.error;
   if (result.status !== 0) {
     throw new Error(result.stderr.trim() || `git ${args.join(" ")} failed`);

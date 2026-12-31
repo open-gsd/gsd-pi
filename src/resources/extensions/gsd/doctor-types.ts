@@ -84,6 +84,7 @@ export type DoctorIssueCode =
   // Slow environment checks (opt-in via --build / --test flags)
   | "env_build"
   | "env_test"
+  | "env_check_not_run"
   // Engine health checks (Phase 4)
   | "db_orphaned_task"
   | "db_orphaned_slice"

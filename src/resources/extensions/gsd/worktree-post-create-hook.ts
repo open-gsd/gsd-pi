@@ -9,7 +9,10 @@ import { isAbsolute, join } from "node:path";
 import { parse as parseYaml } from "yaml";
 
 import { gsdHome } from "./gsd-home.js";
-import { gsdRoot } from "./paths.js";
+import { gsdRoot, withFreshGsdRoot } from "./paths.js";
+import { isProjectTrusted } from "../../shared/project-trust.js";
+import { plainText } from "../../shared/plain-text.js";
+import { userCommandEnv } from "../../shared/windows-program-lookup.js";
 
 function readPreferencesObject(path: string): Record<string, unknown> | null {
   if (!existsSync(path)) return null;
@@ -59,26 +62,36 @@ function extractHookPath(preferences: Record<string, unknown> | null): string | 
   return typeof hookPath === "string" && hookPath.trim() ? hookPath : null;
 }
 
-function resolveConfiguredHookPath(sourceDir: string): string | null {
-  const paths = [
+/**
+ * The configured hook for worktrees of `sourceDir`. It needs a yes for the project
+ * when the project names it, or when it is a path inside the project.
+ */
+export function configuredWorktreeHook(sourceDir: string): { path: string; needsTrust: boolean } | null {
+  const own = [
     join(homedir(), ".pi", "agent", "gsd-preferences.md"),
     join(gsdHome(), "preferences.md"),
     join(gsdHome(), "PREFERENCES.md"),
+  ];
+  const project = [
     join(gsdRoot(sourceDir), "preferences.md"),
     join(gsdRoot(sourceDir), "PREFERENCES.md"),
-  ];
+  ].filter((path) => !own.includes(path));
 
-  let hookPath: string | null = null;
-  for (const path of paths) {
-    hookPath = extractHookPath(readPreferencesObject(path)) ?? hookPath;
+  let hook: { path: string; needsTrust: boolean } | null = null;
+  for (const path of [...own, ...project]) {
+    const hookPath = extractHookPath(readPreferencesObject(path));
+    if (hookPath) hook = { path: hookPath, needsTrust: project.includes(path) || !isAbsolute(hookPath) };
   }
-  return hookPath;
+  return hook;
 }
+
+/** `skipped`: the project has no yes, so the worktree is used without the hook. */
+export type WorktreeHookProblem = { kind: "skipped" | "failed"; message: string };
 
 /**
  * Run the user-configured post-create hook script after worktree creation.
  * The script receives SOURCE_DIR and WORKTREE_DIR as environment variables.
- * Failure is non-fatal -- returns the error message or null on success.
+ * Returns null on success and when no hook is configured.
  *
  * Reads git.worktree_post_create from effective global/project preferences
  * unless hookPath is provided directly.
@@ -87,15 +100,21 @@ export function runWorktreePostCreateHook(
   sourceDir: string,
   worktreeDir: string,
   hookPath?: string,
-): string | null {
-  if (hookPath === undefined) {
-    hookPath = resolveConfiguredHookPath(sourceDir) ?? undefined;
+): WorktreeHookProblem | null {
+  const hook = hookPath === undefined
+    ? configuredWorktreeHook(sourceDir)
+    : { path: hookPath, needsTrust: !isAbsolute(hookPath) };
+  if (!hook?.path) return null;
+  if (hook.needsTrust && !withFreshGsdRoot(() => isProjectTrusted(sourceDir))) {
+    return {
+      kind: "skipped",
+      message: `Worktree post-create hook skipped: ${plainText(sourceDir)} is not trusted. To run it, type /trust in gsd there.`,
+    };
   }
-  if (!hookPath) return null;
 
-  let resolved = isAbsolute(hookPath) ? hookPath : join(sourceDir, hookPath);
+  let resolved = isAbsolute(hook.path) ? hook.path : join(sourceDir, hook.path);
   if (!existsSync(resolved)) {
-    return `Worktree post-create hook not found: ${resolved}`;
+    return { kind: "failed", message: `Worktree post-create hook not found: ${resolved}` };
   }
   if (process.platform === "win32") {
     try {
@@ -110,7 +129,7 @@ export function runWorktreePostCreateHook(
     execFileSync(resolved, [], {
       cwd: worktreeDir,
       env: {
-        ...process.env,
+        ...userCommandEnv(),
         SOURCE_DIR: sourceDir,
         WORKTREE_DIR: worktreeDir,
       },
@@ -122,6 +141,6 @@ export function runWorktreePostCreateHook(
     return null;
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    return `Worktree post-create hook failed: ${msg}`;
+    return { kind: "failed", message: `Worktree post-create hook failed: ${msg}` };
   }
 }

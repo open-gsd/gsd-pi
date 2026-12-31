@@ -14,6 +14,7 @@ import { GIT_NO_PROMPT_ENV } from "./git-constants.js";
 import { getErrorMessage } from "./error-utils.js";
 import { isInfrastructureError } from "./auto/infra-errors.js";
 import { debugCount } from "./debug-logger.js";
+import { userCommandEnv } from "../../shared/windows-program-lookup.js";
 
 // Issue #453: keep auto-mode bookkeeping on the stable git CLI path unless a
 // caller explicitly opts into the native helper.
@@ -1083,6 +1084,7 @@ export function nativeCheckoutBranch(basePath: string, branch: string): void {
     cwd: basePath,
     stdio: ["ignore", "pipe", "pipe"],
     encoding: "utf-8",
+    env: userCommandEnv(),
   });
 }
 
@@ -1249,7 +1251,7 @@ export function nativeResetHard(basePath: string): void {
     native.gitResetHard(basePath);
     return;
   }
-  execFileSync("git", ["reset", "--hard", "HEAD"], { cwd: basePath, stdio: "pipe" });
+  execFileSync("git", ["reset", "--hard", "HEAD"], { cwd: basePath, env: userCommandEnv(), stdio: "pipe" });
 }
 
 /**

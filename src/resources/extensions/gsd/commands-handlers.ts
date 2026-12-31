@@ -29,9 +29,12 @@ import { isAutoActive } from "./auto.js";
 import { MILESTONE_ID_RE } from "./milestone-ids.js";
 import { currentDirectoryRoot, projectRoot } from "./commands/context.js";
 import { loadPrompt } from "./prompt-loader.js";
+import { commandsTrust } from "../../shared/project-trust.js";
+import type { SlowCheckOptions } from "./doctor-environment.js";
 import { buildClaudeRuntimeFloorAdvisory } from "../../shared/claude-runtime-floor.js";
 import { reconcileGsdBrowserPathAfterInstall } from "../../shared/gsd-browser-path-sync.js";
-import { isPnpmInstall } from "../../shared/package-manager-detection.js";
+import { isPnpmInstall, runInstallCommand } from "../../shared/package-manager-detection.js";
+import { buildProgramInvocation } from "../../shared/windows-program-lookup.js";
 import {
   buildDoctorHealIssuePayload,
   buildDoctorHealSummary,
@@ -280,12 +283,22 @@ export async function handleDoctor(args: string, ctx: ExtensionCommandContext, p
     const { assertWorkflowAuthorityNotLost } = await import("./db-workspace.js");
     assertWorkflowAuthorityNotLost(projectRoot());
   }
+  // In a terminal the user can give the yes here. Otherwise the report says that the check did not run.
+  let slowChecks: SlowCheckOptions["slowChecks"];
+  if ((includeBuild || includeTests) && ctx.isLocalInteractiveDesktop && commandsTrust(projectRoot())?.source === "undecided") {
+    const { askedChecks } = await import("./doctor-environment.js");
+    const { allowProjectCommands } = await import("./project-commands-start.js");
+    slowChecks = askedChecks(projectRoot(), { includeBuild, includeTests });
+    const found = { commands: slowChecks.flatMap(({ command }) => command ?? []), unreadable: false };
+    if (found.commands.length > 0) await allowProjectCommands(ctx, projectRoot(), { found, who: "The doctor" });
+  }
   const report = await runGSDDoctor(projectRoot(), {
     fix: repairs || dryRun,
     dryRun,
     scope: effectiveScope,
     includeBuild,
     includeTests,
+    slowChecks,
     importFileOverrides: true,
   });
 
@@ -635,6 +648,10 @@ Examples:
     return;
   }
 
+  const { allowProjectCommands } = await import("./project-commands-start.js");
+  // The hook works in this folder. GSD finds the project of its commands from it.
+  if (!await allowProjectCommands(ctx, basePath, { who: "The hook" })) return;
+
   // Trigger the hook manually
   const hookUnit = triggerHookManually(hookName, unitType, unitId, basePath);
   if (!hookUnit) {
@@ -691,7 +708,9 @@ function resolveGsdBrowserPathVersionForCommand(env: NodeJS.ProcessEnv = process
   const explicit = env.GSD_BROWSER_PATH_VERSION?.trim();
   if (explicit) return explicit.match(/\b(\d+\.\d+\.\d+)\b/)?.[1] ?? null;
   try {
-    const out = execFileSync("gsd-browser", ["--version"], {
+    const { command, args, ...options } = buildProgramInvocation("gsd-browser", ["--version"], process.platform, { env });
+    const out = execFileSync(command, args, {
+      ...options,
       encoding: "utf-8",
       env,
       stdio: ["ignore", "pipe", "ignore"],
@@ -704,8 +723,6 @@ function resolveGsdBrowserPathVersionForCommand(env: NodeJS.ProcessEnv = process
 }
 
 export async function handleUpdate(ctx: ExtensionCommandContext, args = ""): Promise<void> {
-  const { execSync } = await import("node:child_process");
-
   const target = args.trim();
   if (target === "--models") {
     ctx.ui.notify(
@@ -752,9 +769,7 @@ export async function handleUpdate(ctx: ExtensionCommandContext, args = ""): Pro
 
   const installCmd = resolveInstallCommand(`${NPM_PACKAGE}@latest`);
   try {
-    execSync(installCmd, {
-      stdio: ["ignore", "pipe", "ignore"],
-    });
+    runInstallCommand(installCmd, ["ignore", "pipe", "ignore"]);
     let reconcile: ReturnType<typeof reconcileGsdBrowserPathAfterInstall> | null = null;
     if (browserUpdate) {
       try {

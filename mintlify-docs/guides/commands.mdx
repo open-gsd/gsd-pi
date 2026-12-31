@@ -118,6 +118,8 @@ See the [authoritative lifecycle safety contract](https://github.com/open-gsd/gs
 | `/gsd workflow pause` | Pause custom workflow auto-mode |
 | `/gsd workflow resume` | Resume paused custom workflow auto-mode |
 
+Workflow files of a project need the project's yes. Without it, `/gsd workflow` and `/gsd start` use the workflows of GSD and your own.
+
 ## Extensions
 
 | Command | Description |
@@ -187,8 +189,10 @@ gsd headless query        # JSON snapshot without a model session
 gsd headless recover      # review the Preview, then copy the full approval command
 gsd headless --timeout 3600000 auto  # one hour per attempt
 gsd auto --thinking medium           # auto shorthand with thinking override
-gsd headless new-milestone --context brief.md --auto
+gsd --approve headless new-milestone --context brief.md --auto
 ```
+
+Auto mode needs your yes for the commands of the project: save it with `/trust` in a terminal, or put `--approve` before `headless` for one run. `--approve` is a yes for the whole project for this run, with its settings and extensions. A new, empty folder can start without one. A folder that already holds the brief is not empty.
 
 | Flag | Description |
 |------|-------------|

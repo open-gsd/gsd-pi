@@ -242,7 +242,8 @@ export async function handleResumeSession(host: InteractiveModeDelegateHost, ses
 		host.clearBlockingError();
 
 		// Switch session via AgentSession (emits extension session events)
-		await host.session.switchSession(sessionPath);
+		// Refused: an extension has said why. The session stays as it is.
+		if (!(await host.session.switchSession(sessionPath))) return;
 
 		// Clear and re-render the chat
 		host.chatContainer.clear();

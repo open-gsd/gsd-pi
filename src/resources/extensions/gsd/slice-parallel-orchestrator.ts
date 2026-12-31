@@ -48,8 +48,10 @@ import {
 import { hasFileConflict } from "./slice-parallel-conflict.js";
 import { terminateProcessTree } from "@gsd/pi-coding-agent";
 import { getErrorMessage } from "./error-utils.js";
-import { logWarning } from "./workflow-logger.js";
+import { logWarning, logWarningOnce } from "./workflow-logger.js";
+import { reportWorkerProjectNotice, workerRefusal } from "./worker-project-notice.js";
 import { selectConflictFreeBatch } from "./uok/execution-graph.js";
+import { projectTrustChildArgs } from "../../shared/project-trust.js";
 
 // ─── Types ─────────────────────────────────────────────────────────────────
 
@@ -65,6 +67,8 @@ export interface SliceWorkerInfo {
   state: "running" | "stopped" | "error";
   completedUnits: number;
   cost: number;
+  /** Why the worker did not start: the project has no yes for its commands. */
+  reason?: string;
   cleanup?: () => void;
 }
 
@@ -201,10 +205,11 @@ function createSliceWorktree(basePath: string, milestoneId: string, sliceId: str
     });
   }
 
-  const hookError = runWorktreePostCreateHook(basePath, wtPath);
-  if (hookError) {
-    throw new Error(`slice worktree post-create hook failed (${wtName}): ${hookError}`);
+  const hookProblem = runWorktreePostCreateHook(basePath, wtPath);
+  if (hookProblem?.kind === "failed") {
+    throw new Error(`slice worktree post-create hook failed (${wtName}): ${hookProblem.message}`);
   }
+  if (hookProblem) logWarningOnce("parallel", hookProblem.message);
   syncGsdStateToWorktreeByScope(
     scopeMilestone(createWorkspace(basePath), milestoneId),
     scopeMilestone(createWorkspace(wtPath), milestoneId),
@@ -583,7 +588,7 @@ export async function startSliceParallel(
       if (spawned && await waitForStartupGrace(worker.pid, 1200)) {
         started.push(slice.id);
       } else {
-        errors.push({ sid: slice.id, error: "Worker failed startup gate" });
+        errors.push({ sid: slice.id, error: worker.reason ?? "Worker failed startup gate" });
         sliceState.workers.delete(slice.id);
         try {
           removeSliceWorktree(basePath, wtName);
@@ -608,7 +613,7 @@ export async function startSliceParallel(
     const worker = sliceState.workers.get(sid);
     if (worker && isWorkerPidAlive(worker.pid)) continue;
     started.splice(i, 1);
-    errors.push({ sid, error: "Worker exited immediately after spawn" });
+    errors.push({ sid, error: worker?.reason ?? "Worker exited immediately after spawn" });
     sliceState.workers.delete(sid);
     const wtName = `${milestoneId}-${sid}`;
     try {
@@ -789,7 +794,7 @@ function spawnSliceWorker(
 
   let child: ChildProcess;
   try {
-    child = spawn(process.execPath, [binPath, ...SLICE_WORKER_AUTO_ARGS], {
+    child = spawn(process.execPath, [binPath, ...projectTrustChildArgs(worker.worktreePath), ...SLICE_WORKER_AUTO_ARGS], {
       cwd: worker.worktreePath,
       env: _buildSliceWorkerEnvForTest(basePath, milestoneId, sliceId, worker.workerToken),
       stdio: ["ignore", "pipe", "pipe"],
@@ -824,17 +829,20 @@ function spawnSliceWorker(
   // ── NDJSON stdout monitoring ────────────────────────────────────────
   if (child.stdout) {
     let stdoutBuffer = "";
+    const reportNotice = reportWorkerProjectNotice(basePath);
     child.stdout.on("data", (data: Buffer) => {
       stdoutBuffer += data.toString();
       const lines = stdoutBuffer.split("\n");
       stdoutBuffer = lines.pop() || "";
       for (const line of lines) {
         processSliceWorkerLine(basePath, milestoneId, sliceId, line);
+        reportNotice(line);
       }
     });
     child.stdout.on("close", () => {
       if (stdoutBuffer.trim()) {
         processSliceWorkerLine(basePath, milestoneId, sliceId, stdoutBuffer);
+        reportNotice(stdoutBuffer);
       }
     });
   }
@@ -895,6 +903,7 @@ function spawnSliceWorker(
       lastHeartbeat: Date.now(),
       startedAt: w.startedAt,
       worktreePath: w.worktreePath,
+      ...(w.reason ? { reason: w.reason } : {}),
     });
 
     // Persist worker terminal state for crash recovery.
@@ -927,8 +936,9 @@ function processSliceWorkerLine(
   }
 
   const type = String(event.type ?? "");
+  const worker = sliceState.workers.get(sliceId);
+  if (worker) worker.reason = workerRefusal(sliceId, event) ?? worker.reason;
   if (type === "message_end") {
-    const worker = sliceState.workers.get(sliceId);
     if (worker) {
       const usage = event.usage as Record<string, unknown> | undefined;
       if (usage?.cost && typeof usage.cost === "number") {

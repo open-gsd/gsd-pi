@@ -60,7 +60,7 @@ importers:
         specifier: 2.2.1
         version: 2.2.1
       '@modelcontextprotocol/sdk':
-        specifier: ^1.27.1
+        specifier: ^1.32.0
         version: 1.32.0(@cfworker/json-schema@4.1.1)(zod@4.6.7)
       '@opengsd/gsd-browser':
         specifier: 0.2.4

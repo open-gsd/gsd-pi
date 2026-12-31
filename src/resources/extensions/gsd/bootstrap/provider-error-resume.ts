@@ -18,7 +18,7 @@ export interface ProviderErrorResumeDeps {
     base: string,
     verboseMode: boolean,
     options?: { step?: boolean },
-  ): Promise<void>;
+  ): Promise<boolean>;
 }
 
 const defaultDeps: ProviderErrorResumeDeps = {
@@ -31,7 +31,7 @@ export async function resumeAutoAfterProviderDelay(
   pi: ExtensionAPI,
   ctx: ExtensionContext,
   deps: ProviderErrorResumeDeps = defaultDeps,
-): Promise<"resumed" | "already-active" | "not-paused" | "missing-base"> {
+): Promise<"resumed" | "refused" | "already-active" | "not-paused" | "missing-base"> {
   const snapshot = deps.getSnapshot();
 
   if (snapshot.active) return "already-active";
@@ -50,12 +50,13 @@ export async function resumeAutoAfterProviderDelay(
   // auto-resume limit cannot be reset into an infinite pause/resume loop.
   deps.resetTransientRetryState();
 
-  await deps.startAuto(
+  // A start that is refused tells the user why.
+  const accepted = await deps.startAuto(
     ctx as ExtensionCommandContext,
     pi,
     snapshot.basePath,
     false,
     { step: snapshot.stepMode },
   );
-  return "resumed";
+  return accepted ? "resumed" : "refused";
 }

@@ -124,6 +124,8 @@ function applyExtensionFlagValues(
  * Create cwd-bound runtime services.
  *
  * Returns services plus diagnostics. It does not create an AgentSession.
+ * Without `settingsManager` the project counts as not trusted, as in
+ * `createAgentSession()`.
  */
 export async function createAgentSessionServices(
 	options: CreateAgentSessionServicesOptions,
@@ -131,7 +133,7 @@ export async function createAgentSessionServices(
 	const cwd = resolvePath(options.cwd);
 	const agentDir = options.agentDir ? resolvePath(options.agentDir) : getAgentDir();
 	const authStorage = options.authStorage ?? AuthStorage.create(join(agentDir, "auth.json"));
-	const settingsManager = options.settingsManager ?? SettingsManager.create(cwd, agentDir);
+	const settingsManager = options.settingsManager ?? SettingsManager.create(cwd, agentDir, { projectTrusted: false });
 	const modelRegistry =
 		options.modelRegistry ?? (await ModelRegistry.create(authStorage, join(agentDir, "models.json")));
 	const resourceLoader = new DefaultResourceLoader({

@@ -35,10 +35,12 @@ gsd headless [flags] [command] [args...]
 ### 1. Create + Execute a Milestone (end-to-end)
 
 ```bash
-gsd headless new-milestone --context spec.md --auto
+gsd --approve headless new-milestone --context brief.md --auto
 ```
 
-Reads spec, bootstraps `.gsd/`, creates milestone, then chains into auto-mode executing all phases (discuss → research → plan → execute → summarize → complete).
+`--approve` is a yes for the whole project for this run, with its settings and extensions. A folder that already holds the brief is not a new, empty folder, so without a yes the run stops with exit code 10. Put the flag before `headless`, and use it only for a project that the user trusts.
+
+Reads the brief, bootstraps `.gsd/`, creates milestone, then chains into auto-mode executing all phases (discuss → research → plan → execute → summarize → complete).
 
 Extra flags for `new-milestone`: `--context <path>` (use `-` for stdin), `--context-text <text>`, `--auto`.
 
@@ -48,7 +50,7 @@ Extra flags for `new-milestone`: `--context <path>` (use `-` for stdin), `--cont
 gsd headless auto
 ```
 
-Default command. Loops through all pending units until milestone complete or blocked.
+Default command. Loops through all pending units until milestone complete or blocked. `auto` and `next` also need the yes: `gsd --approve headless auto`, or a yes that the user saved with `/trust` in a terminal.
 
 ### 3. Run One Unit
 

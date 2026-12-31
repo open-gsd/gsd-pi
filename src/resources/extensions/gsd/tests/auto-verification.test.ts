@@ -1,16 +1,18 @@
 import assert from "node:assert/strict";
-import test from "node:test";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import test, { type TestContext } from "node:test";
+import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { delimiter, join } from "node:path";
 import {
 	_resolveVerificationTimeoutMsForTest,
 	_routeHostTechnicalFailureForTest,
 	runPostUnitVerification,
 } from "../auto-verification.ts";
+import { PROJECT_YES_REFUSAL } from "@opengsd/contracts";
 import { DEFAULT_COMMAND_TIMEOUT_MS } from "../constants.ts";
 import { closeDatabase, insertMilestone, insertSlice, insertTask, openDatabase } from "../gsd-db.ts";
 import { describeHostVerificationRationale } from "../verification-verdict.ts";
-import { cleanup, makeTempRepo } from "./test-utils.ts";
+import { cleanup, makeTempDir, makeTempRepo } from "./test-utils.ts";
+import { startBesideOtherProject } from "./helpers/two-projects.ts";
 import { usedUnitBudget, useUnitBudget } from "./helpers/unit-budgets.ts";
 
 function createVerificationContext(currentUnit: { type: string; id: string } | null) {
@@ -506,4 +508,93 @@ test("host verification resolves project preferences from the session basePath (
 	assert.equal(gateCwd, join(base, "child"), "the gate must run in the repository resolved from session basePath preferences");
 	assert.equal(recordedVerdict, true, "the passing gate must be recorded as the technical verdict");
 	assert.equal(session.pendingVerificationRetry, null);
+});
+
+/**
+ * The check after a task when auto mode works in a worktree of another project than that of the start, which has the
+ * yes. `ran` tells whether the command or npm ran, `messages` is what the user sees.
+ */
+async function verifyInOtherWorktree(t: TestContext, { verify, repositories = [], change }: { verify?: string; repositories?: string[]; change?: true }) {
+	const base = realpathSync.native(makeTempDir("gsd-verify-other-"));
+	const variables = ["GSD_HOME", "GSD_CODING_AGENT_DIR", "PATH"];
+	const before = variables.map((name) => [name, process.env[name]] as const);
+	t.after(() => {
+		closeDatabase();
+		for (const [name, value] of before) {
+			if (value === undefined) delete process.env[name];
+			else process.env[name] = value;
+		}
+		cleanup(base);
+	});
+	Object.assign(process.env, { GSD_HOME: join(base, "home"), GSD_CODING_AGENT_DIR: join(base, "home", "agent") });
+	const marker = join(base, "marker");
+	const mark = `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "ran");\n`;
+	const { own, other, worktree } = startBesideOtherProject(t, base, {
+		"mark.cjs": mark,
+		"package.json": "{}\n",
+		...Object.fromEntries(repositories.map((name) => [`${name}/mark.cjs`, mark])),
+	});
+	// GSD reads the preferences of the project that the variable names.
+	writeFileSync(join(own, ".gsd", "PREFERENCES.md"), [
+		"---", "version: 1",
+		...(repositories.length ? ["workspace:", "  mode: parent", "  repositories:", ...repositories.flatMap((name) => [`    ${name}:`, `      path: ./${name}`])] : []),
+		"---", "",
+	].join("\n"));
+	if (change) {
+		writeFileSync(join(worktree, "package.json"), '{ "dependencies": {} }\n');
+		mkdirSync(join(base, "bin"));
+		writeFileSync(join(base, "bin", "npm"), `#!/bin/sh\necho ran > '${marker}'\necho '{}'\n`, { mode: 0o755 });
+		process.env.PATH = join(base, "bin") + delimiter + process.env.PATH;
+	}
+	openDatabase(":memory:");
+	insertMilestone({ id: "M001", title: "M", status: "active" });
+	insertSlice({ id: "S01", milestoneId: "M001", title: "S", status: "active" });
+	insertTask({
+		id: "T01", sliceId: "S01", milestoneId: "M001", title: "Task", status: "active",
+		planning: { ...(verify ? { verify } : {}), ...(repositories.length ? { targetRepositories: repositories } : {}) },
+	});
+	const session = {
+		basePath: worktree,
+		canonicalProjectRoot: own,
+		currentUnit: { type: "execute-task", id: "M001/S01/T01" },
+		lastTaskRecoveryAbortId: null,
+		pendingVerificationRetry: null,
+		unclaimedUnitBudgets: new Map<string, number>(),
+	};
+	useUnitBudget(session, "execute-task", "M001/S01/T01", 1);
+	const messages: string[] = [];
+	let recorded = false;
+	const result = await runPostUnitVerification({
+		s: session,
+		ctx: { ui: { notify: (message: string) => messages.push(message) } },
+		pi: {},
+		taskAuthority: {
+			readLatestTaskAttempt: () => ({ attemptId: "attempt-1", resultId: "result-1", state: "settled", outcome: "succeeded", nextStage: "verify" }),
+			readTaskTechnicalVerdict: () => null,
+			recordTaskTechnicalVerdict: () => {
+				recorded = true;
+				return { verdictId: "verdict-1", evidenceId: "evidence-1" };
+			},
+			invalidateTaskTechnicalPass: () => { throw new Error("must not invalidate"); },
+			routeTaskFailure: () => ({ action: "retry", status: "applied", resumeAuthorized: false }),
+		},
+	} as never, async () => {});
+	return { result, recorded, ran: existsSync(marker), messages, refusal: `${PROJECT_YES_REFUSAL} Folder: ${other}. ` };
+}
+
+for (const [title, repositories] of [["one folder", []], ["two repositories", ["one", "two"]]] as const) {
+	test(`the check after a task in a worktree of another project does not run (${title})`, async (t) => {
+		const { result, recorded, ran, messages, refusal } = await verifyInOtherWorktree(t, { verify: "node mark.cjs", repositories: [...repositories] });
+		assert.equal(ran, false, "no command runs");
+		assert.equal(result, "pause");
+		assert.equal(recorded, false);
+		assert.equal(messages.length, 1, messages.join("\n"));
+		assert.ok(messages[0].startsWith(refusal), messages[0]);
+	});
+}
+
+test("npm audit does not start in a worktree of another project", { skip: process.platform === "win32" && "npm is a shell script here" }, async (t) => {
+	const { ran, recorded } = await verifyInOtherWorktree(t, { change: true });
+	assert.equal(recorded, true, "the check after the task ends");
+	assert.equal(ran, false, "npm does not run");
 });

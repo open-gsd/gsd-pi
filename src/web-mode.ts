@@ -470,11 +470,12 @@ function buildSpawnSpec(
   port: number,
   platform: NodeJS.Platform,
   execPath: string,
+  trustArgs: string[],
 ): { command: string; args: string[]; cwd: string } {
   if (resolution.kind === 'packaged-standalone') {
     return {
       command: execPath,
-      args: [resolution.entryPath],
+      args: [resolution.entryPath, ...trustArgs],
       cwd: resolution.hostRoot,
     }
   }
@@ -727,6 +728,31 @@ export async function launchWebMode(
     return failure
   }
 
+  // Only an answer of this run goes to the host, also when it was for the current
+  // folder and the host opens another one: then a no still counts. A saved no must
+  // not stay in the host after the user changed it; its sessions read it themselves.
+  const { projectTrust, projectTrustChildArgs } = await import('./resources/shared/project-trust.js')
+  const hasRunFlag = [options.cwd, process.cwd()].some((folder) => projectTrust(folder)?.source === 'run')
+  const trustArgs = hasRunFlag ? projectTrustChildArgs(options.cwd) : []
+  if (resolution.kind === 'source-dev' && trustArgs.length > 0) {
+    // `next dev` rejects unknown options, so the flag would be lost.
+    const failure: WebModeLaunchFailure = {
+      mode: 'web',
+      ok: false,
+      cwd: options.cwd,
+      projectSessionsDir: options.projectSessionsDir,
+      host,
+      port: null,
+      url: null,
+      hostKind: resolution.kind,
+      hostPath: resolution.entryPath,
+      hostRoot: resolution.hostRoot,
+      failureReason: '--approve and --no-approve do not work with the development web host. Build the web host first: pnpm run build:web-host',
+    }
+    emitLaunchStatus(stderr, failure)
+    return failure
+  }
+
   // Kill any stale server instance for this project before reserving a port.
   // This prevents EADDRINUSE when the previous `gsd --web` was terminated
   // without a clean shutdown (e.g. terminal closed, crash).
@@ -790,6 +816,7 @@ export async function launchWebMode(
     port,
     deps.platform ?? process.platform,
     deps.execPath ?? process.execPath,
+    trustArgs,
   )
 
   stderr.write(`[gsd] Launching web host on port ${port}…\n`)

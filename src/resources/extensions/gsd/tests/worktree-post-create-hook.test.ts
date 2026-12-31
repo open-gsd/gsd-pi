@@ -10,10 +10,19 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, rmSync, existsSync, writeFileSync, readFileSync, chmodSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
+import { answerProjectTrust, decideProjectTrust } from "../../../shared/project-trust.ts";
+import { gsdRoot } from "../paths.ts";
 import { runWorktreePostCreateHook } from "../worktree-post-create-hook.ts";
+
+/** The user's answer for the project of `folder`, for this process. */
+function answer(folder: string, trusted: boolean): void {
+  const { root } = decideProjectTrust({ folder, agentDir: join(folder, "no-agent-folder") });
+  assert.ok(answerProjectTrust({ folder, shownRoot: root, trusted }));
+}
 
 function makeTmpDir(): string {
   return mkdtempSync(join(tmpdir(), "gsd-wt-hook-test-"));
@@ -82,6 +91,7 @@ test("reads git.worktree_post_create from project preferences without loading au
       `require("fs").writeFileSync(require("path").join(process.env.WORKTREE_DIR, "configured-hook-ran"), "ok");`,
     );
 
+    answer(src, true);
     const result = runWorktreePostCreateHook(src, wt);
 
     assert.equal(result, null);
@@ -131,6 +141,7 @@ test("prefers canonical project PREFERENCES.md over legacy lowercase preferences
       `require("fs").writeFileSync(require("path").join(process.env.WORKTREE_DIR, "configured-hook-ran"), "legacy");`,
     );
 
+    answer(src, true);
     const result = runWorktreePostCreateHook(src, wt);
 
     assert.equal(result, null);
@@ -182,6 +193,7 @@ test("prefers canonical global PREFERENCES.md over legacy lowercase preferences.
       `require("fs").writeFileSync(require("path").join(process.env.WORKTREE_DIR, "configured-hook-ran"), "legacy");`,
     );
 
+    answer(src, true);
     const result = runWorktreePostCreateHook(src, wt);
 
     assert.equal(result, null);
@@ -198,9 +210,10 @@ test("returns error when hook script does not exist", () => {
   const src = makeTmpDir();
   const wt = makeTmpDir();
   try {
+    answer(src, true);
     const result = runWorktreePostCreateHook(src, wt, ".gsd/hooks/nonexistent");
-    assert.ok(result !== null, "should return error string");
-    assert.ok(result!.includes("not found"), "error should mention 'not found'");
+    assert.equal(result?.kind, "failed");
+    assert.match(result!.message, /not found/);
   } finally {
     rmSync(src, { recursive: true, force: true });
     rmSync(wt, { recursive: true, force: true });
@@ -222,6 +235,7 @@ test("executes hook script with correct SOURCE_DIR and WORKTREE_DIR env vars", (
     ].join("\n");
     writeNodeHookScript(hookFile, code);
 
+    answer(src, true);
     const result = runWorktreePostCreateHook(src, wt, hookPath(".gsd/hooks/post-create"));
     assert.equal(result, null, "should succeed");
 
@@ -246,9 +260,10 @@ test("returns error message when hook script fails", () => {
     const hookFile = hookPath(join(hooksDir, "failing-hook"));
     writeNodeHookScript(hookFile, `process.exit(1);`);
 
+    answer(src, true);
     const result = runWorktreePostCreateHook(src, wt, hookPath(".gsd/hooks/failing-hook"));
-    assert.ok(result !== null, "should return error string");
-    assert.ok(result!.includes("hook failed"), "error should mention 'hook failed'");
+    assert.equal(result?.kind, "failed");
+    assert.match(result!.message, /hook failed/);
   } finally {
     rmSync(src, { recursive: true, force: true });
     rmSync(wt, { recursive: true, force: true });
@@ -302,4 +317,70 @@ test("hook can copy files from source to worktree", () => {
     rmSync(src, { recursive: true, force: true });
     rmSync(wt, { recursive: true, force: true });
   }
+});
+
+// ─── The user's yes for the project ─────────────────────────────────────────
+
+for (const [title, where, absolute, needsYes] of [
+  ["a hook that the project names", "project", false, true],
+  ["an absolute hook that the project names", "project", true, true],
+  ["a relative hook that the user names", "user", false, true],
+  ["an absolute hook that the user names", "user", true, false],
+] as const) {
+  test(`${title} ${needsYes ? "needs a yes for the project" : "runs without a yes"}`, (t) => {
+    const src = makeTmpDir();
+    const wt = makeTmpDir();
+    const previousGsdHome = process.env.GSD_HOME;
+    t.after(() => {
+      if (previousGsdHome === undefined) delete process.env.GSD_HOME;
+      else process.env.GSD_HOME = previousGsdHome;
+      rmSync(src, { recursive: true, force: true });
+      rmSync(wt, { recursive: true, force: true });
+    });
+    const home = join(src, "gsd-home");
+    process.env.GSD_HOME = home;
+    mkdirSync(home);
+    mkdirSync(join(src, ".gsd"));
+    const name = hookPath("example-hook");
+    writeNodeHookScript(
+      join(src, name),
+      `require("fs").writeFileSync(require("path").join(process.env.WORKTREE_DIR, "ran"), "");`,
+    );
+    writeFileSync(
+      join(where === "project" ? join(src, ".gsd") : home, "PREFERENCES.md"),
+      `---\ngit:\n  worktree_post_create: ${JSON.stringify(absolute ? join(src, name) : name)}\n---\n`,
+    );
+
+    const undecided = runWorktreePostCreateHook(src, wt);
+    assert.equal(undecided?.kind, needsYes ? "skipped" : undefined);
+    assert.equal(existsSync(join(wt, "ran")), !needsYes);
+
+    answer(src, false);
+    assert.equal(runWorktreePostCreateHook(src, wt)?.kind, needsYes ? "skipped" : undefined);
+    assert.equal(existsSync(join(wt, "ran")), !needsYes);
+
+    answer(src, true);
+    assert.equal(runWorktreePostCreateHook(src, wt), null);
+    assert.ok(existsSync(join(wt, "ran")));
+  });
+}
+
+test("a subfolder that got its own project after its first use does not use the yes of the start", (t) => {
+  const src = makeTmpDir();
+  t.after(() => rmSync(src, { recursive: true, force: true }));
+  execFileSync("git", ["init", "-q"], { cwd: src });
+  mkdirSync(join(src, ".gsd"));
+  const part = join(src, "part");
+  mkdirSync(part);
+  const marker = join(src, "marker");
+  writeNodeHookScript(hookPath(join(part, "hook")), `require("node:fs").appendFileSync(${JSON.stringify(marker)}, "x")`);
+  const run = () => runWorktreePostCreateHook(part, src, hookPath("hook"));
+  answer(src, true);
+  assert.equal(run(), null);
+  assert.equal(readFileSync(marker, "utf8"), "x");
+  const root = gsdRoot(part);
+  mkdirSync(join(part, ".gsd"));
+  assert.equal(run()?.kind, "skipped");
+  assert.equal(readFileSync(marker, "utf8"), "x");
+  assert.equal(gsdRoot(part), root, "the state of the running session stays where it is");
 });

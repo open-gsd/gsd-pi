@@ -10,6 +10,7 @@ import { UnknownLegacyStatusError, adoptionLifecycleStatus } from "../status-gua
 import { readSlice, readTask } from "../db/lifecycle-read.js";
 import { isNonEmptyString, validateStringArray } from "../validation.js";
 import { normalizeVerifyCommandForVenv } from "../python-resolver.js";
+import { verificationShellKind } from "../verification-gate.js";
 import { loadEffectiveGSDPreferences } from "../preferences.js";
 import {
   createRepositoryRegistryFromPreferences,
@@ -110,7 +111,7 @@ export async function handleReplanTask(
   let params: ReplanTaskParams;
   try {
     params = validateParams(rawParams);
-    params = { ...params, verify: normalizeVerifyCommandForVenv(params.verify, basePath) };
+    params = { ...params, verify: normalizeVerifyCommandForVenv(params.verify, basePath, verificationShellKind) };
   } catch (err) {
     return { error: `validation failed: ${(err as Error).message}` };
   }

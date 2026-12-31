@@ -3,12 +3,14 @@
  * GSD-specific probes (Ollama, preferences) are applied via optional afterLoad hook.
  */
 
-import type { DefaultResourceLoader, ModelRegistry } from "@gsd/pi-coding-agent";
+import type { DefaultResourceLoader, ModelRegistry, SettingsManager } from "@gsd/pi-coding-agent";
 
 export interface PrepareModelRegistryOptions {
 	agentDir: string;
 	cwd?: string;
 	additionalExtensionPaths?: string[];
+	/** Settings of `cwd`. They also say if project extensions may load. */
+	settingsManager?: SettingsManager;
 	/** GSD root hooks: deferred provider probes, disabled-provider preferences, etc. */
 	afterLoad?: (modelRegistry: ModelRegistry) => Promise<void>;
 }
@@ -36,6 +38,7 @@ export async function prepareModelRegistryForListing(
 		agentDir: options.agentDir,
 		cwd: options.cwd ?? process.cwd(),
 		additionalExtensionPaths: options.additionalExtensionPaths,
+		settingsManager: options.settingsManager,
 	});
 	await loader.reload();
 	flushPendingProviderRegistrations(loader, modelRegistry);

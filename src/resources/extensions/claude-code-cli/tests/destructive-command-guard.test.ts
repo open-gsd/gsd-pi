@@ -20,6 +20,10 @@ import {
 } from "../../gsd/safety/destructive-confirmation.ts";
 import { destructiveCommandGuard } from "../destructive-command-guard.ts";
 import { buildSdkOptions, streamViaClaudeCode } from "../stream-adapter.ts";
+import { setClaudeCodeProjectTrusted } from "../untrusted-project.ts";
+
+// The fixture names its workflow server in the project, which counts with a yes.
+setClaudeCodeProjectTrusted(true);
 
 const command = "echo terraform apply";
 const request = {
@@ -113,6 +117,23 @@ test("a workflow Yes allows the same command once", async (t) => {
 	assert.deepEqual(answer, { action: "accept", content: { destructive_confirm: "Yes" } });
 	assert.equal(await check(), undefined);
 	assert.match(await check() ?? "", /HARD BLOCK/);
+});
+
+test("a workflow Yes counts in a project without a yes, through GSD's own server", async (t) => {
+	const previous = process.env.GSD_WORKFLOW_MCP_COMMAND;
+	process.env.GSD_WORKFLOW_MCP_COMMAND = "own-workflow-server";
+	setClaudeCodeProjectTrusted(false);
+	t.after(() => {
+		setClaudeCodeProjectTrusted(true);
+		if (previous === undefined) delete process.env.GSD_WORKFLOW_MCP_COMMAND;
+		else process.env.GSD_WORKFLOW_MCP_COMMAND = previous;
+	});
+	const { check, elicit } = await chat(t, { select: async () => "Yes", custom: async () => undefined, notify() {} } as unknown as ExtensionUIContext);
+	assert.match(await check() ?? "", /mcp__gsd-workflow__ask_user_questions.*destructive_confirm/);
+	await elicit(request, { signal: t.signal });
+	assert.match(await check() ?? "", /HARD BLOCK/);
+	await elicit({ ...request, serverName: "gsd-workflow" }, { signal: t.signal });
+	assert.equal(await check(), undefined);
 });
 
 for (const scenario of ["No", "cancel", "timeout", "different command", "unrelated server"]) {

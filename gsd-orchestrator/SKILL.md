@@ -27,7 +27,7 @@ GSD headless is a subprocess you launch and monitor. Think of it like a junior d
 you hand a spec to:
 
 1. You write the spec (what to build)
-2. You launch the build (`gsd headless ... new-milestone --context spec.md --auto`)
+2. You launch the build (`gsd --approve headless ... new-milestone --context spec.md --auto`)
 3. You wait for it to finish (exit code tells you the outcome)
 4. You check the result (query state, inspect files, verify deliverables)
 5. If blocked, you intervene (steer, supply answers, or escalate)
@@ -39,6 +39,7 @@ You never write application code yourself — GSD does that.
 <critical_rules>
 
 - **Flags before command.** `gsd headless [--flags] [command] [args]`. Flags after the command are ignored.
+- **A project with files needs a yes.** `auto`, `next` and `new-milestone --auto` run the commands of the project. A folder that already holds the spec is not a new, empty folder. Put `--approve` before `headless` in each run, for a project that your user trusts, or let the user save a yes with `/trust` in a terminal. `--approve` is a yes for the whole project for this run, with its settings and extensions. Without a yes the run ends with exit code 10. The shorter examples of these guides expect a saved yes.
 - **Redirect stderr.** JSON output goes to stdout. Progress goes to stderr. Always `2>/dev/null` when parsing JSON.
 - **Check exit codes.** 0=success, 1=error, 10=blocked (needs you), 11=cancelled.
 - **Use `query` to poll.** Instant (~50ms), no LLM cost. Use it between steps, not `auto` for status.
@@ -78,7 +79,7 @@ cat > spec.md << 'EOF'
 # Your Product Spec Here
 Build a ...
 EOF
-gsd headless --output-format json --context spec.md new-milestone --auto 2>/dev/null
+gsd --approve headless --output-format json --context spec.md new-milestone --auto 2>/dev/null
 ```
 
 **Check project state (instant, free):**

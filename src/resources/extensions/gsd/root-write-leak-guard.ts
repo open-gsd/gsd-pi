@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { GSD_RUNTIME_PATTERNS } from "./gitignore.js";
+import { userCommandEnv } from "../../shared/windows-program-lookup.js";
 
 const MAX_SYNC_FINGERPRINT_BYTES = 1_500_000_000;
 const ROOT_RUNTIME_PATH_PREFIXES = Array.from(
@@ -55,6 +56,7 @@ export function captureRootDirtySnapshot(rootPath: string): RootDirtySnapshot {
   try {
     status = execFileSync("git", ["status", "--porcelain", "--untracked-files=all"], {
       cwd: rootPath,
+      env: userCommandEnv(),
       stdio: ["ignore", "pipe", "pipe"],
       encoding: "utf-8",
     });

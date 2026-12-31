@@ -17,6 +17,8 @@ GSD checks these directories in order. If two skills have the same name, the fir
 | `~/.agents/skills/` | User | Skills shared across compatible agents |
 | `~/.claude/skills/` | User | Personal Claude Code skills |
 
+GSD uses the project locations only when you [trust the project](./configuration.md#project-trust). Otherwise a skill name in your preferences does not find a project skill, and auto mode does not pick up new ones. GSD then also ignores every skill that the preferences of the project name, by name or by path, and tells you which. Your own global preferences always count, also a path that points into the project.
+
 Only `.agents/skills/` is discovered in ancestor directories. GSD searches from the working directory up to the nearest directory containing a `.git` entry, or the filesystem root if there is none. Home directories in the table use user settings even when the session starts at home. Subagents search from their own working directory. See [Skills in child sessions](./subagents.md#skills-in-child-sessions).
 
 > **Bundled vs user skills:** GSD bundled skills are managed in `~/.gsd/agent/skills/`. Install your own shared skills into `~/.agents/skills/`, or commit project-specific skills under `.agents/skills/`.
@@ -57,6 +59,8 @@ npx skills update
 ### Onboarding Catalog
 
 During `gsd init`, GSD detects the project's tech stack and recommends relevant skill packs. For brownfield projects, detection is automatic; for greenfield projects, the user picks a tech stack. If the project is already initialized, run `gsd init` again and choose **Suggest & install skills** from the "Already Initialized" menu.
+
+GSD installs skill packs with your own npm settings. When the `.npmrc` of the project leads to another registry for the `skills` package, GSD installs nothing and asks you to check the registry. A registry for another scope does not stop it. The skills go into the project, so GSD uses them there after a [yes for the project](./configuration.md#project-trust).
 
 The curated catalog is maintained in `src/resources/extensions/gsd/skill-catalog.ts`. Each entry maps a tech stack to a skills.sh repo and specific skill names.
 

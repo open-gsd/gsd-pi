@@ -3,26 +3,25 @@
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import type { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 
-import { buildHttpTransportOpts } from "../mcp-client/auth.js";
 import {
   buildMcpChildEnv,
   collectMcpEnvWarnings,
   detectTransport,
-  getMcpServerConfig,
   GSD_MCP_PROBE_ENV,
-  resolveMcpString,
+  openHttpTransport,
   type ManagedMcpServerConfig,
 } from "../mcp-client/manager.js";
+import { httpTrustKey } from "../mcp-client/stdio-trust-store.js";
 import { mcpToolMatchesBaseName } from "./mcp-tool-name.js";
 import { getRequiredWorkflowToolsForUnit } from "./unit-tool-contracts.js";
 import {
   recordWorkflowMcpProbe,
   WORKFLOW_MCP_PROBE_TIMEOUT_MS,
 } from "./workflow-mcp-readiness-cache.js";
-import { resolveWorkflowMcpProjectRoot } from "./workflow-mcp.js";
 import { isWorkflowToolSurfaceName } from "./workflow-tool-surface.js";
+import { limitWindowsProgramSearchToPath, resolveProgramPath } from "../../shared/windows-program-lookup.js";
 
 /**
  * Stable phrase recognized as transient by auto-tool-tracking's
@@ -234,16 +233,11 @@ export async function awaitWorkflowMcpToolRegistration(input: {
     };
   };
 
-  const probe = input.probe ?? (async (serverName, root, workflowServerConfig) => {
-    reusableServerConfig ??=
-      normalizeInlineWorkflowMcpServerConfig(serverName, workflowServerConfig) ??
-      getMcpServerConfig(serverName, {
-        projectDir: resolveWorkflowMcpProjectRoot(root),
-        includeDisabled: true,
-      });
+  const probe = input.probe ?? (async (serverName, _root, workflowServerConfig) => {
+    reusableServerConfig ??= normalizeInlineWorkflowMcpServerConfig(serverName, workflowServerConfig);
 
     const config = reusableServerConfig;
-    if (!config) return { ok: false, tools: [], error: "Unknown MCP server." };
+    if (!config) return { ok: false, tools: [], error: "No MCP server configuration was given." };
     if (config.disabled) return { ok: false, tools: [], error: "MCP server is disabled." };
     if (config.transport === "unsupported") return { ok: false, tools: [], error: "MCP server transport is unsupported." };
     if (config.envWarnings.length > 0) {
@@ -255,23 +249,22 @@ export async function awaitWorkflowMcpToolRegistration(input: {
         reusableClient = new Client({ name: "gsd", version: "1.0.0" });
         let transport: StdioClientTransport | StreamableHTTPClientTransport;
         if (config.transport === "stdio") {
+          const env = {
+            ...buildMcpChildEnv(config.env),
+            [GSD_MCP_PROBE_ENV]: "1",
+          };
+          // A .cmd shim looks up `node` itself.
+          limitWindowsProgramSearchToPath(env);
           transport = new StdioClientTransport({
-            command: config.command ?? "",
+            command: resolveProgramPath(config.command ?? "", env),
             args: config.args,
-            env: {
-              ...buildMcpChildEnv(config.env),
-              [GSD_MCP_PROBE_ENV]: "1",
-            },
+            env,
             cwd: config.cwd,
             stderr: "pipe",
           });
           readReusableStderr = captureReusableStderr(transport);
         } else {
-          const resolvedUrl = resolveMcpString(config.url ?? "");
-          transport = new StreamableHTTPClientTransport(
-            new URL(resolvedUrl),
-            buildHttpTransportOpts({ headers: config.headers, oauth: config.oauth }),
-          );
+          transport = openHttpTransport(config, httpTrustKey(config, projectRoot));
         }
         reusableTransport = transport;
         await reusableClient.connect(transport, {

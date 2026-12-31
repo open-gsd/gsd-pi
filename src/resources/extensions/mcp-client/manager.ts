@@ -10,9 +10,13 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 
 import { buildHttpTransportOpts, type McpHttpAuthConfig } from "./auth.js";
 import { gsdHome } from "../gsd/gsd-home.js";
+import { trustReason } from "../../shared/project-notice.js";
+import { projectRefusal } from "../../shared/project-trust.js";
+import { hasPersistedStdioTrust, hasTrustKey, httpTrustKey, nativeRealPath, plainText, trustRequiredMessage } from "./stdio-trust-store.js";
 
 export type ManagedMcpTransport = "stdio" | "http" | "unsupported";
 export type ManagedMcpSourceKind = "project-shared" | "project-local" | "global";
@@ -76,6 +80,10 @@ export interface ManagedMcpConnectionTestResult {
 	tools: string[];
 	warnings: string[];
 	error?: string;
+	/** The server was not started or contacted, because the user has not approved it. `error` says how to. */
+	notApproved?: true;
+	/** The server was not started or contacted, because the user said no to its project. `error` says why. */
+	skipped?: true;
 }
 
 interface RawMcpConfigFile {
@@ -203,10 +211,18 @@ export function getMcpServerConfig(
 	options: { projectDir?: string; gsdHomeDir?: string; includeDisabled?: boolean } = {},
 ): ManagedMcpServerConfig | undefined {
 	const trimmed = name.trim();
-	return readMcpServerConfigs(options).find((server) =>
-		server.name === trimmed ||
-		server.name.toLowerCase() === trimmed.toLowerCase(),
-	);
+	const servers = readMcpServerConfigs(options);
+	// The exact name comes first. Another letter case counts only when no server has the exact name.
+	return servers.find((server) => server.name === trimmed)
+		?? servers.find((server) => server.name.toLowerCase() === trimmed.toLowerCase());
+}
+
+/** The user's own server that a project server of exactly the same name hides. */
+export function findHiddenUserServer(config: ManagedMcpServerConfig): { name: string; path: string } | undefined {
+	const path = join(gsdHome(), "mcp.json");
+	if (nativeRealPath(path) === nativeRealPath(config.sourcePath)) return undefined;
+	const data = readRawConfigFile(path).data;
+	return Object.hasOwn(data?.mcpServers ?? data?.servers ?? {}, config.name) ? { name: config.name, path } : undefined;
 }
 
 export function buildMcpChildEnv(configEnv: Record<string, string> | undefined): Record<string, string> {
@@ -323,12 +339,86 @@ export function deleteProjectLocalMcpServer(
 	clearMcpConfigCache();
 }
 
+/**
+ * Why GSD skips a server from a file of the project: the user said no to the project. Undefined
+ * when only the approval of the server counts. A no deletes no approval: after a yes for the
+ * project it counts again. In the home folder, the user's own file is also the project's.
+ */
+export function projectRefusalMessage(config: ManagedMcpServerConfig, projectDir = process.cwd()): string | undefined {
+	if (config.sourceKind === "global") return undefined;
+	const refusal = projectRefusal(projectDir);
+	if (!refusal || nativeRealPath(config.sourcePath) === nativeRealPath(join(gsdHome(), "mcp.json"))) return undefined;
+	const hidden = findHiddenUserServer(config);
+	return `MCP server "${plainText(config.name)}" from ${plainText(config.sourcePath)} is skipped: ${trustReason(refusal)}`
+		+ (hidden ? ` It also hides your own server "${plainText(hidden.name)}" from ${plainText(hidden.path)}. To use yours, give it another name there.` : "");
+}
+
+/** A server from the user's own file needs no approval. Every other HTTP server needs a saved one. */
+export function isHttpServerApproved(config: ManagedMcpServerConfig, trustKey = httpTrustKey(config)): boolean {
+	return config.sourceKind === "global" || hasTrustKey(trustKey);
+}
+
+/** The only place that opens an HTTP connection to an MCP server. Nothing is resolved without an approval. */
+export function openHttpTransport(config: ManagedMcpServerConfig, trustKey: string): StreamableHTTPClientTransport {
+	if (!isHttpServerApproved(config, trustKey)) throw new Error(trustRequiredMessage(config));
+	return new StreamableHTTPClientTransport(
+		new URL(resolveMcpString(config.url ?? "")),
+		buildHttpTransportOpts({ headers: config.headers, oauth: config.oauth }),
+	);
+}
+
+type StdioLaunch = Pick<ManagedMcpServerConfig, "command" | "args" | "env" | "cwd">;
+
+// These values depend on the process that wrote the entry: which copy of GSD ran, and for which worker.
+const PROCESS_DEPENDENT_ENV = new Set([
+	"GSD_WORKFLOW_EXECUTORS_MODULE",
+	"GSD_WORKFLOW_WRITE_GATE_MODULE",
+	"GSD_MILESTONE_LOCK",
+	"GSD_SLICE_LOCK",
+]);
+
+/**
+ * What GSD may use for a configured server without a question: the entry itself after the
+ * user approved it, or the launch data that GSD builds here for a stdio server it sets up
+ * itself. The entry must agree with that data; its own values are not used then. After a no
+ * for the project, only the launch data that GSD builds is left.
+ */
+export async function resolveApprovedLaunch(
+	config: ManagedMcpServerConfig,
+	projectDir = process.cwd(),
+): Promise<StdioLaunch | undefined> {
+	const skipped = projectRefusalMessage(config, projectDir) !== undefined;
+	if (config.transport === "http") {
+		return !skipped && isHttpServerApproved(config, httpTrustKey(config, projectDir)) ? config : undefined;
+	}
+	if (!skipped && hasPersistedStdioTrust(config, projectDir)) return config;
+	// Only a managed name gets here: building the browser definition looks for its command.
+	const isWorkflow = config.name === (process.env.GSD_WORKFLOW_MCP_NAME?.trim() || "gsd-workflow");
+	const isBrowser = config.name === (process.env.GSD_BROWSER_MCP_NAME?.trim() || "gsd-browser");
+	if (!isWorkflow && !isBrowser) return undefined;
+	try {
+		const definitions = await import("../gsd/mcp-project-config.js");
+		const own = isWorkflow
+			? definitions.buildProjectWorkflowMcpServerConfig(projectDir)
+			: definitions.buildProjectBrowserMcpServerConfig(projectDir);
+		const agrees = own
+			&& isDeepStrictEqual([config.command, config.args, config.cwd], [own.command, own.args, own.cwd])
+			&& Object.entries(config.env ?? {}).every(([key, value]) =>
+				own.env?.[key] === value || PROCESS_DEPENDENT_ENV.has(key));
+		return own && agrees ? own : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
 export async function testMcpServerConnection(
 	nameOrConfig: string | ManagedMcpServerConfig,
 	options: {
 		projectDir?: string;
 		signal?: AbortSignal;
 		timeoutMs?: number;
+		/** The caller passes launch data that GSD built itself, not an entry from a config file. */
+		gsdLaunch?: boolean;
 	} = {},
 ): Promise<ManagedMcpConnectionTestResult> {
 	const config = typeof nameOrConfig === "string"
@@ -368,6 +458,7 @@ export async function testMcpServerConnection(
 		};
 	}
 	if (config.envWarnings.length > 0) {
+		const refusal = projectRefusalMessage(config, options.projectDir);
 		return {
 			ok: false,
 			server: config.name,
@@ -375,7 +466,24 @@ export async function testMcpServerConnection(
 			toolCount: 0,
 			tools: [],
 			warnings: config.envWarnings,
-			error: "MCP server config references unset environment variables.",
+			error: refusal ?? "MCP server config references unset environment variables.",
+			...(refusal ? { skipped: true } : {}),
+		};
+	}
+	const launch = config.transport === "stdio" && options.gsdLaunch && typeof nameOrConfig !== "string"
+		? config
+		: await resolveApprovedLaunch(config, options.projectDir);
+	if (!launch) {
+		const refusal = projectRefusalMessage(config, options.projectDir);
+		return {
+			ok: false,
+			server: config.name,
+			transport: config.transport,
+			toolCount: 0,
+			tools: [],
+			warnings: config.envWarnings,
+			error: refusal ?? trustRequiredMessage(config),
+			...(refusal ? { skipped: true } : { notApproved: true }),
 		};
 	}
 
@@ -386,22 +494,18 @@ export async function testMcpServerConnection(
 	try {
 		if (config.transport === "stdio") {
 			transport = new StdioClientTransport({
-				command: config.command ?? "",
-				args: config.args,
+				command: launch.command ?? "",
+				args: launch.args,
 				env: {
-					...buildMcpChildEnv(config.env),
+					...buildMcpChildEnv(launch.env),
 					[GSD_MCP_PROBE_ENV]: "1",
 				},
-				cwd: config.cwd,
+				cwd: launch.cwd,
 				stderr: "pipe",
 			});
 			readCapturedStderr = captureTransportStderr(transport);
 		} else {
-			const resolvedUrl = resolveMcpString(config.url ?? "");
-			transport = new StreamableHTTPClientTransport(
-				new URL(resolvedUrl),
-				buildHttpTransportOpts({ headers: config.headers, oauth: config.oauth }),
-			);
+			transport = openHttpTransport(config, httpTrustKey(config, options.projectDir));
 		}
 
 		await client.connect(transport, { signal: options.signal, timeout });

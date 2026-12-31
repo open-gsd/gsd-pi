@@ -57,11 +57,11 @@ SPEC
 
 ```bash
 cd "$PROJECT_DIR"
-RESULT=$(gsd headless --output-format json --timeout 0 --context spec.md new-milestone --auto 2>/dev/null)
+RESULT=$(gsd --approve headless --output-format json --timeout 0 --context spec.md new-milestone --auto 2>/dev/null)
 EXIT=$?
 ```
 
-`--timeout 0` disables the timeout for long builds. `--auto` chains milestone creation into execution.
+`--approve` is a yes for the whole project for this run, with its settings and extensions. It is needed here because the folder already holds the spec, so it is not a new, empty folder. `--timeout 0` disables the timeout for long builds. `--auto` chains milestone creation into execution.
 
 **With budget limit:**
 
@@ -73,7 +73,7 @@ EXIT=$?
 **For CI or ecosystem runs (no user config):**
 
 ```bash
-RESULT=$(gsd headless --bare --output-format json --timeout 0 --context spec.md new-milestone --auto 2>/dev/null)
+RESULT=$(gsd --approve headless --bare --output-format json --timeout 0 --context spec.md new-milestone --auto 2>/dev/null)
 EXIT=$?
 ```
 
@@ -172,7 +172,7 @@ Build a REST API for managing todo items using Node.js and Express.
 SPEC
 
 # 3. Launch
-RESULT=$(gsd headless --output-format json --timeout 0 --context spec.md new-milestone --auto 2>/dev/null)
+RESULT=$(gsd --approve headless --output-format json --timeout 0 --context spec.md new-milestone --auto 2>/dev/null)
 EXIT=$?
 
 # 4. Report

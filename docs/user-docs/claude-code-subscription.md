@@ -204,7 +204,7 @@ If you prefer to stay in Claude Code and call GSD's workflow tools from there, c
 Automatic setup:
 
 1. Start GSD once with the Claude Code provider selected.
-2. GSD writes or updates the project `.mcp.json`.
+2. GSD writes or updates the project `.mcp.json`, if you trust the project.
 3. Restart Claude Code in that project.
 4. In Claude Code, run `/mcp` to confirm the server is loaded.
 

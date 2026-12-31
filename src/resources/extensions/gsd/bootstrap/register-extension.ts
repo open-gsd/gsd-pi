@@ -2,6 +2,7 @@
 
 import type { ExtensionAPI, ExtensionCommandContext } from "@gsd/pi-coding-agent";
 
+import { registerTrust } from "../commands-trust.js";
 import { registerExitCommand } from "../exit-command.js";
 import { registerLazyWorktreeCommands } from "../worktree-command-bootstrap.js";
 import type { GSDEcosystemBeforeAgentStartHandler } from "../ecosystem/gsd-extension-api.js";
@@ -288,6 +289,7 @@ export function registerGsdExtension(pi: ExtensionAPI, moveSignal?: string): voi
     // synchronous — see the import comment above for the rationale.
     ["cmux-events", () => initCmuxEventListeners(pi.events)],
     ["hooks", () => registerHooks(pi, ecosystemHandlers, moveSignal)],
+    ["trust", () => registerTrust(pi)],
     ["ecosystem", () => {
       void import("../ecosystem/loader.js")
         .then(({ loadEcosystemExtensions }) => loadEcosystemExtensions(pi, ecosystemHandlers))

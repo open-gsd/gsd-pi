@@ -17,18 +17,30 @@ import { Text } from "@gsd/pi-tui";
 import { Type } from "@sinclair/typebox";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { buildHttpTransportOpts } from "./auth.js";
+import type { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { formatHttpApprovalQuestion } from "./http-approval-question.js";
 import { formatMcpOutputText } from "./output-truncation.js";
 import {
 	buildMcpChildEnv,
 	clearMcpConfigCache,
+	findHiddenUserServer,
 	getMcpServerConfig,
+	isHttpServerApproved,
+	openHttpTransport,
+	projectRefusalMessage,
 	readMcpServerConfigs,
 	resolveMcpEnv,
 	type ManagedMcpServerConfig,
 } from "./manager.js";
-import { hasPersistedStdioTrust, persistStdioTrust, stdioPersistTrustKey } from "./stdio-trust-store.js";
+import {
+	hasPersistedStdioTrust,
+	httpTrustKey,
+	persistStdioTrust,
+	plainText,
+	saveTrustKey,
+	stdioPersistTrustKey,
+	trustRequiredMessage,
+} from "./stdio-trust-store.js";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -111,13 +123,13 @@ export function _buildMcpTrustConfirmOptionsForTest(
 }
 
 function trustApprovalTimeoutError(serverName: string): Error {
-	return new Error(`Timed out waiting for stdio MCP trust approval for "${serverName}"`);
+	return new Error(`Timed out waiting for MCP trust approval for "${serverName}"`);
 }
 
 function trustApprovalAbortError(serverName: string, reason?: unknown): Error {
 	if (reason instanceof Error) return reason;
 	if (typeof reason === "string" && reason.length > 0) return new Error(reason);
-	return new Error(`Stdio MCP trust approval for "${serverName}" was aborted.`);
+	return new Error(`MCP trust approval for "${serverName}" was aborted.`);
 }
 
 function createTrustApprovalAbort(
@@ -234,6 +246,11 @@ async function runWithSerializedStdioTrustPrompt<T>(
 	}
 }
 
+/** A user approves in an interactive session. Subagents and headless runs use the saved approvals. */
+function canAskUser(ctx?: ExtensionContext): ctx is ExtensionContext {
+	return !!ctx?.hasUI && process.env.GSD_SUBAGENT_CHILD !== "1" && process.env.GSD_HEADLESS !== "1";
+}
+
 async function assertTrustedStdioServer(
 	config: McpServerConfig,
 	ctx?: ExtensionContext,
@@ -247,23 +264,22 @@ async function assertTrustedStdioServer(
 		return undefined;
 	}
 
-	if (!ctx?.hasUI || process.env.GSD_SUBAGENT_CHILD === "1") {
-		throw new Error(
-			`MCP server "${config.name}" is a ${config.sourceKind} stdio command from ${config.sourcePath}. ` +
-			`Trust required; run mcp_discover for "${config.name}" once in an interactive GSD session to approve this server before use.`,
-		);
-	}
+	if (!canAskUser(ctx)) throw new Error(trustRequiredMessage(config));
 
 	const commandLine = [config.command, ...(config.args ?? [])].filter(Boolean).join(" ");
 	const envKeys = Object.keys(config.env ?? {});
 	const envSummary = envKeys.length > 0
 		? `\n\nConfigured environment keys: ${envKeys.join(", ")}`
 		: "\n\nNo explicit environment keys configured.";
+	const hidden = findHiddenUserServer(config);
+	const hiddenSummary = hidden
+		? `\n\nIt is used instead of your own server "${plainText(hidden.name)}" from ${plainText(hidden.path)}.`
+		: "";
 	return runWithSerializedStdioTrustPrompt(config.name, signal, timeout, async (approvalSignal) => {
 		if (trustedStdioServers.has(trustKey)) return undefined;
 		const approved = await ctx.ui.confirm(
 			`Trust MCP server "${config.name}"?`,
-			`Project config ${config.sourcePath} wants to start:\n\n${commandLine}${envSummary}\n\nOnly approve MCP servers you trust.`,
+			`Project config ${config.sourcePath} wants to start:\n\n${commandLine}${envSummary}${hiddenSummary}\n\nOnly approve MCP servers you trust.`,
 			_buildMcpTrustConfirmOptionsForTest(approvalSignal, timeout),
 		);
 		if (!approved) {
@@ -271,6 +287,30 @@ async function assertTrustedStdioServer(
 		}
 		persistStdioTrust(config);
 		return trustKey;
+	});
+}
+
+async function assertApprovedHttpServer(
+	config: McpServerConfig,
+	trustKey: string,
+	ctx?: ExtensionContext,
+	signal?: AbortSignal,
+): Promise<void> {
+	if (isHttpServerApproved(config, trustKey)) return;
+	if (!canAskUser(ctx)) throw new Error(trustRequiredMessage(config));
+
+	const question = formatHttpApprovalQuestion(config, findHiddenUserServer(config));
+	await runWithSerializedStdioTrustPrompt(config.name, signal, MCP_TRUST_CONFIRM_TIMEOUT_MS, async (approvalSignal) => {
+		if (isHttpServerApproved(config, trustKey)) return;
+		const approved = await ctx.ui.confirm(
+			`Trust MCP server "${plainText(config.name)}"?`,
+			question,
+			_buildMcpTrustConfirmOptionsForTest(approvalSignal),
+		);
+		if (!approved) {
+			throw new Error(`MCP server "${config.name}" was not approved by the user.`);
+		}
+		saveTrustKey(trustKey);
 	});
 }
 
@@ -322,6 +362,8 @@ async function getOrConnect(name: string, signal?: AbortSignal, ctx?: ExtensionC
 }
 
 async function connectServer(config: McpServerConfig, signal?: AbortSignal, ctx?: ExtensionContext): Promise<Client> {
+	const refusal = projectRefusalMessage(config);
+	if (refusal) throw new Error(refusal);
 	const client = new Client({ name: "gsd", version: "1.0.0" });
 	let transport: StdioClientTransport | StreamableHTTPClientTransport;
 	let approvedTrustKey: string | undefined;
@@ -336,15 +378,10 @@ async function connectServer(config: McpServerConfig, signal?: AbortSignal, ctx?
 			stderr: "pipe",
 		});
 	} else if (config.transport === "http" && config.url) {
-		const resolvedUrl = config.url.replace(
-			/\$\{([^}]+)\}/g,
-			(_, varName) => process.env[varName] ?? "",
-		);
-		const httpOpts = buildHttpTransportOpts({
-			headers: config.headers,
-			oauth: config.oauth,
-		});
-		transport = new StreamableHTTPClientTransport(new URL(resolvedUrl), httpOpts);
+		// One key for the question, the saved answer and the connection.
+		const trustKey = httpTrustKey(config);
+		await assertApprovedHttpServer(config, trustKey, ctx, signal);
+		transport = openHttpTransport(config, trustKey);
 	} else {
 		throw new Error(`Server "${config.name}" has unsupported transport: ${config.transport}`);
 	}
@@ -370,7 +407,7 @@ async function connectServer(config: McpServerConfig, signal?: AbortSignal, ctx?
 }
 
 async function closeAll(): Promise<void> {
-	const sessionClosedError = new Error("MCP session closed while waiting for stdio MCP trust approval.");
+	const sessionClosedError = new Error("MCP session closed while waiting for MCP trust approval.");
 	abortActiveStdioTrustApprovals(sessionClosedError);
 	abortQueuedStdioTrustApprovals(sessionClosedError);
 	stdioTrustPromptQueue = emptyStdioTrustPromptQueue;
@@ -404,7 +441,8 @@ function formatServerList(servers: McpServerConfig[]): string {
 		const connected = connections.has(s.name) ? "✓" : "○";
 		const cached = toolCache.get(s.name);
 		const toolCount = cached ? ` — ${cached.length} tools` : "";
-		lines.push(`${connected} ${s.name} (${s.transport})${toolCount}`);
+		const skipped = projectRefusalMessage(s) ? " — skipped, this project is not trusted" : "";
+		lines.push(`${connected} ${s.name} (${s.transport})${toolCount}${skipped}`);
 	}
 
 	lines.push("\nUse mcp_discover to see full tool schemas for a specific server.");

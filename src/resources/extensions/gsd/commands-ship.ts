@@ -22,9 +22,10 @@ import { formatDuration } from "../shared/format-utils.js";
 import { parseEvalReviewFrontmatter, type Verdict } from "./eval-review-schema.js";
 import { currentDirectoryRoot } from "./commands/context.js";
 import { buildPullRequestEvidence } from "./pull-request-process.js";
+import { userCommandEnv } from "../../shared/windows-program-lookup.js";
 
 function git(basePath: string, args: readonly string[]): string {
-  return execFileSync("git", args, { cwd: basePath, encoding: "utf-8" }).trim();
+  return execFileSync("git", args, { cwd: basePath, encoding: "utf-8", env: userCommandEnv() }).trim();
 }
 
 function isValidRefName(name: string): boolean {

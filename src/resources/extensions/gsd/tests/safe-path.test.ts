@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { test, type TestContext } from "node:test";
 
-import { isSafePathSegment, isSamePath, isStrictlyBelow } from "../safe-path.ts";
+import { isInsideFolder, isPlainRelativePath, isSafePathSegment, isSamePath, isStrictlyBelow } from "../safe-path.ts";
 
 function makeRoot(t: TestContext): string {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), "gsd-safe-path-")));
@@ -51,6 +51,23 @@ test("a name Windows reserves or rewrites is refused on Windows only", () => {
     assert.equal(isSafePathSegment(name, "win32"), false, `${name} on win32`);
     assert.equal(isSafePathSegment(name, "linux"), true, `${name} on linux`);
   }
+});
+
+test("a plain relative path has the same meaning on every system", () => {
+  for (const value of ["a", "a/", "a/b.md", "./a", "a//b", ".gsd/workflows/reviews/", "a\\b", "..notes/a"]) assert.equal(isPlainRelativePath(value), true, value);
+  for (const value of ["", ".", "./", "/", "/a", "\\a", "\\\\host\\a", "//host/a", "C:\\a", "c:/a", "C:a", "..", "../a", "a/..", "a/../../b", "a\\..\\..\\b", "a/\0", 5, null, undefined]) {
+    assert.equal(isPlainRelativePath(value), false, String(value));
+  }
+});
+
+test("a value inside a folder stays there, also through links", (t) => {
+  const root = makeRoot(t);
+  const folder = join(root, "container");
+  symlinkSync(join(root, "beside"), join(folder, "out"), "junction");
+  symlinkSync(join(folder, "child"), join(folder, "in"), "junction");
+  symlinkSync(join(root, "missing"), join(folder, "nowhere"), "junction");
+  for (const value of ["child", "child/new/file.md", "in/grandchild", "new/"]) assert.equal(isInsideFolder(folder, value), true, value);
+  for (const value of ["./", "../beside", join(folder, "child"), "out", "out/new", "nowhere", "nowhere/new"]) assert.equal(isInsideFolder(folder, value), false, value);
 });
 
 test("only a path strictly below the root is below it", (t) => {

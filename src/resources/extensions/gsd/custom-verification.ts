@@ -24,7 +24,7 @@
 import { logWarning } from "./workflow-logger.js";
 import { createHash } from "node:crypto";
 import { readFileSync, existsSync, statSync } from "node:fs";
-import { join, resolve, sep } from "node:path";
+import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import type { StepDefinition, VerifyPolicy } from "./definition-loader.js";
 import { customWorkflowRunId } from "./db/custom-workflow-runs.js";
@@ -32,7 +32,11 @@ import type { DomainJsonValue } from "./db/domain-operation.js";
 import { insertCustomWorkflowStepVerification } from "./db/writers/custom-workflow-runs.js";
 import { readDomainOperationFence } from "./db/writers/lifecycle-commands.js";
 import { readFrozenDefinition } from "./custom-workflow-engine.js";
+import { mayRunProjectCommands, requireProjectYes } from "./project-commands.js";
+import { isInsideFolder } from "./safe-path.js";
+import { parseUnitId } from "./unit-id.js";
 import { rewriteCommandWithRtk } from "../shared/rtk.js";
+import { userCommandEnv } from "../../shared/windows-program-lookup.js";
 
 /** Verification outcome type — matches ExecutionPolicy.verify() return type. */
 export type VerificationOutcome = "continue" | "retry" | "pause" | "abort";
@@ -70,21 +74,25 @@ function waivedResult(evidence: Record<string, unknown>, waiverRationale: string
  *
  * @param runDir — absolute path to the workflow run directory
  * @param stepId — the step ID to verify (e.g. "step-1")
+ * @param projectFolder — the project that the user's yes is for
  * @returns "continue" if verification passes, "retry" if it should retry, or "pause" if it needs review
- * @throws Error if the run has no frozen definition
+ * @throws Error if the run has no frozen definition, and `ProjectYesMissingError` for a shell-command
+ *   without a yes. Then there is no evidence row, so nothing that an approval could accept.
  */
 export function runCustomVerification(
   runDir: string,
   stepId: string,
+  projectFolder: string,
 ): VerificationOutcome {
-  return runCustomVerificationWithEvidence(runDir, stepId).outcome;
+  return runCustomVerificationWithEvidence(runDir, stepId, projectFolder).outcome;
 }
 
 export function runCustomVerificationWithEvidence(
   runDir: string,
   stepId: string,
+  projectFolder: string,
 ): CustomVerificationResult {
-  const result = verifyStep(runDir, stepId);
+  const result = verifyStep(runDir, stepId, projectFolder);
   insertCustomWorkflowStepVerification({
     fence: readDomainOperationFence(),
     runId: customWorkflowRunId(runDir),
@@ -96,7 +104,7 @@ export function runCustomVerificationWithEvidence(
   return result;
 }
 
-function verifyStep(runDir: string, stepId: string): CustomVerificationResult {
+function verifyStep(runDir: string, stepId: string, projectFolder: string): CustomVerificationResult {
   const def = readFrozenDefinition(runDir);
 
   const step = def.steps.find((s: StepDefinition) => s.id === stepId);
@@ -115,7 +123,15 @@ function verifyStep(runDir: string, stepId: string): CustomVerificationResult {
     );
   }
 
-  return dispatchPolicy(runDir, step, step.verify);
+  return dispatchPolicy(runDir, step, step.verify, projectFolder);
+}
+
+/** The step of `unitId` runs a shell command as its check, and the project has no yes for that. */
+export function stepNeedsProjectYes(runDir: string, unitId: string, projectFolder: string): boolean {
+  if (mayRunProjectCommands(projectFolder)) return false;
+  const { milestone, slice, task } = parseUnitId(unitId);
+  const stepId = task ?? slice ?? milestone;
+  return readFrozenDefinition(runDir).steps.find((step) => step.id === stepId)?.verify?.policy === "shell-command";
 }
 
 /**
@@ -125,11 +141,13 @@ function dispatchPolicy(
   runDir: string,
   step: StepDefinition,
   verify: VerifyPolicy,
+  projectFolder: string,
 ): CustomVerificationResult {
   switch (verify.policy) {
     case "content-heuristic":
       return handleContentHeuristic(runDir, step, verify);
     case "shell-command":
+      requireProjectYes(projectFolder);
       return handleShellCommand(runDir, verify);
     case "prompt-verify":
       return verificationResult("pause", { policy: "prompt-verify" });
@@ -174,9 +192,8 @@ function handleContentHeuristic(
   const reads: Array<{ path: string; exists: boolean; size?: number; digest?: string }> = [];
 
   for (const relPath of produces) {
-    const absPath = resolve(runDir, relPath);
-    // Path traversal guard
-    if (!absPath.startsWith(resolve(runDir) + sep) && absPath !== resolve(runDir)) {
+    // Artifacts stay inside the run directory, also through links
+    if (!isInsideFolder(runDir, relPath, "read")) {
       return verificationResult("pause", {
         policy: "content-heuristic",
         failure: "path-outside-run-directory",
@@ -184,6 +201,8 @@ function handleContentHeuristic(
         ...(reads.length > 0 ? { reads } : {}),
       });
     }
+
+    const absPath = join(runDir, relPath);
 
     // 1. File existence
     if (!existsSync(absPath)) {
@@ -283,7 +302,7 @@ function handleShellCommand(
     timeout: 30_000,
     encoding: "utf-8",
     stdio: "pipe",
-    env: { ...process.env, PATH: process.env.PATH },
+    env: { ...userCommandEnv(), PATH: process.env.PATH },
   });
 
   if (result.status === 0) {

@@ -30,10 +30,12 @@ import {
   snapshotUnitTargetRows,
 } from "../auto-liveness-backstop.ts";
 import { normalizeRealPath } from "../paths.ts";
+import { approvedProject } from "./helpers/approved-project.ts";
 
 function makeTmpBase(): string {
   const base = join(tmpdir(), `gsd-resume-wedge-${randomUUID()}`);
   mkdirSync(join(base, ".gsd"), { recursive: true });
+  approvedProject(base);
   return base;
 }
 

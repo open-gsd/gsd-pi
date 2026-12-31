@@ -6,6 +6,7 @@ import { Type, type TSchema } from "@sinclair/typebox";
 import { BROWSER_CONTRACT_TOOL_NAMES, type BrowserContractToolName } from "../../shared/browser-contract.js";
 import { resolveGsdBrowserMcpLaunchConfig, type GsdBrowserMcpLaunchConfig } from "../../shared/gsd-browser-cli.js";
 import { buildMcpChildEnv } from "../../mcp-client/manager.js";
+import { limitWindowsProgramSearchToPath, resolveProgramPath } from "../../../shared/windows-program-lookup.js";
 
 type ManagedBrowserToolResult = AgentToolResult<ManagedBrowserToolDetails> & { isError?: boolean };
 
@@ -497,10 +498,13 @@ async function connectManagedGsdBrowser(
   signal?: AbortSignal,
 ): Promise<ManagedConnection> {
   const client = new Client({ name: "gsd-pi-browser-tools", version: "1.0.0" });
+  const env = buildMcpChildEnv(launch.env);
+  // A .cmd shim looks up `node` itself.
+  limitWindowsProgramSearchToPath(env);
   const transport = new StdioClientTransport({
-    command: launch.command,
+    command: resolveProgramPath(launch.command, env),
     args: launch.args,
-    env: buildMcpChildEnv(launch.env),
+    env,
     cwd: launch.cwd,
     stderr: "pipe",
   });

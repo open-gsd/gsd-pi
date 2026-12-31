@@ -118,7 +118,8 @@ import {
   handleCustomEngineVerifyPause,
   handleCustomEngineVerifyRetryOutcome,
 } from "./workflow-custom-engine-verify-outcome.js";
-import type { VerificationOutcome } from "../custom-verification.js";
+import { stepNeedsProjectYes, type VerificationOutcome } from "../custom-verification.js";
+import { ProjectYesMissingError } from "../project-commands.js";
 import { customStepApprovalNotice } from "../custom-workflow-engine.js";
 import { customWorkflowRunId } from "../db/custom-workflow-runs.js";
 import { handleCustomEngineReconcile } from "./workflow-custom-engine-reconcile.js";
@@ -1004,6 +1005,26 @@ export async function autoLoop(
 
         await enforceMinRequestInterval(s, prefs);
 
+        // ── The yes of the project ──
+        // The check of the step could not run, so do not pay for the step. There is
+        // no result that a review could approve.
+        const pauseForProjectYes = async (reason: string): Promise<void> => {
+          ctx.ui.notify(reason, "error");
+          await deps.pauseAuto(ctx, pi, "consent", { message: reason, category: "unknown" });
+          finishTurn("paused", "manual-attention", reason, "project-yes-missing");
+          finishIncompleteIteration({
+            status: "paused",
+            reason: "project-yes-missing",
+            unitType: customIterData.unitType,
+            unitId: customIterData.unitId,
+            failureClass: "manual-attention",
+          });
+        };
+        if (stepNeedsProjectYes(s.activeRunDir!, customIterData.unitId, s.basePath)) {
+          await pauseForProjectYes(new ProjectYesMissingError(s.basePath).message);
+          break;
+        }
+
         // ── Dispatch claim ──
         // A workflow step is claimed as a unit_dispatches row (ADR-048), so a
         // second session cannot run the step that this session runs.
@@ -1144,17 +1165,23 @@ export async function autoLoop(
         // ADR-047 §3: the signature of this turn hashes what the policy read.
         let verifyResult: VerificationOutcome;
         let verificationInputPayload: string;
-        if (policy.verifyWithEvidence) {
-          const result = await policy.verifyWithEvidence(
-            customIterData.unitType,
-            customIterData.unitId,
-            { basePath: s.basePath },
-          );
-          verifyResult = result.outcome;
-          verificationInputPayload = result.inputPayload;
-        } else {
-          verifyResult = await policy.verify(customIterData.unitType, customIterData.unitId, { basePath: s.basePath });
-          verificationInputPayload = JSON.stringify({ outcome: verifyResult });
+        try {
+          if (policy.verifyWithEvidence) {
+            const result = await policy.verifyWithEvidence(
+              customIterData.unitType,
+              customIterData.unitId,
+              { basePath: s.basePath },
+            );
+            verifyResult = result.outcome;
+            verificationInputPayload = result.inputPayload;
+          } else {
+            verifyResult = await policy.verify(customIterData.unitType, customIterData.unitId, { basePath: s.basePath });
+            verificationInputPayload = JSON.stringify({ outcome: verifyResult });
+          }
+        } catch (error) {
+          if (!(error instanceof ProjectYesMissingError)) throw error;
+          await pauseForProjectYes(error.message);
+          break;
         }
         if (verifyResult === "pause") {
           const verifyFlow = await handleCustomEngineVerifyPause({

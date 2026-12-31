@@ -80,6 +80,7 @@ import {
   resolveExternalStateProjectGsdFromWorktreePath,
   resolveExternalStateProjectIdentityFromWorktreePath,
 } from "../worktree-root.ts";
+import { approvedProject } from "./helpers/approved-project.ts";
 import {
   legacyImportCorpusHash,
   loadLegacyImportCorpusCase,
@@ -2327,9 +2328,16 @@ test("legacy corpus supplemental preserves evidence without replay or filesystem
   const originalGsdHome = process.env.GSD_HOME;
   process.env.GSD_HOME = join(workflowRoot, "gsd-home");
   try {
-    const plugins = discoverPlugins(workflowRoot);
+    const names = ["bugfix", "collision", "global-only", "legacy-alias", "phased", "unknown-field"];
+    const withoutYes = discoverPlugins(workflowRoot);
     assert.deepEqual(
-      ["bugfix", "collision", "global-only", "legacy-alias", "phased", "unknown-field"]
+      names.map((name) => withoutYes.get(name)?.source),
+      ["bundled", "global", "global", undefined, undefined, undefined],
+    );
+    // The files of the project count only with the user's yes.
+    const plugins = discoverPlugins(approvedProject(workflowRoot));
+    assert.deepEqual(
+      names
         .map((name) => {
           const plugin = plugins.get(name);
           assert.ok(plugin, `missing production plugin ${name}`);

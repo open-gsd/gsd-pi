@@ -9,7 +9,7 @@
 import { readFileSync, existsSync } from 'node:fs';
 import { resolve, join, delimiter } from 'node:path';
 import { RpcClient } from '@opengsd/rpc-client';
-import { parseWorkflowOutcomeCustomMessage, type RpcWorkflowOutcomeEvent } from '@opengsd/contracts';
+import { parseWorkflowOutcomeCustomMessage, projectYesRefusal, type RpcWorkflowOutcomeEvent } from '@opengsd/contracts';
 import type { SdkAgentEvent, RpcInitResult, RpcCostUpdateEvent, RpcExtensionUIRequest } from '@opengsd/contracts';
 import type {
   ManagedSession,
@@ -111,9 +111,29 @@ function isBlockingUIRequest(event: Record<string, unknown>): boolean {
 // SessionManager
 // ---------------------------------------------------------------------------
 
+/**
+ * The answer about a project that the `gsd` which started this server had, as in
+ * `webHostTrustArgs` of src/web/cli-entry.ts. Every session gets it and decides whether it
+ * counts for its own project. Without it the session reads the saved answer.
+ */
+function serverTrustArgs(): string[] {
+  const args = process.argv.slice(2);
+  if (args.includes('--no-approve')) return ['--no-approve'];
+  const claim = args.indexOf('--approve-for');
+  const root = claim === -1 ? undefined : args[claim + 1];
+  // Without a value there is no claim.
+  return root === undefined || root.startsWith('-') ? [] : ['--approve-for', root];
+}
+
 export class SessionManager {
   /** Sessions keyed by projectDir for duplicate-start prevention */
   private sessions = new Map<string, ManagedSession>();
+
+  /**
+   * `trustArgs` gives the arguments that tell a session in a folder about the answer of this
+   * process. A host with answers of its own, such as `gsd --mode mcp`, passes its own function.
+   */
+  constructor(private readonly trustArgs: (projectDir: string) => string[] = serverTrustArgs) {}
 
   /**
    * Start a new GSD auto-mode session for the given project directory.
@@ -152,11 +172,15 @@ export class SessionManager {
     const args: string[] = [];
     if (options.model) args.push('--model', options.model);
     if (options.bare) args.push('--bare');
+    const trustArgs = this.trustArgs(resolvedDir);
+    args.push(...trustArgs);
 
     const client = new RpcClient({
       cliPath,
       cwd: resolvedDir,
       args,
+      // The user did not type this no for the session, and the session says so.
+      ...(trustArgs.includes('--no-approve') ? { env: { GSD_NO_FROM_PARENT: '1' } } : {}),
     });
 
     // Build the session shell before async operations so we can track state
@@ -195,14 +219,24 @@ export class SessionManager {
         this.handleEvent(session, event);
       });
 
+      // Read it as state: a message at the start of the child came before the
+      // event tracking. Without an answer the session starts all the same.
+      try {
+        session.projectNotice = (await client.getState()).projectNotice;
+      } catch (err) {
+        process.stderr.write(`[gsd-mcp-server] Could not read the session state: ${err instanceof Error ? err.message : String(err)}\n`);
+      }
+
       // Kick off auto-mode
       const command = options.command ?? '/gsd auto';
       await client.prompt(command);
+      if (session.refusal) throw new Error(session.refusal);
+      session.announced = true;
 
       return session.sessionId;
     } catch (err) {
       session.status = 'error';
-      session.error = err instanceof Error ? err.message : String(err);
+      session.error = session.refusal ?? (err instanceof Error ? err.message : String(err));
 
       // Attempt cleanup
       try { await client.stop(); } catch { /* swallow cleanup errors */ }
@@ -265,6 +299,7 @@ export class SessionManager {
   async resolveBlocker(sessionId: string, response: string): Promise<void> {
     const session = this.getSession(sessionId);
     if (!session) throw new Error(`Session not found: ${sessionId}`);
+    if (session.refusal) throw new Error(session.refusal);
     if (!session.pendingBlocker) throw new Error(`No pending blocker for session ${sessionId}`);
 
     const blocker = session.pendingBlocker;
@@ -420,6 +455,23 @@ export class SessionManager {
     session.events.push(event);
     if (session.events.length > MAX_EVENTS) {
       session.events.splice(0, session.events.length - MAX_EVENTS);
+    }
+
+    // The project has no yes. No answer can continue this start, so it is an error
+    // and a new start is possible. Later events cannot change that.
+    if (session.refusal) return;
+    const refusal = projectYesRefusal(event);
+    if (refusal) {
+      session.refusal = refusal;
+      session.error = refusal;
+      session.status = 'error';
+      session.pendingBlocker = null;
+      // Before that, startSession() reports the refusal and stops the child.
+      if (session.announced) {
+        session.unsubscribe?.();
+        void session.client.stop().catch(() => { /* swallow */ });
+      }
+      return;
     }
 
     // Cost tracking (K004 — cumulative-max)

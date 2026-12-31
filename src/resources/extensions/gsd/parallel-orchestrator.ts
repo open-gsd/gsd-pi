@@ -46,9 +46,11 @@ import {
 import { checkStoredProcess, processScope, processStartIdentity, readProcessStart } from "./process-start-identity.js";
 import { terminateProcessTree } from "@gsd/pi-coding-agent";
 import { getErrorMessage } from "./error-utils.js";
-import { logWarning } from "./workflow-logger.js";
+import { logWarning, logWarningOnce } from "./workflow-logger.js";
+import { reportWorkerProjectNotice, workerRefusal } from "./worker-project-notice.js";
 import { resolveUokFlags } from "./uok/flags.js";
 import { selectConflictFreeBatch } from "./uok/execution-graph.js";
+import { projectTrustChildArgs } from "../../shared/project-trust.js";
 
 // ─── Types ─────────────────────────────────────────────────────────────────
 
@@ -63,6 +65,8 @@ export interface WorkerInfo {
   startedAt: number;
   state: "running" | "paused" | "stopped" | "error";
   cost: number;
+  /** Why the worker did not start: the project has no yes for its commands. */
+  reason?: string;
   cleanup?: () => void;
   stopRequested?: boolean;
 }
@@ -578,7 +582,8 @@ export function _createMilestoneWorktree(basePath: string, milestoneId: string):
   }
 
   // Run post-create hook if configured
-  runWorktreePostCreateHook(basePath, info.path);
+  const hookProblem = runWorktreePostCreateHook(basePath, info.path);
+  if (hookProblem) logWarningOnce("parallel", hookProblem.message);
 
   // Copy .gsd/ planning artifacts (milestones, CONTEXT, ROADMAP, etc.) from the
   // project root into the worktree. Without this, workers for newly-planned
@@ -642,7 +647,7 @@ export function spawnWorker(
       workerEnv.GSD_WORKER_MODEL = state.config.worker_model;
     }
 
-    child = spawn(process.execPath, [binPath, "headless", "--json", "auto"], {
+    child = spawn(process.execPath, [binPath, ...projectTrustChildArgs(worker.worktreePath), "headless", "--json", "auto"], {
       cwd: worker.worktreePath,
       env: workerEnv,
       stdio: ["ignore", "pipe", "pipe"],
@@ -681,18 +686,21 @@ export function spawnWorker(
   // with actual API spend.
   if (child.stdout) {
     let stdoutBuffer = "";
+    const reportNotice = reportWorkerProjectNotice(basePath);
     child.stdout.on("data", (data: Buffer) => {
       stdoutBuffer += data.toString();
       const lines = stdoutBuffer.split("\n");
       stdoutBuffer = lines.pop() || "";
       for (const line of lines) {
         processWorkerLine(basePath, milestoneId, line);
+        reportNotice(line);
       }
     });
     // Flush remaining buffer on close
     child.stdout.on("close", () => {
       if (stdoutBuffer.trim()) {
         processWorkerLine(basePath, milestoneId, stdoutBuffer);
+        reportNotice(stdoutBuffer);
       }
     });
   }
@@ -757,6 +765,7 @@ export function spawnWorker(
       lastHeartbeat: Date.now(),
       startedAt: w.startedAt,
       worktreePath: w.worktreePath,
+      ...(w.reason ? { reason: w.reason } : {}),
     });
     persistState(basePath);
   });
@@ -857,6 +866,7 @@ function processWorkerLine(basePath: string, milestoneId: string, line: string):
     // GSD auto-mode sends notifications about current unit
     const worker = state.workers.get(milestoneId);
     if (worker) {
+      worker.reason = workerRefusal(milestoneId, event) ?? worker.reason;
       writeSessionStatus(basePath, {
         milestoneId,
         pid: worker.pid,

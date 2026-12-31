@@ -32,6 +32,7 @@ import {
 } from "../interrupted-session.ts";
 import { assertMigrationTargetAvailable } from "../migrate/safety.ts";
 import { _setProperLockfileForTests } from "../session-lock.ts";
+import { approvedProject } from "./helpers/approved-project.ts";
 
 function makeProject(t: TestContext): string {
   const base = realpathSync(mkdtempSync(join(tmpdir(), "gsd-pause-row-")));
@@ -49,6 +50,7 @@ function makeProject(t: TestContext): string {
     process.chdir(previousCwd);
     rmSync(base, { recursive: true, force: true });
   });
+  approvedProject(base);
   return base;
 }
 
@@ -504,7 +506,7 @@ test("restart resumes a pause of a milestone that has a row and no directory", a
 
 test("restart resumes the named run of a custom-engine pause from the pause row", async (t) => {
   const base = makeProject(t);
-  const runDir = join(base, ".gsd", "workflow-runs", "release-notes-1");
+  const runDir = join(base, ".gsd", "workflow-runs", "release-notes", "2026-01-01T00-00-00");
   autoSession.active = true;
   autoSession.basePath = base;
   autoSession.originalBasePath = base;

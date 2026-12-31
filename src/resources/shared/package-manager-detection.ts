@@ -1,5 +1,7 @@
+import { execFileSync, execSync, type StdioOptions } from 'node:child_process'
 import { homedir } from 'node:os'
 import { join, resolve as resolvePath, sep } from 'node:path'
+import { buildProgramInvocation } from './windows-program-lookup.js'
 
 function hasPnpmPath(value: string | undefined): boolean {
   if (!value) return false
@@ -36,4 +38,18 @@ export function isPnpmInstall(
   pnpmBinDirs.push(join(homedir(), '.local', 'share', 'pnpm'))
 
   return pnpmBinDirs.some((dir) => pathStartsWith(argv1, dir) || pathStartsWith(env.npm_execpath, dir))
+}
+
+/**
+ * Run a global install command such as `npm --prefix "C:\\npm" install -g <package>`.
+ * On Windows the package manager is started by its full path from PATH.
+ */
+export function runInstallCommand(installCommand: string, stdio: StdioOptions): void {
+  if (process.platform !== 'win32') {
+    execSync(installCommand, { stdio })
+    return
+  }
+  const [name = '', ...rest] = (installCommand.match(/"[^"]*"|\S+/g) ?? []).map((part) => part.replaceAll('"', ''))
+  const { command, args, ...options } = buildProgramInvocation(name, rest)
+  execFileSync(command, args, { ...options, stdio })
 }

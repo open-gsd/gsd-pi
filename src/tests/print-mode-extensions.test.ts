@@ -191,7 +191,8 @@ for (const [mode, args] of [
     }
     paths.push(explicit)
     const extensionArgs = paths.flatMap(path => ['--extension', path])
-    const result = spawnSync(process.execPath, [resolve('dist/loader.js'), ...extensionArgs, ...args], options)
+    // The project brings its own extensions, so the start needs a yes.
+    const result = spawnSync(process.execPath, [resolve('dist/loader.js'), '--approve', ...extensionArgs, ...args], options)
     assert.ifError(result.error)
     assert.equal(result.status, 0, result.stderr)
     check(result.stderr)

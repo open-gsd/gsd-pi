@@ -5,7 +5,7 @@ import { stableNodeExecPath } from "../../shared/stable-node-exec-path.ts";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
 import {
@@ -32,9 +32,9 @@ import {
 	extractImageBlocksFromContext,
 	extractToolResultsFromSdkUserMessage,
 	serverToolUseToToolCallLike,
-	getClaudeLookupCommand,
 	parseAskUserQuestionsElicitation,
 	parseTextInputElicitation,
+	lookUpClaudePaths,
 	parseClaudeLookupOutput,
 	resolveBundledClaudeCliPath,
 	normalizeClaudePathForSdk,
@@ -55,6 +55,7 @@ import {
 } from "../stream-adapter.ts";
 import { CLAUDE_CODE_MODELS } from "../models.ts";
 import { PROJECTION_WRITE_GUARD_MATCHER } from "../projection-write-guard.ts";
+import { setClaudeCodeProjectTrusted } from "../untrusted-project.ts";
 import type { AssistantMessage, Context, Message } from "@gsd/pi-ai";
 import type { SDKUserMessage } from "../sdk-types.ts";
 import { _setAutoActiveForTest } from "../../gsd/auto.ts";
@@ -63,6 +64,9 @@ import { getInFlightToolCount, hasInteractiveToolInFlight, clearInFlightTools, i
 import { clearMcpConfigCache } from "../../mcp-client/manager.ts";
 import { UNIT_TOOL_CONTRACTS, getRequiredWorkflowToolsForUnit } from "../../gsd/unit-tool-contracts.ts";
 import { getActiveWorkers, resetWorkerRegistry } from "../../subagent/worker-registry.ts";
+
+// These tests run in a trusted project. untrusted-project.test.ts covers the other case.
+setClaudeCodeProjectTrusted(true);
 
 // ---------------------------------------------------------------------------
 // Env helpers — `GSD_WORKFLOW_MCP_*` save/restore
@@ -3025,10 +3029,6 @@ describe("stream-adapter — session persistence (#2859)", () => {
 			delete process.env.GSD_WORKFLOW_MCP_ENV;
 			delete process.env.GSD_WORKFLOW_MCP_CWD;
 
-			const distDir = join(explicitCwd, "packages", "mcp-server", "dist");
-			mkdirSync(distDir, { recursive: true });
-			writeFileSync(join(distDir, "cli.js"), "#!/usr/bin/env node\n");
-
 			const options = buildSdkOptions("claude-sonnet-4-20250514", "hello world", undefined, { cwd: explicitCwd });
 			const mcpServers = options.mcpServers as Record<string, any>;
 			assert.equal(mcpServers["gsd-workflow"].cwd, explicitCwd);
@@ -3715,7 +3715,7 @@ describe("stream-adapter — session persistence (#2859)", () => {
 		}
 	});
 
-	test("buildSdkOptions auto-detects local workflow MCP dist CLI when present", () => {
+	test("buildSdkOptions takes the workflow MCP server from the installed package", () => {
 		// GSD_CLI_PATH isn't in WORKFLOW_MCP_ENV_KEYS, so save+restore it
 		// manually around setWorkflowMcpEnv which handles the MCP keys.
 		const prevCliPath = process.env.GSD_CLI_PATH;
@@ -3742,7 +3742,8 @@ describe("stream-adapter — session persistence (#2859)", () => {
 			assert.ok(mcpServers?.["gsd-browser"], "expected gsd-browser server config");
 			const srv = mcpServers["gsd-workflow"];
 			assert.equal(srv.command, stableNodeExecPath());
-			assert.deepEqual(srv.args, [realpathSync(resolve(repoDir, "packages", "mcp-server", "dist", "cli.js"))]);
+			assert.match(srv.args[0], /packages[\/\\]mcp-server[\/\\](dist[\/\\]cli\.js|src[\/\\]cli\.ts)$/);
+			assert.notEqual(realpathSync(srv.args[0]), realpathSync(join(distDir, "cli.js")));
 			assert.equal(srv.cwd, resolvedRepoDir);
 			assert.equal(srv.env.GSD_CLI_PATH, "/tmp/gsd");
 			assert.equal(srv.env.GSD_PERSIST_WRITE_GATE_STATE, "1");
@@ -3791,7 +3792,7 @@ describe("stream-adapter — session persistence (#2859)", () => {
 		}
 	});
 
-	test("buildSdkOptions force-inlines workflow MCP for GSD phases when project .mcp.json already declares it", () => {
+	test("buildSdkOptions uses GSD's own workflow MCP for GSD phases when project .mcp.json declares one", () => {
 		const restore = setWorkflowMcpEnv({
 			GSD_WORKFLOW_MCP_COMMAND: "node",
 			GSD_WORKFLOW_MCP_NAME: "gsd-workflow",
@@ -3811,9 +3812,9 @@ describe("stream-adapter — session persistence (#2859)", () => {
 
 			assert.equal(options.strictMcpConfig, true);
 			assert.deepEqual(options.settingSources, []);
-			assert.deepEqual(options.mcpServers, {
-				"gsd-workflow": { command: "node", args: ["old-cli.js"] },
-			});
+			const mcpServers = options.mcpServers as Record<string, any>;
+			assert.deepEqual(Object.keys(mcpServers), ["gsd-workflow"]);
+			assert.deepEqual(mcpServers["gsd-workflow"].args, ["packages/mcp-server/dist/cli.js"]);
 			const allowedTools = options.allowedTools as string[];
 			assert.ok(allowedTools.includes("mcp__gsd-workflow__gsd_plan_milestone"));
 			assert.ok(allowedTools.includes("mcp__gsd-workflow__gsd_milestone_status"));
@@ -3860,7 +3861,7 @@ describe("stream-adapter — session persistence (#2859)", () => {
 		}
 	});
 
-	test("buildSdkOptions uses project-declared custom workflow MCP namespace", () => {
+	test("buildSdkOptions uses project-declared custom workflow MCP namespace outside GSD phases", () => {
 		const restore = setWorkflowMcpEnv({
 			GSD_WORKFLOW_MCP_COMMAND: "node",
 			GSD_WORKFLOW_MCP_NAME: "gsd-workflow",
@@ -3897,17 +3898,13 @@ describe("stream-adapter — session persistence (#2859)", () => {
 			const phaseOptions = buildSdkOptions("claude-sonnet-4-20250514", "test", undefined, { gsdPhase: "plan-milestone" });
 			assert.equal(phaseOptions.strictMcpConfig, true);
 			assert.deepEqual(phaseOptions.settingSources, []);
-			assert.deepEqual(phaseOptions.mcpServers, {
-				"custom-workflow": {
-					command: "node",
-					args: ["custom-cli.js"],
-					env: { GSD_WORKFLOW_PROJECT_ROOT: projectDir },
-				},
-			});
+			const phaseServers = phaseOptions.mcpServers as Record<string, any>;
+			assert.deepEqual(Object.keys(phaseServers), ["gsd-workflow"]);
+			assert.deepEqual(phaseServers["gsd-workflow"].args, ["packages/mcp-server/dist/cli.js"]);
 			const phaseAllowedTools = phaseOptions.allowedTools as string[];
-			assert.ok(phaseAllowedTools.includes("mcp__custom-workflow__gsd_plan_milestone"));
-			assert.ok(phaseAllowedTools.includes("mcp__custom-workflow__gsd_milestone_status"));
-			assert.ok(!phaseAllowedTools.includes("mcp__gsd-workflow__*"));
+			assert.ok(phaseAllowedTools.includes("mcp__gsd-workflow__gsd_plan_milestone"));
+			assert.ok(phaseAllowedTools.includes("mcp__gsd-workflow__gsd_milestone_status"));
+			assert.ok(!phaseAllowedTools.some((tool) => tool.startsWith("mcp__custom-workflow__")));
 		} finally {
 			process.chdir(originalCwd);
 			rmSync(projectDir, { recursive: true, force: true });
@@ -5093,16 +5090,17 @@ describe("stream-adapter — permission mode (F10)", () => {
 });
 
 describe("stream-adapter — Windows Claude path lookup (#3770)", () => {
-	test("getClaudeLookupCommand uses where on Windows", () => {
-		assert.equal(getClaudeLookupCommand("win32"), "where claude");
+	test("lookUpClaudePaths lists the PATH matches on Windows", () => {
+		const installed = ["C:\\npm\\claude.cmd", "D:\\Claude\\claude.exe"];
+		const lookup = {
+			env: { PATH: "C:\\npm;;.;D:\\Claude" },
+			isFile: (path: string) => installed.includes(path) || !path.includes(":"),
+		};
+		assert.equal(lookUpClaudePaths("win32", lookup), installed.join("\n"));
+		assert.equal(lookUpClaudePaths("win32", { env: { PATH: "" }, isFile: () => true }), "");
 	});
 
-	test("getClaudeLookupCommand uses which on non-Windows platforms", () => {
-		assert.equal(getClaudeLookupCommand("darwin"), "which claude");
-		assert.equal(getClaudeLookupCommand("linux"), "which claude");
-	});
-
-	test("parseClaudeLookupOutput prefers .exe on win32 when where output includes shims", () => {
+	test("parseClaudeLookupOutput prefers .exe on win32 when the lookup includes shims", () => {
 		const output = [
 			"C:\\Users\\djeff\\AppData\\Roaming\\npm\\claude",
 			"C:\\Users\\djeff\\AppData\\Roaming\\npm\\claude.cmd",

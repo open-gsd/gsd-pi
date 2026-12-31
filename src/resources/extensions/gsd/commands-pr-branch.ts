@@ -15,16 +15,17 @@ import {
   nativeDetectMainBranch,
   nativeBranchExists,
 } from "./native-git-bridge.js";
+import { userCommandEnv } from "../../shared/windows-program-lookup.js";
 
 const EXCLUDED_PATHS = [".gsd", ".planning", "PLAN.md"] as const;
 
 function git(basePath: string, args: readonly string[]): string {
-  return execFileSync("git", args, { cwd: basePath, encoding: "utf-8" }).trim();
+  return execFileSync("git", args, { cwd: basePath, encoding: "utf-8", env: userCommandEnv() }).trim();
 }
 
 function gitAllowFail(basePath: string, args: readonly string[]): void {
   try {
-    execFileSync("git", args, { cwd: basePath, encoding: "utf-8", stdio: "pipe" });
+    execFileSync("git", args, { cwd: basePath, env: userCommandEnv(), encoding: "utf-8", stdio: "pipe" });
   } catch {
     // ignored — caller opts into non-fatal behavior
   }
@@ -34,6 +35,7 @@ function hasStagedChanges(basePath: string): boolean {
   try {
     execFileSync("git", ["diff", "--cached", "--quiet"], {
       cwd: basePath,
+      env: userCommandEnv(),
       stdio: "pipe",
     });
     return false;

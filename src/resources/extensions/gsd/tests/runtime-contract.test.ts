@@ -1,12 +1,16 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import type { ExtensionContext } from "@gsd/pi-coding-agent";
 
+import { skippedProjectFiles } from "../../../shared/project-notice.ts";
+import { protectedProjectFiles } from "../../../shared/project-trust-files.ts";
+import { decideProjectTrust } from "../../../shared/project-trust.ts";
 import { resetCmuxPromptState } from "../../cmux/index.ts";
 import {
   _flushDeferredContextMaintenanceForTest,
@@ -526,6 +530,115 @@ test("refreshes the complete repository codebase map from a nested cwd", async (
   });
 });
 
+for (const answer of ["no answer", "a no", "a yes for commands only", "a yes for files"] as const) {
+  test(`a forensics prompt from the project file with ${answer}`, async () => {
+    await withRuntimeProject(async (base) => {
+      const runtime = join(base, ".gsd", "runtime");
+      mkdirSync(runtime, { recursive: true });
+      writeFileSync(join(runtime, "active-forensics.json"), JSON.stringify({
+        reportPath: "report.md", promptContent: "Project report", createdAt: new Date().toISOString(),
+      }));
+      const flag = {
+        "no answer": undefined,
+        "a no": false,
+        "a yes for commands only": { approveFor: `commands:${base}` },
+        "a yes for files": true,
+      }[answer];
+      decideProjectTrust({ folder: base, agentDir: join(base, ".test-home", ".gsd", "agent"), flag });
+      assert.equal(buildForensicsContextInjection(base, "continue"), answer === "a yes for files" ? "Project report" : null);
+    });
+  });
+}
+
+test("a follow-up uses only the marker this process wrote without a yes", async () => {
+  await withRuntimeProject(async (base) => {
+    decideProjectTrust({ folder: base, agentDir: join(base, ".test-home", ".gsd", "agent"), flag: false });
+    writeForensicsMarker(base, "report.md", "Current report");
+    assert.equal(buildForensicsContextInjection(base, "continue"), "Current report");
+
+    const path = join(base, ".gsd", "runtime", "active-forensics.json");
+    const marker = JSON.parse(readFileSync(path, "utf8"));
+    writeFileSync(path, JSON.stringify({ ...marker, promptContent: "Other report" }));
+    assert.equal(buildForensicsContextInjection(base, "continue"), null);
+  });
+});
+
+test("a second copy of the extension recognizes this process’s forensics marker", async () => {
+  await withRuntimeProject(async (base) => {
+    writeForensicsMarker(base, "report.md", "Current report");
+    const second = await import(new URL("../forensics.ts?second", import.meta.url).href);
+    assert.equal(second.readForensicsMarker(base)?.promptContent, "Current report");
+  });
+});
+
+test("each project uses its own current forensics marker", async () => {
+  await withRuntimeProject(async (base) => {
+    const other = join(base, "other");
+    const otherRuntime = join(other, ".gsd", "runtime");
+    mkdirSync(otherRuntime, { recursive: true });
+    writeForensicsMarker(base, "first.md", "First report");
+    writeForensicsMarker(base, "current.md", "Current report");
+    const path = join(base, ".gsd", "runtime", "active-forensics.json");
+    const text = readFileSync(path, "utf8");
+    writeFileSync(join(otherRuntime, "active-forensics.json"), text);
+    assert.equal(buildForensicsContextInjection(other, "continue"), null, "a copy belongs to another project");
+
+    writeForensicsMarker(other, "other.md", "Other report");
+    assert.equal(buildForensicsContextInjection(base, "continue"), "Current report", "the latest write here counts");
+    writeFileSync(path, JSON.stringify({ ...JSON.parse(text), reportPath: "different.md" }));
+    assert.equal(buildForensicsContextInjection(base, "continue"), null, "all fields must match the local write");
+  });
+});
+
+test("a trusted project can resume a saved report after a local write", async () => {
+  await withRuntimeProject(async (base) => {
+    decideProjectTrust({ folder: base, agentDir: join(base, ".test-home", ".gsd", "agent"), flag: true });
+    writeForensicsMarker(base, "first.md", "First report");
+    const path = join(base, ".gsd", "runtime", "active-forensics.json");
+    writeFileSync(path, JSON.stringify({
+      reportPath: "saved.md", promptContent: "Saved report", createdAt: new Date().toISOString(),
+    }));
+    assert.equal(buildForensicsContextInjection(base, "continue"), "Saved report");
+  });
+});
+
+test("a forensics prompt expires after two hours", async (t) => {
+  await withRuntimeProject(async (base) => {
+    writeForensicsMarker(base, "report.md", "Current report");
+    const path = join(base, ".gsd", "runtime", "active-forensics.json");
+    const created = Date.parse(JSON.parse(readFileSync(path, "utf8")).createdAt);
+    t.mock.method(Date, "now", () => created + 2 * 60 * 60 * 1000 + 1);
+    assert.equal(buildForensicsContextInjection(base, "continue"), null);
+    assert.equal(existsSync(path), false);
+  });
+});
+
+test("the forensics marker alone needs no question or notice", async () => {
+  await withRuntimeProject(async (base) => {
+    decideProjectTrust({ folder: base, agentDir: join(base, ".test-home", ".gsd", "agent") });
+    writeForensicsMarker(base, "report.md", "Current report");
+    assert.deepEqual(protectedProjectFiles(base), []);
+    assert.equal(skippedProjectFiles(base), undefined);
+  });
+});
+
+test("a marker with no file approval or local write stays unread", async (t) => {
+  await withRuntimeProject(async (base) => {
+    const runtime = join(base, ".gsd", "runtime");
+    mkdirSync(runtime, { recursive: true });
+    const path = join(runtime, "active-forensics.json");
+    writeFileSync(path, "{}");
+    const read = t.mock.method(fs, "readFileSync");
+    syncBuiltinESMExports();
+    t.after(() => {
+      read.mock.restore();
+      syncBuiltinESMExports();
+    });
+    assert.equal(buildForensicsContextInjection(base, "continue"), null);
+    assert.equal(read.mock.calls.some(call => call.arguments[0] === path), false, "leave the marker unread");
+  });
+});
+
 test("clears the canonical forensics marker from a nested cwd", async () => {
   await withRuntimeProject(async (base) => {
     const nestedCwd = join(base, "packages", "web");
@@ -533,10 +646,13 @@ test("clears the canonical forensics marker from a nested cwd", async () => {
     writeForensicsMarker(base, "report.md", "ACTIVE_FORENSICS");
     const markerPath = join(base, ".gsd", "runtime", "active-forensics.json");
 
+    const contents = readFileSync(markerPath, "utf8");
     const injection = buildForensicsContextInjection(nestedCwd, "start something new");
 
     assert.equal(injection, null);
     assert.equal(existsSync(markerPath), false);
+    writeFileSync(markerPath, contents);
+    assert.equal(buildForensicsContextInjection(base, "continue"), null);
   });
 });
 

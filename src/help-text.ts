@@ -232,12 +232,19 @@ const SUBCOMMAND_HELP: Record<string, string> = {
     '  gsd headless --resume abc123 auto               Resume a prior session',
     '  gsd headless new-milestone --context spec.md    Create milestone from file',
     '  cat spec.md | gsd headless new-milestone --context -   From stdin',
-    '  gsd headless new-milestone --context spec.md --auto    Create + auto-execute',
+    '  gsd --approve headless new-milestone --context brief.md --auto',
+    '                                                  Create + auto-execute (a folder with the brief is not a new, empty folder)',
     '  gsd headless --supervised auto                     Supervised orchestrator mode',
     '  gsd headless --answers answers.json auto              With pre-supplied answers',
     '  gsd headless --events agent_end,extension_ui_request auto   Filtered event stream',
     '  gsd headless query                              Instant JSON state snapshot',
     '  gsd headless recover                            Apply verified legacy import, then assess recovery action',
+    '',
+    'The examples with auto, next and new-milestone --auto need your yes for the project. Without it they',
+    'stop with exit code 10. Only a new, empty project can start without one: docs/user-docs/auto-mode.md,',
+    '"Commands Need Your Yes", has the conditions. Save a yes with /trust in a terminal, or put --approve',
+    'before headless. That flag is a yes for the whole project for this run, with its settings and',
+    'extensions.',
     '',
     'Exit codes: 0 = success, 1 = error/timeout, 10 = blocked, 11 = cancelled',
   ].join('\n'),
@@ -266,6 +273,8 @@ export function printHelp(version: string): void {
   process.stdout.write('  --allowed-origins <csv>  Additional allowed web origins\n')
   process.stdout.write('  --no-auth                Disable web token auth; requires external access control\n')
   process.stdout.write('  --extension <path>       Load additional extension\n')
+  process.stdout.write('  --approve                Load project settings, extensions, packages and prompts in this run\n')
+  process.stdout.write('  --no-approve             Skip project settings, extensions, packages and prompts in this run\n')
   process.stdout.write('  --tools <a,b,c>          Restrict available tools\n')
   process.stdout.write('  --list-models [search]   List available models and exit\n')
   process.stdout.write('  --version, -v            Print version and exit\n')

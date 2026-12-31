@@ -7,14 +7,15 @@
  * optional test artifacts.
  */
 
-import { describe, it, before, after } from "node:test";
+import { describe, it, before, after, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, mkdirSync } from "node:fs";
+import { existsSync, mkdtempSync, writeFileSync, mkdirSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { stringify } from "yaml";
-import { runCustomVerification, runCustomVerificationWithEvidence } from "../custom-verification.ts";
+import { runCustomVerification, runCustomVerificationWithEvidence, stepNeedsProjectYes } from "../custom-verification.ts";
 import type { WorkflowDefinition } from "../definition-loader.ts";
+import { limitWindowsProgramSearchToPath } from "../../../shared/windows-program-lookup.ts";
 import { initializeGraph, writeGraph } from "../graph.ts";
 import { closeDatabase, openDatabase } from "../gsd-db.ts";
 import { importRunDirectory } from "../run-manager.ts";
@@ -27,6 +28,10 @@ after(() => {
   closeDatabase();
 });
 import { createFakeRtk } from "../../../../tests/rtk-test-utils.ts";
+import { approvedProject, refusedProject } from "./helpers/approved-project.ts";
+import { customWorkflowRunId, getLatestCustomWorkflowStepVerification } from "../db/custom-workflow-runs.ts";
+import { ProjectYesMissingError } from "../project-commands.ts";
+import { startWithTwoProjects, type TwoProjects } from "./helpers/two-projects.ts";
 
 /**
  * Create a temp run directory with the given definition and optional files, and
@@ -57,6 +62,7 @@ function makeTempRun(
     graph.steps.push({ id, title: id, status: "pending", prompt: id, dependsOn: [] });
   }
   writeGraph(runDir, graph);
+  approvedProject(runDir);
   importRunDirectory(runDir);
 
   return runDir;
@@ -96,7 +102,7 @@ describe("content-heuristic policy", () => {
       "report.md": "# Report\n\nThis is a valid report with sufficient content.",
     });
 
-    const result = runCustomVerification(runDir, "step-1");
+    const result = runCustomVerification(runDir, "step-1", approvedProject(runDir));
     assert.equal(result, "continue");
   });
 
@@ -115,16 +121,29 @@ describe("content-heuristic policy", () => {
     // No files created — report.md doesn't exist
     const runDir = makeTempRun(def);
 
-    const result = runCustomVerification(runDir, "step-1");
+    const result = runCustomVerification(runDir, "step-1", approvedProject(runDir));
     assert.equal(result, "pause");
 
-    const detailed = runCustomVerificationWithEvidence(runDir, "step-1");
+    const detailed = runCustomVerificationWithEvidence(runDir, "step-1", approvedProject(runDir));
     assert.deepEqual(JSON.parse(detailed.inputPayload), {
       policy: "content-heuristic",
       failure: "missing-file",
       path: "report.md",
       reads: [{ path: "report.md", exists: false }],
     });
+  });
+
+  it("returns 'pause' when a link leads the file outside the run directory", () => {
+    const outside = mkdtempSync(join(tmpdir(), "cv-test-outside-"));
+    writeFileSync(join(outside, "report.md"), "Outside content.");
+    const runDir = makeTempRun(makeDef([
+      { id: "step-1", name: "Report", prompt: "Report", requires: [], produces: ["linked/report.md"], verify: { policy: "content-heuristic" } },
+    ]));
+    symlinkSync(outside, join(runDir, "linked"), "junction");
+
+    const { outcome, inputPayload } = runCustomVerificationWithEvidence(runDir, "step-1", approvedProject(runDir));
+    assert.equal(outcome, "pause");
+    assert.equal(JSON.parse(inputPayload).failure, "path-outside-run-directory");
   });
 
   it("returns 'pause' when file exists but below minSize", () => {
@@ -146,7 +165,7 @@ describe("content-heuristic policy", () => {
       "report.md": "tiny",
     });
 
-    const result = runCustomVerification(runDir, "step-1");
+    const result = runCustomVerification(runDir, "step-1", approvedProject(runDir));
     assert.equal(result, "pause");
   });
 
@@ -169,7 +188,7 @@ describe("content-heuristic policy", () => {
       "report.md": "This has no heading at all.",
     });
 
-    const result = runCustomVerification(runDir, "step-1");
+    const result = runCustomVerification(runDir, "step-1", approvedProject(runDir));
     assert.equal(result, "pause");
   });
 
@@ -187,7 +206,7 @@ describe("content-heuristic policy", () => {
 
     const runDir = makeTempRun(def);
 
-    const result = runCustomVerification(runDir, "step-1");
+    const result = runCustomVerification(runDir, "step-1", approvedProject(runDir));
     assert.equal(result, "continue");
   });
 
@@ -207,7 +226,7 @@ describe("content-heuristic policy", () => {
       "output.txt": "",
     });
 
-    const result = runCustomVerification(runDir, "step-1");
+    const result = runCustomVerification(runDir, "step-1", approvedProject(runDir));
     assert.equal(result, "continue");
   });
 });
@@ -215,6 +234,34 @@ describe("content-heuristic policy", () => {
 // ─── shell-command tests ────────────────────────────────────────────────
 
 describe("shell-command policy", () => {
+  it("runs the command in the environment from before GSD started", (t) => {
+    const saved = { ...process.env };
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    t.after(() => {
+      Object.defineProperty(process, "platform", platform);
+      delete process.env.NoDefaultCurrentDirectoryInExePath;
+      delete process.env.GSD_PATH_ONLY_PROGRAM_SEARCH;
+      Object.assign(process.env, saved);
+    });
+    delete process.env.NoDefaultCurrentDirectoryInExePath;
+    Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+    limitWindowsProgramSearchToPath();
+    const runDir = makeTempRun(
+      makeDef([{
+        id: "step-1",
+        name: "Check",
+        prompt: "Check",
+        requires: [],
+        produces: [],
+        verify: { policy: "shell-command", command: "sh check.sh" },
+      }]),
+      { "check.sh": 'test -z "$NoDefaultCurrentDirectoryInExePath$GSD_PATH_ONLY_PROGRAM_SEARCH"\n' },
+    );
+
+    assert.equal(runCustomVerification(runDir, "step-1", approvedProject(runDir)), "continue");
+    assert.equal(process.env.NoDefaultCurrentDirectoryInExePath, "1");
+  });
+
   it("returns 'continue' when command exits 0", () => {
     const def = makeDef([
       {
@@ -234,7 +281,7 @@ describe("shell-command policy", () => {
       "artifact.txt": "content",
     });
 
-    const result = runCustomVerification(runDir, "step-1");
+    const result = runCustomVerification(runDir, "step-1", approvedProject(runDir));
     assert.equal(result, "continue");
   });
 
@@ -255,10 +302,10 @@ describe("shell-command policy", () => {
 
     const runDir = makeTempRun(def);
 
-    const result = runCustomVerification(runDir, "step-1");
+    const result = runCustomVerification(runDir, "step-1", approvedProject(runDir));
     assert.equal(result, "retry");
 
-    const detailed = runCustomVerificationWithEvidence(runDir, "step-1");
+    const detailed = runCustomVerificationWithEvidence(runDir, "step-1", approvedProject(runDir));
     assert.equal(detailed.outcome, "retry");
     assert.deepEqual(JSON.parse(detailed.inputPayload), {
       policy: "shell-command",
@@ -292,7 +339,7 @@ describe("shell-command policy", () => {
       ]);
 
       const runDir = makeTempRun(def);
-      const result = runCustomVerification(runDir, "step-1");
+      const result = runCustomVerification(runDir, "step-1", approvedProject(runDir));
       assert.equal(result, "continue");
     } finally {
       if (previous === undefined) delete process.env.GSD_RTK_PATH;
@@ -322,7 +369,7 @@ describe("prompt-verify policy", () => {
 
     const runDir = makeTempRun(def);
 
-    const result = runCustomVerification(runDir, "step-1");
+    const result = runCustomVerification(runDir, "step-1", approvedProject(runDir));
     assert.equal(result, "pause");
   });
 });
@@ -344,7 +391,7 @@ describe("human-review policy", () => {
 
     const runDir = makeTempRun(def);
 
-    const result = runCustomVerification(runDir, "step-1");
+    const result = runCustomVerification(runDir, "step-1", approvedProject(runDir));
     assert.equal(result, "pause");
   });
 });
@@ -366,7 +413,7 @@ describe("no verify policy", () => {
 
     const runDir = makeTempRun(def);
 
-    const result = runCustomVerification(runDir, "step-1");
+    const result = runCustomVerification(runDir, "step-1", approvedProject(runDir));
     assert.equal(result, "continue");
   });
 
@@ -383,7 +430,7 @@ describe("no verify policy", () => {
 
     const runDir = makeTempRun(def, undefined, ["step-1--001"]);
 
-    const result = runCustomVerification(runDir, "step-1--001");
+    const result = runCustomVerification(runDir, "step-1--001", approvedProject(runDir));
     assert.equal(result, "continue");
   });
 });
@@ -391,11 +438,58 @@ describe("no verify policy", () => {
 // ─── run with no rows ───────────────────────────────────────────────────
 
 describe("error handling", () => {
+  it("runs no shell command without the yes of the project, and leaves nothing to approve", () => {
+    const runDir = makeTempRun(makeDef([{
+      id: "step-1", name: "Step", prompt: "Step", requires: [], produces: [],
+      verify: { policy: "shell-command", command: "echo ran > marker" },
+    }]));
+    assert.throws(() => runCustomVerification(runDir, "step-1", refusedProject(runDir)), ProjectYesMissingError);
+    assert.equal(existsSync(join(runDir, "marker")), false);
+    assert.equal(getLatestCustomWorkflowStepVerification(customWorkflowRunId(runDir), "step-1"), null);
+  });
+
+  /** A run with a shell check, and a start in a folder whose commands belong to another project than its files. */
+  function startRun(t: TestContext, kind: TwoProjects): { runDir: string; folder: string } {
+    const cwd = process.cwd();
+    const names = ["HOME", "GSD_HOME", "GSD_CODING_AGENT_DIR"];
+    const before = names.map((name) => [name, process.env[name]] as const);
+    const base = realpathSync.native(mkdtempSync(join(tmpdir(), "cv-two-")));
+    t.after(() => {
+      process.chdir(cwd);
+      for (const [name, value] of before) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+      rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    });
+    const runDir = makeTempRun(makeDef([{
+      id: "step-1", name: "Step", prompt: "Step", requires: [], produces: [],
+      verify: { policy: "shell-command", command: "echo ran > marker" },
+    }]));
+    const home = join(base, "home");
+    Object.assign(process.env, { HOME: home, GSD_HOME: join(home, ".gsd"), GSD_CODING_AGENT_DIR: join(home, ".gsd", "agent") });
+    return { runDir, folder: startWithTwoProjects(join(base, "repo"), kind).folder };
+  }
+
+  for (const kind of ["outer no", "other project"] as const) {
+    it(`a shell step waits for the yes of the project of the commands (${kind})`, (t) => {
+      const { runDir, folder } = startRun(t, kind);
+      assert.equal(stepNeedsProjectYes(runDir, "step-1", folder), true);
+    });
+
+    it(`a shell step does not run without the yes of the project of the commands (${kind})`, (t) => {
+      const { runDir, folder } = startRun(t, kind);
+      assert.throws(() => runCustomVerification(runDir, "step-1", folder), ProjectYesMissingError);
+      assert.equal(existsSync(join(runDir, "marker")), false);
+      assert.equal(getLatestCustomWorkflowStepVerification(customWorkflowRunId(runDir), "step-1"), null);
+    });
+  }
+
   it("throws when the run has no database rows", () => {
     const runDir = mkdtempSync(join(tmpdir(), "cv-test-nodef-"));
 
     assert.throws(
-      () => runCustomVerification(runDir, "step-1"),
+      () => runCustomVerification(runDir, "step-1", approvedProject(runDir)),
       /has no database rows/,
     );
   });

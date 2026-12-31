@@ -3,8 +3,9 @@ import type { McpToolDef } from "./mcp-server.js";
 export type WorkflowMcpAdapterToolLoader = () => Promise<McpToolDef[]>;
 
 async function loadWorkflowMcpAdapterTools(): Promise<McpToolDef[]> {
-	const { createWorkflowMcpAdapterToolDefs } = await import("@opengsd/mcp-server");
-	return createWorkflowMcpAdapterToolDefs();
+	const { createWorkflowMcpAdapterToolDefs, SessionManager } = await import("@opengsd/mcp-server");
+	const { projectTrustChildArgs } = await import("./resources/shared/project-trust.js");
+	return createWorkflowMcpAdapterToolDefs(new SessionManager(projectTrustChildArgs));
 }
 
 export function mergeMcpModeTools(

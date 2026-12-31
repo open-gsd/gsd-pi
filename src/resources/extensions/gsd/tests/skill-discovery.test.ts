@@ -10,6 +10,7 @@ import {
   refreshCatalogForNewSkills,
   snapshotSkills,
 } from "../skill-discovery.js";
+import { decideProjectTrust } from "../../../shared/project-trust.ts";
 
 function makeTempHome(): string {
   return mkdtempSync(join(tmpdir(), "gsd-skill-discovery-"));
@@ -43,6 +44,12 @@ function writeDiskSkill(root: string, name: string, description = `Use for ${nam
   const dir = join(root, name);
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "SKILL.md"), `---\nname: ${name}\ndescription: ${description}\n---\n\n# ${name}\n`);
+}
+
+/** GSD uses the skills of a project only when the user trusts it. */
+function trustNewProject(projectDir: string): void {
+  mkdirSync(projectDir, { recursive: true });
+  decideProjectTrust({ folder: projectDir, agentDir: projectDir, flag: true });
 }
 
 test("detectNewSkills detects skills added on disk after the baseline snapshot", async () => {
@@ -115,6 +122,7 @@ test("snapshotSkills({cwd}) detects skills added to the project .agents/skills/ 
     // Use a project dir under the temp home so cwd is isolated.
     const projectDir = join(home, "myproject");
     const projectSkills = join(projectDir, ".agents", "skills");
+    trustNewProject(projectDir);
     snapshotSkills({ cwd: projectDir });
 
     // Add a skill to the project skills dir after the snapshot.
@@ -130,6 +138,7 @@ test("snapshotSkills({cwd}) detects skills added to the project .claude/skills/ 
   await withTempSkillHome(async (home) => {
     const projectDir = join(home, "claude-project");
     const claudeSkills = join(projectDir, ".claude", "skills");
+    trustNewProject(projectDir);
     snapshotSkills({ cwd: projectDir });
 
     writeDiskSkill(claudeSkills, "claude-project-skill", "Claude-format skill added mid-session.");
@@ -148,6 +157,7 @@ test("snapshotSkills({cwd}) treats skills already in the project dir as baseline
     // Regresses the fix where snapshotCurrentSkillNames fell back to process.cwd().
     const projectDir = join(home, "preexisting-project");
     const projectSkills = join(projectDir, ".agents", "skills");
+    trustNewProject(projectDir);
     writeDiskSkill(projectSkills, "preexisting-project-skill");
 
     snapshotSkills({ cwd: projectDir });

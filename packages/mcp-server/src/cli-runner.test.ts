@@ -1,7 +1,7 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn, type ChildProcess, type ChildProcessByStdio, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { spawn, spawnSync, type ChildProcess, type ChildProcessByStdio, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough, type Readable, Writable } from 'node:stream';
@@ -222,6 +222,26 @@ async function waitForPidExit(pid: number, timeoutMs = 5_000): Promise<void> {
 }
 
 describe('runMcpServerCli', () => {
+  test('limits the program search to PATH on Windows and keeps an existing value', async (t) => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    t.after(() => Object.defineProperty(process, 'platform', platform));
+    const start = async (name: NodeJS.Platform, env: NodeJS.ProcessEnv) => {
+      Object.defineProperty(process, 'platform', { ...platform, value: name });
+      const stop = new Error('stop');
+      await assert.rejects(runMcpServerCli({ env, loadStoredCredentialEnvKeys() { throw stop; } }), stop);
+      return env;
+    };
+
+    assert.deepEqual(await start('win32', {}), {
+      NoDefaultCurrentDirectoryInExePath: '1',
+      GSD_PATH_ONLY_PROGRAM_SEARCH: '1',
+    });
+    assert.deepEqual(await start('win32', { NoDefaultCurrentDirectoryInExePath: 'yes' }), {
+      NoDefaultCurrentDirectoryInExePath: 'yes',
+    });
+    assert.deepEqual(await start('linux', {}), {});
+  });
+
   test('unregisters the instance when startup fails after registration', async () => {
     const calls: string[] = [];
     const stderr = new Writable({ write(_chunk, _encoding, callback) { callback(); } });
@@ -1449,5 +1469,22 @@ describe('runMcpServerCli', () => {
       rmSync(projectDir, { recursive: true, force: true });
       rmSync(gsdHome, { recursive: true, force: true });
     }
+  });
+
+  test('the CLI makes a relative GSD_HOME absolute before the working folder can change', (t) => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'mcp-relative-home-')));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const code = `
+      await import(${JSON.stringify(new URL('./cli.js', import.meta.url).href)});
+      process.chdir('/');
+      process.stderr.write('home:' + process.env.GSD_HOME);
+      process.exit(0);
+    `;
+    const { stderr } = spawnSync(process.execPath, ['--input-type=module', '--eval', code], {
+      cwd: dir,
+      env: { ...process.env, GSD_HOME: 'relative-home', GSD_MCP_PROBE: '1' },
+      encoding: 'utf8',
+    });
+    assert.ok(stderr.endsWith(`home:${join(dir, 'relative-home')}`), stderr);
   });
 });

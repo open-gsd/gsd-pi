@@ -37,7 +37,7 @@ import {
 } from './mcp-adapter-tools.js';
 import { MAX_EVENTS } from './types.js';
 import type { ManagedSession, CostAccumulator, PendingBlocker } from './types.js';
-import { WORKFLOW_TOOL_ALIAS_NAMES } from '@opengsd/contracts';
+import { PROJECT_YES_REFUSAL, WORKFLOW_TOOL_ALIAS_NAMES } from '@opengsd/contracts';
 
 interface WorkflowBridgeFixtureModule {
   closeDatabase(): void;
@@ -345,6 +345,43 @@ describe('SessionManager', () => {
     await sm.startSession('/tmp/test-cmd', { cliPath: '/usr/bin/gsd', command: '/gsd auto --resume' });
     assert.ok(sm.lastClient);
     assert.deepEqual(sm.lastClient.prompted, ['/gsd auto --resume']);
+  });
+
+  it('a session gets the answer about the project of the run that started this server', async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'mcp-session-trust-'));
+    const manager = new SessionManager();
+    delete process.env.GSD_NO_FROM_PARENT;
+    const serverArgv = process.argv;
+    t.after(async () => {
+      process.argv = serverArgv;
+      await manager.cleanup();
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    });
+    const scriptPath = join(dir, 'agent.cjs');
+    writeFileSync(scriptPath, `
+      require('node:fs').writeFileSync('start.json', JSON.stringify({ args: process.argv.slice(2), marked: process.env.GSD_NO_FROM_PARENT }));
+      require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
+        const { id } = JSON.parse(line);
+        if (id) console.log(JSON.stringify({ type: 'response', id, success: true, data: { protocolVersion: 2, sessionId: 'session', capabilities: {} } }));
+      });
+    `);
+    for (const [index, [serverArgs, sessionArgs]] of ([
+      [[], []],
+      [['--no-approve'], ['--no-approve']],
+      [['--approve-for', dir], ['--approve-for', dir]],
+      [['--approve-for', `commands:${dir}`], ['--approve-for', `commands:${dir}`]],
+      [['--approve-for', `empty:${dir}`], ['--approve-for', `empty:${dir}`]],
+      [['--approve-for', dir, '--no-approve'], ['--no-approve']],
+      [['--approve-for'], []],
+    ] as const).entries()) {
+      const project = join(dir, `project-${index}`);
+      mkdirSync(project);
+      process.argv = [...serverArgv.slice(0, 2), ...serverArgs];
+      await manager.startSession(project, { cliPath: scriptPath });
+      const no = sessionArgs[0] === '--no-approve';
+      assert.deepEqual(JSON.parse(readFileSync(join(project, 'start.json'), 'utf8')),
+        { args: ['--mode', 'rpc', ...sessionArgs], ...(no ? { marked: '1' } : {}) });
+    }
   });
 
   it('startSession delegates rpc mode to RpcClient exactly once', async () => {
@@ -2633,5 +2670,102 @@ describe('withElicitTimeout', () => {
     } finally {
       globalThis.clearTimeout = originalClearTimeout;
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// A project without a yes, with the real SessionManager and a child process
+// ---------------------------------------------------------------------------
+
+const REFUSAL = `${PROJECT_YES_REFUSAL} Folder: /srv/shop. Start gsd there and answer yes.`;
+
+/**
+ * A gsd that speaks the RPC protocol and refuses auto mode until the project folder
+ * has a file `yes`. With a file `early` the refusal comes before the prompt is answered.
+ */
+const FAKE_GSD = `
+const { appendFileSync, existsSync } = require('node:fs');
+const out = (message) => process.stdout.write(JSON.stringify(message) + '\\n');
+const refuse = () => out({ type: 'extension_ui_request', id: 'n1', method: 'notify', notifyType: 'error', message: ${JSON.stringify(REFUSAL)} });
+const commands = {
+  init: () => ({ protocolVersion: 2, sessionId: 'session-' + process.pid, capabilities: { events: [], commands: [] } }),
+  prompt: ({ message }) => {
+    if (message !== '/gsd auto' || existsSync('yes')) return;
+    if (existsSync('early')) refuse(); else setTimeout(refuse, 40);
+  },
+};
+let rest = '';
+process.stdin.on('data', (data) => {
+  const lines = (rest + data).split('\\n');
+  rest = lines.pop();
+  for (const line of lines.filter(Boolean)) {
+    const command = JSON.parse(line);
+    appendFileSync('received.txt', command.type + ' ' + (command.message ?? '') + '\\n');
+    out({ type: 'response', id: command.id, command: command.type, success: true, data: commands[command.type]?.(command) ?? {} });
+  }
+});
+process.stdin.on('end', () => process.exit(0));
+`;
+
+async function until(condition: () => boolean, what: string): Promise<void> {
+  for (let left = 500; !condition(); left--) {
+    assert.ok(left > 0, `timed out: ${what}`);
+    await new Promise((done) => setTimeout(done, 20));
+  }
+}
+
+describe('a project without a yes', () => {
+  let folder: string;
+  let projectDir: string;
+  let cliPath: string;
+  let manager: SessionManager;
+
+  beforeEach(() => {
+    folder = mkdtempSync(join(tmpdir(), 'mcp-refusal-'));
+    projectDir = join(folder, 'project');
+    cliPath = join(folder, 'gsd.cjs');
+    mkdirSync(projectDir);
+    writeFileSync(cliPath, FAKE_GSD);
+    manager = new SessionManager();
+  });
+
+  afterEach(async () => {
+    await manager.cleanup();
+    rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  });
+
+  async function call(tool: string, args: Record<string, unknown>) {
+    const { server } = await createMcpServer(manager);
+    const tools = (server as unknown as { _registeredTools: Record<string, { handler: (args: unknown) => Promise<{ isError?: boolean; content: Array<{ text: string }> }> }> })._registeredTools;
+    return tools[tool]!.handler(args);
+  }
+
+  it('reports the reason as an error, takes no answer, and starts again after a yes', async () => {
+    const sessionId = await manager.startSession(projectDir, { cliPath });
+    const session = manager.getSession(sessionId)!;
+    await until(() => session.status === 'error', 'the refusal');
+
+    const status = JSON.parse((await call('gsd_status', { sessionId })).content[0]!.text);
+    assert.equal(status.status, 'error');
+    assert.equal(status.error, REFUSAL);
+    assert.equal(status.pendingBlocker, null);
+    const answer = await call('gsd_resolve_blocker', { sessionId, response: 'yes' });
+    assert.equal(answer.isError, true);
+    assert.equal(answer.content[0]!.text, REFUSAL);
+    assert.equal(session.status, 'error');
+
+    writeFileSync(join(projectDir, 'yes'), '');
+    const second = await manager.startSession(projectDir, { cliPath });
+    assert.equal(manager.getSession(second)?.status, 'running');
+  });
+
+  it('fails the start when the refusal comes before the prompt is answered', async () => {
+    writeFileSync(join(projectDir, 'early'), '');
+    await assert.rejects(manager.startSession(projectDir, { cliPath }), (error: Error) => error.message.endsWith(REFUSAL));
+    assert.equal(manager.getSessionByDir(projectDir)?.error, REFUSAL);
+
+    writeFileSync(join(projectDir, 'yes'), '');
+    await manager.startSession(projectDir, { cliPath });
+    assert.equal(manager.getSessionByDir(projectDir)?.status, 'running');
   });
 });

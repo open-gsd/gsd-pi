@@ -17,7 +17,7 @@ import { existsSync } from 'node:fs';
 import { basename, delimiter, join, resolve } from 'node:path';
 import { EventEmitter } from 'node:events';
 import { RpcClient } from '@opengsd/rpc-client';
-import { parseWorkflowOutcomeCustomMessage, type RpcWorkflowOutcomeEvent } from '@opengsd/contracts';
+import { parseWorkflowOutcomeCustomMessage, projectYesRefusal, type RpcWorkflowOutcomeEvent } from '@opengsd/contracts';
 import type { RpcCostUpdateEvent, RpcExtensionUIRequest, RpcInitResult, SdkAgentEvent } from '@opengsd/contracts';
 import type {
   ManagedSession,
@@ -220,17 +220,27 @@ export class SessionManager extends EventEmitter {
         this.handleEvent(session, event);
       });
 
+      // Read it as state: a message at the start of the child came before the
+      // event tracking. Without an answer the session starts all the same.
+      try {
+        session.projectNotice = (await client.getState()).projectNotice;
+      } catch (err) {
+        this.logger.warn('session state unavailable', { sessionId: session.sessionId, error: err instanceof Error ? err.message : String(err) });
+      }
+
       // Kick off auto-mode
       const command = options.command ?? '/gsd auto';
       await client.prompt(command);
+      if (session.refusal) throw new Error(session.refusal);
+      session.announced = true;
 
       this.logger.info('session started', { sessionId: session.sessionId, projectDir: resolvedDir });
-      this.emit('session:started', { sessionId: session.sessionId, projectDir: resolvedDir, projectName });
+      this.emit('session:started', { sessionId: session.sessionId, projectDir: resolvedDir, projectName, ...(session.projectNotice && { projectNotice: session.projectNotice }) });
 
       return session.sessionId;
     } catch (err) {
       session.status = 'error';
-      session.error = err instanceof Error ? err.message : String(err);
+      session.error = session.refusal ?? (err instanceof Error ? err.message : String(err));
 
       // Attempt cleanup
       try { await client.stop(); } catch { /* swallow cleanup errors */ }
@@ -282,6 +292,7 @@ export class SessionManager extends EventEmitter {
   async resolveBlocker(sessionId: string, response: string): Promise<void> {
     const session = this.getSession(sessionId);
     if (!session) throw new Error(`Session not found: ${sessionId}`);
+    if (session.refusal) throw new Error(session.refusal);
     if (!session.pendingBlocker) throw new Error(`No pending blocker for session ${sessionId}`);
 
     const blocker = session.pendingBlocker;
@@ -431,8 +442,9 @@ export class SessionManager extends EventEmitter {
       // fresh start claims a new channel, so emit the teardown event here. The
       // other terminal states already tore their bridge state down on
       // completed/cancelled/error, so only 'paused' needs it (and the bridge's
-      // cleanup is idempotent regardless).
-      if (session.status === 'paused') {
+      // cleanup is idempotent regardless). A refused session keeps its channel
+      // too, to answer the owner there.
+      if (session.status === 'paused' || session.refusal) {
         this.emit('session:cancelled', {
           sessionId: session.sessionId,
           projectDir: session.projectDir,
@@ -477,6 +489,27 @@ export class SessionManager extends EventEmitter {
     // Forward event to listeners
     this.logger.debug('session event', { sessionId: session.sessionId, type: (event as Record<string, unknown>).type as string });
     this.emit('session:event', { sessionId: session.sessionId, projectDir: session.projectDir, event });
+
+    // The project has no yes. No answer can continue this start, so it is an error
+    // and a new start is possible. Later events cannot change that.
+    if (session.refusal) return;
+    const refusal = projectYesRefusal(event);
+    if (refusal) {
+      session.refusal = refusal;
+      session.error = refusal;
+      session.status = 'error';
+      session.pendingBlocker = null;
+      // Before that, startSession() reports the refusal and stops the child.
+      if (session.announced) {
+        session.unsubscribe?.();
+        session.unsubscribe = undefined;
+        void session.client.stop().catch(() => { /* swallow */ });
+        this.logger.info('session refused', { sessionId: session.sessionId, projectDir: session.projectDir });
+        this.emit('session:error', { sessionId: session.sessionId, projectDir: session.projectDir, projectName: session.projectName, error: refusal });
+        this.markTerminal(session.projectDir);
+      }
+      return;
+    }
 
     // Cost tracking (K004 — cumulative-max)
     if ((event as Record<string, unknown>).type === 'cost_update') {

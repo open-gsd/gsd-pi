@@ -34,6 +34,7 @@ import { handlePlanTask as handlePlanTaskWithInvocation, type PlanTaskParams } f
 import { handleReplanTask as handleReplanTaskWithInvocation } from "../tools/replan-task.ts";
 import { internalPlanningInvocation } from "../planning-invocation.ts";
 import { saveDecisionToDb } from "../db-writer.ts";
+import { approvedProject } from "./helpers/approved-project.ts";
 
 function makeTempDir(prefix: string): string {
   const dir = join(tmpdir(), `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2)}`);
@@ -122,6 +123,7 @@ describe("verification-gate: GSD tool-name verify (issue #1628)", () => {
 
   test("gate passes a tool-name verify backed by qualifying task evidence — no exit-127 false fail", async () => {
     const result = await withRtkDisabled(() => runVerificationGate({
+      projectFolder: approvedProject(tmp),
       cwd: tmp,
       taskPlanVerify: "gsd_exec_search limit 1 query D023",
       taskEvidence: [
@@ -140,6 +142,7 @@ describe("verification-gate: GSD tool-name verify (issue #1628)", () => {
 
   test("gate still fails closed on a genuinely broken shell command", async () => {
     const result = await withRtkDisabled(() => runVerificationGate({
+      projectFolder: approvedProject(tmp),
       cwd: tmp,
       taskPlanVerify: "definitely-not-a-real-command-1628 --check",
     }));

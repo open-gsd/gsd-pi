@@ -185,7 +185,7 @@ In worktree mode, all commits are squash-merged to main as one clean commit when
 
 If a session dies, the next `/gsd auto` reads the surviving session file, synthesizes a recovery briefing from every tool call that made it to disk, and resumes with full context.
 
-In headless mode (`gsd headless auto`), crashes trigger automatic restart with exponential backoff (5s → 10s → 30s, up to 3 attempts). Combined with crash recovery, this enables true overnight "fire and forget" execution.
+In headless mode (`gsd headless auto`), crashes trigger automatic restart with exponential backoff (5s → 10s → 30s, up to 3 attempts). Combined with crash recovery, this enables true overnight "fire and forget" execution. The project needs your yes first: save it with `/trust` in a terminal, or the run stops with exit code `10`. See [Headless & CI Mode](../features/headless.md#creating-milestones-headlessly).
 
 ## Provider Error Recovery
 

@@ -3,8 +3,9 @@ import type * as Fs from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getPowerShellConfig, getShellConfig } from "../src/utils/shell.js";
 
-const { accessSyncMock, spawnSyncMock } = vi.hoisted(() => ({
+const { accessSyncMock, statSyncMock, spawnSyncMock } = vi.hoisted(() => ({
 	accessSyncMock: vi.fn(),
+	statSyncMock: vi.fn(),
 	spawnSyncMock: vi.fn(),
 }));
 
@@ -13,6 +14,7 @@ vi.mock("node:fs", async (importOriginal) => {
 	return {
 		...actual,
 		accessSync: accessSyncMock,
+		statSync: statSyncMock,
 	};
 });
 
@@ -32,6 +34,9 @@ beforeEach(() => {
 	vi.stubEnv("ProgramFiles", undefined);
 	vi.stubEnv("ProgramFiles(x86)", undefined);
 	accessSyncMock.mockReset();
+	statSyncMock.mockReset().mockImplementation(() => {
+		throw Object.assign(new Error("cannot be inspected"), { code: "EACCES" });
+	});
 	spawnSyncMock.mockReset();
 });
 
@@ -49,11 +54,19 @@ describe("Windows Store shell aliases", () => {
 
 	it.each(["bash.exe", "pwsh.exe"])("accepts %s found on PATH", (executable) => {
 		const alias = `${aliasesDir}\\${executable}`;
-		spawnSyncMock.mockReturnValue({ status: 0, stdout: `${alias}\r\n` });
+		vi.stubEnv("PATH", aliasesDir);
+		spawnSyncMock.mockReturnValue({ status: 1, stdout: "" });
 
 		const config = executable === "pwsh.exe" ? getPowerShellConfig() : getShellConfig();
 
 		expect(config.shell).toBe(alias);
+	});
+
+	it("passes over a folder with the name of the program", () => {
+		vi.stubEnv("PATH", "D:\\folders;D:\\programs");
+		statSyncMock.mockImplementation((path: string) => ({ isDirectory: () => path.startsWith("D:\\folders") }));
+
+		expect(getPowerShellConfig().shell).toBe("D:\\programs\\pwsh.exe");
 	});
 
 	it("accepts an explicitly configured shell alias", () => {
@@ -64,11 +77,9 @@ describe("Windows Store shell aliases", () => {
 
 	it("still rejects PATH results that fail the existence check", () => {
 		const windowsPowerShell = "D:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
-		spawnSyncMock
-			.mockReturnValueOnce({ status: 0, stdout: `${aliasesDir}\\pwsh.exe` })
-			.mockReturnValueOnce({ status: 0, stdout: windowsPowerShell });
-		accessSyncMock.mockImplementationOnce(() => {
-			throw Object.assign(new Error("not found"), { code: "ENOENT" });
+		vi.stubEnv("PATH", `${aliasesDir};D:\\Windows\\System32\\WindowsPowerShell\\v1.0`);
+		accessSyncMock.mockImplementation((path: string) => {
+			if (path !== windowsPowerShell) throw Object.assign(new Error("not found"), { code: "ENOENT" });
 		});
 
 		expect(getPowerShellConfig().shell).toBe(windowsPowerShell);

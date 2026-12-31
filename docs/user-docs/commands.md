@@ -60,7 +60,7 @@
 
 Quick-task right-sizing flags are composable. Use `--discuss` to surface design choices before planning, `--research` to investigate approaches first, and `--validate` to add plan checking and independent post-execution verification. Passing all three is equivalent to `--full`; passing none preserves the lightweight quick-task flow.
 
-With `git.isolation` set to `branch` or `worktree`, a quick task runs on its own `gsd/quick/*` branch. Only the session that owns it merges that branch by itself, at the end of the turn, also after you reload or resume that session. Every other session changes nothing: it tells you once which quick task is open and what to do, and it cannot start a second one (`gsd headless quick` exits with code 10).
+With `git.isolation` set to `branch` or `worktree`, a quick task runs on its own `gsd/quick/*` branch. Only the session that owns it merges that branch by itself, at the end of the turn, also after you reload or resume that session. Every other session changes nothing: it tells you once which quick task is open and what to do, and it cannot start a second one (`gsd headless quick` exits with code 10). In a project inside another repository, GSD makes a branch for a workflow or a quick task only with a [yes for the project](./configuration.md#project-trust). Without it, GSD works on the current branch. GSD merges a quick task there by itself only with that yes too. Without it, the task stays open: give the yes and resume the session, or merge the task as described below.
 
 After a crash gsd does not merge the task by itself. When its session no longer runs, you can do one of the following:
 
@@ -107,6 +107,7 @@ After writing the file, GSD attempts to open it in a browser using the local pla
 | `/gsd attention` | Review blockers, pauses and open questions in the terminal without resolving them. An unavailable database doesn’t mean everything is clear. |
 | `/configs` | See discovered MCP servers, including `mcp_servers` in user and project `.codex/config.toml` files. The report omits URLs and command arguments. |
 | `/gsd doctor` | Check project health. If you see `slice_copy_under_milestone_name`, [check the old copy](./troubleshooting.md#gsd-doctor-reports-slice_copy_under_milestone_name). If the plan layout is stuck, preview `/gsd doctor rescue` first. Regular fixes are disabled until it’s resolved. |
+| `/gsd doctor --build`, `/gsd doctor --test` | Also run the `build` or `test` script of `package.json`. This needs your [yes for the project](./auto-mode.md#commands-need-your-yes): a terminal asks when there is no answer, and a check that has no yes is reported as an error. `gsd headless doctor` takes both options, and such an error gives exit code `1` |
 | `/gsd doctor resolve-evidence <evidence-id> --action=<discard\|preserve\|restore> --consent=<printed-consent>` | Resolve retained projection evidence using the exact ID and action-specific consent printed by `/gsd doctor` |
 | `/gsd doctor rescue` | Repair a project that is stuck between the old and the new file layout. The first run changes no project file and prints a plan and a command with `--consent=`; that exact command does the repair. In headless mode use `gsd headless doctor rescue` with the same option. See [Troubleshooting](./troubleshooting.md#project-is-stuck-between-two-file-layouts) |
 | `/gsd inspect` | See the schema version after opening the database, row counts, recent decisions and requirements. |
@@ -134,7 +135,7 @@ After writing the file, GSD attempts to open it in a browser using the local pla
 | `/gsd db prune-quarantine` | Stop auto mode first. List copies in `.gsd/quarantine/projections/`. Save any edits you need before adding `--apply` to permanently delete those copies. |
 | `/gsd language <language\|off\|clear>` | Set or clear the global response language |
 
-Use `/gsd run-hook <hook-name> <unit-type> <unit-id>` to trigger a configured hook. Run `/gsd run-hook` without arguments for the supported unit types. The ID must match the selected type's scope: for example, `review complete-milestone M001`, `review plan-slice M001/S01`, or `review execute-task M001/S01/T01` after `/gsd run-hook`. Unique milestone IDs such as `M001-abc123` also work, including within slice and task IDs. Unsupported unit types are rejected with the supported-type list; an invalid ID reports the expected format for its type before the hook is triggered.
+Use `/gsd run-hook <hook-name> <unit-type> <unit-id>` to trigger a configured hook. The hook sends its prompt to the model. Run `/gsd run-hook` without arguments for the supported unit types. The ID must match the selected type's scope: for example, `review complete-milestone M001`, `review plan-slice M001/S01`, or `review execute-task M001/S01/T01` after `/gsd run-hook`. Unique milestone IDs such as `M001-abc123` also work, including within slice and task IDs. Unsupported unit types are rejected with the supported-type list; an invalid ID reports the expected format for its type before the hook is triggered. The command follows your [answer for the commands of the project](./auto-mode.md#commands-need-your-yes): a terminal asks when there is none, and a headless run without a yes ends with exit code `10`.
 
 The two `/gsd recover` forms serve different recovery domains. Use the no-argument command (and its `--preview`, `--application`, and related flags) only for the evidence-bound legacy markdown/database import flow. When auto mode reports a terminal Task recovery abort or a settled Task with a current `remediate` Recovery Action, repair the underlying defect and run `/gsd recover <recoveryActionId>`. GSD checks that the action is still eligible, prompts for a nonblank repair summary and concrete verification evidence, and authorizes exactly one fresh lineage-linked retry; it does not run that retry itself, so rerun `/gsd auto` after the command succeeds. Stale actions, duplicate authorizations, open blockers, and actions superseded by later Attempts remain rejected.
 
@@ -293,12 +294,17 @@ one of four execution modes:
 
 ### Discovery order (project > global > bundled)
 
-1. `.gsd/workflows/<name>.{yaml,md}` — project-local, checked into the repo.
+1. `.gsd/workflows/<name>.{yaml,md}` — project-local, checked into the repo. Needs the [yes for the project](./configuration.md#project-trust).
 2. `~/.gsd/workflows/<name>.{yaml,md}` — global, private to the machine.
 3. Bundled — ships with GSD (see the full list with `/gsd workflow`).
 
 Legacy `.gsd/workflow-defs/` YAML definitions are still picked up for
-backwards compatibility.
+backwards compatibility. They need the yes for the project too.
+
+Without a yes, `/gsd workflow` and `/gsd start` use the workflows of GSD and your
+own. When only the project has a workflow of that name, `/gsd workflow <name>`
+starts nothing and says how to give a yes. In headless mode the exit code is
+then `10`.
 
 ### Commands
 
@@ -308,7 +314,7 @@ backwards compatibility.
 | `/gsd workflow <name> [args]` | Run a plugin directly (resolved via precedence chain) |
 | `/gsd workflow info <name>` | Show plugin metadata — source, mode, phases, path |
 | `/gsd workflow new` | Create a new workflow definition (via the `create-workflow` skill) |
-| `/gsd workflow install <source>` | Install a plugin from `https://...`, `gist:<id>`, or `gh:owner/repo/path[@ref]` |
+| `/gsd workflow install <source>` | Install a plugin from `https://...`, `gist:<id>`, or `gh:owner/repo/path[@ref]`. With `--project` it needs the yes for the project, like `gsd install --local` |
 | `/gsd workflow uninstall <name>` | Remove an installed plugin and its provenance record |
 | `/gsd workflow run <name> [k=v]` | Run a YAML workflow. For a Markdown plugin use `/gsd workflow <name>`. |
 | `/gsd workflow list` | List YAML workflow runs (history) |
@@ -329,6 +335,18 @@ runs. Review its output, approve it with
 `/gsd workflow approve <name>/<timestamp> <step>`, and resume the run. The
 approval is stored with the run; the step does not run again. A step that
 failed a check cannot be approved: resume the run and the step runs again.
+
+No step of a stored run runs after a no for the project, or when GSD cannot read
+the saved answers. Otherwise a run continues when the project has a yes for its
+files, or when its definition is what the workflow of GSD, or your own file,
+gives now with the parameters of the run. A run with a `shell-command` check
+also needs the yes for the commands. GSD imports a run directory from an older
+release only with a yes for the project's files.
+
+In a workflow that uses `artifact_dir`, the folder stays inside the project: the value
+is a path relative to the project folder, without `..`, and links in it do not lead out
+of the project. For example, `.gsd/workflows/reviews/`. A `markdown-phase` workflow with
+another value does not start.
 
 ### Bundled plugins
 
@@ -362,6 +380,10 @@ Plugins are plain YAML (`.yaml`) or markdown (`.md`) files. See
 | `/gsd extensions validate <path>` | Validate an extension package directory against the manifest schema before publishing or installing. |
 
 Install sources are auto-detected: starts with `http(s)://` or ends with `.git` → git clone; contains `/` or `.` and exists on disk → local copy; otherwise → `npm pack`. Installed extensions land in `~/.gsd/extensions/<id>/` and the registry records the source so `update` can re-fetch.
+
+`/gsd extensions install` takes npm packages with your own npm settings, not with the `.npmrc` of the project. When that file names another registry for the package, GSD installs nothing and asks you to check the registry. This also applies to [skill packs](./skills.md#onboarding-catalog).
+
+`gsd install --local` and `gsd remove --local` change the project, so they need a [yes for the project](./configuration.md#project-trust): a saved one, or `gsd --approve install --local <source>`.
 
 Shell package commands use the same extension registry. A successful `gsd install <source>` registers extension manifests from that package as user entries; adding `--local` registers them as project entries for the current project. `gsd remove` unregisters the matching entries from the same scope. This keeps `gsd list` and `/gsd extensions list` in sync regardless of which install route you use.
 
@@ -729,6 +751,7 @@ The following commands are sent directly in your **Telegram chat** to a configur
 |---------|-------------|
 | `/clear` | Start a new session (alias for `/new`) |
 | `/exit` | Graceful shutdown — saves session state before exiting |
+| `/trust` | Show or change the trust answer for this project ([Project trust](./configuration.md#project-trust)) |
 | `/kill` | Kill GSD process immediately |
 | `/model` | Switch the active model |
 | `/login` | Log in to an LLM provider |
@@ -800,7 +823,7 @@ There is no separate `autonomous` alias: `/gsd auto` is the autonomous entry poi
 | `gsd` | Start a new interactive session |
 | `gsd --continue` (`-c`) | Resume the most recent session for the current directory |
 | `gsd --session <path\|id>` | Resume a specific session file or session ID |
-| `gsd --session-dir <dir>` | Store and look up sessions in a custom directory |
+| `gsd --session-dir <dir>` | Store and look up sessions in a custom directory. Use an absolute path outside GSD's own session folders ([why](./subagents.md#run-state)) |
 | `gsd --model <id>` | Override the model for this session without changing the saved default |
 | `gsd --thinking <level>` | Override the thinking level for this session without changing the saved default. Valid levels: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. On the `claude-code` provider, Claude Opus 5.6 and Sonnet 5.6 always think, so `off` runs them at `low`. |
 | `gsd --print "msg"` (`-p`) | Single-shot prompt mode (no TUI) |
@@ -839,6 +862,8 @@ GSD checks a local ownership record created by the original run. Use the same ho
 
 Use `gsd headless` to run commands without a TUI. Session commands such as `status` and `auto` start an RPC child process. The direct commands `migrate`, `query`, `discard-milestone`, `recover`, `doctor` and `doctor rescue` skip the session timer and model check. For those, read the command’s own output and exit code.
 
+A headless run cannot ask whether you trust the project, and no answer counts as no yes. See [Project trust](./configuration.md#project-trust).
+
 ```bash
 # Run auto mode (default)
 gsd headless
@@ -862,7 +887,8 @@ gsd headless auto --model claude-code/claude-sonnet-5-6 --thinking medium
 gsd headless dispatch plan
 
 # Create a new milestone from a context file and start auto mode
-gsd headless new-milestone --context brief.md --auto
+# (a folder that already holds the brief is not a new, empty folder)
+gsd --approve headless new-milestone --context brief.md --auto
 
 # Create a milestone from inline text
 gsd headless new-milestone --context-text "Build a REST API with auth"
@@ -884,9 +910,15 @@ echo "Build a CLI tool" | gsd headless new-milestone --context -
 
 **Session exit codes:** `0` = complete, `1` = refusal, error or timeout, `10` = blocked, `11` = cancelled.
 
+`auto`, `new-milestone --auto`, `parallel start` and workflows with shell checks need your yes for the commands of the project. Auto mode and a parallel start can start without one in a new, empty project, under [these conditions](./auto-mode.md#commands-need-your-yes). A folder that already holds the brief, such as `brief.md` above, is not empty. Without a yes they stop with `10` before the first model request and are not restarted. For a scheduled run or CI, put the flag before the command: `gsd --approve headless auto`. `--approve` is a yes for the whole project for this run, with its settings and extensions.
+
+`new-milestone` checks that the session reads the brief of this run. Otherwise it stops with exit code `1` and says `The brief of this run is missing or was changed. Start gsd headless new-milestone again.`
+
 With `--json` or `--output-format stream-json`, the session event stream ends with a
 `headless_result` object. Its `status` and `exitCode` are the authoritative
 terminal result for automation; human-readable output is diagnostic only.
+With `--output-format json`, the result has a `reason` when GSD refused to run the
+commands of the project.
 Headless can return `status: "no-work-deterministic"` for repeatable no-progress
 tails (for example select → input → cancelled). This status exits with code `1`
 and suppresses automatic restart loops.
@@ -982,7 +1014,7 @@ MCP mode also exposes the GSD workflow adapter tools used by headless runtimes:
 
 `gsd_graph` in this list is the project workflow graph from the standalone MCP package. With the GSD extension loaded, `gsd --mode mcp` merges session tools by name first, so the native memory-graph `gsd_graph` wins and this adapter tool is skipped. See [Graph Surfaces](#graph-surfaces) for the full boundary map.
 
-For an auto-mode run, call `gsd_execute` first with an absolute `projectDir`. It returns a `sessionId`; poll `gsd_status` with that `sessionId` until the run finishes, then call `gsd_result` for accumulated output or `gsd_cancel` to stop it. If a client loses the `sessionId`, `gsd_status` can fall back to `projectDir`, or omit both fields only when this MCP server tracks exactly one session. Read-only project tools do not require an active session. With the GSD runtime bridge available, `gsd_progress` reads the project-root database and may run pending migrations and synchronize milestone queue order, matching `gsd headless status`. It uses the `STATE.md` projection only when the database is missing or cannot be opened; failures after a successful open are returned as errors. Without the bridge, the standalone MCP package keeps its projection-reader behavior. `gsd_query`, `gsd_roadmap`, `gsd_doctor`, `gsd_captures`, `gsd_knowledge`, `gsd_history` and the `gsd_graph` build follow the same database-first rule, and a result from the projection fallback says so in `readMetadata`. The graph build still reads LEARNINGS files for learning nodes.
+For an auto-mode run, call `gsd_execute` first with an absolute `projectDir`. The project needs your yes for its commands (only a new, empty project can start without one, under [these conditions](./auto-mode.md#commands-need-your-yes)): a saved yes, or start the server in that project with `gsd --approve --mode mcp`. The call returns a `sessionId`; poll `gsd_status` with that `sessionId` until the run finishes, then call `gsd_result` for accumulated output or `gsd_cancel` to stop it. If a client loses the `sessionId`, `gsd_status` can fall back to `projectDir`, or omit both fields only when this MCP server tracks exactly one session. Read-only project tools do not require an active session. With the GSD runtime bridge available, `gsd_progress` reads the project-root database and may run pending migrations and synchronize milestone queue order, matching `gsd headless status`. It uses the `STATE.md` projection only when the database is missing or cannot be opened; failures after a successful open are returned as errors. Without the bridge, the standalone MCP package keeps its projection-reader behavior. `gsd_query`, `gsd_roadmap`, `gsd_doctor`, `gsd_captures`, `gsd_knowledge`, `gsd_history` and the `gsd_graph` build follow the same database-first rule, and a result from the projection fallback says so in `readMetadata`. The graph build still reads LEARNINGS files for learning nodes.
 
 The integration CLI commands `gsd read progress --json --project <path>` and `gsd read roadmap --json --project <path>` follow the same database-first and projection-fallback contract as `gsd_progress` and `gsd_roadmap`.
 

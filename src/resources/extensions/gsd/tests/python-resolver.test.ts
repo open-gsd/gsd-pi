@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { normalizePythonCommand, detectPythonExecutable, resolveVenvInterpreter, normalizeVerifyCommandForVenv, venvPythonCandidates, formatPythonInvocation } from "../python-resolver.ts";
 import { discoverCommands, runVerificationGate } from "../verification-gate.ts";
+import { approvedProject } from "./helpers/approved-project.ts";
 
 describe("normalizePythonCommand", () => {
   test("passes through command that does not start with python", () => {
@@ -226,6 +227,7 @@ describe("venv awareness (#1700 / #1784)", () => {
         "process.stdout.write(process.env.PATH || '');\n",
       );
       const result = await runVerificationGate({
+        projectFolder: approvedProject(dir),
         cwd: dir,
         preferenceCommands: ["node probe.js"],
       });

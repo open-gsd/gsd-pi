@@ -26,6 +26,7 @@ import {
   buildParallelResearchSlicesPrompt,
   buildResearchSlicePrompt,
 } from "../auto-prompts.ts";
+import { decideProjectTrust } from "../../../shared/project-trust.ts";
 
 const SKILL_NAME = "testskill";
 const COMPLETE_SLICE_SKILL_NAME = "complete-slice-policies";
@@ -44,6 +45,9 @@ function setupProjectWithSkill(options: {
   const skillName = options.skillName ?? SKILL_NAME;
   const base = mkdtempSync(join(tmpdir(), "gsd-worker-skill-int-"));
   tmpDirs.push(base);
+  mkdirSync(join(base, ".gsd"));
+  // Skills that a project names count only when the user trusts the project.
+  decideProjectTrust({ folder: base, agentDir: join(base, ".agent"), flag: true });
 
   // Milestone roadmap — buildResearchSlicePrompt inlines the roadmap excerpt.
   const milestoneDir = join(base, ".gsd", "milestones", "M001");

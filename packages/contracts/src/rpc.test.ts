@@ -4,6 +4,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+	PROJECT_YES_REFUSAL,
+	projectYesRefusal,
 	RPC_COMMAND_TYPES,
 	RPC_CONTRACT_VERSION,
 	RPC_EXTENSION_UI_METHODS,
@@ -110,4 +112,14 @@ test("workflow tool contracts expose canonical names and aliases", () => {
 	assert.ok(checkpointDb);
 	assert.equal(checkpointDb.writePolicy, "read");
 	assert.equal(checkpointDb.schemaId, "workflow.database.checkpoint");
+});
+
+test("a refusal without the project's yes is recognized by its first sentence", () => {
+	const message = `${PROJECT_YES_REFUSAL} Folder: /srv/shop.`;
+	const notice = { type: "extension_ui_request", id: "1", method: "notify", message };
+	assert.equal(projectYesRefusal(notice), message);
+	assert.equal(projectYesRefusal({ ...notice, message: "Auto-mode stopped — blocked: wedge" }), null);
+	assert.equal(projectYesRefusal({ ...notice, method: "input" }), null);
+	assert.equal(projectYesRefusal({ type: "message_start", message }), null);
+	assert.equal(projectYesRefusal(null), null);
 });

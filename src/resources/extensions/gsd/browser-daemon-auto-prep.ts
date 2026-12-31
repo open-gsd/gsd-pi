@@ -14,6 +14,7 @@ import {
   resolveGsdBrowserDaemonStopInvocation,
   type GsdBrowserMcpLaunchConfig,
 } from "../shared/gsd-browser-cli.js";
+import { buildProgramInvocation } from "../../shared/windows-program-lookup.js";
 import { uatTypeIncludesBrowser, type UatType } from "./uat-policy.js";
 
 const DEFAULT_DAEMON_START_TIMEOUT_MS = 30_000;
@@ -144,9 +145,17 @@ function runDaemonCommand(
   }
 
   try {
-    execFileSync(invocation.command, invocation.args, {
+    const childEnv = { ...process.env, ...env, ...(invocation.env ?? {}) };
+    const { command, args, ...options } = buildProgramInvocation(
+      invocation.command,
+      invocation.args,
+      process.platform,
+      { env: childEnv },
+    );
+    execFileSync(command, args, {
+      ...options,
       cwd: invocation.cwd,
-      env: { ...process.env, ...env, ...(invocation.env ?? {}) },
+      env: childEnv,
       stdio: ["ignore", "ignore", capture ? capture.fd : "ignore"],
       timeout: timeoutMs,
       windowsHide: true,

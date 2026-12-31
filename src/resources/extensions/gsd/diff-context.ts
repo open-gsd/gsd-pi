@@ -9,6 +9,7 @@
 import { execFileSync, execFile } from "node:child_process";
 import { resolve } from "node:path";
 import { GSDError, GSD_PARSE_ERROR } from "./errors.js";
+import { userCommandEnv } from "../../shared/windows-program-lookup.js";
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
@@ -35,7 +36,7 @@ const EXEC_OPTS = {
 
 /** Synchronous git — used where sequential control flow is required (fallback paths). */
 function gitSync(args: string[], cwd: string): string {
-  return execFileSync("git", args, { ...EXEC_OPTS, cwd }).trim();
+  return execFileSync("git", args, { ...EXEC_OPTS, cwd, env: userCommandEnv() }).trim();
 }
 
 /** Async git — returns stdout on success, empty string on any error. */
@@ -44,7 +45,7 @@ function gitAsync(args: string[], cwd: string): Promise<string> {
     execFile(
       "git",
       args,
-      { encoding: "utf-8", timeout: 5000, cwd },
+      { encoding: "utf-8", timeout: 5000, cwd, env: userCommandEnv() },
       (err, stdout) => resolve(err ? "" : stdout.trim()),
     );
   });

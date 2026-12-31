@@ -97,6 +97,15 @@ export interface ManagedSession {
   /** Error message if status is 'error' */
   error?: string;
 
+  /** Why GSD refused the start: the project has no yes. Only a new start can go on. */
+  refusal?: string;
+
+  /** The start was reported to the caller */
+  announced?: boolean;
+
+  /** Text for the user about project files that the session skipped */
+  projectNotice?: string;
+
   /** Cleanup function to unsubscribe from events */
   unsubscribe?: () => void;
 }

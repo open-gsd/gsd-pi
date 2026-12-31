@@ -8,14 +8,14 @@ import { parse as parseYaml } from "yaml";
 import { handleQuick } from "../../quick.js";
 import { showDiscuss, showHeadlessMilestoneCreation, showQueue } from "../../guided-flow.js";
 import { handleStart, handleTemplates, dispatchMarkdownPhasePlugin } from "../../commands-workflow-templates.js";
-import { gsdRoot } from "../../paths.js";
 import { deriveState } from "../../state.js";
 import { discardMilestone, isParked, parkMilestone, unparkMilestone } from "../../milestone-actions.js";
 import { setPlanningDepth } from "../../planning-depth.js";
 import { normalizeDiscussTarget } from "../../milestone-ids.js";
 import { currentDirectoryRoot, projectRoot } from "../context.js";
 import { createRun, listRuns, loadRunDefinition, openRunForResume } from "../../run-manager.js";
-import { CustomWorkflowEngine } from "../../custom-workflow-engine.js";
+import { CustomWorkflowEngine, readFrozenDefinition } from "../../custom-workflow-engine.js";
+import { allowProjectCommands } from "../../project-commands-start.js";
 import {
   setActiveEngineId,
   setActiveRunDir,
@@ -28,11 +28,15 @@ import { validateDefinition } from "../../definition-loader.js";
 import {
   formatPluginInfo,
   listPluginsFormatted,
+  projectWorkflowDirs,
+  ProjectWorkflowError,
   resolvePlugin,
+  skippedWorkflow,
   type WorkflowPlugin,
 } from "../../workflow-plugins.js";
 import { dispatchOneshot } from "../../workflow-dispatch.js";
 import { showConfirm } from "../../../shared/tui.js";
+import { filesReason } from "../../../../shared/project-notice.js";
 import {
   fetchWorkflowSource,
   globalInstallDir,
@@ -248,6 +252,12 @@ export function parseWorkflowOverridesOnly(args: string): Record<string, string>
   return overrides;
 }
 
+/** The message about an error. A text about the project's yes stands alone. */
+function failureText(prefix: string, err: unknown): string {
+  if (err instanceof ProjectWorkflowError) return err.message;
+  return `${prefix}: ${err instanceof Error ? err.message : String(err)}`;
+}
+
 /**
  * Dispatch a resolved plugin according to its declared mode.
  */
@@ -269,6 +279,9 @@ async function dispatchPluginByMode(
       try {
         const base = projectRoot();
         if (await blockRunWithoutDb(`/gsd workflow ${plugin.name}`, base, ctx)) return;
+        const workflow = { definition: loadRunDefinition(base, plugin.name), own: plugin.source === "global" };
+        // Before the run exists, so a no leaves nothing behind.
+        if (!(await allowProjectCommands(ctx, base, { workflow, who: "The workflow" }))) return;
         const runDir = createRun(base, plugin.name, Object.keys(overrides).length > 0 ? overrides : undefined);
         setActiveEngineId("custom");
         setActiveRunDir(runDir);
@@ -278,8 +291,7 @@ async function dispatchPluginByMode(
       } catch (err) {
         setActiveEngineId(null);
         setActiveRunDir(null);
-        const msg = err instanceof Error ? err.message : String(err);
-        ctx.ui.notify(`Failed to run workflow "${plugin.name}": ${msg}`, "error");
+        ctx.ui.notify(failureText(`Failed to run workflow "${plugin.name}"`, err), "error");
       }
       return;
     }
@@ -343,8 +355,10 @@ async function handleCustomWorkflow(
     try {
       const base = projectRoot();
       // An unknown definition name fails here, before the database is opened.
-      loadRunDefinition(base, defName);
+      const definition = loadRunDefinition(base, defName);
       if (await blockRunWithoutDb("/gsd workflow run", base, ctx)) return true;
+      const workflow = { definition, own: resolvePlugin(base, defName)?.source === "global" };
+      if (!(await allowProjectCommands(ctx, base, { workflow, who: "The workflow" }))) return true;
       const runDir = createRun(base, defName, Object.keys(overrides).length > 0 ? overrides : undefined);
       setActiveEngineId("custom");
       setActiveRunDir(runDir);
@@ -354,8 +368,7 @@ async function handleCustomWorkflow(
     } catch (err) {
       setActiveEngineId(null);
       setActiveRunDir(null);
-      const msg = err instanceof Error ? err.message : String(err);
-      ctx.ui.notify(`Failed to run workflow "${defName}": ${msg}`, "error");
+      ctx.ui.notify(failureText(`Failed to run workflow "${defName}"`, err), "error");
     }
     return true;
   }
@@ -388,7 +401,8 @@ async function handleCustomWorkflow(
     const base = projectRoot();
     const plugin = resolvePlugin(base, rest);
     if (!plugin) {
-      ctx.ui.notify(`Plugin not found: ${rest}\nRun /gsd workflow to list plugins.`, "error");
+      const skipped = skippedWorkflow(base, rest, "is not shown");
+      ctx.ui.notify(skipped?.message ?? `Plugin not found: ${rest}\nRun /gsd workflow to list plugins.`, "error");
       return true;
     }
     ctx.ui.notify(formatPluginInfo(plugin), "info");
@@ -421,6 +435,14 @@ async function handleCustomWorkflow(
     }
 
     const base = projectRoot();
+    if (scope === "project" && projectWorkflowDirs(base).length === 0) {
+      ctx.ui.notify(
+        `Nothing was installed: the workflow files of a project need the project's yes. Reason: ${filesReason(base)}\n` +
+        "Without --project, GSD installs the workflow for you, in all projects.",
+        "error",
+      );
+      return true;
+    }
     try {
       const url = resolveSourceUrl(source);
       ctx.ui.notify(`Fetching ${url}…`, "info");
@@ -492,44 +514,31 @@ async function handleCustomWorkflow(
     const base = projectRoot();
     const plugin = resolvePlugin(base, rest);
 
-    let raw: string;
-    let sourceLabel: string;
+    if (plugin?.format !== "yaml") {
+      const skipped = plugin ? undefined : skippedWorkflow(base, rest, "is not checked");
+      ctx.ui.notify(
+        skipped?.message ?? `Definition not found: no YAML workflow has the name "${rest}". Run /gsd workflow to list workflows.`,
+        "error",
+      );
+      return true;
+    }
 
-    if (plugin && plugin.format === "yaml") {
-      try {
-        raw = readFileSync(plugin.path, "utf-8");
-        sourceLabel = plugin.path;
-      } catch (err) {
-        ctx.ui.notify(
-          `Failed to read definition: ${err instanceof Error ? err.message : String(err)}`,
-          "error",
-        );
-        return true;
-      }
-    } else {
-      // Legacy fallback path for names that don't resolve via plugins.
-      const defPath = join(base, ".gsd", "workflow-defs", `${rest}.yaml`);
-      if (!existsSync(defPath)) {
-        ctx.ui.notify(`Definition not found: ${defPath}`, "error");
-        return true;
-      }
-      try {
-        raw = readFileSync(defPath, "utf-8");
-        sourceLabel = defPath;
-      } catch (err) {
-        ctx.ui.notify(
-          `Failed to read definition: ${err instanceof Error ? err.message : String(err)}`,
-          "error",
-        );
-        return true;
-      }
+    let raw: string;
+    try {
+      raw = readFileSync(plugin.path, "utf-8");
+    } catch (err) {
+      ctx.ui.notify(
+        `Failed to read definition: ${err instanceof Error ? err.message : String(err)}`,
+        "error",
+      );
+      return true;
     }
 
     try {
       const parsed = parseYaml(raw);
       const result = validateDefinition(parsed);
       if (result.valid) {
-        ctx.ui.notify(`✓ "${rest}" is a valid workflow definition (${sourceLabel}).`, "info");
+        ctx.ui.notify(`✓ "${rest}" is a valid workflow definition (${plugin.path}).`, "info");
       } else {
         ctx.ui.notify(`✗ "${rest}" has errors:\n  - ${result.errors.join("\n  - ")}`, "error");
       }
@@ -563,6 +572,8 @@ async function handleCustomWorkflow(
       const base = projectRoot();
       if (await blockWithoutDb("/gsd workflow resume", base, ctx)) return true;
       const runDir = openRunForResume(base, rest);
+      const workflow = { definition: readFrozenDefinition(runDir) };
+      if (!(await allowProjectCommands(ctx, base, { workflow, who: "The workflow" }))) return true;
       setActiveEngineId("custom");
       setActiveRunDir(runDir);
       ctx.ui.notify(`Resuming workflow run: ${rest}`, "info");
@@ -571,8 +582,7 @@ async function handleCustomWorkflow(
     } catch (err) {
       setActiveEngineId(null);
       setActiveRunDir(null);
-      const msg = err instanceof Error ? err.message : String(err);
-      ctx.ui.notify(`Failed to resume workflow run "${rest}": ${msg}`, "error");
+      ctx.ui.notify(failureText(`Failed to resume workflow run "${rest}"`, err), "error");
     }
     return true;
   }
@@ -594,8 +604,7 @@ async function handleCustomWorkflow(
         "info",
       );
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      ctx.ui.notify(`Failed to approve step "${stepId}" of workflow run "${runId}": ${msg}`, "error");
+      ctx.ui.notify(failureText(`Failed to approve step "${stepId}" of workflow run "${runId}"`, err), "error");
     }
     return true;
   }
@@ -609,7 +618,7 @@ async function handleCustomWorkflow(
     }
     const accepted = startAutoDetached(ctx, pi, projectRoot(), false);
     pi.onAutoStart?.(accepted);
-    ctx.ui.notify("Custom workflow resumed.", "info");
+    void accepted.then((ok) => { if (ok) ctx.ui.notify("Custom workflow resumed.", "info"); });
     return true;
   }
 
@@ -620,6 +629,11 @@ async function handleCustomWorkflow(
     const plugin = resolvePlugin(base, head);
     if (plugin) {
       await dispatchPluginByMode(plugin, rest, ctx, pi);
+      return true;
+    }
+    const skipped = skippedWorkflow(base, head, "did not start");
+    if (skipped) {
+      ctx.ui.notify(skipped.message, "error");
       return true;
     }
   }
@@ -680,17 +694,31 @@ export async function handleWorkflowCommand(trimmed: string, ctx: ExtensionComma
     if (requireNotAutoActive("/gsd new-milestone", ctx)) return true;
     const basePath = projectRoot();
     const args = trimmed.replace(/^new-milestone\s*/, "").trim();
-    if (/(^|\s)--deep(\s|$)/.test(args)) {
+    const words = args.split(/\s+/);
+    const hashIndex = words.indexOf("--headless-context-sha256");
+    let verified: { path: string; bytes: Buffer } | undefined;
+    if (hashIndex !== -1) {
+      const { createHash } = await import("node:crypto");
+      // The parent writes in the launch folder, including in a subfolder or worktree.
+      const headlessContextPath = join(currentDirectoryRoot(), ".gsd", "runtime", "headless-context.md");
+      let brief: Buffer | undefined;
+      try { brief = readFileSync(headlessContextPath); } catch { /* Report a missing brief below. */ }
+      if (!brief || createHash("sha256").update(brief).digest("hex") !== words[hashIndex + 1]) {
+        ctx.ui.notify("The brief of this run is missing or was changed. Start `gsd headless new-milestone` again.", "error");
+        return true;
+      }
+      verified = { path: headlessContextPath, bytes: brief };
+    }
+    if (words.includes("--deep")) {
       setPlanningDepth(basePath, "deep");
       ctx.ui.notify("Deep planning mode enabled (.gsd/PREFERENCES.md updated).", "info");
     }
-    const headlessChainAuto = args.split(/\s+/).includes(HEADLESS_CHAIN_AUTO_FLAG);
-    const headlessContextPath = join(gsdRoot(basePath), "runtime", "headless-context.md");
-    if (existsSync(headlessContextPath)) {
-      const seedContext = readFileSync(headlessContextPath, "utf-8");
-      try { unlinkSync(headlessContextPath); } catch { /* non-fatal */ }
-      await showHeadlessMilestoneCreation(ctx, pi, basePath, seedContext, {
+    if (verified) {
+      try { unlinkSync(verified.path); } catch { /* non-fatal */ }
+      const headlessChainAuto = words.includes(HEADLESS_CHAIN_AUTO_FLAG);
+      await showHeadlessMilestoneCreation(ctx, pi, basePath, verified.bytes.toString("utf8"), {
         startAutoAfterReady: !headlessChainAuto,
+        autoWillFollow: headlessChainAuto,
       });
     } else {
       const { showSmartEntry } = await import("../../guided-flow.js");

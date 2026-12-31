@@ -1,11 +1,13 @@
 import type {
   DefaultResourceLoader as DefaultResourceLoaderInstance,
+  AuthStorage as AuthStorageInstance,
   ModelRegistry as ModelRegistryInstance,
   PackageCommand,
+  SessionManager as SessionManagerInstance,
   SettingsManager as SettingsManagerInstance,
 } from '@gsd/pi-coding-agent'
-import { readFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { existsSync, readFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
 import { agentDir, appRoot, sessionsDir, authFilePath } from './app-paths.js'
 import { initResources, buildResourceLoader, getNewerManagedResourceVersion } from './resource-loader.js'
 import { ensureManagedTools } from './tool-bootstrap.js'
@@ -20,8 +22,13 @@ import { resolvePrintModeExitCode } from './print-mode-exit.js'
 import { printHelp, printSubcommandHelp } from './help-text.js'
 import { applySecurityOverrides } from './security-overrides.js'
 import { formatModelFallbackNotice, validateConfiguredModel } from './startup-model-validation.js'
-import { migrateAnthropicDefaultToClaudeCode, migrateGeminiCliDefaultToAntigravity } from './provider-migrations.js'
-import { applyModelOverride } from './cli-model-override.js'
+import {
+  migrateAnthropicDefaultToClaudeCode,
+  migrateGeminiCliDefaultToAntigravity,
+  shouldMigrateAnthropicToClaudeCode,
+  shouldMigrateGeminiCliToAntigravity,
+} from './provider-migrations.js'
+import { applyModelOverride, findRequestedModel } from './cli-model-override.js'
 import { savedBedrockProfile } from '@gsd/agent-core/bedrock-profile.js'
 import {
   buildHeadlessCommandArgs,
@@ -40,6 +47,7 @@ import {
   unregisterPackageExtensions,
 } from './extension-registry.js'
 import type { EnsureRtkResult } from './rtk.js'
+import type { SkippedProjectFiles } from './resources/shared/project-notice.js'
 import { registerInstalledExtensionPackage } from './extension-registry.js'
 
 type PiCodingAgentModule = typeof import('@gsd/pi-coding-agent')
@@ -227,7 +235,7 @@ if (process.argv.includes('--help') || process.argv.includes('-h')) {
 // RTK bootstrap — runs once per process, memoized via a module-level promise
 // so concurrent callers await the same initialization.
 let rtkBootstrapPromise: Promise<void> | undefined
-async function doRtkBootstrap(): Promise<void> {
+async function doRtkBootstrap(folder: string): Promise<void> {
   let rtkStatus: EnsureRtkResult | undefined
   let rtkDisabled = isTruthy(process.env[GSD_RTK_DISABLED_ENV])
 
@@ -235,9 +243,11 @@ async function doRtkBootstrap(): Promise<void> {
   // Honor GSD_RTK_DISABLED if already explicitly set in the environment
   // (env var takes precedence over preferences for manual override).
   if (!rtkDisabled) {
-    const { loadEffectiveGSDPreferences } = await import('./resources/extensions/gsd/preferences.js')
-    const prefs = loadEffectiveGSDPreferences()
-    const rtkEnabled = prefs?.preferences.experimental?.rtk === true
+    const { loadEffectiveGSDPreferences, loadGlobalGSDPreferences } = await import('./resources/extensions/gsd/preferences.js')
+    const { isProjectTrusted } = await import('./resources/shared/project-trust.js')
+    const isOn = (loaded: ReturnType<typeof loadGlobalGSDPreferences>) => loaded?.preferences.experimental?.rtk === true
+    // A project turns on RTK only with the user's yes.
+    const rtkEnabled = isOn(loadEffectiveGSDPreferences(folder)) && (isProjectTrusted(folder) || isOn(loadGlobalGSDPreferences()))
     if (!rtkEnabled) {
       process.env[GSD_RTK_DISABLED_ENV] = '1'
       rtkDisabled = true
@@ -263,10 +273,11 @@ async function doRtkBootstrap(): Promise<void> {
     process.stderr.write(`[gsd] Warning: RTK unavailable — continuing without shell-command compression (${rtkStatus.reason}).\n`)
   }
 }
-function ensureRtkBootstrap(): Promise<void> {
+/** `folder` is the folder that this start works in. Its preferences decide, so decide about its project first. */
+function ensureRtkBootstrap(folder: string): Promise<void> {
   if (!rtkBootstrapPromise) {
     markStartup('preRtkBootstrap')
-    rtkBootstrapPromise = doRtkBootstrap()
+    rtkBootstrapPromise = doRtkBootstrap(folder)
   }
   return rtkBootstrapPromise
 }
@@ -422,16 +433,171 @@ if (!process.stdin.isTTY && !isPrintMode && !isSubcommandExemptFromEarlyTtyCheck
   printNonTtyErrorAndExit(undefined, false)
 }
 
+/** This start opens a session: in print mode, or in a terminal. */
+function opensSession(): boolean {
+  const command = cliFlags.messages[0]
+  return cliFlags.listModels === undefined && !cliFlags.web && (isPrintMode || command === undefined
+    || command === 'auto' || command === 'sessions' || !subcommandsExemptFromEarlyTtyCheck.has(command))
+}
+
+/**
+ * The question about a project needs a person at a terminal: a start that opens
+ * a terminal session, or `gsd config`, with input and output on that terminal.
+ */
+function mayAskAboutProject(): boolean {
+  return Boolean(process.stdin.isTTY && process.stdout.isTTY) && !isPrintMode
+    && (opensSession() || (cliFlags.messages[0] === 'config' && cliFlags.listModels === undefined && !cliFlags.web))
+}
+
+/** This process works for one project: that of this folder. Every folder that it uses belongs to it. */
+let projectFolder = process.cwd()
+
+function stopStart(problem: string | undefined): void {
+  if (problem === undefined) return
+  process.stderr.write(`[gsd] ${problem}\n`)
+  process.exit(1)
+}
+
+/**
+ * Find the project of this process, and stop when the start would use a folder of
+ * another one. This runs before the question, the setup and the first file of a project.
+ */
+async function resolveStartProject(): Promise<void> {
+  if (cliFlags.worktree && !isPrintMode) {
+    const { projectTrustRoot } = await import('./resources/shared/project-trust.js')
+    const { resolveWorktreeProjectRoot } = await import('./resources/extensions/gsd/worktree-root.js')
+    let repository = projectFolder
+    while (!existsSync(join(repository, '.git')) && dirname(repository) !== repository) repository = dirname(repository)
+    // A worktree holds the whole repository. A project in a part of it is another one.
+    const folders = [projectTrustRoot(projectFolder) ?? projectFolder, resolveWorktreeProjectRoot(projectFolder)]
+      .filter((folder) => !existsSync(join(folder, '.git')))
+    if (existsSync(join(repository, '.git')) && folders.length > 0) {
+      const own = folders.find((folder) => existsSync(join(folder, '.gsd')))
+      if (own) {
+        const { plainText } = await import('./resources/shared/plain-text.js')
+        stopStart(`${plainText(own)} is a project of its own inside the repository. To use -w, start gsd in the folder of the repository: ${plainText(repository)}`)
+      }
+      projectFolder = repository // A subfolder without a .gsd of its own, in a repository that has none yet.
+    }
+  }
+  const { fixStartProject, sessionProblem } = await import('./resources/shared/project-trust-files.js')
+  fixStartProject(projectFolder)
+  if (cliFlags.session && !(isPrintMode && cliFlags.noSession)) {
+    stopStart(sessionProblem(cliFlags.session))
+  }
+}
+
+/**
+ * Decide about the project, and ask the user when that is possible. Every start
+ * does this before it loads project files that need a yes. A later call, with the setup
+ * done or in the new worktree `folder`, asks only when there is a new reason and
+ * still no answer. When the session loads, the answer is fixed.
+ */
+async function decideProject(folder = projectFolder): Promise<void> {
+  const { SettingsManager } = await loadPiCodingAgentModule()
+  const { projectTrustFlag, projectTrustRoot } = await import('./resources/shared/project-trust.js')
+  const { settleProjectTrust } = await import('./project-trust-prompt.js')
+  if (folder !== projectFolder && projectTrustRoot(folder) !== projectTrustRoot(projectFolder)) {
+    const { plainText } = await import('./resources/shared/plain-text.js')
+    stopStart(`This worktree does not belong to the project of ${plainText(projectFolder)}: ${plainText(folder)}`)
+  }
+  // Never the settings of the project: they are not trusted yet.
+  const own = SettingsManager.create(folder, agentDir, { projectTrusted: false })
+  const provider = cliFlags.model?.includes('/') ? cliFlags.model.split('/')[0] : own.getDefaultProvider()
+  await settleProjectTrust({
+    folder,
+    agentDir,
+    flag: projectTrustFlag({ ...cliFlags, noApprove: cliFlags.approve === false }),
+    defaultProjectTrust: own.getDefaultProjectTrust(),
+    provider: cliFlags.messages[0] === 'config' ? undefined : provider, // No turn follows.
+    mayAsk: mayAskAboutProject(),
+  })
+  // The web host serves many folders and keeps the limits. Its sessions decide themselves.
+  const { followTrustForGit } = await import('./resources/shared/project-trust-files.js')
+  followTrustForGit(projectFolder)
+}
+
+/**
+ * Settings of `folder` and the global settings. The project part is read only
+ * after a yes for the project. Every start uses this function, and passes the
+ * result on instead of reading the settings again.
+ */
+async function openSettings(folder: string): Promise<SettingsManagerInstance> {
+  await decideProject()
+  const { SettingsManager } = await loadPiCodingAgentModule()
+  const { isProjectTrusted } = await import('./resources/shared/project-trust.js')
+  return SettingsManager.create(folder, agentDir, { projectTrusted: isProjectTrusted(projectFolder) })
+}
+
+/** Say on stderr which project files this start skipped. For starts that make no model request. */
+async function printProjectNotice(skipped?: SkippedProjectFiles): Promise<string | undefined> {
+  const { projectNotice, skippedProjectFiles } = await import('./resources/shared/project-notice.js')
+  skipped ??= skippedProjectFiles(process.cwd())
+  const notice = projectNotice(skipped)
+  // A person who typed --no-approve in this terminal knows it.
+  const known = skipped?.trust.source === 'run' && process.stdin.isTTY && process.stdout.isTTY
+  if (notice && !known) process.stderr.write(`${notice}\n`)
+  return notice
+}
+
+/**
+ * The settings for the model checks at startup. They repair a saved default model
+ * that does not exist. Without the settings of the project, the model of this run
+ * can differ from the user's choice. Then the repair is for this run only. A project
+ * without anything but MCP servers has no say about the model.
+ */
+function startupModelSettings(settings: SettingsManagerInstance, skipped: SkippedProjectFiles | undefined): {
+  settings: Parameters<typeof validateConfiguredModel>[1]
+  saves: boolean
+} {
+  if (!skipped?.files.some((name) => !name.startsWith('MCP servers in '))) return { settings, saves: true }
+  return {
+    settings: {
+      getDefaultProvider: () => settings.getDefaultProvider(),
+      getDefaultModel: () => settings.getDefaultModel(),
+      getDefaultThinkingLevel: () => settings.getDefaultThinkingLevel(),
+      setDefaultModelAndProvider: (defaultProvider, defaultModel) => settings.applyOverrides({ defaultProvider, defaultModel }),
+      setDefaultThinkingLevel: () => {},
+    },
+    saves: false,
+  }
+}
+
+/**
+ * Hand the terminal to the session. Call this once, after the last question of
+ * the start: the menus and readline share the listeners on stdin, and a menu gets
+ * no keys when the one before it removed them. The session needs a clean stdin.
+ */
+function handTerminalToSession(): void {
+  process.stdin.removeAllListeners('data')
+  process.stdin.removeAllListeners('keypress')
+  if (process.stdin.setRawMode) process.stdin.setRawMode(false)
+  process.stdin.pause()
+}
+
+// These commands decide themselves: for another folder, after their own flags, or
+// not at all because they use nothing that needs a yes.
+const commandsThatDecideThemselves = new Set(['headless', 'quick', 'read', 'web'])
+const redirectsToHeadless = shouldRedirectAutoToHeadless(cliFlags.messages[0], process.stdin.isTTY, process.stdout.isTTY)
+if (!cliFlags.web && !redirectsToHeadless && !commandsThatDecideThemselves.has(cliFlags.messages[0] ?? '')) {
+  if (opensSession()) await resolveStartProject()
+  await decideProject()
+}
+
 const packageCommandNames: ReadonlySet<PackageCommand> = new Set(['install', 'remove', 'list'])
-if (packageCommandNames.has(cliFlags.messages[0] as PackageCommand)) {
+if (cliFlags.startsWithCommand && packageCommandNames.has(cliFlags.messages[0] as PackageCommand)) {
   const piCodingAgent = await loadPiCodingAgentModule()
-  const parsedPackageCommand = piCodingAgent.parsePackageCommand(process.argv.slice(2), packageCommandNames)
+  const packageArgs = cliFlags.messages
+  const parsedPackageCommand = piCodingAgent.parsePackageCommand(packageArgs, packageCommandNames)
+  const settingsManager = await openSettings(process.cwd())
+  await printProjectNotice()
   const { runPackageCommand } = piCodingAgent
   const packageCommand = await runPackageCommand({
     appName: 'gsd',
-    args: process.argv.slice(2),
+    args: packageArgs,
     cwd: process.cwd(),
     agentDir,
+    settingsManager,
     stdout: process.stdout,
     stderr: process.stderr,
     allowedCommands: packageCommandNames,
@@ -452,7 +618,6 @@ if (packageCommandNames.has(cliFlags.messages[0] as PackageCommand)) {
     },
   })
   if (packageCommand.exitCode === 0 && parsedPackageCommand?.command === 'install' && parsedPackageCommand.source) {
-    const settingsManager = piCodingAgent.SettingsManager.create(process.cwd(), agentDir)
     const packageManager = new piCodingAgent.DefaultPackageManager({ cwd: process.cwd(), agentDir, settingsManager })
     const scope = parsedPackageCommand.local ? 'project' : 'user'
     const installedPath = packageManager.getInstalledPath(parsedPackageCommand.source, scope)
@@ -467,10 +632,11 @@ if (packageCommandNames.has(cliFlags.messages[0] as PackageCommand)) {
 
 // `gsd config` — replay the setup wizard and exit
 if (cliFlags.messages[0] === 'config') {
-  const { AuthStorage, SettingsManager } = await loadPiCodingAgentModule()
+  const { AuthStorage } = await loadPiCodingAgentModule()
   const authStorage = AuthStorage.create(authFilePath)
   loadStoredEnvKeys(authStorage)
-  await runOnboarding(authStorage, { defaultProvider: SettingsManager.create(process.cwd(), agentDir).getDefaultProvider() })
+  await printProjectNotice()
+  await runOnboarding(authStorage, { defaultProvider: (await openSettings(process.cwd())).getDefaultProvider() })
   process.exit(0)
 }
 
@@ -489,11 +655,12 @@ if (cliFlags.messages[0] === 'web' && cliFlags.messages[1] === 'stop') {
 
 // `gsd --web [path]` or `gsd web [start] [path]` — launch browser-only web mode
 if (cliFlags.web || (cliFlags.messages[0] === 'web' && cliFlags.messages[1] !== 'stop')) {
-  await ensureRtkBootstrap()
   const webBranch = await runWebCliBranch(cliFlags, {
     stderr: process.stderr,
     baseSessionsDir: sessionsDir,
     agentDir,
+    // This reads preferences, so not before the decision about the opened project.
+    prepareLaunch: ensureRtkBootstrap,
   })
   if (webBranch.handled) {
     process.exit(webBranch.exitCode)
@@ -503,6 +670,7 @@ if (cliFlags.web || (cliFlags.messages[0] === 'web' && cliFlags.messages[1] !== 
 
 // `gsd sessions` — list past sessions and pick one to resume
 if (cliFlags.messages[0] === 'sessions') {
+  if (!mayAskAboutProject()) await printProjectNotice()
   const { SessionManager } = await loadPiCodingAgentModule()
   const cwd = process.cwd()
   const safePath = `--${cwd.replace(/^[/\\]/, '').replace(/[/\\:]/g, '-')}--`
@@ -545,14 +713,6 @@ if (cliFlags.messages[0] === 'sessions') {
   })
   rl.close()
 
-  // Clean up stdin state left by readline.createInterface().
-  // Without this, downstream TUI initialization gets corrupted listeners and exhibits
-  // duplicate terminal I/O. Match the pattern used after onboarding cleanup.
-  process.stdin.removeAllListeners('data')
-  process.stdin.removeAllListeners('keypress')
-  if (process.stdin.setRawMode) process.stdin.setRawMode(false)
-  process.stdin.pause()
-
   const choice = parseInt(answer, 10)
   if (isNaN(choice) || choice < 1 || choice > toShow.length) {
     process.stderr.write(chalk.dim('Cancelled.\n'))
@@ -575,16 +735,11 @@ if (cliFlags.messages[0] === 'read') {
 
 // `gsd headless` — run auto-mode without TUI
 if (cliFlags.messages[0] === 'headless') {
-  await ensureRtkBootstrap()
   // Sync bundled resources before headless runs (#3471). Without this,
   // headless-query loads from src/resources/ while auto/interactive load
   // from ~/.gsd/agent/extensions/ — different extension copies diverge.
   initResources(agentDir)
-  const { runHeadless, parseHeadlessArgs } = await import('./headless.js')
-  await runHeadless(parseHeadlessArgs(process.argv))
-  // runHeadless is expected to terminate the process. If it returns, fail loud
-  // instead of silently reporting success.
-  process.exit(process.exitCode ?? 1)
+  await runHeadlessCommand(cliFlags.headlessArgs!)
 }
 
 // `gsd quick <task>` — first-class non-interactive shorthand for
@@ -592,22 +747,75 @@ if (cliFlags.messages[0] === 'headless') {
 // is attached, so task arguments can never fall through to the empty composer.
 if (cliFlags.messages[0] === 'quick') {
   initResources(agentDir)
-  await runHeadlessCommand(buildHeadlessCommandArgs(cliFlags))
+  await runHeadlessCommand(['headless', ...buildHeadlessCommandArgs(cliFlags)])
 }
 
 /**
  * Run a headless command by invoking the headless entrypoint with a synthetic
- * argv. Shared by CLI shorthands so they use the same bootstrap and dynamic
- * import path as `gsd headless`.
+ * argv. Shared by `gsd headless` and the CLI shorthands so they use the same
+ * bootstrap and dynamic import path.
  */
 async function runHeadlessCommand(headlessArgs: string[]): Promise<never> {
-  await ensureRtkBootstrap()
   const { runHeadless, parseHeadlessArgs } = await import('./headless.js')
-  const argv = [process.argv[0], process.argv[1], 'headless', ...headlessArgs]
-  await runHeadless(parseHeadlessArgs(argv))
+  // The bootstrap reads preferences of the project.
+  await decideProject()
+  await ensureRtkBootstrap(process.cwd())
+  await runHeadless(parseHeadlessArgs([process.argv[0], process.argv[1], ...headlessArgs]), cliFlags)
   // runHeadless should not return; preserve any explicit exitCode and default
   // to failure if control reaches here.
   process.exit(process.exitCode ?? 1)
+}
+
+/** `noModel`: with --model nothing is replaced, and neither that model nor the saved one can run. */
+type StartChoice = { model?: string; thinking?: typeof cliFlags.thinking; noModel?: boolean }
+
+/**
+ * Checks the saved model and says when it was replaced. When a program that could not
+ * be checked is the reason, the settings stay as they are. The replacement is then
+ * returned, to be used for this session like --model and --thinking.
+ */
+async function validateSavedModel(
+  session: Pick<import('@gsd/agent-core').AgentSession, 'model' | 'supportsThinking'>,
+  authStorage: AuthStorageInstance,
+  modelRegistry: ModelRegistryInstance,
+  { settings: settingsManager, saves }: ReturnType<typeof startupModelSettings>,
+  fallbackMessage: string | undefined,
+): Promise<StartChoice> {
+  const { uncheckedProviders, uncheckedProvidersText } = await import('./resources/shared/cli-check-folder.js')
+  const unchecked = uncheckedProviders()
+  const problem = uncheckedProvidersText()
+  const defaultProvider = settingsManager.getDefaultProvider()
+  // Also when the saved model would have moved to that program.
+  const isReason = unchecked.has(defaultProvider ?? '')
+    || (unchecked.has('claude-code') && shouldMigrateAnthropicToClaudeCode({ authStorage, isClaudeCodeReady: true, defaultProvider }))
+    || (unchecked.has('google-antigravity') && shouldMigrateGeminiCliToAntigravity({ authStorage, isAntigravityReady: true, defaultProvider }))
+  if (!isReason) {
+    if (problem) process.stderr.write(`[gsd] ${problem}\n`)
+    const notice = formatModelFallbackNotice(validateConfiguredModel(modelRegistry, settingsManager))
+    if (notice && saves) process.stderr.write(`${notice}\n`)
+    return {}
+  }
+
+  const choice: StartChoice = {}
+  // A session that has its model, or gets it from --model, needs no replacement.
+  if (fallbackMessage && !cliFlags.model) {
+    validateConfiguredModel(modelRegistry, {
+      getDefaultProvider: () => settingsManager.getDefaultProvider(),
+      getDefaultModel: () => settingsManager.getDefaultModel(),
+      getDefaultThinkingLevel: () => settingsManager.getDefaultThinkingLevel(),
+      setDefaultModelAndProvider: (provider, model) => { choice.model = `${provider}/${model}` },
+      // A session that already has a thinking level keeps it.
+      setDefaultThinkingLevel: (level) => { if (!session.supportsThinking()) choice.thinking = level },
+    })
+  }
+  const saved = [defaultProvider, settingsManager.getDefaultModel()].filter(Boolean).join('/')
+  if (cliFlags.model && !findRequestedModel(modelRegistry, cliFlags.model)) {
+    const { provider, id } = session.model ?? {}
+    choice.noModel = !modelRegistry.getAvailable().some((model) => model.provider === provider && model.id === id)
+  }
+  process.stderr.write(`[gsd] ${problem} Your saved choice ${saved} is unchanged${choice.model ? `; this start uses ${choice.model}` : ''}.`
+    + `${choice.noModel ? ` Neither the requested model "${cliFlags.model}" nor the saved one is available.` : ''}\n`)
+  return choice
 }
 
 function flushPendingProviderRegistrations(resourceLoader: DefaultResourceLoaderInstance, modelRegistry: ModelRegistryInstance): void {
@@ -639,8 +847,8 @@ async function probeDeferredProvidersForListModels(modelRegistry: ModelRegistryI
 // `gsd auto [args...]` with piped stdin/stdout — shorthand for
 // `gsd headless auto [args...]` (#2732). Keep terminal TTY launches in the
 // interactive path so Warp/iTerm/Terminal retain foreground ownership.
-if (shouldRedirectAutoToHeadless(cliFlags.messages[0], process.stdin.isTTY, process.stdout.isTTY)) {
-  await runHeadlessCommand(buildHeadlessCommandArgs(cliFlags))
+if (redirectsToHeadless) {
+  await runHeadlessCommand(['headless', ...buildHeadlessCommandArgs(cliFlags)])
 }
 
 // ---------------------------------------------------------------------------
@@ -673,7 +881,6 @@ if (
 const {
   AuthStorage,
   ModelRegistry,
-  SettingsManager,
   SessionManager,
 } = await loadPiCodingAgentModule()
 const { createAgentSession } = await loadAgentCoreModule()
@@ -694,7 +901,8 @@ migratePiCredentials(authStorage)
 const { resolveModelsJsonPath } = await import('./models-resolver.js')
 const modelsJsonPath = resolveModelsJsonPath()
 
-const settingsManager = SettingsManager.create(process.cwd(), agentDir)
+const settingsFolder = process.cwd()
+const settingsManager = await openSettings(settingsFolder)
 applySecurityOverrides(settingsManager)
 markStartup('SettingsManager.create')
 const modelRegistry = await ModelRegistry.create(authStorage, modelsJsonPath)
@@ -708,14 +916,11 @@ const defaultProvider = settingsManager.getDefaultProvider()
 if (!isPrintMode && shouldRunOnboarding(authStorage, defaultProvider, modelRegistry.getModelRuntime())) {
   await runOnboarding(authStorage, { runtime: modelRegistry.getModelRuntime(), defaultProvider })
 
-  // Clean up stdin state left by @clack/prompts.
-  // readline.emitKeypressEvents() adds a permanent data listener and
-  // readline.createInterface() may leave stdin paused. Remove stale
-  // listeners and pause stdin so the TUI can start with a clean slate.
-  process.stdin.removeAllListeners('data')
-  process.stdin.removeAllListeners('keypress')
-  if (process.stdin.setRawMode) process.stdin.setRawMode(false)
-  process.stdin.pause()
+  // The wizard writes the settings file itself, and the user can have chosen a
+  // provider that is a new reason to ask.
+  await settingsManager.reload()
+  await decideProject()
+  settingsManager.setProjectTrusted((await import('./resources/shared/project-trust.js')).isProjectTrusted(projectFolder))
 }
 
 // Update check — non-blocking banner check; interactive prompt deferred to avoid
@@ -739,11 +944,13 @@ if (!isPrintMode && process.stdout.columns && process.stdout.columns < 40) {
 if (cliFlags.listModels !== undefined) {
   exitIfManagedResourcesAreNewer(agentDir)
   initResources(agentDir)
+  await printProjectNotice()
   const { prepareModelRegistryForListing } = await import('@gsd/agent-modes/cli/prepare-model-registry.js')
   const { listModels } = await import('@gsd/agent-modes/cli/list-models.js')
   await prepareModelRegistryForListing(modelRegistry, {
     agentDir,
     cwd: process.cwd(),
+    settingsManager,
     additionalExtensionPaths: cliFlags.extensions.length > 0 ? cliFlags.extensions : undefined,
     afterLoad: async (registry) => {
       await probeDeferredProvidersForListModels(registry)
@@ -755,6 +962,9 @@ if (cliFlags.listModels !== undefined) {
       }
     },
   })
+  const { uncheckedProvidersText } = await import('./resources/shared/cli-check-folder.js')
+  const uncheckedText = uncheckedProvidersText()
+  if (uncheckedText) process.stderr.write(`[gsd] ${uncheckedText}\n`)
   const searchPattern = typeof cliFlags.listModels === 'string' ? cliFlags.listModels : undefined
   await listModels(modelRegistry, { searchPattern })
   process.exit(0)
@@ -775,7 +985,7 @@ markStartup('startupSettings')
 // Print / subagent mode — single-shot execution, no TTY required
 // ---------------------------------------------------------------------------
 if (isPrintMode) {
-  await ensureRtkBootstrap()
+  await ensureRtkBootstrap(process.cwd())
   const sessionManager = cliFlags.resumeExact
     ? openExactResumeSession(SessionManager, cliFlags, process.cwd())
     : cliFlags.noSession
@@ -783,6 +993,8 @@ if (isPrintMode) {
       : cliFlags.session
         ? SessionManager.open(cliFlags.session, cliFlags.sessionDir)
         : SessionManager.create(process.cwd(), cliFlags.sessionDir)
+  const { sessionFolderProblem } = await import('./resources/shared/project-trust-files.js')
+  stopStart(sessionFolderProblem(sessionManager.getCwd()))
 
   // Read --append-system-prompt file content (subagent writes agent system prompts to temp files)
   let appendSystemPrompt: string | undefined
@@ -802,7 +1014,11 @@ if (isPrintMode) {
     additionalExtensionPaths: cliFlags.extensions,
     appendSystemPrompt: appendSystemPrompt ? [appendSystemPrompt] : undefined,
     bare: cliFlags.bare,
+    settingsManager,
   })
+  // What this session skips is fixed when it loads. Later changes on disk do not count.
+  const { printProjectNoticeOnce, projectNotice, recordSkippedProjectFiles, selectedModel, skippedProjectFiles } = await import('./resources/shared/project-notice.js')
+  const skipped = recordSkippedProjectFiles(skippedProjectFiles(process.cwd()))
   await resourceLoader.reload()
   markStartup('resourceLoader.reload')
   flushPendingProviderRegistrations(resourceLoader, modelRegistry)
@@ -811,16 +1027,17 @@ if (isPrintMode) {
   // migrations and model validation below act on, and persist, the answer.
   await modelRegistry.settleProviderReadiness()
   markStartup('providerReadiness')
+  const modelSettings = startupModelSettings(settingsManager, skipped)
   migrateAnthropicDefaultToClaudeCode({
     authStorage,
     isClaudeCodeReady: () => modelRegistry.isProviderRequestReady('claude-code'),
-    settingsManager,
+    settingsManager: modelSettings.settings,
     modelRegistry,
   })
   migrateGeminiCliDefaultToAntigravity({
     authStorage,
     isAntigravityReady: () => modelRegistry.isProviderRequestReady('google-antigravity'),
-    settingsManager,
+    settingsManager: modelSettings.settings,
     modelRegistry,
   })
 
@@ -839,20 +1056,19 @@ if (isPrintMode) {
   // Validate configured model AFTER extensions have registered their models (#2626).
   // Before this, extension-provided models (e.g. claude-code/*) were not yet in the
   // registry, causing the user's valid choice to be silently overwritten.
-  const modelValidation = validateConfiguredModel(modelRegistry, settingsManager)
-  const modelFallbackNotice = formatModelFallbackNotice(modelValidation)
-  if (modelFallbackNotice) process.stderr.write(`${modelFallbackNotice}\n`)
+  const startChoice = await validateSavedModel(session, authStorage, modelRegistry, modelSettings, modelFallbackMessage)
   await reapplyValidatedModelOnFallback(session, modelRegistry, settingsManager, modelFallbackMessage)
   printExtensionErrors(extensionsResult.errors)
   printExtensionWarnings(extensionsResult.warnings)
 
-  applyModelOverride(session, modelRegistry, cliFlags.model)
-  if (cliFlags.thinking) session.setThinkingLevel(cliFlags.thinking, { persist: false })
+  if (!startChoice.noModel) applyModelOverride(session, modelRegistry, cliFlags.model ?? startChoice.model)
+  const thinking = cliFlags.thinking ?? startChoice.thinking
+  if (thinking) session.setThinkingLevel(thinking, { persist: false })
 
   if (mode === 'rpc') {
     const { runRpcMode } = await loadRpcModeModule()
     printStartupTimings()
-    await runRpcMode(session)
+    await runRpcMode(session, { projectNotice: () => projectNotice(skipped, selectedModel(session.model)) })
     process.exit(0)
   }
 
@@ -875,18 +1091,32 @@ if (isPrintMode) {
     await startMcpServer({
       tools: mcpTools,
       version: process.env.GSD_VERSION || '0.0.0',
+      instructions: skipped && await printProjectNotice(skipped),
     })
     // MCP server runs until the transport closes; keep alive
     await new Promise(() => {})
   }
 
+  // The parent of a subagent already told the user.
+  if (process.env.GSD_SUBAGENT_CHILD !== '1') {
+    const onSessionEvent = printProjectNoticeOnce(skipped, () => selectedModel(session.model))
+    if (onSessionEvent) session.subscribe(onSessionEvent)
+  }
+
   const { runPrintMode } = await loadPrintModeModule()
   printStartupTimings()
-  await runPrintMode(session, {
-    mode: mode as 'text' | 'json',
-    messages: cliFlags.messages,
-    tools,
-  })
+  try {
+    await runPrintMode(session, {
+      mode: mode as 'text' | 'json',
+      messages: cliFlags.messages,
+      tools,
+    })
+  } catch (error) {
+    // The start has said why there is no model. An API key is not what is missing.
+    const { formatNoApiKeyFoundMessage } = await import('@gsd/pi-coding-agent/core/auth-guidance.js')
+    if (startChoice.noModel && (error as Error).message === formatNoApiKeyFoundMessage('unknown')) process.exit(1)
+    throw error
+  }
   // Honor any exit code a slash command or extension handler set during the
   // turn (e.g. a machine-readable verdict for headless orchestrators); default
   // to 0 when none was set.
@@ -898,7 +1128,10 @@ if (isPrintMode) {
 // ---------------------------------------------------------------------------
 if (cliFlags.worktree) {
   const { handleWorktreeFlag } = await import('./worktree-cli.js')
-  await handleWorktreeFlag(cliFlags.worktree)
+  // A branch can bring files that the start folder does not have.
+  await handleWorktreeFlag(cliFlags.worktree, decideProject)
+  await decideProject(process.cwd())
+  settingsManager.setProjectTrusted((await import('./resources/shared/project-trust.js')).isProjectTrusted(projectFolder))
 }
 
 // ---------------------------------------------------------------------------
@@ -916,7 +1149,10 @@ markStartup('worktreeStatusBanner')
 // Interactive mode — normal TTY session
 // ---------------------------------------------------------------------------
 
-await ensureRtkBootstrap()
+await ensureRtkBootstrap(process.cwd())
+
+// -w moved this process into a worktree, which can have its own settings file.
+const sessionSettings = process.cwd() === settingsFolder ? settingsManager : await openSettings(process.cwd())
 
 // Per-directory session storage — same encoding as the upstream SDK so that
 // /resume only shows sessions from the current working directory.
@@ -940,6 +1176,9 @@ const sessionManager = cliFlags.resumeExact
       : cliFlags.continue
         ? SessionManager.continueRecent(cwd, projectSessionsDir)
         : SessionManager.create(cwd, cliFlags.sessionDir ?? projectSessionsDir)
+const { sessionFolderProblem } = await import('./resources/shared/project-trust-files.js')
+stopStart(sessionFolderProblem(sessionManager.getCwd()))
+handTerminalToSession()
 
 // Only this interactive root may publish a cmux surface binding. Children
 // inherit the owner's pid and cannot claim it, even if they inherit a TTY.
@@ -959,6 +1198,7 @@ markStartup('initResources')
 const resourceLoader: DefaultResourceLoaderInstance = await buildResourceLoader(agentDir, {
   additionalExtensionPaths: cliFlags.extensions.length > 0 ? cliFlags.extensions : undefined,
   bare: cliFlags.bare,
+  settingsManager: sessionSettings,
   extensionFactories: vaultOwner ? [createCmuxVaultExtension({
     home: resolve(appRoot),
     launcher: [process.execPath, process.env.GSD_BIN_PATH ?? process.argv[1]],
@@ -969,6 +1209,8 @@ const resourceLoader: DefaultResourceLoaderInstance = await buildResourceLoader(
     },
   })] : undefined,
 })
+const { recordSkippedProjectFiles, skippedProjectFiles } = await import('./resources/shared/project-notice.js')
+const skipped = recordSkippedProjectFiles(skippedProjectFiles(process.cwd(), settingsFolder))
 const resourceLoadPromise = resourceLoader.reload()
 
 // While resources load, let session manager finish any async I/O it needs.
@@ -982,16 +1224,17 @@ flushPendingProviderRegistrations(resourceLoader, modelRegistry)
 // The wait is asynchronous: the event loop keeps running.
 await modelRegistry.settleProviderReadiness()
 markStartup('providerReadiness')
+const modelSettings = startupModelSettings(settingsManager, skipped)
 migrateAnthropicDefaultToClaudeCode({
   authStorage,
   isClaudeCodeReady: () => modelRegistry.isProviderRequestReady('claude-code'),
-  settingsManager,
+  settingsManager: modelSettings.settings,
   modelRegistry,
 })
 migrateGeminiCliDefaultToAntigravity({
   authStorage,
   isAntigravityReady: () => modelRegistry.isProviderRequestReady('google-antigravity'),
-  settingsManager,
+  settingsManager: modelSettings.settings,
   modelRegistry,
 })
 markStartup('providerMigrations')
@@ -1009,15 +1252,14 @@ markStartup('createAgentSession')
 // Validate configured model AFTER extensions have registered their models (#2626).
 // Before this, extension-provided models (e.g. claude-code/*) were not yet in the
 // registry, causing the user's valid choice to be silently overwritten.
-const modelValidation = validateConfiguredModel(modelRegistry, settingsManager)
-const interactiveModelFallbackNotice = formatModelFallbackNotice(modelValidation)
-if (interactiveModelFallbackNotice) process.stderr.write(`${interactiveModelFallbackNotice}\n`)
+const startChoice = await validateSavedModel(session, authStorage, modelRegistry, modelSettings, interactiveFallbackMsg)
 await reapplyValidatedModelOnFallback(session, modelRegistry, settingsManager, interactiveFallbackMsg)
 printExtensionErrors(extensionsResult.errors)
 printExtensionWarnings(extensionsResult.warnings)
 
-applyModelOverride(session, modelRegistry, cliFlags.model)
-if (cliFlags.thinking) session.setThinkingLevel(cliFlags.thinking, { persist: false })
+if (!startChoice.noModel) applyModelOverride(session, modelRegistry, cliFlags.model ?? startChoice.model)
+const startThinking = cliFlags.thinking ?? startChoice.thinking
+if (startThinking) session.setThinkingLevel(startThinking, { persist: false })
 
 // Restore scoped models from settings on startup.
 // The upstream InteractiveMode reads enabledModels from settings when /scoped-models is opened,

@@ -33,6 +33,7 @@ async function bounded<T>(promise: Promise<T>, label: string): Promise<T> {
 const db = await import(resource("gsd-db"));
 const { openWorkflowDatabase } = await import(resource("db-workspace"));
 const { seedLifecycles, cutOver } = await import(new URL(`./authority-cutover.${extension}`, import.meta.url).href);
+const { approvedProject } = await import(new URL(`./approved-project.${extension}`, import.meta.url).href);
 const { autoSession } = await import(resource("auto-runtime-state"));
 const { invalidateAllCaches } = await import(resource("cache"));
 const actualState = await import(resource("state"));
@@ -126,6 +127,7 @@ try {
     getActiveTools: () => [], setActiveTools() {}, getThinkingLevel: () => "off", setThinkingLevel() {},
     sendMessage() {},
   } as unknown as ExtensionAPI;
+  approvedProject(base);
   const auto = await import(`${resource("auto")}?startup-rejection=${mode}`);
   const starting = auto.startAuto(ctx, pi, base, false);
   if (mode === "deferred" || mode === "deferred-normal") {

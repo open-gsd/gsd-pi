@@ -26,6 +26,7 @@ import { customWorkflowRunId } from "../db/custom-workflow-runs.ts";
 import { getRuntimeKv, setRuntimeKv } from "../db/runtime-kv.ts";
 import { PAUSED_SESSION_KV_KEY } from "../interrupted-session.ts";
 import { createRun, listRuns, loadRunDefinition } from "../run-manager.ts";
+import { approvedProject, refusedProject } from "./helpers/approved-project.ts";
 
 // ─── Helpers ─────────────────────────────────────────────────────────────
 
@@ -35,7 +36,7 @@ let savedCwd: string;
 function makeTmpBase(): string {
   const dir = mkdtempSync(join(tmpdir(), "wf-cmd-test-"));
   tmpDirs.push(dir);
-  return dir;
+  return approvedProject(dir);
 }
 
 afterEach(() => {
@@ -399,6 +400,28 @@ describe("workflow command handler", () => {
         "auto-mode start reached the session bootstrap");
     });
   }
+
+  it("'/gsd workflow run' makes no run and starts nothing without the yes of the project", async (t) => {
+    const home = makeTmpBase();
+    mkdirSync(join(home, "workflows"));
+    const priorHome = process.env.GSD_HOME;
+    process.env.GSD_HOME = home;
+    t.after(() => {
+      if (priorHome === undefined) delete process.env.GSD_HOME;
+      else process.env.GSD_HOME = priorHome;
+    });
+    const base = refusedProject(realpathSync(makeTmpBase()));
+    mkdirSync(join(base, ".gsd"));
+    writeFileSync(join(home, "workflows", "checked.yaml"), `${SIMPLE_DEF.replace("test-workflow", "checked").trimEnd()}\n    verify:\n      policy: shell-command\n      command: echo ran\n`);
+    process.chdir(base);
+    const { handleWorkflowCommand } = await import("../commands/handlers/workflow.ts");
+    const ctx = createMockCtx();
+    await handleWorkflowCommand("workflow run checked", ctx as any, createMockPi() as any);
+    assert.equal(ctx.notifications.length, 1, JSON.stringify(ctx.notifications));
+    assert.match(ctx.notifications[0].message, /this project has no yes for its commands/);
+    assert.equal(existsSync(join(base, ".gsd", "workflow-runs")), false);
+    assert.equal(autoSession.activeRunDir, null);
+  });
 
   it("'/gsd workflow resume <run>' starts the named run when another run has a pause record", async (t) => {
     const base = realpathSync(makeTmpBase());

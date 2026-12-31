@@ -78,5 +78,8 @@ declare module "@opengsd/mcp-server" {
   }
 
   export const GSD_MODE_MCP_WORKFLOW_ADAPTER_TOOL_NAMES: readonly string[];
-  export function createWorkflowMcpAdapterToolDefs(): Promise<GenericMcpToolDef[]>;
+  export class SessionManager {
+    constructor(trustArgs?: (projectDir: string) => string[]);
+  }
+  export function createWorkflowMcpAdapterToolDefs(sessionManager?: SessionManager): Promise<GenericMcpToolDef[]>;
 }

@@ -38,6 +38,13 @@ const modules = new Map([
       getCredentialsForProvider() { return [] }
       areAllCredentialsBackedOff() { return false }
     }
+    export class ProjectTrustStore {}
+    export class SettingsManager {
+      static create() { return new SettingsManager() }
+      getDefaultProvider() { return undefined }
+      getDefaultProjectTrust() { return undefined }
+    }
+    export function resolvePath(value) { return value }
     export const DEFAULT_MAX_BYTES = 0
     export const DEFAULT_MAX_LINES = 0
     export function createBashTool() {}

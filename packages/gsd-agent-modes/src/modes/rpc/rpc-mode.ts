@@ -204,7 +204,10 @@ export async function invokeWorkflowCommand(
  * Run in RPC mode.
  * Listens for JSON commands on stdin, outputs events and responses on stdout.
  */
-export async function runRpcMode(session: AgentSession): Promise<never> {
+export async function runRpcMode(
+	session: AgentSession,
+	options: { projectNotice?: () => string | undefined } = {},
+): Promise<never> {
 	const processInstanceId = crypto.randomUUID();
 	let ownerGeneration = crypto.randomUUID();
 	let activeOwnerTransitions = 0;
@@ -783,6 +786,7 @@ export async function runRpcMode(session: AgentSession): Promise<never> {
 					messageCount: session.messages.length,
 					pendingMessageCount: session.pendingMessageCount,
 					extensionsReady,
+					projectNotice: options.projectNotice?.(),
 				};
 				return success(id, "get_state", state);
 			}

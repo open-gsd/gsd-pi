@@ -6,8 +6,10 @@ Pre-supply answers and secrets to eliminate interactive prompts during headless 
 
 ```bash
 gsd headless --answers answers.json auto
-gsd headless --answers answers.json new-milestone --context spec.md --auto
+gsd --approve headless --answers answers.json new-milestone --context spec.md --auto  # files in the folder: it needs a yes
 ```
+
+`--approve` is a yes for the whole project for this run, with its settings and extensions.
 
 The `--answers` flag takes a path to a JSON file containing pre-supplied answers and secrets.
 
@@ -72,7 +74,7 @@ Headless mode has built-in auto-responders for all prompt types:
 | Prompt Type | Default Behavior |
 |-------------|-----------------|
 | Select | Picks first option |
-| Confirm | Auto-confirms |
+| Confirm | Auto-confirms (MCP `stdio` servers and HTTP servers of the project are not asked about: they need an approval saved in a terminal session or in the chat of the web interface) |
 | Input | Empty string |
 | Editor | Returns prefill or empty |
 

@@ -30,6 +30,8 @@ session.subscribe((event) => {
 await session.prompt("What files are in the current directory?");
 ```
 
+Without a `settingsManager` and a `resourceLoader` the project counts as not trusted, so its settings, extensions, skills, prompts and themes are not used. To use them, pass `SettingsManager.create(cwd, agentDir, { projectTrusted: true })` when your user trusts the project. A resource loader that you pass keeps what it loaded; see [Starting Another Session](../../extension-sdk/building-extensions.md#starting-another-session).
+
 The SDK gives you full control: custom tools, custom resource loaders, session management, model selection, event streaming. See the [openclaw/openclaw](https://github.com/openclaw/openclaw) project for a real-world SDK integration.
 
 ### RPC Mode (Any Language)

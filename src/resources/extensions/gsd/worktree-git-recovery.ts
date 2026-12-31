@@ -44,6 +44,7 @@ import {
   nativeWorkingTreeStatus,
 } from "./native-git-bridge.js";
 import { resolveGitDir } from "./worktree-manager.js";
+import { userCommandEnv } from "../../shared/windows-program-lookup.js";
 
 /**
  * Pop the stash entry created with `stashMarker` in its subject, resolving it
@@ -87,6 +88,7 @@ export function popStashByRef(basePath: string, stashMarker: string | null): str
   try {
     execFileSync("git", ["stash", "pop", popArg], {
       cwd: basePath,
+      env: userCommandEnv(),
       stdio: ["ignore", "pipe", "pipe"],
       encoding: "utf-8",
     });
@@ -189,6 +191,7 @@ export function cleanupConflictState(basePath: string): void {
   try {
     execFileSync("git", ["reset", "--merge"], {
       cwd: basePath,
+      env: userCommandEnv(),
       stdio: ["ignore", "pipe", "pipe"],
       encoding: "utf-8",
     });
@@ -221,6 +224,7 @@ export function checkoutBranchWithStashGuard(
       ["stash", "push", "--include-untracked", "-m", `gsd: checkout stash [${stashMarker}]`],
       {
         cwd: basePath,
+        env: userCommandEnv(),
         stdio: ["ignore", "pipe", "pipe"],
         encoding: "utf-8",
       },
@@ -290,6 +294,7 @@ export function checkoutBranchWithStashGuard(
         for (const f of resolvable) {
           execFileSync("git", ["checkout", "HEAD", "--", f], {
             cwd: basePath,
+            env: userCommandEnv(),
             stdio: ["ignore", "pipe", "pipe"],
             encoding: "utf-8",
           });
@@ -300,6 +305,7 @@ export function checkoutBranchWithStashGuard(
           try {
             execFileSync("git", ["stash", "drop", stashRefForDrop], {
               cwd: basePath,
+              env: userCommandEnv(),
               stdio: ["ignore", "pipe", "pipe"],
               encoding: "utf-8",
             });

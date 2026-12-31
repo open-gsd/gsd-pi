@@ -72,6 +72,7 @@ For `GSD_WEB_*` variables, see the authoritative [configuration reference](https
 Set `PI_TOKEN_AUDIT=1` to emit metadata-only audit records for each provider attempt. Audit output is for prompt-size investigation: it reports section sizes, message/tool counts, cache-neutral character totals, and largest message/tool summaries after context transforms and final tool filtering. It does not log raw prompt text, tool result text, user text, system prompt text, or tool schemas.
 
 ```bash
+# Auto mode needs your yes for the project, see Headless & CI Mode
 PI_TOKEN_AUDIT=1 gsd headless --json auto \
   > gsd-events.jsonl \
   2> token-audit.jsonl
@@ -85,6 +86,7 @@ Set `PI_TOKEN_TELEMETRY=1` to emit raw token and prompt-cache telemetry for each
 
 ```bash
 # Capture telemetry separately from headless JSONL events
+# (auto mode needs your yes for the project, see Headless & CI Mode)
 PI_TOKEN_TELEMETRY=1 gsd headless --json auto \
   > gsd-events.jsonl \
   2> token-telemetry.jsonl

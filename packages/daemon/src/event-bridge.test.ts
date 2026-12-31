@@ -6,10 +6,15 @@
  * blocker handling, conversation relay, and cleanup.
  */
 
-import { describe, it, mock } from 'node:test';
+import { describe, it, mock, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { PROJECT_YES_REFUSAL } from '@opengsd/contracts';
 import { EventBridge } from './event-bridge.js';
+import { SessionManager } from './session-manager.js';
 import type { EventBridgeOptions, BridgeClient } from './event-bridge.js';
 import type { PendingBlocker, ManagedSession, DaemonConfig, SessionStatus } from './types.js';
 import type { RpcClient } from '@opengsd/rpc-client';
@@ -665,5 +670,187 @@ describe('EventBridge', () => {
         infoCalls.some((c) => String(c.arguments[0]).includes('session error')),
       );
     });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// A project without a yes, with the real SessionManager and a child process
+// ---------------------------------------------------------------------------
+
+// As long as the real text. The end tells the user what to do.
+const REFUSAL = `${PROJECT_YES_REFUSAL} Folder: /srv/shop. Start gsd in that folder in a terminal, type /trust and answer yes. ` +
+  'Then start gsd again and repeat your command. Or allow one run: repeat your command with --approve before the command word, as in gsd --approve headless ...';
+
+/**
+ * A gsd that speaks the RPC protocol and refuses auto mode until the project folder
+ * has a file `yes`. With a file `early` the refusal comes before the prompt is answered.
+ */
+const FAKE_GSD = `
+const { appendFileSync, existsSync } = require('node:fs');
+const out = (message) => process.stdout.write(JSON.stringify(message) + '\\n');
+const refuse = () => out({ type: 'extension_ui_request', id: 'n1', method: 'notify', notifyType: 'error', message: ${JSON.stringify(REFUSAL)} });
+const commands = {
+  init: () => ({ protocolVersion: 2, sessionId: 'session-' + process.pid, capabilities: { events: [], commands: [] } }),
+  prompt: ({ message }) => {
+    if (message !== '/gsd auto' || existsSync('yes')) return;
+    if (existsSync('early')) refuse(); else setTimeout(refuse, 40);
+  },
+};
+let rest = '';
+process.stdin.on('data', (data) => {
+  const lines = (rest + data).split('\\n');
+  rest = lines.pop();
+  for (const line of lines.filter(Boolean)) {
+    const command = JSON.parse(line);
+    appendFileSync('received.txt', command.type + ' ' + (command.message ?? '') + '\\n');
+    out({ type: 'response', id: command.id, command: command.type, success: true, data: commands[command.type]?.(command) ?? {} });
+  }
+});
+process.stdin.on('end', () => process.exit(0));
+`;
+
+async function until(condition: () => boolean, what: string): Promise<void> {
+  for (let left = 500; !condition(); left--) {
+    assert.ok(left > 0, `timed out: ${what}`);
+    await new Promise((done) => setTimeout(done, 20));
+  }
+}
+
+/** Real session manager and bridge. Making a channel takes `slow` ms. */
+function realBridge(t: TestContext, slow: number) {
+  const folder = mkdtempSync(join(tmpdir(), 'daemon-refusal-'));
+  const projectDir = join(folder, 'project');
+  const cliPath = join(folder, 'gsd.cjs');
+  mkdirSync(projectDir);
+  writeFileSync(cliPath, FAKE_GSD);
+  const manager = new SessionManager(createMockLogger() as unknown as ConstructorParameters<typeof SessionManager>[0]);
+  const sent: string[] = [];
+  let channels = 0;
+  const { bridge, client } = buildBridge({
+    sessionManager: manager,
+    channelManager: {
+      createProjectChannel: async () => {
+        const id = `channel-${++channels}`;
+        await new Promise((done) => setTimeout(done, slow));
+        return { id, send: async (payload: unknown) => { sent.push(JSON.stringify(payload)); } };
+      },
+    } as unknown as EventBridgeOptions['channelManager'],
+  });
+  bridge.start();
+  t.after(async () => {
+    await manager.cleanup();
+    await bridge.stop();
+    rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  });
+  const write = async (channelId: string, content: string) => {
+    const answers: string[] = [];
+    client.emit('messageCreate', {
+      author: { bot: false, id: 'owner-1' }, channelId, content,
+      reply: async (text: string) => { answers.push(text); },
+      react: async (sign: string) => { answers.push(sign); },
+    });
+    await until(() => answers.length > 0, 'an answer in the channel');
+    return answers;
+  };
+  return {
+    projectDir, manager, sent, write,
+    start: () => manager.startSession({ projectDir, cliPath }),
+    received: () => readFileSync(join(projectDir, 'received.txt'), 'utf8'),
+    channels: () => [...(bridge as unknown as { channelToSession: Map<string, string> }).channelToSession.keys()],
+  };
+}
+
+describe('a project without a yes', () => {
+  for (const slow of [0, 300]) {
+    it(`tells the reason, relays nothing, and starts again after a yes (channel after ${slow} ms)`, async (t) => {
+      const { projectDir, manager, sent, write, start, received, channels } = realBridge(t, slow);
+      const sessionId = await start();
+      const notices = () => sent.map((text) => JSON.parse(text) as { content: string }).filter(({ content }) => content.includes('has no yes'));
+      await until(() => notices().length > 0, 'the notice');
+      assert.deepEqual(notices(), [{ content: `❌ ${REFUSAL}`, embeds: [], components: [] }], 'complete, and in its own message');
+      assert.ok(sent.length > 1, 'the welcome is another message');
+
+      const session = manager.getSession(sessionId)!;
+      assert.equal(session.status, 'error');
+      assert.equal(session.error, REFUSAL);
+      assert.equal(session.pendingBlocker, null);
+      await assert.rejects(manager.resolveBlocker(sessionId, 'yes'), { message: REFUSAL });
+      assert.deepEqual(await write('channel-1', 'please go on'), [REFUSAL]);
+      assert.equal(session.status, 'error');
+      assert.doesNotMatch(received(), /please go on/);
+      assert.equal(notices().length, 1);
+
+      writeFileSync(join(projectDir, 'yes'), '');
+      const second = await start();
+      assert.equal(manager.getSession(second)?.status, 'running');
+      await until(() => channels().join() === 'channel-2', 'only the new channel');
+    });
+  }
+
+  it('fails the start when the refusal comes before the prompt is answered', async (t) => {
+    const { projectDir, manager, start, channels } = realBridge(t, 0);
+    writeFileSync(join(projectDir, 'early'), '');
+    await assert.rejects(start(), (error: Error) => error.message.endsWith(REFUSAL));
+    assert.equal(manager.getSessionByDir(projectDir)?.status, 'error');
+    assert.deepEqual(channels(), []);
+
+    writeFileSync(join(projectDir, 'yes'), '');
+    await start();
+    assert.equal(manager.getSessionByDir(projectDir)?.status, 'running');
+  });
+
+  it('starts again while the channel of the first start is still being made', async (t) => {
+    const { projectDir, manager, start, channels } = realBridge(t, 400);
+    await start();
+    await until(() => manager.getSessionByDir(projectDir)?.status === 'error', 'the refusal');
+    writeFileSync(join(projectDir, 'yes'), '');
+    await start();
+    await until(() => channels().includes('channel-2'), 'the new channel');
+    assert.deepEqual(channels(), ['channel-2']);
+  });
+});
+
+describe('a state that comes while the channel is being made', () => {
+  const session = { sessionId: 'sess-1', projectDir: '/test/project', projectName: 'my-project' };
+
+  function lateChannel() {
+    const channelManager = createMockChannelManager();
+    let ready = () => {};
+    const parts = buildBridge({
+      channelManager: {
+        createProjectChannel: async () => {
+          await new Promise<void>((done) => { ready = done; });
+          return channelManager._channel;
+        },
+      } as unknown as EventBridgeOptions['channelManager'],
+    });
+    parts.bridge.start();
+    parts.sessionManager.emit('session:started', session);
+    return { ...parts, sent: channelManager._sentMessages, ready: () => ready() };
+  }
+
+  it('shows the blocker that the session has', async (t) => {
+    const { bridge, sessionManager, sent, ready } = lateChannel();
+    t.after(() => bridge.stop());
+    const event = { type: 'extension_ui_request', id: 'q1', method: 'input', title: 'Which port?' } as RpcExtensionUIRequest;
+    const blocker: PendingBlocker = { id: 'q1', method: 'input', message: 'Which port?', event };
+    sessionManager.getSession.mock.mockImplementation(() => createMockSession({ status: 'blocked', pendingBlocker: blocker }));
+    sessionManager.emit('session:blocked', { ...session, blocker });
+    ready();
+    await tick();
+    assert.equal(sent.filter((payload) => JSON.stringify(payload).includes('Which port?')).length, 1);
+  });
+
+  it('tells the end and removes the channel from the bridge', async (t) => {
+    const { bridge, sessionManager, client, sent, ready } = lateChannel();
+    t.after(() => bridge.stop());
+    sessionManager.emit('session:error', { ...session, error: 'Process crashed' });
+    ready();
+    await tick();
+    assert.equal(sent.filter((payload) => JSON.stringify(payload).includes('Process crashed')).length, 1);
+    const lookups = sessionManager.getSession.mock.callCount();
+    client.emit('messageCreate', { author: { bot: false, id: 'owner-1' }, channelId: 'ch-123', content: 'hello' });
+    await tick();
+    assert.equal(sessionManager.getSession.mock.callCount(), lookups);
   });
 });

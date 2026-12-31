@@ -1,11 +1,16 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import { EventEmitter } from "node:events"
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, readFileSync, realpathSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { delimiter, join } from "node:path"
+import { execFileSync } from "node:child_process"
 import { PassThrough } from "node:stream"
 import { StringDecoder } from "node:string_decoder"
+
+import { applyDoctorFixes, collectDoctorData } from "../../web/doctor-service.ts"
+import { collectCurrentProjectRecoveryDiagnostics } from "../../web/recovery-diagnostics-service.ts"
+import { decideProjectTrust } from "../../resources/shared/project-trust.ts"
 
 const repoRoot = process.cwd()
 const bridge = await import("../../web/bridge-service.ts")
@@ -327,8 +332,7 @@ test("/api/recovery prefers the current-project resumable session when the live 
   )
 })
 
-test("/api/recovery returns a structured empty-project payload without leaking raw diagnostics", async (t) => {
-  const fixture = makeEmptyProjectFixture()
+function configureEmptyBridge(fixture: ReturnType<typeof makeEmptyProjectFixture>) {
   const harness = createHarness((command, current) => {
     if (command.type === "get_state") {
       current.emit({
@@ -358,6 +362,11 @@ test("/api/recovery returns a structured empty-project payload without leaking r
     spawn: harness.spawn,
     getOnboardingState: async () => readyOnboardingState(),
   })
+}
+
+test("/api/recovery returns a structured empty-project payload without leaking raw diagnostics", async (t) => {
+  const fixture = makeEmptyProjectFixture()
+  configureEmptyBridge(fixture)
 
   t.after(async () => {
     await bridge.resetBridgeServiceForTests()
@@ -378,3 +387,84 @@ test("/api/recovery returns a structured empty-project payload without leaking r
     ["refresh_diagnostics", "refresh_workspace"],
   )
 })
+
+for (const page of ["doctor", "fix", "recovery"]) {
+  test(`web ${page} reads the command decision for each child`, { skip: process.platform === "win32" }, async (t) => {
+    const fixture = makeEmptyProjectFixture()
+    const cwd = realpathSync(fixture.projectCwd)
+    const env = process.env
+    const argv = process.argv
+    const home = join(cwd, "..", "home")
+    const agent = join(home, ".gsd", "agent")
+    const store = join(agent, "trust.json")
+    const calls = join(home, "remote")
+    const ran = join(home, "script")
+    mkdirSync(agent, { recursive: true })
+    process.env = { ...env, HOME: home, USERPROFILE: home, GSD_HOME: join(home, ".gsd") }
+    t.after(async () => {
+      await bridge.resetBridgeServiceForTests()
+      process.env = env
+      process.argv = argv
+      fixture.cleanup()
+    })
+
+    const git = (...args: string[]) => execFileSync("git", args, { cwd, stdio: "pipe" })
+    git("init", "--quiet")
+    git("-c", "user.name=Example", "-c", "user.email=example@example.com", "commit", "--allow-empty", "-m", "Initial")
+    git("remote", "add", "origin", cwd)
+    mkdirSync(join(cwd, ".gsd"))
+    mkdirSync(join(cwd, "node_modules"))
+    writeFileSync(join(cwd, "package.json"), JSON.stringify({ scripts: { build: "node mark.cjs", test: "node mark.cjs" } }))
+    writeFileSync(join(cwd, "mark.cjs"), `require("node:fs").writeFileSync(${JSON.stringify(ran)}, "ran")`)
+    // Count calls to the real Git program with an origin on this computer.
+    writeFileSync(join(home, "git"), `#!/bin/sh
+if [ "$1" = ls-remote ]; then echo checked >> "$HOME/remote"; fi
+PATH="\${PATH#*:}" exec git "$@"
+`, { mode: 0o755 })
+    process.env.PATH = home + delimiter + env.PATH
+    if (page === "recovery") configureEmptyBridge(fixture)
+
+    async function run(folder: string) {
+      if (page === "recovery") return (await collectCurrentProjectRecoveryDiagnostics({}, folder)).doctor.topIssues
+      if (page === "doctor") return (await collectDoctorData(undefined, folder)).issues
+      await applyDoctorFixes(undefined, folder)
+    }
+
+    const read = (path: string) => existsSync(path) ? readFileSync(path, "utf8") : ""
+    async function check(allowed: boolean, reason: string, args: string[] = [], folder = cwd) {
+      process.argv = [...argv.slice(0, 2), ...args]
+      const saved = read(store)
+      rmSync(calls, { force: true })
+      const issues = await run(folder)
+      assert.equal(read(calls), allowed ? "checked\n" : "", reason)
+      assert.equal(read(store), saved, "the child leaves the saved answer in place")
+      assert.equal(existsSync(ran), false, "build and test need an explicit request")
+      if (issues) {
+        const skipped = issues.filter(issue => issue.code === "env_check_not_run")
+        assert.deepEqual(skipped.map(issue => issue.message).sort(), allowed ? [] : [
+          "Build and test: not run, needs the project yes.",
+          "Git remote: not run, needs the project yes.",
+        ], reason)
+      }
+    }
+
+    decideProjectTrust({ folder: cwd, agentDir: agent, flag: true })
+    await check(false, "a one-run yes in another process stays there")
+    writeFileSync(store, JSON.stringify({ [cwd]: true }))
+    await check(true, "a saved yes checks origin once")
+    await check(false, "the host no applies before a saved yes", ["--no-approve"])
+    writeFileSync(store, JSON.stringify({ [cwd]: false }))
+    await check(false, "a saved no skips origin")
+    await check(true, "the host yes applies before a saved no", ["--approve-for", cwd])
+    rmSync(store)
+    await check(false, "the host yes names a different project", ["--approve-for", home])
+    await check(true, "the host can approve commands alone", ["--approve-for", `commands:${cwd}`])
+
+    // The subfolder holds its own files. The checkout owns the commands.
+    const sub = join(cwd, "app")
+    mkdirSync(join(sub, ".gsd"), { recursive: true })
+    writeFileSync(join(sub, "package.json"), read(join(cwd, "package.json")))
+    writeFileSync(store, JSON.stringify({ [sub]: true, [cwd]: false }))
+    await check(false, "a yes for files leaves the command refusal in place", [], sub)
+  })
+}

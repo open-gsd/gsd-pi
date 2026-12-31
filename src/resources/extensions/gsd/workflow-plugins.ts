@@ -10,21 +10,24 @@
  *   markdown-phase  — STATE.json + phase gates (current md template behavior)
  *   auto-milestone  — hooks into /gsd auto pipeline (full-project only)
  *
- * Precedence: project > global > bundled. Same-named file wins.
+ * Precedence: project > global > bundled. Same-named file wins. The files of the
+ * project count only with the user's yes for the files of the project.
  */
 
-import {
-  readFileSync,
-  readdirSync,
-  existsSync,
-  statSync,
-} from "node:fs";
+import { readFileSync, existsSync } from "node:fs";
 import { join, dirname, extname, basename } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse as parseYaml } from "yaml";
 
 import { loadRegistry, type TemplateEntry, type WorkflowMode } from "./workflow-templates.js";
 import { gsdHome } from "./gsd-home.js";
+import { withFreshGsdRoot } from "./paths.js";
+import { isPlainRelativePath } from "./safe-path.js";
+import { workflowDefinitionFiles } from "./workflow-definition-files.js";
+import { plainText } from "../../shared/plain-text.js";
+import { filesReason } from "../../shared/project-notice.js";
+import { usesGsdHome } from "../../shared/project-trust-files.js";
+import { isProjectTrusted } from "../../shared/project-trust.js";
 
 export type { WorkflowMode } from "./workflow-templates.js";
 
@@ -74,6 +77,43 @@ function projectPluginsDir(basePath: string): string {
 
 function legacyDefsDir(basePath: string): string {
   return join(basePath, ".gsd", "workflow-defs");
+}
+
+/**
+ * The folders with workflow files of the project, in the order of the lookup. Empty without a yes
+ * for the files of the project. In the user's home folder they are the user's own and need no yes.
+ * A folder that became a project of its own during the session has no yes here.
+ * All code that uses a workflow file of a project gets its folder here.
+ */
+export function projectWorkflowDirs(basePath: string): string[] {
+  return usesGsdHome(basePath) || withFreshGsdRoot(() => isProjectTrusted(basePath)) ? [legacyDefsDir(basePath), projectPluginsDir(basePath)] : [];
+}
+
+/** The names of the workflow files that wait for a yes. Reads no file. */
+function skippedProjectWorkflows(basePath: string): string[] {
+  if (projectWorkflowDirs(basePath).length > 0) return [];
+  return [legacyDefsDir(basePath), projectPluginsDir(basePath)].flatMap(workflowDefinitionFiles).map(basenameNoExt);
+}
+
+/** GSD does not use a workflow, because it is in the project and the project has no yes for its files. */
+export class ProjectWorkflowError extends Error {
+  /** `what` GSD did not do. The headless host takes "did not start:" as the end of a blocked run. */
+  constructor(basePath: string, name: string, what: "did not start" | "is not shown" | "is not checked", its = "file") {
+    super(
+      `Workflow "${plainText(name)}" ${what}: its ${its} is in the project, and the workflow files of a project ` +
+      `need the project's yes. Reason: ${filesReason(basePath)}`,
+    );
+    this.name = "ProjectWorkflowError";
+  }
+}
+
+/** The error for a workflow `name` that the lookup did not find. Undefined when no file of the project has this name. */
+export function skippedWorkflow(
+  basePath: string,
+  name: string,
+  what: ConstructorParameters<typeof ProjectWorkflowError>[2],
+): ProjectWorkflowError | undefined {
+  return skippedProjectWorkflows(basePath).includes(name) ? new ProjectWorkflowError(basePath, name, what) : undefined;
 }
 
 // ─── Markdown frontmatter parsing ────────────────────────────────────────
@@ -141,6 +181,7 @@ function loadMarkdownPlugin(filePath: string, source: PluginSource): WorkflowPlu
     : undefined;
 
   const artifactDirValue = meta.artifact_dir === "null" || meta.artifact_dir === "" ? null : meta.artifact_dir;
+  const badArtifactDir = artifactDirValue != null && !isPlainRelativePath(artifactDirValue);
 
   return {
     name,
@@ -157,6 +198,7 @@ function loadMarkdownPlugin(filePath: string, source: PluginSource): WorkflowPlu
       artifactDir: artifactDirValue ?? undefined,
       requiresProject: meta.requires_project === "true",
     },
+    ...(badArtifactDir ? { error: `artifact_dir must be a folder inside the project: ${plainText(artifactDirValue)}` } : {}),
   };
 }
 
@@ -222,29 +264,10 @@ function basenameNoExt(filePath: string): string {
 
 // ─── Directory walkers ───────────────────────────────────────────────────
 
-const PLUGIN_EXTENSIONS = new Set([".yaml", ".yml", ".md"]);
-
 function walkPluginDir(dir: string, source: PluginSource, out: Map<string, WorkflowPlugin>): void {
-  if (!existsSync(dir)) return;
-  let entries: string[];
-  try {
-    entries = readdirSync(dir);
-  } catch {
-    return;
-  }
-  for (const entry of entries) {
+  for (const entry of workflowDefinitionFiles(dir)) {
     const full = join(dir, entry);
-    let info: ReturnType<typeof statSync>;
-    try {
-      info = statSync(full);
-    } catch {
-      continue;
-    }
-    if (!info.isFile()) continue;
-    const ext = extname(entry).toLowerCase();
-    if (!PLUGIN_EXTENSIONS.has(ext)) continue;
-
-    const plugin = ext === ".md"
+    const plugin = extname(entry).toLowerCase() === ".md"
       ? loadMarkdownPlugin(full, source)
       : loadYamlPlugin(full, source);
     if (!plugin) continue;
@@ -288,6 +311,7 @@ function loadBundledPlugins(out: Map<string, WorkflowPlugin>): void {
 
 /**
  * Discover all workflow plugins. Project overrides global overrides bundled.
+ * Without a yes for the files of the project, its files are not in the result.
  *
  * The legacy `.gsd/workflow-defs/*.yaml` directory is also scanned as a
  * fallback YAML source so existing user definitions keep working.
@@ -297,8 +321,7 @@ export function discoverPlugins(basePath: string): Map<string, WorkflowPlugin> {
 
   loadBundledPlugins(out);
   walkPluginDir(globalPluginsDir(), "global", out);
-  walkPluginDir(legacyDefsDir(basePath), "project", out);
-  walkPluginDir(projectPluginsDir(basePath), "project", out);
+  for (const dir of projectWorkflowDirs(basePath)) walkPluginDir(dir, "project", out);
 
   return out;
 }
@@ -341,9 +364,13 @@ export function listPluginsFormatted(basePath: string): string {
     for (const p of list) {
       const tag = `${p.source}/${p.format}`;
       const desc = p.meta.description ? ` — ${p.meta.description}` : "";
-      lines.push(`    ${p.name.padEnd(22)} ${tag.padEnd(16)}${desc}`);
+      lines.push(`    ${p.name.padEnd(22)} ${tag.padEnd(16)}${desc}${p.error ? ` ⚠ ${p.error}` : ""}`);
     }
     lines.push("");
+  }
+
+  if (skippedProjectWorkflows(basePath).length > 0) {
+    lines.push(`Workflow files of the project are not listed: ${filesReason(basePath)}`, "");
   }
 
   lines.push("Usage:");

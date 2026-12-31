@@ -9,9 +9,8 @@
  */
 
 import { existsSync, readdirSync, readFileSync, type Dirent } from "node:fs";
-import { join } from "node:path";
-import { getSkillDirectories } from "@gsd/pi-coding-agent";
-import { gsdHome } from "./gsd-home.js";
+import { join, resolve } from "node:path";
+import { getSkillSearchDirs } from "./preferences-skills.js";
 import { getInstalledSkills, normalizeSkillName } from "./skills.js";
 
 export interface DiscoveredSkill {
@@ -21,14 +20,14 @@ export interface DiscoveredSkill {
 }
 
 /**
- * Snapshot state. `searchDirs` is captured at snapshot time so every detection
- * pass during the session scans the same project + user dirs (the bug fix:
+ * Snapshot state. `cwd` is captured at snapshot time so every detection pass
+ * during the session scans the dirs of the same project + user (the bug fix:
  * previously only user dirs were scanned, so skills installed into the project
  * mid-session were silently missed).
  */
 interface SkillSnapshotState {
   baselineNames: Set<string>;
-  searchDirs: string[];
+  cwd: string;
 }
 
 let snapshot: SkillSnapshotState | null = null;
@@ -36,17 +35,12 @@ let snapshot: SkillSnapshotState | null = null;
 /**
  * Snapshot the current installed skill catalog. Call at auto-mode start.
  * `cwd` is the project base path; skills dropped into `<cwd>/.agents/skills/`,
- * `<cwd>/.claude/skills/`, or `<cwd>/.gsd/skills/` mid-session are detected.
+ * `<cwd>/.claude/skills/`, or `<cwd>/.gsd/skills/` mid-session are detected
+ * when the user trusts the project.
  */
 export function snapshotSkills(options?: { cwd?: string }): void {
-  const searchDirs = getSkillDirectories({
-    cwd: options?.cwd ?? process.cwd(),
-    gsdHome: gsdHome(),
-  }).map((entry) => entry.path);
-  snapshot = {
-    baselineNames: snapshotCurrentSkillNames(searchDirs),
-    searchDirs,
-  };
+  const cwd = resolve(options?.cwd ?? process.cwd());
+  snapshot = { baselineNames: snapshotCurrentSkillNames(cwd), cwd };
 }
 
 /**
@@ -71,7 +65,7 @@ export function detectNewSkills(): DiscoveredSkill[] {
   if (!snapshot) return [];
 
   const newSkills: DiscoveredSkill[] = [];
-  for (const skill of getCurrentSkillsForDiscovery(snapshot.searchDirs)) {
+  for (const skill of getCurrentSkillsForDiscovery(snapshot.cwd)) {
     const normalized = normalizeSkillName(skill.name);
     if (snapshot.baselineNames.has(normalized)) continue;
     newSkills.push(skill);
@@ -103,13 +97,8 @@ export async function refreshCatalogForNewSkills(options?: {
     }
   }
 
-  // Re-snapshot, preserving the search dirs captured at auto-mode start.
-  if (snapshot) {
-    snapshot = {
-      baselineNames: snapshotCurrentSkillNames(),
-      searchDirs: snapshot.searchDirs,
-    };
-  }
+  // Re-snapshot, preserving the project captured at auto-mode start.
+  if (snapshot) snapshotSkills({ cwd: snapshot.cwd });
   const names = newSkills.map((skill) => skill.name).join(", ");
   options?.notify?.(`GSD: loaded new skills: ${names}`, "info");
   return newSkills;
@@ -157,18 +146,11 @@ function escapeXml(value: string): string {
   });
 }
 
-function snapshotCurrentSkillNames(searchDirsOverride?: string[]): Set<string> {
-  // Uses explicit dirs, the snapshot's search dirs when active, or user-only dirs
-  // (no project context) when called before a snapshot is taken.
-  const searchDirs = searchDirsOverride ?? snapshot?.searchDirs ?? defaultSearchDirs();
-  return new Set(getCurrentSkillsForDiscovery(searchDirs).map(skill => normalizeSkillName(skill.name)));
+function snapshotCurrentSkillNames(cwd: string): Set<string> {
+  return new Set(getCurrentSkillsForDiscovery(cwd).map(skill => normalizeSkillName(skill.name)));
 }
 
-function defaultSearchDirs(): string[] {
-  return getSkillDirectories({ cwd: process.cwd(), gsdHome: gsdHome() }).map((entry) => entry.path);
-}
-
-function getCurrentSkillsForDiscovery(searchDirs: string[]): DiscoveredSkill[] {
+function getCurrentSkillsForDiscovery(cwd: string): DiscoveredSkill[] {
   const skills = new Map<string, DiscoveredSkill>();
   for (const skill of getInstalledSkills()) {
     const normalized = normalizeSkillName(skill.name);
@@ -179,7 +161,7 @@ function getCurrentSkillsForDiscovery(searchDirs: string[]): DiscoveredSkill[] {
     });
   }
 
-  for (const skill of getDiskSkills(searchDirs)) {
+  for (const skill of getDiskSkills(getSkillSearchDirs(cwd).map(({ dir }) => dir))) {
     const normalized = normalizeSkillName(skill.name);
     if (!skills.has(normalized)) skills.set(normalized, skill);
   }

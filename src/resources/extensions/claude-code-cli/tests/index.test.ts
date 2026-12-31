@@ -371,7 +371,7 @@ test("captures UI context before streamSimple, including when before_provider_re
 		assert.ok(registered && registered.length === 1, `${event} handler must be registered`);
 		const handler = registered[0]!;
 		const sentinelUi = { kind: "ui" };
-		assert.equal(handler({ type: event }, { hasUI: true, ui: sentinelUi }), undefined);
-		assert.equal(handler({ type: event }, { hasUI: false, ui: sentinelUi }), undefined);
+		assert.equal(handler({ type: event }, { hasUI: true, ui: sentinelUi, isProjectTrusted: () => true }), undefined);
+		assert.equal(handler({ type: event }, { hasUI: false, ui: sentinelUi, isProjectTrusted: () => true }), undefined);
 	}
 });

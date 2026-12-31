@@ -74,7 +74,7 @@ The default tier for new features that ship with GSD. Users can disable bundled 
 User-installed extensions loaded from:
 
 - `~/.gsd/agent/extensions/<name>/` — global (all projects)
-- `.gsd/extensions/<name>/` — project-local
+- `.gsd/extensions/<name>/` — project-local, only after the user [trusts the project](../user-docs/configuration.md#project-trust)
 
 Community extensions should always use `"tier": "community"` in their manifest.
 

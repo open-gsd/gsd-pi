@@ -251,9 +251,15 @@ test("buildWorkflowMcpServers mirrors explicit launch config", () => {
   assert.match((servers?.["gsd-workflow"]?.env as Record<string, string> | undefined)?.GSD_WORKFLOW_WRITE_GATE_MODULE ?? "", /write-gate\.(js|ts)$/);
 });
 
-test("detectWorkflowMcpLaunchConfig resolves the bundled server from GSD_PROJECT_ROOT", () => {
+test("detectWorkflowMcpLaunchConfig takes the server from the installed package and the cwd from GSD_PROJECT_ROOT", (t) => {
   const repoRoot = mkdtempSync(join(tmpdir(), "gsd-workflow-root-"));
   const worktreeRoot = mkdtempSync(join(tmpdir(), "gsd-workflow-worktree-"));
+  t.after(() => {
+    rmSync(repoRoot, { recursive: true, force: true });
+    rmSync(worktreeRoot, { recursive: true, force: true });
+  });
+  const installedArgs = detectWorkflowMcpLaunchConfig(worktreeRoot, {})?.args;
+  assert.ok(installedArgs?.[0], "expected the installed server");
   const cliPath = join(repoRoot, "packages", "mcp-server", "dist", "cli.js");
 
   mkdirSync(join(repoRoot, "packages", "mcp-server", "dist"), { recursive: true });
@@ -266,10 +272,12 @@ test("detectWorkflowMcpLaunchConfig resolves the bundled server from GSD_PROJECT
   assert.deepEqual(launch, {
     name: "gsd-workflow",
     command: stableNodeExecPath(),
-    args: [cliPath],
+    args: installedArgs,
     cwd: repoRoot,
     env: launch?.env,
   });
+  assert.notEqual(launch?.args?.[0], cliPath);
+  assert.deepEqual(detectWorkflowMcpLaunchConfig(repoRoot, {})?.args, installedArgs);
   assert.equal(launch?.env?.GSD_PERSIST_WRITE_GATE_STATE, "1");
   assert.equal(launch?.env?.GSD_WORKFLOW_PROJECT_ROOT, repoRoot);
   assert.match(launch?.env?.GSD_WORKFLOW_EXECUTORS_MODULE ?? "", /workflow-tool-executors\.(js|ts)$/);

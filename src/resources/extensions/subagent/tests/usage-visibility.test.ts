@@ -15,6 +15,7 @@ import subagentExtension from "../index.js";
 import { getActiveWorkers, resetWorkerRegistry } from "../worker-registry.js";
 import { SubagentRunStore } from "../run-store.js";
 import { SessionManager } from "../../../../../packages/pi-coding-agent/src/core/session-manager.ts";
+import { decideProjectTrust } from "../../../shared/project-trust.js";
 
 const EMITS_USAGE_FIXTURE = fileURLToPath(new URL("./fixtures/emits-usage.cjs", import.meta.url));
 
@@ -238,6 +239,8 @@ describe("subagent usage reconciliation into the parent session", () => {
 		dir = mkdtempSync(join(tmpdir(), "gsd-subagent-usage-"));
 		process.env.GSD_CODING_AGENT_DIR = dir;
 		process.env.GSD_BIN_PATH = EMITS_USAGE_FIXTURE;
+		// GSD uses the agents of a project only when the user trusts it.
+		decideProjectTrust({ folder: dir, agentDir: dir, flag: true });
 		mkdirSync(join(dir, ".gsd", "agents"), { recursive: true });
 		writeFileSync(
 			join(dir, ".gsd", "agents", "usage-emitter.md"),

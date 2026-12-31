@@ -2,12 +2,13 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { describe, it, afterEach } from "node:test";
 
 import { SessionManager } from "@gsd/pi-coding-agent";
+import { getDefaultSessionDir } from "@gsd/pi-coding-agent/core/session-manager.js";
 import subagentExtension from "../index.js";
 import type { AgentConfig } from "../agents.js";
 import {
@@ -275,7 +276,7 @@ describe("subagent launch module", () => {
 		manager.appendMessage({ role: "user", content: [{ type: "text", text: "hello" }] } as any);
 		manager.appendMessage(makeAssistantMessage());
 
-		const session = resolveSubagentSessionArgs("fork", manager);
+		const session = resolveSubagentSessionArgs("fork", manager, dir);
 
 		assert.equal(session.mode, "fork");
 		assert.ok(session.sessionFile);
@@ -283,10 +284,45 @@ describe("subagent launch module", () => {
 		assert.equal(session.sessionDir, dir);
 	});
 
+	// `made`: the folder that the default directory of the parent belongs to. In auto mode a
+	// session gets another folder, and its directory stays.
+	for (const [title, made, chosen] of [
+		["the directory of its folder", "app", undefined],
+		["the directory of the folder where GSD started", "app/part", undefined],
+		["a chosen directory", "app", "archive"],
+		["a chosen directory beside the default ones", "app", "home/sessions/archive"],
+		["a chosen directory with a name like the default ones", "app", "archive/--app--"],
+	] as const) {
+		it(`puts the session of a child in another project where the user looks for it, when the parent uses ${title}`, (t) => {
+			dir = realpathSync.native(mkdtempSync(join(tmpdir(), "subagent-chosen-")));
+			const [app, other, home] = [join(dir, "app"), join(dir, "other"), join(dir, "home")];
+			for (const folder of [join(app, ".gsd"), join(app, "part"), other]) mkdirSync(folder, { recursive: true });
+			const before = process.env.GSD_HOME;
+			t.after(() => {
+				if (before === undefined) delete process.env.GSD_HOME;
+				else process.env.GSD_HOME = before;
+			});
+			process.env.GSD_HOME = home;
+			const directory = chosen ? join(dir, chosen) : getDefaultSessionDir(join(dir, made), home);
+			const manager = SessionManager.create(join(dir, made), directory);
+			manager.newSession({ cwd: app });
+			manager.appendMessage({ role: "user", content: "hello", timestamp: Date.now() } as any);
+			manager.appendMessage(makeAssistantMessage() as any);
+
+			const session = resolveSubagentSessionArgs("fork", manager, other);
+
+			assert.ok(session.mode === "fork");
+			const expected = chosen ? directory : getDefaultSessionDir(other, home);
+			assert.deepEqual([dirname(session.sessionFile), session.sessionDir], [expected, expected]);
+			assert.equal(SessionManager.open(session.sessionFile).getCwd(), other);
+			if (chosen) assert.equal(readdirSync(directory).length, 2);
+		});
+	}
+
 	it("fails forked context loudly without a persisted parent session", () => {
 		const manager = SessionManager.inMemory("/repo");
 		assert.throws(
-			() => resolveSubagentSessionArgs("fork", manager),
+			() => resolveSubagentSessionArgs("fork", manager, tmpdir()),
 			/persisted parent session file/,
 		);
 	});

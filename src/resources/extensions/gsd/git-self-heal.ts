@@ -15,6 +15,7 @@ import { existsSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { MergeConflictError } from "./git-service.js";
 import { nativeMergeAbort, nativeRebaseAbort, nativeResetHard } from "./native-git-bridge.js";
+import { userCommandEnv } from "../../shared/windows-program-lookup.js";
 
 // Re-export for consumers
 export { MergeConflictError };
@@ -29,6 +30,7 @@ function hasWorkingTreeChanges(cwd: string): boolean {
   try {
     return execFileSync("git", ["status", "--porcelain"], {
       cwd,
+      env: userCommandEnv(),
       stdio: ["ignore", "pipe", "pipe"],
       encoding: "utf-8",
     }).trim().length > 0;
@@ -93,7 +95,7 @@ export function abortAndReset(cwd: string): AbortAndResetResult {
       execFileSync(
         "git",
         ["stash", "push", "--include-untracked", "-m", `gsd: pre-self-heal-reset ${new Date().toISOString()}`],
-        { cwd, stdio: ["ignore", "pipe", "pipe"], encoding: "utf-8" },
+        { cwd, env: userCommandEnv(), stdio: ["ignore", "pipe", "pipe"], encoding: "utf-8" },
       );
       cleaned.push("stashed working tree before reset");
     } catch {

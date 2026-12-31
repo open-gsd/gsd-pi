@@ -18,6 +18,7 @@ import { resolveManifest } from "../unit-context-manifest.js";
 import { _resetLogs, drainLogs, setStderrLoggingEnabled } from "../workflow-logger.js";
 import type { GSDPreferences } from "../preferences.js";
 import { createWorkspace, scopeMilestone } from "../workspace.js";
+import { decideProjectTrust } from "../../../shared/project-trust.js";
 
 function makeTempBase(): string {
   return mkdtempSync(join(tmpdir(), "gsd-skill-activation-"));
@@ -44,6 +45,8 @@ function loadOnlyTestSkills(base: string): void {
 
 function writeProjectPreferences(base: string, preferences: string): void {
   mkdirSync(join(base, ".gsd"), { recursive: true });
+  // Skills that a project names count only when the user trusts the project.
+  decideProjectTrust({ folder: base, agentDir: join(base, ".agent"), flag: true });
   writeFileSync(join(base, ".gsd", "PREFERENCES.md"), `---\n${preferences}---\n`);
 }
 

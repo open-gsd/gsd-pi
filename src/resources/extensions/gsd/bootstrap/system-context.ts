@@ -1,7 +1,7 @@
 // Project/App: gsd-pi
 // File Purpose: System prompt and hidden context bootstrap for GSD sessions.
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, realpathSync, unlinkSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 import type { ExtensionContext } from "@gsd/pi-coding-agent";
@@ -9,7 +9,7 @@ import type { ExtensionContext } from "@gsd/pi-coding-agent";
 import { logWarning } from "../workflow-logger.js";
 import { debugTime } from "../debug-logger.js";
 import { loadPrompt, getTemplatesDir } from "../prompt-loader.js";
-import { readForensicsMarker } from "../forensics.js";
+import { clearForensicsMarker, readForensicsMarker } from "../forensics.js";
 import { resolveAllSkillReferences, renderPreferencesForSystemPrompt, loadEffectiveGSDPreferences } from "../preferences.js";
 import { renderRuntimeContractForSystemPrompt } from "../runtime-contract.js";
 import { resolveModelWithFallbacksForUnit } from "../preferences-models.js";
@@ -382,9 +382,10 @@ export async function buildBeforeAgentStartResult(
   if (loadedPreferences) {
     const report = resolveAllSkillReferences(loadedPreferences.preferences, basePath);
     preferenceBlock = `\n\n${renderPreferencesForSystemPrompt(loadedPreferences.preferences, report.resolutions, { includeResolvedPaths: false })}`;
-    if (report.warnings.length > 0) {
+    const unresolved = [...report.warnings, ...(loadedPreferences.unusedSkills ?? [])];
+    if (unresolved.length > 0) {
       ctx.ui.notify(
-        `GSD skill preferences: ${report.warnings.length} unresolved skill${report.warnings.length === 1 ? "" : "s"}: ${report.warnings.join(", ")}`,
+        `GSD skill preferences: ${unresolved.length} unresolved skill${unresolved.length === 1 ? "" : "s"}: ${unresolved.join(", ")}`,
         "warning",
       );
     }
@@ -986,19 +987,4 @@ export function buildForensicsContextInjection(basePath: string, prompt: string)
   }
 
   return marker.promptContent;
-}
-
-/**
- * Remove the active forensics marker file, e.g. when the investigation
- * is complete or the session expires.
- */
-export function clearForensicsMarker(basePath: string): void {
-  const markerPath = join(gsdRoot(basePath), "runtime", "active-forensics.json");
-  if (existsSync(markerPath)) {
-    try {
-      unlinkSync(markerPath);
-    } catch (e) {
-      logWarning("bootstrap", `unlinkSync forensics marker failed: ${(e as Error).message}`);
-    }
-  }
 }

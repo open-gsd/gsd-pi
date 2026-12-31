@@ -9,6 +9,7 @@ import { existsSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { getSkillDirectories } from "@gsd/pi-coding-agent";
+import { isProjectTrusted } from "../../shared/project-trust.js";
 import { gsdHome } from "./gsd-home.js";
 
 import type {
@@ -33,12 +34,29 @@ export type { GSDSkillRule, SkillDiscoveryMode, SkillResolution, SkillResolution
  * Note: the ResourceLoader catalog uses PackageManager precedence instead —
  * project `.gsd/skills` and `.agents/skills` can override bundled GSD skills
  * on name collision. See docs/dev/what-is-pi/09-the-customization-stack.md.
+ *
+ * The directories of the project are left out unless the user trusts it. The
+ * question can start Git, so it is asked only when one of them exists.
  */
 export function getSkillSearchDirs(cwd: string): Array<{ dir: string; method: SkillResolution["method"] }> {
-  return getSkillDirectories({ cwd, gsdHome: gsdHome() }).map((entry) => ({
-    dir: entry.path,
-    method: entry.scope === "project" ? "project-skill" : "user-skill",
-  }));
+  const entries = getSkillDirectories({ cwd, gsdHome: gsdHome() });
+  const useProject = entries.some((entry) => entry.scope === "project" && existsSync(entry.path)) && isProjectTrusted(cwd);
+  return entries
+    .filter((entry) => entry.scope === "user" || useProject)
+    .map((entry) => ({
+      dir: entry.path,
+      method: entry.scope === "project" ? "project-skill" : "user-skill",
+    }));
+}
+
+/** Every skill that `preferences` name, once, in the form they name it: a name or a path. */
+export function namedSkills(preferences: GSDPreferences): string[] {
+  return [...new Set([
+    ...(preferences.always_use_skills ?? []),
+    ...(preferences.prefer_skills ?? []),
+    ...(preferences.avoid_skills ?? []),
+    ...(preferences.skill_rules ?? []).flatMap((rule) => [...(rule.use ?? []), ...(rule.prefer ?? []), ...(rule.avoid ?? [])]),
+  ])];
 }
 
 /**
@@ -103,8 +121,7 @@ export function resolveSkillReference(ref: string, cwd: string): SkillResolution
 }
 
 /**
- * Resolve all skill references in a preferences object.
- * Caches resolution per reference string to avoid redundant filesystem scans.
+ * Resolve all skill references in a preferences object, each one once.
  */
 export function resolveAllSkillReferences(preferences: GSDPreferences, cwd: string): SkillResolutionReport {
   const validated = validatePreferences(preferences).preferences;
@@ -113,27 +130,10 @@ export function resolveAllSkillReferences(preferences: GSDPreferences, cwd: stri
   const resolutions = new Map<string, SkillResolution>();
   const warnings: string[] = [];
 
-  function resolve(ref: string): SkillResolution {
-    const existing = resolutions.get(ref);
-    if (existing) return existing;
+  for (const ref of namedSkills(preferences)) {
     const result = resolveSkillReference(ref, cwd);
     resolutions.set(ref, result);
-    if (result.method === "unresolved") {
-      warnings.push(ref);
-    }
-    return result;
-  }
-
-  // Resolve all skill lists
-  for (const skill of preferences.always_use_skills ?? []) resolve(skill);
-  for (const skill of preferences.prefer_skills ?? []) resolve(skill);
-  for (const skill of preferences.avoid_skills ?? []) resolve(skill);
-
-  // Resolve skill rules
-  for (const rule of preferences.skill_rules ?? []) {
-    for (const skill of rule.use ?? []) resolve(skill);
-    for (const skill of rule.prefer ?? []) resolve(skill);
-    for (const skill of rule.avoid ?? []) resolve(skill);
+    if (result.method === "unresolved") warnings.push(ref);
   }
 
   return { resolutions, warnings };

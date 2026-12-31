@@ -638,6 +638,7 @@ export async function main(args: string[]) {
 	);
 	sessionOptions.authStorage = authStorage;
 	sessionOptions.modelRegistry = modelRegistry;
+	sessionOptions.settingsManager = settingsManager;
 	sessionOptions.resourceLoader = resourceLoader;
 
 	// Handle CLI --api-key as runtime override (not persisted)

@@ -26,6 +26,7 @@ import { discoverCommands, runVerificationGate, runVerificationGateForTargets, f
 import { prependPathEntry } from "../../shared/rtk-shared.ts";
 import type { CaptureRuntimeErrorsOptions, DependencyAuditOptions } from "../verification-gate.ts";
 import { validatePreferences } from "../preferences.ts";
+import { approvedProject } from "./helpers/approved-project.ts";
 
 function makeTempDir(prefix: string): string {
   const dir = join(
@@ -676,6 +677,7 @@ describe("verification-gate: execution", () => {
 
   test("all commands pass → gate passes", async () => {
     const result = await runVerificationGate({
+      projectFolder: approvedProject(tmp),
       cwd: tmp,
       preferenceCommands: ["echo hello", "echo world"],
     });
@@ -694,6 +696,7 @@ describe("verification-gate: execution", () => {
     const command = String.raw`node -e "const fs=require('node:fs'); if (!fs.readFileSync(\"nested-quote-probe.txt\", 'utf8').includes(\"ready\")) process.exit(2)"`;
 
     const result = await withRtkDisabled(() => runVerificationGate({
+      projectFolder: approvedProject(tmp),
       cwd: tmp,
       preferenceCommands: [command],
     }));
@@ -704,6 +707,7 @@ describe("verification-gate: execution", () => {
 
   test("shell parser failures are tagged as execution faults (#1939)", async () => {
     const result = await withRtkDisabled(() => runVerificationGate({
+      projectFolder: approvedProject(tmp),
       cwd: tmp,
       preferenceCommands: [`node -e '\"const'`],
     }));
@@ -717,6 +721,7 @@ describe("verification-gate: execution", () => {
 
   test("passing task evidence prevents unrelated preference verification from failing an artifact task (#1431)", async () => {
     const result = await runVerificationGate({
+      projectFolder: approvedProject(tmp),
       cwd: tmp,
       taskPlanVerify: "Planning artifacts exist and contain all required sections",
       preferenceCommands: ["node -e 'process.exit(9)'"],
@@ -737,6 +742,7 @@ describe("verification-gate: execution", () => {
 
   test("a prose Verify with no host-recorded evidence yields a result with no check", async () => {
     const result = await runVerificationGate({
+      projectFolder: approvedProject(tmp),
       cwd: tmp,
       taskPlanVerify: "Planning artifacts exist and contain all required sections",
     });
@@ -752,6 +758,7 @@ describe("verification-gate: execution", () => {
       "python -m pytest tests/uat --ignore=tests/uat/slow gives 0. " +
       "python -m pytest --collect-only -q lists 34 tests. make clean-repro gives 0.";
     const result = await runVerificationGate({
+      projectFolder: approvedProject(tmp),
       cwd: tmp,
       taskPlanVerify: blob,
       taskEvidence: [
@@ -865,6 +872,7 @@ describe("verification-gate: execution", () => {
       try {
         writeFileSync(join(tmpDir, "detail.py"), "No filings ingested\n");
         const result = await withRtkDisabled(() => runVerificationGate({
+          projectFolder: approvedProject(tmpDir),
           cwd: tmpDir,
           taskPlanVerify: 'echo FIRST-HALF-OK && grep -q "No filings ingested" detail.py',
         }));
@@ -1043,6 +1051,7 @@ describe("verification-gate: execution", () => {
         mkdirSync(join(tmpDir, ".venv", "Scripts"), { recursive: true });
         copyFileSync(process.execPath, join(tmpDir, ".venv", "Scripts", "python.exe"));
         const result = await withRtkDisabled(() => runVerificationGate({
+          projectFolder: approvedProject(tmpDir),
           cwd: tmpDir,
           taskPlanVerify: [
             // The #2399 reporter's shape: single quotes and a `\^` regex escape.
@@ -1104,6 +1113,7 @@ describe("verification-gate: execution", () => {
     );
     try {
       const result = await runVerificationGate({
+        projectFolder: approvedProject(tmp),
         cwd: tmp,
         preferenceCommands: ["node verification-env-probe.js"],
       });
@@ -1126,6 +1136,7 @@ describe("verification-gate: execution", () => {
 
   test("one command fails → gate fails with exit code + stderr", async () => {
     const result = await runVerificationGate({
+      projectFolder: approvedProject(tmp),
       cwd: tmp,
       preferenceCommands: ["echo ok", "sh -c 'echo err >&2; exit 1'"],
     });
@@ -1140,6 +1151,7 @@ describe("verification-gate: execution", () => {
     writeFileSync(join(tmp, "sample.txt"), "present\n");
 
     const result = await withRtkDisabled(() => runVerificationGate({
+      projectFolder: approvedProject(tmp),
       cwd: tmp,
       preferenceCommands: ["grep -c missing sample.txt"],
     }));
@@ -1157,6 +1169,7 @@ describe("verification-gate: execution", () => {
     writeFileSync(join(tmp, "sample.txt"), "present\n");
 
     const result = await withRtkDisabled(() => runVerificationGate({
+      projectFolder: approvedProject(tmp),
       cwd: tmp,
       preferenceCommands: ["grep -c present sample.txt"],
     }));
@@ -1170,6 +1183,7 @@ describe("verification-gate: execution", () => {
 
   test("no commands discovered → gate passes with 0 checks", async () => {
     const result = await runVerificationGate({
+      projectFolder: approvedProject(tmp),
       cwd: tmp,
     });
     assert.equal(result.passed, true);
@@ -1179,6 +1193,7 @@ describe("verification-gate: execution", () => {
 
   test("command not found → inconclusive infrastructure failure", async () => {
     const result = await withRtkDisabled(() => runVerificationGate({
+      projectFolder: approvedProject(tmp),
       cwd: tmp,
       preferenceCommands: ["__nonexistent_command_xyz_42__"],
     }));
@@ -1195,6 +1210,7 @@ describe("verification-gate: execution", () => {
       `process.stderr.write("'grep' is not recognized as an internal or external command"); process.exit(1);\n`,
     );
     const result = await withRtkDisabled(() => runVerificationGate({
+      projectFolder: approvedProject(tmp),
       cwd: tmp,
       preferenceCommands: ["node windows-command-not-found.cjs"],
     }));
@@ -1213,8 +1229,10 @@ describe("verification-gate: execution", () => {
     const resolverPath = join(thisDir, "resolve-ts.mjs");
     const script = [
       `import { runVerificationGate } from ${JSON.stringify(pathToFileURL(gatePath).href)};`,
+      `import { approvedProject } from ${JSON.stringify(pathToFileURL(join(thisDir, "helpers", "approved-project.ts")).href)};`,
       `await runVerificationGate({`,
       `  cwd: ${JSON.stringify(tmp)},`,
+      `  projectFolder: approvedProject(${JSON.stringify(tmp)}),`,
       `  preferenceCommands: ["echo dep0190-check"],`,
       `});`,
     ].join("\n");
@@ -1246,6 +1264,7 @@ describe("verification-gate: execution", () => {
     const ticker = setInterval(() => { turns += 1; }, 20);
     try {
       const result = await withRtkDisabled(() => runVerificationGate({
+        projectFolder: approvedProject(tmp),
         cwd: tmp,
         preferenceCommands: ["node slow-check.js"],
       }));
@@ -1259,6 +1278,7 @@ describe("verification-gate: execution", () => {
 
   test("each check has durationMs", async () => {
     const result = await runVerificationGate({
+      projectFolder: approvedProject(tmp),
       cwd: tmp,
       preferenceCommands: ["echo fast"],
     });
@@ -1270,6 +1290,7 @@ describe("verification-gate: execution", () => {
   test("one command fails — remaining commands still run (non-short-circuit)", async () => {
     // First fails, second and third should still execute
     const result = await runVerificationGate({
+      projectFolder: approvedProject(tmp),
       cwd: tmp,
       preferenceCommands: [
         "sh -c 'exit 1'",
@@ -1296,6 +1317,7 @@ describe("verification-gate: execution", () => {
     ].join("\n"));
 
     const result = await withRtkDisabled(() => runVerificationGate({
+      projectFolder: approvedProject(tmp),
       cwd: tmp,
       preferenceCommands: [`${JSON.stringify(process.execPath)} ${JSON.stringify(scriptPath)}`],
     }));
@@ -1309,6 +1331,7 @@ describe("verification-gate: execution", () => {
 test("gate execution uses cwd for spawnSync", async () => {
     // pwd should report the temp dir
     const result = await runVerificationGate({
+      projectFolder: approvedProject(tmp),
       cwd: tmp,
       preferenceCommands: ["pwd"],
     });
@@ -1325,6 +1348,7 @@ test("gate execution uses cwd for spawnSync", async () => {
     mkdirSync(backend, { recursive: true });
 
     const result = await runVerificationGateForTargets({
+      projectFolder: approvedProject(frontend),
       targets: [
         { id: "frontend", cwd: frontend },
         { id: "backend", cwd: backend },
@@ -1349,6 +1373,7 @@ test("gate execution uses cwd for spawnSync", async () => {
     writeFileSync(join(backend, "package.json"), JSON.stringify({ scripts: { test: "echo back-ok" } }), "utf-8");
 
     const result = await runVerificationGateForTargets({
+      projectFolder: approvedProject(frontend),
       targets: [
         { id: "frontend", cwd: frontend },
         { id: "backend", cwd: backend },
@@ -1906,6 +1931,7 @@ test("validateVerificationCommand rejects logical OR fallback syntax", () => {
 test("runVerificationGate: timeout is failureClass timeout, not exit 127 (#1759)", async () => {
   const dir = makeTempDir("gsd-verify-timeout");
   const result = await withRtkDisabled(() => runVerificationGate({
+    projectFolder: approvedProject(dir),
     cwd: dir,
     preferenceCommands: ["sleep 5"],
     commandTimeoutMs: 50,
@@ -1921,6 +1947,7 @@ test("runVerificationGate: timeout is failureClass timeout, not exit 127 (#1759)
 test("runVerificationGate: missing binary is classified separately from timeout (#1759, #1943)", async () => {
   const dir = makeTempDir("gsd-verify-enoent");
   const result = await withRtkDisabled(() => runVerificationGate({
+    projectFolder: approvedProject(dir),
     cwd: dir,
     preferenceCommands: ["__gsd_missing_binary_1783__"],
   }));
@@ -2433,7 +2460,7 @@ const SAMPLE_AUDIT_JSON = makeAuditJson({
 
 test("dependency-audit: package.json in git diff → runs npm audit and parses vulnerabilities", () => {
   let npmAuditCalled = false;
-  const result = runDependencyAudit("/tmp/test", {
+  const result = runDependencyAudit("/tmp/test", approvedProject(tmpdir()), {
     gitDiff: () => ["package.json", "src/index.ts"],
     npmAudit: () => {
       npmAuditCalled = true;
@@ -2451,7 +2478,7 @@ test("dependency-audit: package.json in git diff → runs npm audit and parses v
 
 test("dependency-audit: package-lock.json change triggers audit", () => {
   let npmAuditCalled = false;
-  const result = runDependencyAudit("/tmp/test", {
+  const result = runDependencyAudit("/tmp/test", approvedProject(tmpdir()), {
     gitDiff: () => ["package-lock.json"],
     npmAudit: () => {
       npmAuditCalled = true;
@@ -2464,7 +2491,7 @@ test("dependency-audit: package-lock.json change triggers audit", () => {
 
 test("dependency-audit: pnpm-lock.yaml change triggers audit", () => {
   let npmAuditCalled = false;
-  runDependencyAudit("/tmp/test", {
+  runDependencyAudit("/tmp/test", approvedProject(tmpdir()), {
     gitDiff: () => ["pnpm-lock.yaml"],
     npmAudit: () => {
       npmAuditCalled = true;
@@ -2476,7 +2503,7 @@ test("dependency-audit: pnpm-lock.yaml change triggers audit", () => {
 
 test("dependency-audit: yarn.lock change triggers audit", () => {
   let npmAuditCalled = false;
-  runDependencyAudit("/tmp/test", {
+  runDependencyAudit("/tmp/test", approvedProject(tmpdir()), {
     gitDiff: () => ["yarn.lock"],
     npmAudit: () => {
       npmAuditCalled = true;
@@ -2488,7 +2515,7 @@ test("dependency-audit: yarn.lock change triggers audit", () => {
 
 test("dependency-audit: bun.lockb change triggers audit", () => {
   let npmAuditCalled = false;
-  runDependencyAudit("/tmp/test", {
+  runDependencyAudit("/tmp/test", approvedProject(tmpdir()), {
     gitDiff: () => ["bun.lockb"],
     npmAudit: () => {
       npmAuditCalled = true;
@@ -2500,7 +2527,7 @@ test("dependency-audit: bun.lockb change triggers audit", () => {
 
 test("dependency-audit: no dependency file changes → returns empty array, npm audit not called", () => {
   let npmAuditCalled = false;
-  const result = runDependencyAudit("/tmp/test", {
+  const result = runDependencyAudit("/tmp/test", approvedProject(tmpdir()), {
     gitDiff: () => ["src/index.ts", "README.md"],
     npmAudit: () => {
       npmAuditCalled = true;
@@ -2512,7 +2539,7 @@ test("dependency-audit: no dependency file changes → returns empty array, npm 
 });
 
 test("dependency-audit: git diff returns non-zero exit (not a git repo) → empty array", () => {
-  const result = runDependencyAudit("/tmp/test", {
+  const result = runDependencyAudit("/tmp/test", approvedProject(tmpdir()), {
     gitDiff: () => { throw new Error("not a git repo"); },
     npmAudit: () => { throw new Error("should not be called"); },
   });
@@ -2520,7 +2547,7 @@ test("dependency-audit: git diff returns non-zero exit (not a git repo) → empt
 });
 
 test("dependency-audit: npm audit returns invalid JSON → empty array", () => {
-  const result = runDependencyAudit("/tmp/test", {
+  const result = runDependencyAudit("/tmp/test", approvedProject(tmpdir()), {
     gitDiff: () => ["package.json"],
     npmAudit: () => ({ stdout: "not json at all", exitCode: 1 }),
   });
@@ -2528,7 +2555,7 @@ test("dependency-audit: npm audit returns invalid JSON → empty array", () => {
 });
 
 test("dependency-audit: npm audit returns zero vulnerabilities → empty array", () => {
-  const result = runDependencyAudit("/tmp/test", {
+  const result = runDependencyAudit("/tmp/test", approvedProject(tmpdir()), {
     gitDiff: () => ["package.json"],
     npmAudit: () => ({
       stdout: JSON.stringify({ vulnerabilities: {} }),
@@ -2540,7 +2567,7 @@ test("dependency-audit: npm audit returns zero vulnerabilities → empty array",
 
 test("dependency-audit: npm audit non-zero exit with valid JSON → parses correctly", () => {
   // npm audit exits non-zero when vulnerabilities exist — this is expected, not an error
-  const result = runDependencyAudit("/tmp/test", {
+  const result = runDependencyAudit("/tmp/test", approvedProject(tmpdir()), {
     gitDiff: () => ["package-lock.json"],
     npmAudit: () => ({
       stdout: SAMPLE_AUDIT_JSON,
@@ -2560,7 +2587,7 @@ test("dependency-audit: via entries with string-only values are skipped", () => 
       via: ["nth-check", "css-select"], // string-only via entries
     },
   });
-  const result = runDependencyAudit("/tmp/test", {
+  const result = runDependencyAudit("/tmp/test", approvedProject(tmpdir()), {
     gitDiff: () => ["package.json"],
     npmAudit: () => ({ stdout: auditJson, exitCode: 1 }),
   });
@@ -2573,7 +2600,7 @@ test("dependency-audit: via entries with string-only values are skipped", () => 
 
 test("dependency-audit: subdirectory package.json does not trigger audit", () => {
   let npmAuditCalled = false;
-  const result = runDependencyAudit("/tmp/test", {
+  const result = runDependencyAudit("/tmp/test", approvedProject(tmpdir()), {
     gitDiff: () => ["packages/foo/package.json", "libs/bar/package-lock.json"],
     npmAudit: () => {
       npmAuditCalled = true;
@@ -2600,6 +2627,7 @@ describe("verification-gate: python normalization (#4416)", () => {
     // python3 is available it runs directly; on hosts where only python or py
     // exists, normalizePythonCommand rewrites the token before spawnSync.
     const result = await runVerificationGate({
+      projectFolder: approvedProject(tmp),
       cwd: tmp,
       preferenceCommands: ["python3 --version"],
     });
@@ -2610,6 +2638,7 @@ describe("verification-gate: python normalization (#4416)", () => {
 
   test("python --version command produces a VerificationResult (not a crash)", async () => {
     const result = await runVerificationGate({
+      projectFolder: approvedProject(tmp),
       cwd: tmp,
       preferenceCommands: ["python --version"],
     });

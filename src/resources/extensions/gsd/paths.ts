@@ -17,6 +17,7 @@ import { spawnSync } from "node:child_process";
 import { nativeScanGsdTree, type GsdTreeEntry } from "./native-parser-bridge.js";
 import { DIR_CACHE_MAX } from "./constants.js";
 import { gsdHome } from "./gsd-home.js";
+import { isInsideFolder, isPlainRelativePath, isStrictlyBelow } from "./safe-path.js";
 import { findWorktreeSegment, isGsdWorktreePath, resolveExternalStateProjectGsdFromWorktreePath, resolveWorktreeProjectRoot } from "./worktree-root.js";
 import {
   LAYOUT_SEGMENTS,
@@ -484,6 +485,21 @@ export function _clearGsdRootCache(): void {
 }
 
 /**
+ * The result of `look` with each project root worked out anew. The kept roots stay
+ * for everybody else: the state of a running session must not move to another folder.
+ */
+export function withFreshGsdRoot<T>(look: () => T): T {
+  const kept = [...gsdRootCache];
+  gsdRootCache.clear();
+  try {
+    return look();
+  } finally {
+    gsdRootCache.clear();
+    for (const [folder, root] of kept) gsdRootCache.set(folder, root);
+  }
+}
+
+/**
  * Resolve a path to its canonical real path using the native resolver.
  * On macOS case-insensitive (HFS+/APFS) volumes, realpathSync.native normalizes
  * case — ensuring that /foo/Bar and /foo/bar resolve to the same string.
@@ -534,6 +550,20 @@ export function gsdRoot(basePath: string): string {
 
   gsdRootCache.set(cacheKey, result);
   return result;
+}
+
+/**
+ * True when `value` is the path of a file or folder inside the project in `basePath`, relative to
+ * it. `.gsd` can lead to a state folder outside, so a value below `.gsd/` may also be in there.
+ */
+export function isInsideProject(basePath: string, value: unknown): value is string {
+  if (isInsideFolder(basePath, value)) return true;
+  if (!isPlainRelativePath(value) || value.split(/[\\/]/).find((part) => part !== "" && part !== ".") !== ".gsd") return false;
+  try {
+    return isStrictlyBelow(gsdRoot(basePath), join(basePath, value));
+  } catch {
+    return false;
+  }
 }
 
 function assertNotGlobalGsdHome(basePath: string, result: string): void {

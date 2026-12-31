@@ -22,6 +22,7 @@ import { parse } from "yaml";
 
 import { closeDatabase, isDbAvailable, openDatabase } from "../gsd-db.ts";
 import { createRun, listRuns } from "../run-manager.ts";
+import { approvedProject } from "./helpers/approved-project.ts";
 
 // ─── Helpers ─────────────────────────────────────────────────────────────
 
@@ -31,6 +32,7 @@ const tmpDirs: string[] = [];
 function makeTmpBase(): string {
   const dir = mkdtempSync(join(tmpdir(), "run-mgr-test-"));
   tmpDirs.push(dir);
+  approvedProject(dir);
   mkdirSync(join(dir, ".gsd"), { recursive: true });
   openDatabase(join(dir, ".gsd", "gsd.db"));
   return dir;

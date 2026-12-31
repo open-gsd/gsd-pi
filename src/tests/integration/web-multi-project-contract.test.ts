@@ -167,7 +167,7 @@ function waitForMicrotasks(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
-function createHarness(sessionId: string) {
+function createHarness(sessionId: string, state: Record<string, unknown> = {}) {
   let spawnCalls = 0;
   let child: FakeRpcChild | null = null;
   const commands: any[] = [];
@@ -199,6 +199,7 @@ function createHarness(sessionId: string) {
               retryAttempt: 0,
               messageCount: 0,
               pendingMessageCount: 0,
+              ...state,
             },
           });
         }
@@ -354,6 +355,42 @@ test("multi-project: each bridge receives commands independently", async (t) => 
     harnessB.commands.every((c: any) => c.type === "get_state"),
     "harness B only got get_state commands",
   );
+});
+
+test("multi-project: a browser that connects late shows the notice of its own project", async (t) => {
+  const fixtures = [makeWorkspaceFixture("notice-A"), makeWorkspaceFixture("notice-B"), makeWorkspaceFixture("notice-C")];
+  const notices = ["Skipped in A.", "Skipped in B.", undefined];
+  const harnesses = notices.map((projectNotice, i) => createHarness(`sess-notice-${i}`, { projectNotice }));
+  bridge.configureBridgeServiceForTests({
+    env: {
+      ...process.env,
+      GSD_WEB_PROJECT_CWD: fixtures[0].projectCwd,
+      GSD_WEB_PROJECT_SESSIONS_DIR: fixtures[0].sessionsDir,
+      GSD_WEB_PACKAGE_ROOT: repoRoot,
+    },
+    spawn: ((command: string, args: readonly string[], options: Record<string, unknown>) =>
+      harnesses[fixtures.findIndex(({ projectCwd }) => projectCwd === options.cwd)].spawn(command, args, options)) as any,
+    indexWorkspace: async () => fakeWorkspaceIndex(),
+    getAutoDashboardData: () => fakeAutoDashboardData(),
+    getOnboardingNeeded: () => false,
+  });
+  t.after(async () => {
+    await bridge.resetBridgeServiceForTests();
+    for (const fixture of fixtures) fixture.cleanup();
+  });
+  const { ProjectNoticeBanner } = await import("../../../web/components/gsd/project-notice-banner.tsx");
+
+  for (const [i, { projectCwd }] of fixtures.entries()) {
+    const service = bridge.getProjectBridgeServiceForCwd(projectCwd);
+    await service.ensureStarted();
+    harnesses[i].emit({ type: "agent_start" });
+    await waitForMicrotasks();
+    const events: any[] = [];
+    service.subscribe((event) => events.push(event))();
+    const notice = events[0].bridge.sessionState.projectNotice;
+    assert.equal(notice, notices[i]);
+    assert.equal((ProjectNoticeBanner({ notice }) as any)?.props.children, notices[i]);
+  }
 });
 
 test("multi-project: SSE subscribers are isolated per bridge", async (t) => {

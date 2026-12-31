@@ -25,6 +25,7 @@ import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import type { AsyncJobManager } from "./job-manager.js";
 import { rewriteCommandWithRtk } from "../shared/rtk.js";
+import { userCommandEnv } from "../../shared/windows-program-lookup.js";
 
 const schema = Type.Object({
 	command: Type.String({ description: "Bash command to execute in the background" }),
@@ -114,7 +115,7 @@ function executeBashInBackground(
 		const child = spawn(shell, commandInEnv ? args : [...args, resolvedCommand], {
 			cwd,
 			detached: process.platform !== "win32",
-			env: commandInEnv ? { ...process.env, [SHELL_COMMAND_ENV_VAR]: resolvedCommand } : { ...process.env },
+			env: commandInEnv ? { ...userCommandEnv(), [SHELL_COMMAND_ENV_VAR]: resolvedCommand } : userCommandEnv(),
 			stdio: ["ignore", "pipe", "pipe"],
 		});
 

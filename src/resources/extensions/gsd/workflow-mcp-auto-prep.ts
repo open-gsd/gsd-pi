@@ -16,6 +16,8 @@ interface WorkflowMcpAutoPrepContext {
     isProviderRequestReady?: (provider: string) => boolean;
   };
   ui?: Pick<ExtensionContext["ui"], "notify">;
+  /** The answer of this process about the project. Missing counts as no. */
+  isProjectTrusted?: () => boolean;
 }
 
 interface WorkflowMcpAutoPrepModel {
@@ -34,6 +36,8 @@ export function prepareWorkflowMcpForProject(
   projectRoot: string,
   _modelOverride?: WorkflowMcpAutoPrepModel | null,
 ): EnsureProjectWorkflowMcpConfigResult | null {
+  // Only `/gsd mcp init` writes these files into a project without a yes.
+  if (!ctx.isProjectTrusted?.()) return null;
   if (!shouldAutoPrepareWorkflowMcp(ctx)) return null;
 
   if (!existsSync(join(projectRoot, ".gsd"))) return null;
@@ -43,7 +47,7 @@ export function prepareWorkflowMcpForProject(
     if (result.status !== "unchanged") {
       ctx.ui?.notify?.(`GSD MCP Server Prepared at ${result.configPath}`, "info");
     }
-    warmWorkflowMcpProbeInBackground(projectRoot);
+    warmWorkflowMcpProbeInBackground(projectRoot, { ...result.workflowServer, name: result.serverName });
     return result;
   } catch (err) {
     ctx.ui?.notify?.(

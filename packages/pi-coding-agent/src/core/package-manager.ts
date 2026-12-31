@@ -50,6 +50,7 @@ import {
 	pathsEqual,
 	resolvePath,
 } from "../utils/paths.js";
+import { userCommandEnv } from "../utils/shell.js";
 import { stripBom } from "../utils/text.js";
 import { isStdoutTakenOver } from "./output-guard.js";
 import { type PiManifest, readPiManifest } from "./pi-manifest.js";
@@ -72,6 +73,11 @@ function assertSafeGitRef({ ref, host, path }: GitSource): void {
 	if (ref === undefined) return;
 	if (ref.startsWith("-")) throw new Error(`Unsafe git ref: ${ref} (${host}/${path})`);
 	if (!/^[A-Za-z0-9._/@+-]+$/.test(ref)) throw new Error(`Invalid git ref: ${ref} (${host}/${path})`);
+}
+
+// GSD: Git runs hooks that the user wrote, so it gets the environment that the user started GSD with.
+function getCommandEnv(command: string): NodeJS.ProcessEnv {
+	return command === "git" ? userCommandEnv(getEnv()) : getEnv();
 }
 
 /** Make git and ssh fail instead of prompting on the terminal, which a captured command cannot answer. */
@@ -2942,7 +2948,7 @@ export class DefaultPackageManager implements PackageManager {
 	}
 
 	private spawnCommand(command: string, args: string[], options?: { cwd?: string }): ChildProcess {
-		const env = getEnv();
+		const env = getCommandEnv(command);
 		return spawnProcess(command, args, {
 			cwd: options?.cwd,
 			stdio: isStdoutTakenOver() ? ["ignore", 2, 2] : "inherit",
@@ -2955,7 +2961,7 @@ export class DefaultPackageManager implements PackageManager {
 		args: string[],
 		options?: { cwd?: string; env?: Record<string, string> },
 	): ChildProcessByStdio<null, Readable, Readable> {
-		const baseEnv = getEnv();
+		const baseEnv = getCommandEnv(command);
 		const env = options?.env ? { ...baseEnv, ...options.env } : baseEnv;
 		return spawnProcess(command, args, {
 			cwd: options?.cwd,
@@ -3033,7 +3039,7 @@ export class DefaultPackageManager implements PackageManager {
 		const child = spawnProcess(command, args, {
 			cwd: options?.cwd,
 			stdio: ["ignore", "pipe", "pipe"],
-			env: getNonInteractiveGitEnv(getEnv()),
+			env: getNonInteractiveGitEnv(getCommandEnv(command)),
 		});
 		let output = "";
 		const append = (chunk: Buffer) => {
