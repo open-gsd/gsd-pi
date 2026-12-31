@@ -632,7 +632,7 @@ test("removeProjectionTreeSync fallback rejects a non-directory target", (t) => 
   });
 
   assert.notEqual(result.status, 0, "expected the file target to be rejected");
-  assert.match(result.stderr, /projection removal target is not a directory/);
+  assert.match(result.stderr, /\.gsd\/STATE\.md.*is not a plain folder/);
   assert.equal(readFileSync(target, "utf8"), "state-content");
 });
 
@@ -679,7 +679,7 @@ test("removeProjectionTreeSync fallback rejects and preserves a symlink target",
   });
 
   assert.notEqual(result.status, 0, "expected the symlink target to be rejected");
-  assert.match(result.stderr, /projection removal target is not a directory/);
+  assert.match(result.stderr, /\.gsd\/phases.*is a link/);
   // The symlink must be left intact (fail closed), not silently unlinked, and
   // its real target and contents must be untouched.
   assert.equal(lstatSync(link).isSymbolicLink(), true);

@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -153,31 +153,32 @@ function link(gsd: string, from: string, to: string): void {
 
 // ─── Files of the unit ─────────────────────────────────────────────────────
 
-const REMOVED: Array<[title: string, name: string, file: string, links?: [from: string, to: string]]> = [
+const RETRY_FILES: Array<[title: string, name: string, file: string, links?: [from: string, to: string], throughLink?: boolean]> = [
   ["a plain name", "REWORK.md", `${T}/REWORK.md`],
   ["a name with the task prefix", "REWORK.md", `${T}/T01-REWORK.md`],
   ["the slice folder", "REWORK.md", `${S}/REWORK.md`],
   ["the milestone folder", "REWORK.md", `${M}/REWORK.md`],
   ["a relative name", "./reports/rework.md", `${T}/reports/rework.md`],
   ["a name that leads up inside the milestone", "../REWORK.md", `${S}/REWORK.md`],
-  ["a linked folder that stays in the task folder", "reports/rework.md", `${T}/kept/rework.md`, [`${T}/reports`, `${T}/kept`]],
-  ["a linked folder that stays in the milestone", "reports/rework.md", `${M}/archive/rework.md`, [`${T}/reports`, `${M}/archive`]],
-  ["a linked tasks folder that stays in the milestone", "REWORK.md", `${M}/archive/REWORK.md`, [T, `${M}/archive`]],
+  ["a linked folder that stays in the task folder", "reports/rework.md", `${T}/kept/rework.md`, [`${T}/reports`, `${T}/kept`], true],
+  ["a linked folder that stays in the milestone", "reports/rework.md", `${M}/archive/rework.md`, [`${T}/reports`, `${M}/archive`], true],
+  ["a linked tasks folder that stays in the milestone", "REWORK.md", `${M}/archive/REWORK.md`, [T, `${M}/archive`], true],
   ["the flat layout", "REWORK.md", `${F}/S01-T01-REWORK.md`],
   ["a nested file beside a flat phase", "REWORK.md", `${T}/REWORK.md`, [`${F}/unused`, `${F}/kept`]],
   ["a folder in the flat layout", "reports/rework.md", `${F}/reports/rework.md`],
-  ["a linked folder in the flat layout", "reports/rework.md", `${F}/kept/rework.md`, [`${F}/reports`, `${F}/kept`]],
+  ["a linked folder in the flat layout", "reports/rework.md", `${F}/kept/rework.md`, [`${F}/reports`, `${F}/kept`], true],
 ];
 
 const LINKED_GSD = ["a plain name", "a linked folder that stays in the milestone", "the flat layout"];
 for (const linked of [false, true]) {
-  for (const [title, name, file, links] of REMOVED) {
+  for (const [title, name, file, links, throughLink] of RETRY_FILES) {
     if (linked && !LINKED_GSD.includes(title)) continue;
-    test(`a retry removes its file: ${title}${linked ? ", linked .gsd" : ""}`, async (t) => {
+    test(`a retry ${throughLink ? "keeps a linked result" : "removes its file"}: ${title}${linked ? ", linked .gsd" : ""}`, async (t) => {
       const { cage, base, gsd } = makeProject(t);
       if (linked) {
         renameSync(gsd, join(cage, "state"));
         symlinkSync(join(cage, "state"), gsd, LINK);
+        // This checkout keeps its state outside the project.
         approvedProject(base);
       }
       const path = write(cage, join(gsd, file));
@@ -187,11 +188,29 @@ for (const linked of [false, true]) {
       insertSlice({ id: "S01", milestoneId: "M001", title: "Slice", status: "active" });
       insertTask({ id: "T01", milestoneId: "M001", sliceId: "S01", title: "Task", status: "complete" });
       setFileName(base, name);
+      if (throughLink) {
+        assert.ok(links);
+        await assert.rejects(retry(base), (error: Error) => error.message.includes(`\`.gsd/${links[0]}\` is a link`)
+          && error.message.endsWith("then run /gsd auto."));
+        assert.equal(readFileSync(path, "utf8"), "keep\n");
+        assert.deepEqual([taskStatus(), peekRetryTrigger()?.retryArtifact], ["pending", name]);
+        return;
+      }
       assert.equal(await retry(base), "continue");
       assert.deepEqual([existsSync(path), taskStatus(), peekRetryTrigger()], [false, "pending", null]);
     });
   }
 }
+
+test("a retry removes only one hard-linked result name", async (t) => {
+  const { base, cage, gsd } = retryProject(t, "REWORK.md");
+  const path = write(cage, join(gsd, T, "REWORK.md"));
+  const other = join(cage, "copy");
+  linkSync(path, other);
+  await assert.doesNotReject(() => retry(base), "remove one hook result name");
+  assert.equal(existsSync(path), false);
+  assert.equal(readFileSync(other, "utf8"), "keep\n");
+});
 
 test("a retry goes on when its file is not there", async (t) => {
   const { base } = retryProject(t, "../../../../elsewhere/REWORK.md");
@@ -268,9 +287,9 @@ for (const [name, file] of [["milestones", "other/M001/slices/S01/REWORK.md"], [
 test("a folder in place of the file fails as before, also after a restart, until it is moved", async (t) => {
   const { cage, base, gsd } = retryProject(t, "reports");
   const note = write(cage, join(gsd, T, "reports", "note.md"));
-  await assert.rejects(retry(base), /obstructed by a directory|EPERM|EISDIR/);
+  await assert.rejects(retry(base), /tasks\/reports` is not a plain file/);
   restart(base);
-  await assert.rejects(retryAgain(base), /obstructed by a directory|EPERM|EISDIR/);
+  await assert.rejects(retryAgain(base), /tasks\/reports` is not a plain file/);
   assert.equal(readFileSync(note, "utf-8"), "keep\n");
   assert.deepEqual([taskStatus(), peekRetryTrigger()?.retryArtifact], ["pending", "reports"]);
   renameSync(join(gsd, T, "reports"), join(gsd, T, "moved"));
@@ -454,7 +473,7 @@ for (const clear of [false, true]) {
     let calls = 0;
     const start = async () => { calls++; };
     await assert.rejects(retry(base, start), {
-      message: `Hook retry of ${TASK} does not remove "reports/file.md": not in the folder of M001. Correct the file name in post_unit_hooks or the link that leads there.`,
+      message: `Hook retry of ${TASK} does not remove "reports/file.md": not in the folder of M001. Correct the file name in post_unit_hooks or the link that leads there, then run /gsd auto.`,
     });
     assert.equal(existsSync(summary), false);
     assert.equal(calls, 0);

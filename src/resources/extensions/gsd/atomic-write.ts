@@ -17,6 +17,9 @@ import {
   shelterManagedProjectionTreeSync,
   type ManagedProjectionMutation,
 } from "./managed-projection-history.js";
+import { externalProjectsRoot } from "./repo-identity.js";
+import { isStrictlyBelow } from "./safe-path.js";
+import { checkedWritePath } from "./state-write-path.js";
 import { classifyGsdLogicalPath } from "./projection-path-policy.js";
 import { preserveManagedProjectionBeforeMutation } from "./projection-mutation-guard.js";
 export { removeLegacyProjectionTreeSync };
@@ -336,14 +339,17 @@ function mutationStagingPaths(mutation: ManagedProjectionMutation): string[] {
  * then renaming. Prevents partial/corrupt files on crash.
  */
 export function atomicWriteSync(filePath: string, content: string, encoding: BufferEncoding = "utf-8"): void {
+  // The maintenance fence and journal locate the project by its .gsd name.
+  // Use the checked real path for direct filesystem operations.
   withProjectionMutationSync(filePath, () => {
+    const checked = checkedWritePath(filePath, "entry");
     preserveManagedProjectionBeforeMutation(filePath, Buffer.from(content, encoding));
     let mutation: ManagedProjectionMutation | null;
     try {
       mutation = beginManagedProjectionMutation(filePath, "write", content, encoding);
     } catch (error) {
       if (isExhaustedTransientProjectionSharingError(error)) {
-        atomicWriteSyncWithOps(filePath, content, encoding, DEFAULT_SYNC_OPS);
+        atomicWriteSyncWithOps(checked, content, encoding, DEFAULT_SYNC_OPS);
         return;
       }
       throw error;
@@ -353,14 +359,14 @@ export function atomicWriteSync(filePath: string, content: string, encoding: Buf
       managedMutationBoundaryForTest?.("before-write", filePath);
       managedApplyStarted = mutation !== null;
       if (!applyManagedProjectionMutation(mutation)) {
-        atomicWriteSyncWithOps(filePath, content, encoding, DEFAULT_SYNC_OPS);
+        atomicWriteSyncWithOps(checked, content, encoding, DEFAULT_SYNC_OPS);
       }
       managedMutationBoundaryForTest?.("after-write", filePath);
       commitManagedProjectionMutation(mutation);
     } catch (error) {
       if (managedApplyStarted && isExhaustedTransientProjectionSharingError(error)) {
         abandonManagedMutationSync(mutation);
-        atomicWriteSyncWithOps(filePath, content, encoding, DEFAULT_SYNC_OPS);
+        atomicWriteSyncWithOps(checked, content, encoding, DEFAULT_SYNC_OPS);
         return;
       }
       if (managedApplyStarted) retainManagedProjectionMutation(mutation);
@@ -380,13 +386,14 @@ export function atomicWriteBufferSync(filePath: string, content: Buffer): void {
  */
 export async function atomicWriteAsync(filePath: string, content: string, encoding: BufferEncoding = "utf-8"): Promise<void> {
   return withProjectionMutation(filePath, async () => {
+    const checked = checkedWritePath(filePath, "entry");
     preserveManagedProjectionBeforeMutation(filePath, Buffer.from(content, encoding));
     let mutation: ManagedProjectionMutation | null;
     try {
       mutation = beginManagedProjectionMutation(filePath, "write", content, encoding);
     } catch (error) {
       if (isExhaustedTransientProjectionSharingError(error)) {
-        await atomicWriteAsyncWithOps(filePath, content, encoding, DEFAULT_ASYNC_OPS);
+        await atomicWriteAsyncWithOps(checked, content, encoding, DEFAULT_ASYNC_OPS);
         return;
       }
       throw error;
@@ -396,14 +403,14 @@ export async function atomicWriteAsync(filePath: string, content: string, encodi
       managedMutationBoundaryForTest?.("before-write", filePath);
       managedApplyStarted = mutation !== null;
       if (!applyManagedProjectionMutation(mutation)) {
-        await atomicWriteAsyncWithOps(filePath, content, encoding, DEFAULT_ASYNC_OPS);
+        await atomicWriteAsyncWithOps(checked, content, encoding, DEFAULT_ASYNC_OPS);
       }
       managedMutationBoundaryForTest?.("after-write", filePath);
       commitManagedProjectionMutation(mutation);
     } catch (error) {
       if (managedApplyStarted && isExhaustedTransientProjectionSharingError(error)) {
         await abandonManagedMutationAsync(mutation);
-        await atomicWriteAsyncWithOps(filePath, content, encoding, DEFAULT_ASYNC_OPS);
+        await atomicWriteAsyncWithOps(checked, content, encoding, DEFAULT_ASYNC_OPS);
         return;
       }
       if (managedApplyStarted) retainManagedProjectionMutation(mutation);
@@ -415,13 +422,14 @@ export async function atomicWriteAsync(filePath: string, content: string, encodi
 
 export function removeProjectionFileSync(filePath: string): void {
   withProjectionMutationSync(filePath, () => {
+    const checked = checkedWritePath(filePath, "entry");
     preserveManagedProjectionBeforeMutation(filePath, null);
     let mutation: ManagedProjectionMutation | null;
     try {
       mutation = beginManagedProjectionMutation(filePath, "remove", null, null);
     } catch (error) {
       if (isExhaustedTransientProjectionSharingError(error)) {
-        if (existsSync(filePath)) unlinkSync(filePath);
+        if (existsSync(checked)) unlinkSync(checked);
         return;
       }
       throw error;
@@ -429,13 +437,13 @@ export function removeProjectionFileSync(filePath: string): void {
     let managedApplyStarted = false;
     try {
       managedApplyStarted = mutation !== null;
-      if (!applyManagedProjectionMutation(mutation) && existsSync(filePath)) unlinkSync(filePath);
+      if (!applyManagedProjectionMutation(mutation) && existsSync(checked)) unlinkSync(checked);
       managedMutationBoundaryForTest?.("after-remove", filePath);
       commitManagedProjectionMutation(mutation);
     } catch (error) {
       if (managedApplyStarted && isExhaustedTransientProjectionSharingError(error)) {
         abandonManagedMutationSync(mutation);
-        if (existsSync(filePath)) unlinkSync(filePath);
+        if (existsSync(checked)) unlinkSync(checked);
         return;
       }
       if (managedApplyStarted) retainManagedProjectionMutation(mutation);
@@ -453,7 +461,9 @@ export function removeProjectionFileSync(filePath: string): void {
  * the destination keeps the original bytes under a reviewed-repair trail.
  */
 export function moveProjectionFileToQuarantineSync(filePath: string, quarantineDir: string): string | null {
-  if (!existsSync(filePath)) return null;
+  const checked = checkedWritePath(filePath, "file");
+  checkedWritePath(quarantineDir, "directory");
+  if (!existsSync(checked)) return null;
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   let candidate = join(quarantineDir, stamp, basename(filePath));
   let suffix = 2;
@@ -461,10 +471,11 @@ export function moveProjectionFileToQuarantineSync(filePath: string, quarantineD
     candidate = `${candidate}.${suffix}`;
     suffix += 1;
   }
+  candidate = checkedWritePath(candidate, "file");
   mkdirSync(dirname(candidate), { recursive: true });
   // Evidence lands before the original is removed: a failed removal leaves
   // the bytes in quarantine while the error aborts the caller's row prune.
-  copyFileSync(filePath, candidate);
+  copyFileSync(checked, candidate);
   // The original is removed through the journal-owned removal so an
   // interrupted earlier mutation on this path is recovered first — a bare
   // rename would strand its journal entry and wedge later managed writes.
@@ -474,12 +485,13 @@ export function moveProjectionFileToQuarantineSync(filePath: string, quarantineD
 
 export function removeProjectionTreeSync(directoryPath: string): void {
   withProjectionMutationSync(directoryPath, () => {
+    const checked = checkedWritePath(directoryPath, "directory");
     let mutation: ManagedProjectionMutation | null;
     try {
       mutation = beginManagedProjectionMutation(directoryPath, "remove-tree", null, null);
     } catch (error) {
       if (isExhaustedTransientProjectionSharingError(error)) {
-        rmSync(directoryPath, { recursive: true, force: true });
+        rmSync(checked, { recursive: true, force: true });
         return;
       }
       throw error;
@@ -488,13 +500,13 @@ export function removeProjectionTreeSync(directoryPath: string): void {
     try {
       managedApplyStarted = mutation !== null;
       if (!applyManagedProjectionMutation(mutation)) {
-        removeProjectionTreeWithoutDatabaseSync(directoryPath);
+        removeProjectionTreeWithoutDatabaseSync(checked);
       }
       commitManagedProjectionMutation(mutation);
     } catch (error) {
       if (managedApplyStarted && isExhaustedTransientProjectionSharingError(error)) {
         abandonManagedMutationSync(mutation);
-        rmSync(directoryPath, { recursive: true, force: true });
+        rmSync(checked, { recursive: true, force: true });
         return;
       }
       if (managedApplyStarted) retainManagedProjectionMutation(mutation);
@@ -561,6 +573,8 @@ function removeProjectionTreeWithoutDatabaseSync(directoryPath: string): void {
 
 export function renameProjectionTreeSync(sourcePath: string, directoryPath: string, failureHint?: string): void {
   withProjectionMutationSync(sourcePath, () => {
+    checkedWritePath(sourcePath, "directory");
+    checkedWritePath(directoryPath, "directory");
     try {
       shelterManagedProjectionTreeSync(dirname(dirname(sourcePath)), sourcePath, directoryPath);
     } catch (error) {
@@ -576,6 +590,8 @@ export function renameProjectionTreeSync(sourcePath: string, directoryPath: stri
 /** Move the live tree out of the way before comparing it. A stop leaves a named folder, never a pending deletion. */
 export function retireProjectionTreeSync(source: string, kept: string, backedUp: (path: string) => boolean): void {
   withProjectionMutationSync(source, () => {
+    checkedWritePath(source, "directory");
+    checkedWritePath(kept, "directory");
     const root = dirname(source);
     if (!lstatSync(source).isDirectory()) throw new Error("the plan folder is not a plain directory");
     if (!isProjectionRootIdentityLockAvailable() || !existsSync(join(root, "gsd.db"))) {
@@ -803,13 +819,17 @@ export function copyProjectionFileSync(sourcePath: string, filePath: string, ove
 
 export function createProjectionDirectorySync(directoryPath: string): void {
   withProjectionMutationSync(directoryPath, () => {
+    const checked = checkedWritePath(directoryPath, "directory");
     try {
-      if (!createManagedProjectionDirectorySync(directoryPath)) {
-        mkdirSync(directoryPath, { recursive: true });
+      // The initial projection check needs the project path. GSD's own
+      // external state folders can be used directly before the database exists.
+      const projection = isStrictlyBelow(externalProjectsRoot(), checked) ? checked : directoryPath;
+      if (!createManagedProjectionDirectorySync(projection)) {
+        mkdirSync(checked, { recursive: true });
       }
     } catch (error) {
       if (isExhaustedTransientProjectionSharingError(error)) {
-        mkdirSync(directoryPath, { recursive: true });
+        mkdirSync(checked, { recursive: true });
         return;
       }
       throw error;

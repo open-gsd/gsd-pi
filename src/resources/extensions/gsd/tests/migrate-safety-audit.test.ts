@@ -3286,11 +3286,11 @@ test("managed projection directory creation rejects a symlinked ancestor", () =>
   try {
     mkdirSync(join(base, ".gsd", "phases"), { recursive: true });
     assert.equal(openDatabase(join(base, ".gsd", "gsd.db")), true);
-    symlinkSync(outside, join(base, ".gsd", "phases", "redirect"), "dir");
+    symlinkSync(outside, join(base, ".gsd", "phases", "redirect"), process.platform === "win32" ? "junction" : "dir");
 
     assert.throws(
       () => createProjectionDirectorySync(join(base, ".gsd", "phases", "redirect", "nested")),
-      /outside the GSD root|unsupported symbolic link/i,
+      /\.gsd\/phases\/redirect.*is a link/,
     );
     assert.equal(existsSync(join(outside, "nested")), false);
   } finally {
@@ -3304,11 +3304,11 @@ test("first projection directory creation rejects a symlinked ancestor without a
   const outside = makeBase("gsd-migrate-first-directory-outside-");
   try {
     mkdirSync(join(base, ".gsd"));
-    symlinkSync(outside, join(base, ".gsd", "phases"), "dir");
+    symlinkSync(outside, join(base, ".gsd", "phases"), process.platform === "win32" ? "junction" : "dir");
 
     assert.throws(
       () => createProjectionDirectorySync(join(base, ".gsd", "phases", "nested")),
-      /not a directory|unsupported symbolic link|unsupported node/i,
+      /\.gsd\/phases.*is a link/,
     );
     assert.equal(existsSync(join(outside, "nested")), false);
   } finally {

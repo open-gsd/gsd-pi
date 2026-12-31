@@ -422,6 +422,9 @@ const gsdRootCache = new Map<string, { root: string; place: string }>();
 // Folders whose state GSD may use, as `checkStatePlaces` found. The value is the folder whose yes
 // allowed it: that yes is asked for again each time. Undefined when no yes was needed.
 const usableStates = new Map<string, string | undefined>();
+// Real paths of the state folders that callers got from here, see `stateRootOf`. They stay when the
+// caches are cleared: a caller can still hold a path below one.
+const givenStateRoots = new Set<string>();
 
 export interface GsdPathContract {
   /** Canonical repo/project root where authoritative state lives. */
@@ -444,7 +447,10 @@ export function resolveGsdPathContract(
   originalProjectRoot?: string | null,
 ): GsdPathContract {
   assertUsableState(workRoot, originalProjectRoot);
-  return locateGsdPathContract(workRoot, originalProjectRoot);
+  const contract = locateGsdPathContract(workRoot, originalProjectRoot);
+  givenStateRoots.add(contract.projectGsd);
+  if (contract.worktreeGsd) givenStateRoots.add(contract.worktreeGsd);
+  return contract;
 }
 
 function locateGsdPathContract(
@@ -554,12 +560,33 @@ function normCacheKey(p: string): string {
 export function gsdRoot(basePath: string): string {
   const { root, place } = findGsdRoot(basePath);
   assertUsableState(basePath, undefined, place);
+  givenStateRoots.add(root);
   return root;
 }
 
 /** As `gsdRoot`, also when GSD may not use the folder. For the code that decides that; it reads and writes nothing there. */
 export function locateGsdRoot(basePath: string): string {
   return findGsdRoot(basePath).root;
+}
+
+/**
+ * The state folder that `path` lies in, spelled as in `path`, or undefined. The name of a folder that
+ * the user chose for `.gsd` does not show that it is one. This knows each state folder that `gsdRoot`
+ * or `resolveGsdPathContract` gave to this process, also for another checkout, and `realRoot`. Without
+ * `realRoot` it also knows the `.gsd` of the current folder. The home of GSD is never the answer.
+ */
+export function stateRootOf(path: string, realRoot?: string): string | undefined {
+  const home = normalizeRealPath(gsdHome());
+  let own = realRoot;
+  try { own = realpathSync.native(realRoot ?? ".gsd"); } catch { /* no such folder, or the current one is gone */ }
+  let root: string | undefined;
+  for (let dir = dirname(path); ; dir = dirname(dir)) {
+    const real = normalizeRealPath(dir);
+    const isIt = (other: string) => relative(other, real) === ""; // ignores case on Windows
+    // Keep the outermost one: a link in the state folder can lead back to it.
+    if (!isIt(home) && ((own && isIt(own)) || [...givenStateRoots].some(isIt))) root = dir;
+    if (dir === dirname(dir)) return root;
+  }
 }
 
 function findGsdRoot(basePath: string): { root: string; place: string } {

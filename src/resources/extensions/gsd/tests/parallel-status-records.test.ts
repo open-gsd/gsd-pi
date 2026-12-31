@@ -1129,3 +1129,18 @@ for (const phase of ["restore", "refresh"]) {
     assert.ok(pidAlive(child.pid!));
   });
 }
+
+test("a refused status write warns once and leaves the session running", (t) => {
+  const fixture = makeFixture(t);
+  const dir = join(fixture.base, ".gsd", "parallel");
+  const target = join(dir, "other");
+  mkdirSync(target, { recursive: true });
+  linkFolder(fixture, target, join(dir, "M001.status.json"));
+  _resetLogs();
+  t.after(_resetLogs);
+  for (let i = 0; i < 2; i++) {
+    assert.doesNotThrow(() => writeSessionStatus(fixture.base, status("M001")), "keep the session running");
+  }
+  assert.equal(peekLogs().filter(entry => entry.message.includes(".gsd/parallel/M001.status.json")).length, 1, "warn once for this entry");
+  assert.deepEqual(readdirSync(target), []);
+});

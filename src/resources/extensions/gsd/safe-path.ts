@@ -86,7 +86,7 @@ export function isInsideFolder(folder: string, value: unknown, use: "read" | "mu
 
 export const isMilestoneFileId = (id: string) => isSafePathSegment(id) || /^M\d{3}(?:-[a-z0-9]{6})?\/S\d+$/i.test(id);
 
-export function nonPlainStatePath(root: string, target: string, kind: "file" | "directory" | "links" = "file"): string | undefined {
+export function nonPlainStatePath(root: string, target: string, kind: "file" | "entry" | "directory" | "links" = "file"): string | undefined {
   let current = root;
   try {
     const rel = relative(root, target);
@@ -98,9 +98,36 @@ export function nonPlainStatePath(root: string, target: string, kind: "file" | "
       if (!entry && hasUnreportedEntry(current)) return current;
       if (!entry) continue;
       if (kind === "links" && !entry.isSymbolicLink()) continue;
-      const wantFile = kind === "file" && relative(current, target) === "";
-      if (wantFile ? !entry.isFile() || entry.nlink > 1 : !entry.isDirectory()) return current;
+      const wantFile = kind !== "directory" && relative(current, target) === "";
+      if (wantFile ? !entry.isFile() || (kind === "file" && entry.nlink > 1) : !entry.isDirectory()) return current;
     }
     if (kind !== "links" && process.platform === "win32" && relative(join(realRoot, rel), canonicalPath(target))) return target;
   } catch { if (kind !== "links") return current; }
+}
+
+export class StatePathError extends Error {}
+
+/**
+ * Use "entry" to replace or remove a name, "file" to read or write its bytes.
+ * Only the latter requires the file to have a single name.
+ */
+export function statePath(root: string, kind: "file" | "entry" | "directory", ...parts: string[]): string {
+  for (const part of parts) {
+    if (!isSafePathSegment(part)) throw new StatePathError(`\`${part}\` cannot be used as a file name. GSD wrote nothing.`);
+  }
+  const path = join(root, ...parts);
+  const problem = nonPlainStatePath(root, path, kind);
+  if (problem) {
+    const entry = `.gsd/${relative(root, problem).split(sep).join("/")}`;
+    const expected = kind !== "directory" && problem === path ? "file" : "folder";
+    const stat = lstatSync(problem, { throwIfNoEntry: false });
+    if (stat?.isFile() && stat.nlink > 1) {
+      throw new StatePathError(`\`${entry}\` has a second name (hard link). Replace it with a copy of its own.`);
+    }
+    const reason = stat?.isSymbolicLink() || (!stat && hasUnreportedEntry(problem))
+      ? "is a link" : `is not a plain ${expected}`;
+    throw new StatePathError(`\`${entry}\` ${reason}. GSD keeps its own files inside the project's \`.gsd\` folder. Replace it with a real ${expected}. To keep the state on another disk, link the whole \`.gsd\` folder.`);
+  }
+  if (!isStrictlyBelow(root, path)) throw new StatePathError(`\`${path}\` must be inside the project's \`.gsd\` folder.`);
+  return path;
 }
