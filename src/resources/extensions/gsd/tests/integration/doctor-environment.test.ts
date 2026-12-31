@@ -1,3 +1,4 @@
+import { approvedProject } from "../helpers/approved-project.ts";
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 /**
@@ -358,7 +359,7 @@ describe('doctor-environment', async () => {
     test('env: runFullEnvironmentChecks includes git remote', () => {
       const dir = createProjectDir();
       cleanups.push(dir);
-      const results = runFullEnvironmentChecks(dir);
+      const results = runFullEnvironmentChecks(approvedProject(dir));
       // No git repo → no remote check, but should not throw
       assert.ok(true, "runFullEnvironmentChecks does not throw on non-git dir");
     });
@@ -414,7 +415,7 @@ test('env: git_remote reports ok on a healthy repo with origin (#2129)', (t) => 
   git(project, "remote", "add", "origin", origin);
   git(project, "push", "origin", "main");
 
-  const results = runFullEnvironmentChecks(project);
+  const results = runFullEnvironmentChecks(approvedProject(project));
   const remoteCheck = results.find(r => r.name === "git_remote");
   assert.ok(remoteCheck, "git remote check runs when origin exists");
   assert.equal(remoteCheck!.status, "ok", "healthy origin is reachable");

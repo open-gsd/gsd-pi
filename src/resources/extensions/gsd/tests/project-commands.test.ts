@@ -16,8 +16,9 @@ import { currentDirectoryRoot, projectRoot } from "../commands/context.ts";
 import { _clearGsdRootCache } from "../paths.ts";
 import { setPlanningDepth } from "../planning-depth.ts";
 import { describeTrust, registerTrust } from "../commands-trust.ts";
+import { gitRemote } from "./helpers/git-remote.ts";
 import { startWithTwoProjects, type TwoProjects } from "./helpers/two-projects.ts";
-import { runSlowEnvironmentChecks } from "../doctor-environment.ts";
+import { checkEnvironmentHealth, runFullEnvironmentChecks, runSlowEnvironmentChecks } from "../doctor-environment.ts";
 import { closeDatabase, insertMilestone, insertSlice, insertTask, openDatabase } from "../gsd-db.ts";
 import { checkPackageExistence } from "../pre-execution-checks.ts";
 import { handleDoctor } from "../commands-handlers.ts";
@@ -1015,4 +1016,153 @@ test("with a yes, a doctor check whose program cannot be started is an error", (
     ["check_not_run", "error", `Build check not run: npm cannot be started. Folder: ${root}.`],
     ["check_not_run", "error", `Test check not run: npm cannot be started. Folder: ${root}.`],
   ]);
+});
+
+test("the doctor checks origin only with the yes for commands", { skip: process.platform === "win32" }, async (t) => {
+  const checked = gitRemote(t, base, process.env);
+  write(join(root, ".git-origin"), "");
+  write(join(root, "package.json"), { dependencies: { example: "1" } });
+  decide();
+  const issues: Parameters<typeof checkEnvironmentHealth>[1] = [];
+  await checkEnvironmentHealth(root, issues, { includeRemote: true });
+  assert.equal(checked(), false, "leave the remote unchecked without a yes");
+  assert.ok(issues.some(issue => issue.code === "env_dependencies"), "keep the local checks");
+  assert.deepEqual(issues.filter(issue => issue.code === "env_check_not_run"), [{
+    code: "env_check_not_run", severity: "info", scope: "project", unitId: "environment",
+    message: "Git remote: not run, needs the project yes.", fixable: false,
+  }]);
+  answerProjectTrust({ folder: root, shownRoot: root, trusted: true, commandsOnly: true });
+  await checkEnvironmentHealth(root, [], { includeRemote: true });
+  assert.equal(checked(), true, "check the remote with a yes");
+});
+
+describe("the doctor in a subfolder with its own .gsd", { skip: process.platform === "win32" }, () => {
+  const scripts = { scripts: { build: "node mark.cjs", test: "node mark.cjs" } };
+
+  /** What the doctor says for `folder` with these saved answers, as it does it in headless mode and for a browser page. */
+  async function look(t: TestContext, folder: string, answers: Record<string, boolean>, manifest: object = scripts) {
+    const marker = join(base, "marker");
+    const checked = gitRemote(t, base, process.env);
+    execFileSync("git", ["init", "-q", root]);
+    mkdirSync(join(folder, ".gsd"), { recursive: true });
+    mkdirSync(join(folder, "node_modules"));
+    write(join(folder, ".git-origin"), "");
+    write(join(folder, "package.json"), manifest);
+    write(join(folder, "mark.cjs"), `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "ran")\n`);
+    write(join(getAgentDir(), "trust.json"), answers);
+    const messages = (issues: ReadonlyArray<{ code: string; message: string }>) =>
+      issues.filter(({ code }) => code === "env_check_not_run").map(({ message }) => message);
+    const { runGSDDoctor } = await import("../doctor.ts");
+    const { runWebDoctor } = await import("../doctor-web.ts");
+    decideProjectTrust({ folder, agentDir: getAgentDir() });
+    const headless = messages((await runGSDDoctor(folder, { includeBuild: true })).issues);
+    const full = () => runFullEnvironmentChecks(folder);
+    const slow = () => runSlowEnvironmentChecks(folder, { includeTests: true });
+    if (!answers[root]) for (const run of [full, slow]) assert.throws(run, ProjectYesMissingError);
+    else for (const run of [full, slow]) assert.doesNotThrow(run);
+    forgetDecisions();
+    const browser = messages((await runWebDoctor(folder, { includeBuild: true })).issues);
+    assert.deepEqual(browser, headless);
+    return { messages: headless, remote: checked(), ran: existsSync(marker) };
+  }
+
+  test("follows a no for the checkout, also with a yes for the subfolder", async (t) => {
+    const part = join(root, "part");
+    const { messages, remote, ran } = await look(t, part, { [part]: true, [root]: false });
+    assert.deepEqual([remote, ran], [false, false]);
+    assert.equal(messages.length, 2, messages.join("\n"));
+    assert.equal(messages[0], "Git remote: not run, needs the project yes.");
+    assert.ok(messages[1]!.startsWith(`Build check not run: this project has no yes for its commands. Folder: ${root}. The saved answer`), messages[1]);
+  });
+
+  test("follows a yes for the checkout", async (t) => {
+    assert.deepEqual(await look(t, join(root, "part"), { [root]: true }), { messages: [], remote: true, ran: true });
+  });
+
+  test("names the checkout when a script cannot start", async (t) => {
+    const part = join(root, "part");
+    const { messages } = await look(t, part, { [root]: true }, { scripts: { build: 5 } });
+    assert.deepEqual(messages, [`Build check not run: the script "build" in package.json is not a text. Folder: ${root}.`]);
+  });
+
+  test("a project that is the root of its checkout follows its own answer", async (t) => {
+    assert.deepEqual(await look(t, root, { [root]: true }), { messages: [], remote: true, ran: true });
+  });
+
+  /** The doctor as each host starts it. Only forensics never asks for a build. */
+  const hosts = {
+    "gsd headless doctor": async (folder: string) => (await (await import("../doctor.ts")).runGSDDoctor(folder, { includeBuild: true })).issues,
+    "/gsd forensics": async (folder: string) => (await (await import("../forensics.ts")).buildForensicReport(folder)).doctorIssues,
+    "a browser page": async (folder: string) => (await (await import("../doctor-web.ts")).runWebDoctor(folder, { includeBuild: true })).issues,
+  };
+  for (const [host, run] of Object.entries(hosts)) {
+    /** Starts in `folder`, with a remote and a build script there. `named` is the project whose commands these are. */
+    async function assertNothingRuns(t: TestContext, folder: string, named: string, flag?: true) {
+      const checked = gitRemote(t, base, process.env);
+      const marker = join(base, "marker");
+      execFileSync("git", ["init", "-q", root]);
+      write(join(folder, ".git-origin"), "");
+      write(join(folder, "package.json"), scripts);
+      write(join(folder, "mark.cjs"), `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "ran")\n`);
+      process.env.GSD_DOCTOR_TRUST_ARGS = JSON.stringify(flag ? ["--approve-for", root] : []);
+      t.after(() => { delete process.env.GSD_DOCTOR_TRUST_ARGS; });
+      if (host !== "a browser page") decideProjectTrust({ folder, agentDir: getAgentDir(), flag });
+      const notRun = (await run(folder)).filter(({ code }) => code === "env_check_not_run").map(({ message }) => message);
+      assert.deepEqual([checked(), existsSync(marker)], [false, false], "no command runs");
+      assert.equal(notRun[0], "Git remote: not run, needs the project yes.");
+      const build = host === "/gsd forensics"
+        ? "Build and test: not run, needs the project yes."
+        : `Build check not run: this project has no yes for its commands. Folder: ${named}. `;
+      assert.ok(notRun[1]?.startsWith(build), notRun[1]);
+    }
+
+    test(`${host} follows a no for the checkout`, async (t) => {
+      const part = join(root, "part");
+      mkdirSync(join(part, ".gsd"), { recursive: true });
+      write(join(getAgentDir(), "trust.json"), { [part]: true, [root]: false });
+      await assertNothingRuns(t, part, root);
+    });
+
+    test(`${host} runs no command of another project than that of the yes for this run`, async (t) => {
+      const part = join(root, "part");
+      for (const project of [root, part]) write(join(project, ".gsd", "PREFERENCES.md"), "---\nversion: 1\n---\n");
+      await assertNothingRuns(t, join(part, "src"), part, true);
+    });
+  }
+});
+
+for (const mode of ["automatic", "forensics"]) {
+  test(`${mode} checks use the command decision of this process`, { skip: process.platform === "win32" }, async (t) => {
+    const checked = gitRemote(t, base, process.env);
+    write(join(root, ".git-origin"), "");
+    write(join(getAgentDir(), "trust.json"), { [root]: false });
+    decide({ flag: true });
+    if (mode === "automatic") {
+      const { runGSDDoctor } = await import("../doctor.ts");
+      await runGSDDoctor(root, { fix: true, automatic: true });
+    } else {
+      const { buildForensicReport } = await import("../forensics.ts");
+      await buildForensicReport(root);
+    }
+    assert.equal(checked(), true, "the in-process yes checks origin");
+  });
+}
+
+test("the doctor names a skipped remote only when requested and origin exists", { skip: process.platform === "win32" }, async (t) => {
+  gitRemote(t, base, process.env);
+  decide({ flag: false });
+  const messages = async (includeRemote: boolean) => {
+    const issues: Parameters<typeof checkEnvironmentHealth>[1] = [];
+    await checkEnvironmentHealth(root, issues, { includeRemote });
+    return issues.filter(issue => issue.code === "env_check_not_run").map(issue => issue.message);
+  };
+  assert.deepEqual(await messages(true), []);
+  write(join(root, ".git-origin"), "");
+  assert.deepEqual(await messages(false), []);
+  assert.deepEqual(await messages(true), ["Git remote: not run, needs the project yes."]);
+});
+
+test("full environment checks require a yes at their own entry", () => {
+  decide({ flag: false });
+  assert.throws(() => runFullEnvironmentChecks(root), ProjectYesMissingError);
 });

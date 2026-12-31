@@ -8,7 +8,8 @@ import {
   collectSelectiveLiveStatePayload,
   resolveBridgeRuntimeConfig,
 } from "./bridge-service.ts"
-import { resolveTypeStrippingFlag, resolveSubprocessModule, buildSubprocessPrefixArgs } from "./ts-subprocess-flags.ts"
+import { webHostTrustArgs } from "./cli-entry.ts"
+import { resolveSubprocessModule, buildSubprocessPrefixArgs } from "./ts-subprocess-flags.ts"
 import type {
   WorkspaceRecoveryBrowserAction,
   WorkspaceRecoveryCodeSummary,
@@ -371,7 +372,7 @@ async function collectRecoveryDiagnosticsChildPayload(
   const env = options.env ?? process.env
   const checkExists = options.existsSync ?? existsSync
   const resolveTsLoader = resolveTsLoaderPath(packageRoot)
-  const doctorResolution = resolveSubprocessModule(packageRoot, "resources/extensions/gsd/doctor.ts", checkExists)
+  const doctorResolution = resolveSubprocessModule(packageRoot, "resources/extensions/gsd/doctor-web.ts", checkExists)
   const forensicsResolution = resolveSubprocessModule(packageRoot, "resources/extensions/gsd/session-forensics.ts", checkExists)
   const doctorModulePath = doctorResolution.modulePath
   const sessionForensicsModulePath = forensicsResolution.modulePath
@@ -397,7 +398,7 @@ async function collectRecoveryDiagnosticsChildPayload(
     'const unitId = process.env.GSD_RECOVERY_UNIT_ID || "project";',
     'const sessionFile = process.env.GSD_RECOVERY_SESSION_FILE || undefined;',
     'const activityDir = process.env.GSD_RECOVERY_ACTIVITY_DIR || undefined;',
-    'const report = await doctor.runGSDDoctor(basePath, { fix: false, scope, fixLevel: "task" });',
+    'const report = await doctor.runWebDoctor(basePath, { fix: false, scope, fixLevel: "task" });',
     'const summary = doctor.summarizeDoctorIssues(report.issues);',
     'const briefing = forensics.synthesizeCrashRecovery(basePath, unitType, unitId, sessionFile, activityDir);',
     'const trace = briefing?.trace;',
@@ -481,6 +482,7 @@ async function collectRecoveryDiagnosticsChildPayload(
         cwd: packageRoot,
         env: {
           ...env,
+          GSD_DOCTOR_TRUST_ARGS: JSON.stringify(webHostTrustArgs()),
           GSD_RECOVERY_BASE: basePath,
           GSD_RECOVERY_SCOPE: scope ?? "",
           GSD_RECOVERY_UNIT_TYPE: unit?.type ?? "execute-project",

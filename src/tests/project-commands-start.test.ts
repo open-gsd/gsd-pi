@@ -11,6 +11,7 @@ import { describe, test, type TestContext } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
+import { gitRemote } from '../resources/extensions/gsd/tests/helpers/git-remote.js'
 import { closeDatabase, insertMilestone, insertSlice, insertTask, openDatabase } from '../resources/extensions/gsd/gsd-db.js'
 
 const loader = resolve('dist/loader.js')
@@ -642,6 +643,54 @@ describe('gsd headless doctor', { concurrency: 2 }, () => {
     assert.equal(ok, text.code === 0)
     return { text: text.output, code: text.code, found: issues.filter(({ code }) => code === 'env_check_not_run'), project }
   }
+
+  test('headless doctor checks origin only with the yes for commands', { skip: process.platform === 'win32' }, async (t) => {
+    const project = await doctorProject(t, '')
+    const checked = gitRemote(t, project.home, project.env)
+    project.write(join(project.root, '.git-origin'), '')
+    const { found, text } = await report(project, [])
+    assert.equal(checked(), false, 'headless doctor leaves the remote unchecked without a yes')
+    const message = 'Git remote: not run, needs the project yes.'
+    assert.ok(text.includes(message), text)
+    assert.deepEqual(found.map(issue => [issue.severity, issue.message]), [['info', message]])
+    assert.deepEqual((await report(project, [], ['--approve'])).found, [])
+    assert.equal(checked(), true)
+  })
+
+  describe('in a subfolder with its own .gsd', { skip: process.platform === 'win32' }, () => {
+    /** The doctor of `part` with these saved answers: with its commands and the check of origin. */
+    async function look(t: TestContext, part: string, answers: (root: string, folder: string) => Record<string, boolean>, args: string[]) {
+      const project = await doctorProject(t, '')
+      const folder = join(project.root, part)
+      const checked = gitRemote(t, project.home, project.env)
+      execFileSync('git', ['init', '-q', project.root], { env: project.env })
+      for (const name of ['.gsd', 'node_modules']) mkdirSync(join(folder, name), { recursive: true })
+      project.write(join(folder, 'package.json'), scripts)
+      project.mark(join(folder, 'mark.cjs'))
+      project.write(join(folder, '.git-origin'), '')
+      project.write(join(project.agent, 'trust.json'), answers(project.root, folder))
+      const { code, output } = await project.run(['headless', 'doctor', ...args], { cwd: folder })
+      return { project, code, output, remote: checked(), marks: project.marks() }
+    }
+
+    test('follows a no for the checkout, also with a yes for the subfolder', async (t) => {
+      const answers = (root: string, folder: string) => ({ [folder]: true, [root]: false })
+      const first = await look(t, 'part', answers, [])
+      assert.deepEqual([first.remote, first.marks], [false, []])
+      for (const line of ['Git remote: not run, needs the project yes.', notAsked]) assert.ok(first.output.includes(line), first.output)
+      const { project, code, output, remote, marks } = await look(t, 'part', answers, ['--build'])
+      assert.deepEqual([code, remote, marks], [1, false, []], output)
+      assert.ok(output.includes(refused('Build', project)), output)
+    })
+
+    for (const [title, part] of [['a yes for the checkout', 'part'], ['its own yes as the root of its checkout', '']]) {
+      test(`runs the checks with ${title}`, async (t) => {
+        const { code, output, remote, marks } = await look(t, part, (root) => ({ [root]: true }), ['--build'])
+        assert.deepEqual([code, remote, marks], [0, true, ['build']], output)
+        assert.equal(output.includes('not run'), false, output)
+      })
+    }
+  })
 
   for (const [args, names] of [[['--build'], ['Build']], [['--test'], ['Test']], [['--build', '--test'], ['Build', 'Test']]] as const) {
     test(`does not run ${args.join(' ')} without a yes, and that is an error`, async (t) => {

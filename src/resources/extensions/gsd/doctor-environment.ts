@@ -15,7 +15,7 @@ import { join, posix, win32 } from "node:path";
 
 import type { DoctorIssue, DoctorIssueCode } from "./doctor-types.js";
 import { resolveVenvInterpreter } from "./python-resolver.js";
-import { projectRootFromWorktreePath } from "./worktree-root.js";
+import { projectRootFromWorktreePath, resolveWorktreeProjectRoot as commandsRoot } from "./worktree-root.js";
 import { doctorCheckNotRunText, doctorChecks, mayRunProjectCommands, requireProjectYes, type DoctorCheck, type DoctorCheckName } from "./project-commands.js";
 import type { PackageManager } from "./package-manager.js";
 
@@ -550,12 +550,16 @@ function checkProjectTools(basePath: string): EnvironmentCheckResult[] {
   return results;
 }
 
+function gitOrigin(basePath: string): string | null {
+  return tryRun("git", ["remote", "get-url", "origin"], basePath);
+}
+
 /**
  * Check git remote reachability.
  */
 function checkGitRemote(basePath: string): EnvironmentCheckResult | null {
   // Only check if it's a git repo with a remote
-  const remote = tryRun("git", ["remote", "get-url", "origin"], basePath);
+  const remote = gitOrigin(basePath);
   if (!remote) return null;
 
   // Quick connectivity check with short timeout
@@ -578,7 +582,7 @@ function checkGitRemote(basePath: string): EnvironmentCheckResult | null {
  */
 function runScriptCheck({ name, command, problem }: DoctorCheck, basePath: string): EnvironmentCheckResult | null {
   const notRun = (why: string): EnvironmentCheckResult =>
-    ({ name: "check_not_run", status: "error", message: doctorCheckNotRunText(basePath, name, why) });
+    ({ name: "check_not_run", status: "error", message: doctorCheckNotRunText(commandsRoot(basePath), name, why) });
   if (problem) return notRun(problem);
   if (!command) return null;
   const [program, ...args] = command.command.split(" ");
@@ -751,6 +755,7 @@ export function runEnvironmentChecks(basePath: string): EnvironmentCheckResult[]
  * Use this for explicit /gsd doctor invocations, not pre-dispatch gates.
  */
 export function runFullEnvironmentChecks(basePath: string): EnvironmentCheckResult[] {
+  requireProjectYes(commandsRoot(basePath));
   const results = runEnvironmentChecks(basePath);
 
   const remoteCheck = checkGitRemote(basePath);
@@ -767,21 +772,23 @@ export function askedChecks(basePath: string, options?: SlowCheckOptions): Docto
   return options?.slowChecks ?? (names.length > 0 ? doctorChecks(basePath, names) : []);
 }
 
+function checkNotRun(severity: "error" | "info", message: string): DoctorIssue {
+  return { severity, code: "env_check_not_run", scope: "project", unitId: "environment", message, fixable: false };
+}
+
 /**
  * What the report says about the build and test checks in a project without the
  * user's yes. A check that the user asked for is an error, so nobody takes it for
  * a pass. Only a package.json without that script needs no check.
  */
 function slowChecksNotRun(basePath: string, options?: SlowCheckOptions): DoctorIssue[] {
-  const issue = (severity: "error" | "info", message: string): DoctorIssue =>
-    ({ severity, code: "env_check_not_run", scope: "project", unitId: "environment", message, fixable: false });
   const asked = askedChecks(basePath, options);
   if (asked.length > 0) {
     return asked.filter(({ command, problem }) => command || problem)
-      .map(({ name, problem }) => issue("error", doctorCheckNotRunText(basePath, name, problem)));
+      .map(({ name, problem }) => checkNotRun("error", doctorCheckNotRunText(commandsRoot(basePath), name, problem)));
   }
   const found = doctorChecks(basePath, ["build", "test"]).some(({ command }) => command);
-  return found ? [issue("info", "Build and test: not run, needs the project yes.")] : [];
+  return found ? [checkNotRun("info", "Build and test: not run, needs the project yes.")] : [];
 }
 
 /**
@@ -789,7 +796,7 @@ function slowChecksNotRun(basePath: string, options?: SlowCheckOptions): DoctorI
  * These are never run on the pre-dispatch gate — only on explicit /gsd doctor --build/--test.
  */
 export function runSlowEnvironmentChecks(basePath: string, options?: SlowCheckOptions): EnvironmentCheckResult[] {
-  requireProjectYes(basePath);
+  requireProjectYes(commandsRoot(basePath));
   return askedChecks(basePath, options)
     .map((check) => runScriptCheck(check, basePath))
     .filter((result) => result !== null);
@@ -820,11 +827,16 @@ export async function checkEnvironmentHealth(
   issues: DoctorIssue[],
   options?: SlowCheckOptions & { includeRemote?: boolean },
 ): Promise<void> {
-  const results = options?.includeRemote
+  // A subfolder can have its own `.gsd`, but its commands belong to the checkout.
+  const allowed = mayRunProjectCommands(commandsRoot(basePath));
+  const results = options?.includeRemote && allowed
     ? runFullEnvironmentChecks(basePath)
     : runEnvironmentChecks(basePath);
 
-  if (!mayRunProjectCommands(basePath)) {
+  if (!allowed) {
+    if (options?.includeRemote && gitOrigin(basePath)) {
+      issues.push(checkNotRun("info", "Git remote: not run, needs the project yes."));
+    }
     issues.push(...slowChecksNotRun(basePath, options));
   } else if (options?.includeBuild || options?.includeTests) {
     results.push(...runSlowEnvironmentChecks(basePath, options));
