@@ -8,7 +8,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { hasFilesYes, isolatedOriginal, realPathOrNull } from "../../shared/project-trust-decisions.js";
 import { plainText } from "../../shared/plain-text.js";
 import { gsdHome } from "./gsd-home.js";
-import { canonicalPath, isSafePathSegment, isSamePath, nonPlainStatePath } from "./safe-path.js";
+import { canonicalPath, isSafePathSegment, isSameEntry, isSamePath, nonPlainStatePath } from "./safe-path.js";
 
 // ─── Identity of a repository ─────────────────────────────────────────────
 
@@ -258,8 +258,9 @@ export interface StatePlace {
  */
 export function checkStatePlace(place: string, known: readonly string[] = [], hasYes = hasFilesYes): StatePlace {
   const folder = dirname(place);
-  // The home of GSD and a state folder in it can be links of the user.
-  const usersOwn = resolve(place) === resolve(gsdHome()) || isSamePath(folder, externalProjectsRoot());
+  // The home of GSD and a state folder in it can be links of the user. A link that leads to the home
+  // is not the home, so this does not follow `place`.
+  const usersOwn = isSameEntry(place, gsdHome()) || isSamePath(folder, externalProjectsRoot());
   const target = usersOwn ? undefined : linkTarget(place);
   let yesOf: string | undefined;
   if (target !== undefined && !known.some((other) => isSamePath(other, target))) {

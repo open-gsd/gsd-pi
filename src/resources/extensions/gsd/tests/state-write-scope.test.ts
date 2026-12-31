@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { chmodSync, linkSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmdirSync, symlinkSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 
 import { atomicWriteAsync, atomicWriteSync, createProjectionDirectorySync, removeProjectionFileSync, removeProjectionTreeSync } from "../atomic-write.ts";
@@ -9,6 +10,8 @@ import { saveFile } from "../files.ts";
 import { ensureGitignore } from "../gitignore.ts";
 import { saveJsonFile, saveJsonFileCompact, writeJsonFileAtomic } from "../json-persistence.ts";
 import { _clearGsdRootCache, gsdRoot, locateGsdRoot, resolveGsdPathContract, stateRootOf } from "../paths.ts";
+import { isSameEntry } from "../safe-path.ts";
+import { checkStatePlace } from "../state-folder.ts";
 import { checkedWritePath } from "../state-write-path.ts";
 import { approvedProject } from "./helpers/approved-project.ts";
 import { forgetDecisions } from "./helpers/linked-state.ts";
@@ -291,4 +294,221 @@ test("a link in the state folder that leads back to it is still a link", (t) => 
   const file = join(gsdRoot(base), "runtime", "again", "value");
   assert.throws(() => atomicWriteSync(file, "saved"), /[.]gsd\/runtime\/again.*is a link/);
   assert.ok(!readdirSync(state).includes("value"));
+});
+
+/** The path that a writer gets for `file`, or why it is refused. */
+function checkedOrProblem(file: string): string {
+  try {
+    return checkedWritePath(file, "entry");
+  } catch (error) {
+    return (error as Error).message;
+  }
+}
+
+const isLink = /[.]gsd\/runtime\/records.*is a link/;
+
+/** A state folder that no other code gave to this process, with a link to `outside` in it. */
+function unknownState(t: TestContext, base: "GSD_HOME" | "GSD_STATE_DIR") {
+  const { other } = stateProject(t);
+  // GSD knows the folder by a link and by its real path.
+  const real = join(other, "disk", "long-state-folder");
+  const state = join(real, "projects", "0123456789ab");
+  const outside = join(other, "outside");
+  for (const dir of [join(state, "runtime"), outside]) mkdirSync(dir, { recursive: true });
+  writeFileSync(join(outside, "kept"), "original");
+  linkFolder(outside, join(state, "runtime", "records"));
+  linkFolder(real, join(other, "configured"));
+  process.env[base] = join(other, "configured");
+  return { other, state, outside };
+}
+
+/** Each writer refuses the link below `state`, and a plain folder there is fine. */
+async function assertChecked(state: string, outside: string): Promise<void> {
+  assert.equal(stateRootOf(join(state, "value")), undefined, "only its place shows that this is a state folder");
+  for (const [name, write] of WRITERS) {
+    await assert.rejects(async () => { await write(join(state, "runtime", "records")); }, isLink, `${name}: ${state}`);
+    assert.deepEqual(readdirSync(outside), ["kept"], name);
+    assert.equal(readFileSync(join(outside, "kept"), "utf8"), "original", name);
+  }
+  atomicWriteSync(join(state, "runtime", "value"), state);
+  assert.equal(readFileSync(join(state, "runtime", "value"), "utf8"), state);
+}
+
+for (const base of ["GSD_HOME", "GSD_STATE_DIR"] as const) {
+  test(`a state folder is known by its place through a second link, with ${base}`, async (t) => {
+    const { other, state, outside } = unknownState(t, base);
+    linkFolder(join(other, "disk"), join(other, "above"));
+    linkFolder(dirname(dirname(state)), join(other, "to-base"));
+    linkFolder(dirname(state), join(other, "to-projects"));
+    for (const projects of [join(other, "above", "long-state-folder", "projects"), join(other, "to-base", "projects"), join(other, "to-projects")]) {
+      await assertChecked(join(projects, "0123456789ab"), outside);
+    }
+  });
+}
+
+for (const exists of [true, false]) {
+  test(`the home of GSD stays the user's through a second link, ${exists ? "with" : "before it has"} a folder`, (t) => {
+    const { other } = stateProject(t);
+    mkdirSync(join(other, "user"));
+    linkFolder(join(other, "user"), join(other, "configured"));
+    linkFolder(join(other, "user"), join(other, "second"));
+    process.env.GSD_HOME = join(other, "configured", ".gsd");
+    if (exists) {
+      mkdirSync(join(other, "user", ".gsd"));
+      linkFolder(other, join(other, "user", ".gsd", "notes"));
+    }
+    const file = join(other, "second", ".gsd", "notes", "value");
+    assert.equal(checkedOrProblem(file), file);
+  });
+}
+
+test("a state folder can be a link of the user when its base is named .gsd", (t) => {
+  const { other } = stateProject(t);
+  const base = join(other, "user", ".gsd");
+  mkdirSync(join(base, "projects"), { recursive: true });
+  mkdirSync(join(other, "disk", "runtime"), { recursive: true });
+  linkFolder(join(other, "disk"), join(base, "projects", "0123456789ab"));
+  linkFolder(other, join(other, "disk", "runtime", "records"));
+  linkFolder(join(other, "user"), join(other, "second"));
+  process.env.GSD_STATE_DIR = base;
+  for (const user of ["user", "second"]) {
+    const state = join(other, user, ".gsd", "projects", "0123456789ab");
+    assert.equal(checkedOrProblem(join(state, "runtime", "value")), join(realpathSync.native(join(other, "disk")), "runtime", "value"), user);
+    assert.throws(() => checkedWritePath(join(state, "runtime", "records", "value"), "entry"), isLink, user);
+  }
+});
+
+test("the .gsd of a project that leads to the home of GSD is state of the project", (t) => {
+  const { base, local, other } = stateProject(t);
+  const home = join(other, "user", ".gsd");
+  mkdirSync(home, { recursive: true });
+  linkFolder(other, join(home, "notes"));
+  process.env.GSD_HOME = home;
+  rmdirSync(local);
+  linkFolder(home, join(base, ".gsd"));
+  assert.throws(() => checkedWritePath(join(base, ".gsd", "notes", "value"), "entry"), /[.]gsd\/notes.*is a link/);
+  const own = join(home, "notes", "value");
+  assert.equal(checkedOrProblem(own), own);
+});
+
+test("a link in a state folder that leads to the folders of GSD is still a link", (t) => {
+  const { base, other, state } = customState(t);
+  const user = join(other, "user");
+  process.env.GSD_HOME = join(user, ".gsd");
+  const kept = join(user, ".gsd", "projects", "0123456789ab");
+  mkdirSync(join(kept, "worktrees", "M001"), { recursive: true });
+  const local = join(other, "checkout", ".gsd");
+  mkdirSync(local, { recursive: true });
+  process.chdir(other);
+  assert.equal(gsdRoot(base), state);
+  for (const root of [local, kept, state]) {
+    if (root !== state) linkFolder(user, join(root, "to-user"));
+    linkFolder(join(user, ".gsd"), join(root, "to-home"));
+    linkFolder(join(user, ".gsd", "projects"), join(root, "to-projects"));
+    for (const [link, ...rest] of [
+      ["to-user", ".gsd", "value"], ["to-user", ".gsd", "projects", "0123456789ab", "value"],
+      ["to-home", "value"], ["to-home", "projects", "0123456789ab", "value"],
+      ["to-projects", "0123456789ab", "value"], ["to-projects", "0123456789ab", "worktrees", "M001", "value"],
+    ] as const) {
+      if (root === state && link === "to-user") continue;
+      const file = join(root, link, ...rest);
+      assert.throws(() => checkedWritePath(file, "entry"), new RegExp(`[.]gsd/${link}\\b.*is a link`), file);
+    }
+  }
+});
+
+test("a state folder that does not exist yet is known through a link above it", (t) => {
+  const { other } = stateProject(t);
+  linkFolder(other, join(dirname(other), "second"));
+  const spellings = [other, join(dirname(other), "second")].map((above) => join(above, "new", "state")) as [string, string];
+  for (const [written, given] of [spellings, spellings.toReversed()] as const) {
+    assert.equal(stateRootOf(join(written!, "value"), given), written);
+  }
+});
+
+test("two spellings name the same entry only when no link is followed for the entry itself", (t) => {
+  const { other } = stateProject(t);
+  mkdirSync(join(other, "folder"));
+  linkFolder(other, join(dirname(other), "second"));
+  linkFolder(join(other, "folder"), join(other, "link"));
+  for (const name of ["folder", "link", "missing"]) assert.equal(isSameEntry(join(other, name), join(dirname(other), "second", name)), true, name);
+  assert.equal(isSameEntry(join(other, "folder"), join(other, "link")), false);
+  assert.equal(isSameEntry(join(other, "folder"), join(other, "missing")), false);
+});
+
+const windowsOnly = { skip: process.platform === "win32" ? false : "needs the path spellings of Windows" };
+
+/** The spelling of `path` with the short names of Windows, or undefined when the disk gives its last part none. */
+function shortPath(path: string): string | undefined {
+  const short = spawnSync("cmd.exe", ["/d", "/s", "/c", `"for %I in ("${path}") do @echo %~sI"`], { encoding: "utf8", windowsVerbatimArguments: true }).stdout.trim();
+  return /~\d+$/.test(basename(short)) ? short : undefined;
+}
+
+/** The other spellings of an existing folder with a long name. Skips the test when the disk has no short names. */
+function windowsSpellings(t: TestContext, folder: string): string[] | undefined {
+  const short = shortPath(folder);
+  if (short === undefined) {
+    t.skip("this disk gives no short names");
+    return undefined;
+  }
+  const real = realpathSync.native(folder);
+  return [short, `\\\\?\\${real}`, `\\\\?\\${short}`, real[0]!.toLowerCase() + real.slice(1), real[0]!.toUpperCase() + real.slice(1)];
+}
+
+for (const base of ["GSD_HOME", "GSD_STATE_DIR"] as const) {
+  test(`Windows: a state folder is known by its place in each spelling, with ${base}`, windowsOnly, async (t) => {
+    const { state, outside } = unknownState(t, base);
+    const spellings = windowsSpellings(t, dirname(dirname(state)));
+    if (!spellings) return;
+    for (const spelling of spellings) await assertChecked(join(spelling, "projects", "0123456789ab"), outside);
+    // The folder of the project has a short name too.
+    const short = shortPath(state);
+    assert.ok(short, "a short name for the state folder");
+    await assertChecked(short, outside);
+  });
+}
+
+test("Windows: `.gsd` is known by its short name", windowsOnly, async (t) => {
+  const { local, other } = stateProject(t);
+  const outside = join(other, "outside");
+  for (const dir of [join(local, "runtime"), outside]) mkdirSync(dir);
+  writeFileSync(join(outside, "kept"), "original");
+  linkFolder(outside, join(local, "runtime", "records"));
+  const short = shortPath(local);
+  if (short === undefined) return t.skip("this disk gives no short names");
+  await assertChecked(short, outside);
+});
+
+test("Windows: the home of GSD stays the user's in each spelling", windowsOnly, (t) => {
+  const { other } = stateProject(t);
+  const user = join(other, "long-user-folder");
+  const home = join(user, ".gsd");
+  mkdirSync(home, { recursive: true });
+  linkFolder(other, join(home, "notes"));
+  process.env.GSD_HOME = home;
+  const spellings = windowsSpellings(t, user);
+  if (!spellings) return;
+  const short = shortPath(home);
+  assert.ok(short, "a short name for `.gsd`");
+  for (const spelling of [...spellings.map((folder) => join(folder, ".gsd")), short]) {
+    const file = join(spelling, "notes", "value");
+    assert.equal(checkedOrProblem(file), file);
+  }
+});
+
+test("Windows: a linked home of GSD needs no yes in each spelling", windowsOnly, (t) => {
+  const { other } = stateProject(t);
+  const disk = join(other, "disk");
+  const user = join(other, "long-user-folder");
+  for (const dir of [disk, user]) mkdirSync(dir);
+  const home = join(user, "long-linked-home");
+  linkFolder(disk, home);
+  process.env.GSD_HOME = home;
+  const spellings = windowsSpellings(t, user);
+  if (!spellings) return;
+  const short = shortPath(home);
+  assert.ok(short, "a short name for the link");
+  for (const place of [...spellings.map((folder) => join(folder, "long-linked-home")), short]) {
+    assert.deepEqual(checkStatePlace(place, [], () => false), { yesOf: undefined }, place);
+  }
 });

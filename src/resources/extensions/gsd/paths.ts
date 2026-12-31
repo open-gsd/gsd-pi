@@ -17,7 +17,7 @@ import { spawnSync } from "node:child_process";
 import { nativeScanGsdTree, type GsdTreeEntry } from "./native-parser-bridge.js";
 import { DIR_CACHE_MAX } from "./constants.js";
 import { gsdHome } from "./gsd-home.js";
-import { isInsideFolder, isPlainRelativePath, isSafePathSegment, isStrictlyBelow } from "./safe-path.js";
+import { canonicalPath, isInsideFolder, isPlainRelativePath, isSafePathSegment, isStrictlyBelow } from "./safe-path.js";
 import { checkStatePlace, type StatePlace } from "./state-folder.js";
 import { stateName } from "./state-name.js";
 import { hasFilesYes } from "../../shared/project-trust-decisions.js";
@@ -576,15 +576,19 @@ export function locateGsdRoot(basePath: string): string {
  * `realRoot` it also knows the `.gsd` of the current folder. The home of GSD is never the answer.
  */
 export function stateRootOf(path: string, realRoot?: string): string | undefined {
-  const home = normalizeRealPath(gsdHome());
-  let own = realRoot;
-  try { own = realpathSync.native(realRoot ?? ".gsd"); } catch { /* no such folder, or the current one is gone */ }
+  // Real paths on both sides, also for a folder that does not exist yet.
+  const realOf = (folder: string) => {
+    try { return canonicalPath(folder, "read"); } catch { return normalizeRealPath(folder); }
+  };
+  const home = realOf(gsdHome());
+  const known = [...givenStateRoots].map(realOf);
+  try { known.push(canonicalPath(realRoot ?? ".gsd", "read")); } catch { /* it cannot be read, or the current folder is gone */ }
   let root: string | undefined;
   for (let dir = dirname(path); ; dir = dirname(dir)) {
-    const real = normalizeRealPath(dir);
+    const real = realOf(dir);
     const isIt = (other: string) => relative(other, real) === ""; // ignores case on Windows
     // Keep the outermost one: a link in the state folder can lead back to it.
-    if (!isIt(home) && ((own && isIt(own)) || [...givenStateRoots].some(isIt))) root = dir;
+    if (!isIt(home) && known.some(isIt)) root = dir;
     if (dir === dirname(dir)) return root;
   }
 }

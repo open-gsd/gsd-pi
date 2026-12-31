@@ -58,6 +58,23 @@ export function isSamePath(a: string, b: string): boolean {
   }
 }
 
+/**
+ * True when both paths name one entry of one folder, however they are spelled. Unlike `isSamePath`
+ * this does not follow the entry itself: a link to a folder is not that folder.
+ */
+export function isSameEntry(a: string, b: string): boolean {
+  try {
+    const [first, second] = [a, b].map((path) => join(canonicalPath(dirname(resolve(path)), "read"), basename(resolve(path)))) as [string, string];
+    if (relative(first, second) === "") return true;
+    if (relative(dirname(first), dirname(second)) !== "") return false;
+    // One entry can have two names: Windows also gives it a short one.
+    const [one, other] = [first, second].map((path) => lstatSync(path, { bigint: true, throwIfNoEntry: false }));
+    return !!one && !!other && one.ino !== 0n && one.ino === other.ino && one.dev === other.dev;
+  } catch {
+    return false;
+  }
+}
+
 /** True when `path` lies below `root`. The root itself does not, nor does a path that cannot be resolved. */
 export function isStrictlyBelow(root: string, path: string, use: "read" | "mutation" = "mutation"): boolean {
   try {

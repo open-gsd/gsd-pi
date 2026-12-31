@@ -135,6 +135,9 @@ describe("GSD uses .gsd without a question", () => {
     setEnv(t, { GSD_HOME: join(top, ".gsd") });
     linkFolder(join(top, ".gsd"), disk);
     assert.equal(projectStateProblem(top), undefined);
+    // Also when the folder above it is reached through another link.
+    linkFolder(join(top, "alias"), top);
+    assert.equal(projectStateProblem(join(top, "alias")), undefined);
   });
 
   test("the state folder in the home of GSD through a link, also for a worktree in it", (t) => {
