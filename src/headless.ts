@@ -358,6 +358,20 @@ export function parseHeadlessArgs(argv: string[]): HeadlessOptions {
 // Main Orchestrator
 // ---------------------------------------------------------------------------
 
+/** The commands that work without a session. Their output on stdout is their own and no `HeadlessJsonResult`. */
+const COMMANDS_WITHOUT_SESSION = new Set(['migrate', 'query', 'discard-milestone', 'recover', 'doctor'])
+
+/** The machine-readable result of a run that ended before its session. */
+function resultWithoutSession(result: Pick<HeadlessJsonResult, 'status' | 'exitCode' | 'reason'>): HeadlessJsonResult {
+  return {
+    duration: 0,
+    cost: { total: 0, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0 },
+    toolCalls: 0,
+    events: 0,
+    ...result,
+  }
+}
+
 /** The model that the session has selected. Unknown until the session answers. */
 let sessionModel: NoticeModel = { state: 'unused' }
 let reportSessionEvent: ReturnType<typeof printProjectNoticeOnce>
@@ -367,21 +381,7 @@ export async function runHeadless(options: HeadlessOptions, trustFlags: TrustFla
     process.stderr.write('[headless] Error: quick requires a task description.\n')
     process.stderr.write('[headless] Usage: gsd headless quick "<task description>"\n')
     if (options.outputFormat === 'json') {
-      const result: HeadlessJsonResult = {
-        status: 'error',
-        exitCode: EXIT_ERROR,
-        duration: 0,
-        cost: {
-          total: 0,
-          input_tokens: 0,
-          output_tokens: 0,
-          cache_read_tokens: 0,
-          cache_write_tokens: 0,
-        },
-        toolCalls: 0,
-        events: 0,
-      }
-      process.stdout.write(JSON.stringify(result) + '\n')
+      process.stdout.write(JSON.stringify(resultWithoutSession({ status: 'error', exitCode: EXIT_ERROR })) + '\n')
     }
     process.exit(EXIT_ERROR)
   }
@@ -529,7 +529,13 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number, t
     const { projectStateProblem } = await import('./resources/extensions/gsd/paths.js')
     const problem = projectStateProblem(process.cwd())
     if (problem) {
-      process.stderr.write(`[headless] Error: ${problem}\n`)
+      if (options.outputFormat === 'text' || COMMANDS_WITHOUT_SESSION.has(options.command)) {
+        process.stderr.write(`[headless] Error: ${problem}\n`)
+      } else {
+        const type = options.outputFormat === 'stream-json' ? { type: 'headless_result' } : {}
+        const result = resultWithoutSession({ status: 'blocked', exitCode: EXIT_BLOCKED, reason: problem })
+        writeSync(1, JSON.stringify({ ...type, ...result }) + '\n')
+      }
       process.exit(EXIT_BLOCKED)
     }
   }

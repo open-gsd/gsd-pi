@@ -42,6 +42,6 @@ export interface HeadlessJsonResult {
   branch?: string
   artifacts?: string[]
   commits?: string[]
-  /** Why GSD did not run the commands of the project, and how to allow it. */
+  /** Why GSD did not run the commands of the project or did not use its `.gsd` folder, and how to allow it. */
   reason?: string
 }

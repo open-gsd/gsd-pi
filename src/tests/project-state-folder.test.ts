@@ -56,7 +56,9 @@ async function setup(t: TestContext) {
     const [program, ...rest] = options.until === undefined ? command : ['script', '-qfec', `stty cols 200 rows 50; ${command.join(' ')}`, '/dev/null']
     const child = spawn(program!, rest, { cwd: root, env, stdio: ['pipe', 'pipe', 'pipe'], timeout: 60_000, killSignal: 'SIGKILL' })
     if (options.until === undefined) child.stdin.end()
-    let output = ''
+    let [output, stdout, stderr] = ['', '', '']
+    child.stdout.on('data', (chunk) => { stdout += chunk })
+    child.stderr.on('data', (chunk) => { stderr += chunk })
     const shown = () => output.replace(/\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\)|\[[0-?]*[ -/]*[@-~]|[@-Z\\^_=>])/g, '').replace(/[\s│]+/g, ' ')
     for (const stream of [child.stdout, child.stderr]) {
       stream.on('data', (chunk) => {
@@ -65,7 +67,7 @@ async function setup(t: TestContext) {
       })
     }
     const [code] = await once(child, 'close') as [number | null]
-    return { code, output, shown: shown() }
+    return { code, output, stdout, stderr, shown: shown() }
   }
   return {
     home, agent, root, outside, env, run,
@@ -115,6 +117,42 @@ describe('a .gsd that leads to another folder', { concurrency: 3 }, () => {
       project.unchanged()
     })
   }
+
+  for (const [format, type] of [
+    [['--json'], 'headless_result'], [['--output-format', 'stream-json'], 'headless_result'],
+    [['--events', 'agent_end'], 'headless_result'], [['--output-format', 'json'], undefined],
+  ] as const) {
+    test(`a session command gives a program one blocked result: ${format.join(' ')}`, async (t) => {
+      const project = await setup(t)
+      for (const command of [['status'], ['new-milestone', '--context-text', 'Example']]) {
+        const { code, stdout, stderr } = await project.run(['headless', ...format, ...command])
+        assert.equal(code, 10, stderr)
+        const lines = stdout.split('\n').filter(Boolean)
+        assert.equal(lines.length, 1, `stdout: ${stdout}`)
+        const { duration, ...result } = JSON.parse(lines[0]!)
+        assert.equal(typeof duration, 'number')
+        assert.deepEqual(result, {
+          ...(type && { type }), status: 'blocked', exitCode: 10,
+          cost: { total: 0, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0 },
+          toolCalls: 0, events: 0, reason: project.problem,
+        })
+        assert.equal(stderr.includes('`.gsd` is a link'), false, stderr)
+        assert.equal(stderr.includes('Restarting'), false, stderr)
+      }
+      assert.equal(project.requests(), 0)
+      project.unchanged()
+    })
+  }
+
+  test('a command without a session gives a program only the exit code and the text', async (t) => {
+    const project = await setup(t)
+    for (const command of [['query'], ['doctor', 'rescue'], ['recover'], ['discard-milestone', 'M001'], ['migrate']]) {
+      const { code, stdout, stderr } = await project.run(['headless', '--json', ...command])
+      assert.deepEqual([code, stdout], [10, ''], command.join(' '))
+      assert.equal(count(stderr, `[headless] Error: ${project.problem}`), 1, stderr)
+    }
+    project.unchanged()
+  })
 
   test('headless new-milestone stops before it creates a target that is missing', async (t) => {
     const project = await setup(t)
