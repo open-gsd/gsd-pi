@@ -127,6 +127,15 @@ if (invokedDirectly && process.argv.slice(2).some(arg =>
     process.stdout.write('{"requestId":null,"result":{"status":"refused","code":"maintenance-unavailable"}}\n');
     process.exitCode = 1;
   }
+} else if (invokedDirectly && process.argv[2] === "setup" && process.argv[3] === "terminals") {
+  // Read-only terminal status must not repair package links or start a session.
+  try {
+    const { runTerminalSetupStatus } = await import("./terminal-setup-status.js");
+    process.exitCode = runTerminalSetupStatus(process.argv.slice(2));
+  } catch {
+    process.stderr.write("Terminal setup status unavailable; no configuration was applied.\n");
+    process.exitCode = 1;
+  }
 } else if (invokedDirectly) {
   const { repaired, failed } = ensureWorkspaceLinks(packageRoot);
   if (failed.length > 0) {
