@@ -3,7 +3,8 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -128,11 +129,9 @@ test("npm publish supports token auth fallback for prerelease", () => {
   assert.equal(input.default, "trusted");
   assert.deepEqual(input.options, ["trusted", "token"]);
 
-  const setupNode = workflow.jobs["prerelease-publish"].steps.find(
-    (step) => step.uses?.startsWith("actions/setup-node@"),
-  );
+  const publish = workflow.jobs["prerelease-publish"].steps.find(step => step.name === prereleasePublishStep);
   assert.equal(
-    setupNode.env.NODE_AUTH_TOKEN,
+    publish.env.NODE_AUTH_TOKEN,
     "${{ github.event.inputs.publish_auth == 'token' && secrets.NPM_TOKEN || '' }}",
   );
 });
@@ -147,8 +146,8 @@ test("production publish plans the release and builds native artifacts in the sa
   const nativeBuild = workflow.jobs["prod-native-build"];
 
   assert.ok(plan, "production publish must plan the release version");
-  assert.equal(plan.if, latestCondition("prerelease-verify"));
-  assert.equal(plan.needs, "prerelease-verify");
+  assert.equal(plan.if, latestCondition("prerelease-verify", "live-provider-check"));
+  assert.deepEqual(plan.needs, ["prerelease-verify", "live-provider-check"]);
   assert.equal(plan.outputs.version, "${{ steps.release.outputs.version }}");
   assert.equal(plan.outputs.source_sha, "${{ steps.release.outputs.source_sha }}");
   assert.ok(
@@ -324,7 +323,7 @@ test("prerelease verification blocks release planning on the auto-mode acceptanc
     packageJson.scripts["test:auto-acceptance"],
     "node tests/acceptance-bed/auto-milestone-bed.mjs",
   );
-  assert.equal(workflow.jobs["prod-release-plan"].needs, "prerelease-verify");
+  assert.equal(workflow.jobs["live-provider-check"].needs, "prerelease-verify");
 });
 
 test("production release publishes workspace packages and verifies ALL packages before cutting the GitHub release", () => {
@@ -399,11 +398,149 @@ test("production release stages bundled open-gsd-hermes version files", () => {
   assert.match(commitRelease.run, /integrations\/hermes\/open_gsd_hermes\/gsd_client\.py/);
 });
 
-test("paid live-provider release tests require explicit opt-in", () => {
+test("the longer live workflow still requires explicit opt-in", () => {
   const input = workflow.on.workflow_dispatch.inputs.run_live_tests;
   assert.equal(input.type, "boolean");
   assert.equal(input.default, false);
   const paidSteps = workflow.jobs["prod-release"].steps.filter(step => step.env?.GSD_LIVE_TESTS === "1");
-  assert.equal(paidSteps.length, 2);
+  assert.equal(paidSteps.length, 1);
   for (const step of paidSteps) assert.equal(step.if, "${{ inputs.run_live_tests }}");
+});
+
+test("only the latest candidate can use the live environment and only its test receives keys", () => {
+  const input = workflow.on.workflow_dispatch.inputs.live_provider_check;
+  assert.deepEqual(input.options, ["required", "off"]);
+  assert.equal(input.default, "required");
+  const job = workflow.jobs["live-provider-check"];
+  assert.equal(job.if, latestCondition("prerelease-verify"));
+  assert.equal(job.environment, "live-providers");
+  assert.equal(job["runs-on"], "ubuntu-latest");
+  assert.deepEqual(job.permissions, { contents: "read" });
+  const [policy, checkout, node, install, check] = job.steps;
+  assert.equal(policy.if, undefined);
+  assert.equal(checkout.with.ref, "${{ needs.prerelease-verify.outputs.source_sha }}");
+  assert.equal(checkout.with["persist-credentials"], false);
+  assert.equal(node.with["package-manager-cache"], false);
+  assert.equal(node.with.cache, undefined);
+  assert.equal(install.env.VERSION, "${{ needs.prerelease-verify.outputs.version }}");
+  assert.match(install.run, /@opengsd\/gsd-pi@\$VERSION/);
+  assert.match(install.run, /sha512sum/);
+  assert.match(check.run, /node tests\/live\/provider-check.ts/);
+  for (const step of job.steps.slice(1)) assert.equal(step.if, "${{ inputs.live_provider_check == 'required' }}");
+  assert.ok(!job["continue-on-error"] && job.steps.every(s => !s["continue-on-error"]));
+  for (const key of ["LIVE_TEST_ANTHROPIC_API_KEY", "LIVE_TEST_OPENAI_API_KEY"]) {
+    assert.equal(check.env[key], "${{ secrets." + key + " }}");
+  }
+  for (const file of readdirSync(".github/workflows").filter(f => /\.ya?ml$/.test(f))) {
+    const parsed = YAML.parse(readFileSync(".github/workflows/" + file, "utf8"));
+    if (file === "npm-publish.yml") {
+      assert.deepEqual(Object.keys(parsed.on), ["workflow_dispatch"]);
+      const gate = parsed.jobs["live-provider-check"];
+      delete gate.environment;
+      const runner = gate.steps.at(-1);
+      delete runner.env;
+      runner.run = runner.run.replace("$LIVE_TEST_ANTHROPIC_API_KEY", "").replace("$LIVE_TEST_OPENAI_API_KEY", "");
+      assert.doesNotMatch(JSON.stringify(gate), /actions\/(?:cache|upload-artifact|download-artifact)@/);
+    }
+    assert.doesNotMatch(JSON.stringify(parsed), /live-providers|LIVE_TEST_(ANTHROPIC|OPENAI)_API_KEY/);
+  }
+});
+
+test("only an explicit off with a public reason can skip the live calls", t => {
+  const policy = workflow.jobs["live-provider-check"].steps[0];
+  const dir = mkdtempSync(join(tmpdir(), "live-policy-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const summary = join(dir, "summary");
+  const run = (mode, reason) => spawnSync("bash", ["-ec", policy.run], {
+    encoding: "utf8", env: { ...process.env, MODE: mode, REASON: reason, GITHUB_ACTOR: "release-owner", GITHUB_STEP_SUMMARY: summary },
+  });
+  assert.equal(run("required", "").status, 0);
+  for (const [mode, reason] of [["off", "  "], ["off", "why\n::warning::other"], ["optional", "why"], ["", ""]]) {
+    assert.notEqual(run(mode, reason).status, 0);
+  }
+  const result = run("off", "provider outage");
+  assert.equal(result.status, 0);
+  assert.match(result.stdout, /::warning::/);
+  for (const output of [result.stdout, readFileSync(summary, "utf8")]) {
+    assert.match(output, /release-owner/);
+    assert.match(output, /\d{4}-\d{2}-\d{2}T/);
+    assert.match(output, /provider outage/);
+  }
+});
+
+test("the live install accepts only the authenticated bytes on resume", t => {
+  const dir = mkdtempSync(join(tmpdir(), "live-install-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const step = workflow.jobs["live-provider-check"].steps.find(s => s.env?.DIGEST);
+  const verify = workflow.jobs["prerelease-verify"];
+  assert.equal(step.env.DIGEST, "${{ needs.prerelease-verify.outputs.recovered_digest }}");
+  assert.equal(step.env.RESUME, "${{ inputs.resume_prerelease_run }}");
+  assert.equal(verify.outputs.recovered_digest, "${{ steps.install.outputs.digest }}");
+  assert.equal(verify.outputs.version, verify.steps.find(s => s.id === "install").env.PUBLISH_VERSION);
+  const digest = createHash("sha512").update("verified").digest("hex");
+  const recovered = join(dir, "recovered-prerelease");
+  mkdirSync(recovered);
+  writeFileSync(join(recovered, "package.tgz"), "verified");
+  writeFileSync(join(recovered, "package.tgz.sha512"), digest + "  package.tgz\n");
+  const output = join(dir, "output");
+  const recover = spawnSync("bash", ["-ec", "npm() { :; }\n" + verify.steps.find(s => s.id === "install").run], {
+    cwd: dir, env: { ...process.env, GITHUB_OUTPUT: output, RESUME_RUN: "123" },
+  });
+  assert.equal(recover.status, 0);
+  assert.equal(readFileSync(output, "utf8"), "digest=" + digest + "\n");
+  const run = (resume, bytes) => {
+    writeFileSync(join(dir, "package.tgz"), bytes);
+    const mock = `sleep() { :; }
+      npm() {
+        if [ "$1" = install ]; then echo install; return; fi
+        if [ "$attempt" = 1 ]; then return 1; fi
+        echo package.tgz
+      }`;
+    return spawnSync("bash", ["-ec", mock + "\n" + step.run], {
+      encoding: "utf8",
+      env: { ...process.env, RUNNER_TEMP: dir, VERSION: "1.2.3-dev.abcdef1", DIGEST: digest, RESUME: resume },
+    });
+  };
+  assert.match(run("", "fresh").stdout, /install/);
+  assert.match(run("123", "verified").stdout, /install/);
+  const mismatch = run("123", "changed");
+  assert.notEqual(mismatch.status, 0);
+  assert.doesNotMatch(mismatch.stdout, /install/);
+});
+
+test("the provider runner gets both values over stdin and a clean environment", t => {
+  const step = workflow.jobs["live-provider-check"].steps.at(-1);
+  const dir = mkdtempSync(join(tmpdir(), "live-env-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const fake = join(dir, "node");
+  writeFileSync(fake, `#!/bin/bash
+    test "$1" = tests/live/provider-check.ts || exit 2
+    test -x "$GSD_SMOKE_BINARY" && test -x "$CLAUDE_BINARY" || exit 3
+    test -z "$LIVE_TEST_ANTHROPIC_API_KEY$LIVE_TEST_OPENAI_API_KEY$UNRELATED" || exit 4
+    read -r first && read -r second && test "$first:$second" = "1:2"
+  `, { mode: 0o755 });
+  for (const file of [".bin/gsd", "@anthropic-ai/claude-code-linux-x64/claude"]) {
+    const path = join(dir, "candidate/node_modules", file);
+    mkdirSync(join(path, ".."), { recursive: true });
+    writeFileSync(path, "", { mode: 0o755 });
+  }
+  const result = spawnSync("bash", ["-ec", step.run], { encoding: "utf8", timeout: 3000, env: {
+    PATH: dir + ":/usr/bin:/bin", RUNNER_TEMP: dir, UNRELATED: "present",
+    LIVE_TEST_ANTHROPIC_API_KEY: String(1), LIVE_TEST_OPENAI_API_KEY: String(2),
+  }});
+  assert.equal(result.status, 0);
+  assert.equal(result.stdout + result.stderr, "");
+});
+
+test("production checks the planned source after approval and before creating the version commit", () => {
+  const steps = workflow.jobs["prod-release"].steps;
+  for (const name of ["Verify release source is still current", "Commit and tag release"]) {
+    const step = steps.find(s => s.name === name);
+    assert.equal(step.env.RELEASE_SOURCE_SHA, "${{ needs.prod-release-plan.outputs.source_sha }}");
+    const result = spawnSync("bash", ["-ec", 'git() { echo moved; }\n' + step.run], {
+      env: { ...process.env, RELEASE_SOURCE_SHA: "checked" }, encoding: "utf8",
+    });
+    assert.equal(result.status, 1);
+    assert.match(result.stdout, /Re-run NPM Publish/);
+  }
 });

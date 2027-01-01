@@ -2,7 +2,10 @@
 // File Purpose: Regression tests for native binary publish workflow resilience.
 
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, writeFileSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import YAML from "yaml";
 
@@ -74,7 +77,7 @@ test("build-native requires token auth when engine packages are missing from npm
   assert.match(tokenCheck.run, /NPM_TOKEN/);
 });
 
-test("build-native publishes MCP server workspace to npm before the main package", () => {
+test("build-native publishes the workspace and main package only under next", () => {
   const steps = publishJob.steps;
   const workspacePublish = steps.find(
     (entry) => entry.name === "Publish workspace packages",
@@ -87,7 +90,7 @@ test("build-native publishes MCP server workspace to npm before the main package
     (entry) => entry.name === "Post-publish MCP server smoke test",
   );
 
-  assert.ok(workspacePublish, "workflow must publish workspace packages");
+  assert.equal(workspacePublish.env.TAG_FLAG, "--tag next");
   assert.ok(workspacePublishIndex > -1 && workspacePublishIndex < mainPublishIndex);
   // Publishing goes through the shared, derived-list script so this path can't
   // drift from the production release path (and can't re-introduce the hardcoded
@@ -97,11 +100,62 @@ test("build-native publishes MCP server workspace to npm before the main package
   assert.match(workspacePublish.run, /postpack-restore-workspace\.cjs/);
 
   const mainPublish = steps.find((entry) => entry.name === "Publish main package");
-  assert.ok(mainPublish, "workflow must publish the main package");
+  assert.equal(mainPublish.env.PUBLISH_TAG, "next");
   assert.match(mainPublish.run, /prepack-resolve-workspace\.cjs/);
   assert.match(mainPublish.run, /postpack-restore-workspace\.cjs/);
 
   assert.ok(smoke, "workflow must smoke-test the standalone MCP server package");
   assert.match(smoke.run, /npm install "@opengsd\/mcp-server@\$\{VERSION\}"/);
   assert.match(smoke.run, /gsd-mcp-server/);
+});
+
+test("build-native refuses a full stable release before any upload", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "native-tag-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const steps = publishJob.steps;
+  const detect = steps.find(s => s.id === "version-check");
+  assert.ok(steps.indexOf(detect) < steps.findIndex(s => s.name === "Publish platform packages"));
+  assert.ok(!detect.if && !detect["continue-on-error"]);
+  assert.equal(detect.env.PLATFORM_ONLY, "${{ inputs.platform_packages_only }}");
+  assert.equal(detect.env.PLATFORM_VERSION, "${{ inputs.platform_version }}");
+  for (const [version, only, accepted, root = version] of [
+    ["1.2.3-next.1", "false", false, "1.2.3"],
+    ["1.2.3", "false", false], ["1.2.3", "true", true], ["1.2.3-next.1", "false", true],
+  ]) {
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ version: root }));
+    const result = spawnSync("bash", ["-ec", detect.run], { cwd: dir,
+      encoding: "utf8",
+      env: { ...process.env, PLATFORM_VERSION: version, PLATFORM_ONLY: only, GITHUB_OUTPUT: join(dir, version) },
+    });
+    assert.equal(result.status, accepted ? 0 : 1);
+    if (!accepted) assert.match(result.stdout, /NPM Publish/);
+    else assert.ok(readFileSync(join(dir, version), "utf8").includes("tag_flag=--tag " + (only === "true" ? "latest" : "next")));
+  }
+});
+
+test("only NPM Publish can publish the main package under latest", () => {
+  const publishers = [];
+  for (const file of readdirSync(".github/workflows").filter(f => /\.ya?ml$/.test(f))) {
+    const { jobs } = YAML.parse(readFileSync(".github/workflows/" + file, "utf8"));
+    for (const [id, job] of Object.entries(jobs)) {
+      for (const step of job.steps ?? []) {
+        if (!/^\s*(?:node scripts\/publish-npm-package\.mjs \. |(?:npm|pnpm) publish\b)/m.test(step.run)) continue;
+        if (file === "build-native.yml" && step.env?.PUBLISH_TAG === "next" && step.run.includes('"${PUBLISH_TAG}"')) continue;
+        if (id === "prerelease-publish" && file === "npm-publish.yml") {
+          assert.match(step.env.CHANNEL, /channel == 'latest' && 'dev'/);
+          assert.ok(step.run.includes('"${CHANNEL}"'));
+          continue;
+        }
+        publishers.push([file, id]);
+      }
+    }
+  }
+  assert.deepEqual(publishers, [["npm-publish.yml", "prod-release"]]);
+});
+
+test("manual publication and weekly cleanup use protected environments", () => {
+  assert.equal(publishJob.environment, "npm-bootstrap");
+  const cleanup = YAML.parse(readFileSync(".github/workflows/cleanup-dev-versions.yml", "utf8")).jobs.cleanup;
+  assert.equal(cleanup.environment, "npm-cleanup");
+  assert.equal(cleanup.steps.at(-1).env.NODE_AUTH_TOKEN, "${{ secrets.NPM_CLEANUP_TOKEN }}");
 });

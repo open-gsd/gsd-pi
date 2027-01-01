@@ -38,8 +38,18 @@ on:
         options:
           - "2400000"
           - "7200000"
+      live_provider_check:
+        description: "Short paid provider check before latest (off requires a public reason)"
+        required: true
+        type: choice
+        default: required
+        options: [required, "off"]
+      live_provider_reason:
+        description: "Public reason for turning off the short check (one line, no secrets)"
+        type: string
+        default: ""
       run_live_tests:
-        description: "Opt in to paid live-provider release tests"
+        description: "Also run the longer paid OpenAI workflow before latest"
         required: false
         default: false
         type: boolean
@@ -85,8 +95,10 @@ jobs:
         GITHUB_REPO_NAME: ${{ github.repository }}
     outputs:
       version: ${{ steps.stamp.outputs.version }}
+      source_sha: ${{ steps.checkout.outputs.commit }}
     steps:
       - uses: actions/checkout@v7
+        id: checkout
         with:
           ref: ${{ github.event.inputs.channel == 'latest' && 'main' || github.event.inputs.ref || (github.event.inputs.channel == 'next' && 'next' || 'main') }}
           token: ${{ github.token }}
@@ -105,8 +117,6 @@ jobs:
           node-version: 24
           registry-url: https://registry.npmjs.org
           cache: pnpm
-        env:
-          NODE_AUTH_TOKEN: ${{ github.event.inputs.publish_auth == 'token' && secrets.NPM_TOKEN || '' }}
 
       - name: Validate production version before publishing @dev
         if: ${{ inputs.channel == 'latest' && inputs.production_version != '' }}
@@ -128,7 +138,7 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           if [ -z "${NODE_AUTH_TOKEN}" ]; then
-            echo "::error::publish_auth=token requires the NPM_TOKEN repository secret."
+            echo "::error::publish_auth=token requires NPM_TOKEN in the selected prerelease environment."
             exit 1
           fi
           npm whoami
@@ -181,6 +191,7 @@ jobs:
 
       - name: Publish @${{ github.event.inputs.channel == 'latest' && 'dev' || github.event.inputs.channel }}
         env:
+          NODE_AUTH_TOKEN: ${{ github.event.inputs.publish_auth == 'token' && secrets.NPM_TOKEN || '' }}
           CHANNEL: ${{ github.event.inputs.channel == 'latest' && 'dev' || github.event.inputs.channel }}
         run: |
           VERSION=$(node -e 'process.stdout.write(require("./package.json").version)')
@@ -245,18 +256,24 @@ jobs:
     needs: [prerelease-publish, prerelease-resume]
     if: ${{ always() && !cancelled() && (needs.prerelease-publish.result == 'success' || needs.prerelease-resume.result == 'success') }}
     outputs:
-      source_sha: ${{ needs.prerelease-resume.outputs.source_sha }}
+      source_sha: ${{ needs.prerelease-resume.outputs.source_sha || needs.prerelease-publish.outputs.source_sha }}
+      version: ${{ needs.prerelease-resume.outputs.version || needs.prerelease-publish.outputs.version }}
+      recovered_digest: ${{ steps.install.outputs.digest }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.inputs.channel == 'latest' && 'main' || github.event.inputs.ref || (github.event.inputs.channel == 'next' && 'next' || 'main') }}
 
-      - name: Require the recovered source to remain current
-        if: ${{ inputs.resume_prerelease_run }}
+      - name: Require main to match the published source
+        if: ${{ inputs.channel == 'latest' }}
         env:
-          RECOVERED_SOURCE: ${{ needs.prerelease-resume.outputs.source_sha }}
-        run: test "$(git rev-parse HEAD)" = "$RECOVERED_SOURCE"
+          PUBLISHED_SOURCE: ${{ needs.prerelease-resume.outputs.source_sha || needs.prerelease-publish.outputs.source_sha }}
+        run: |
+          if [ "$(git rev-parse HEAD)" != "$PUBLISHED_SOURCE" ]; then
+            echo "::error::main moved since the dev publish. Re-run NPM Publish from current main without resume_prerelease_run."
+            exit 1
+          fi
 
       - uses: actions/download-artifact@v8.0.2
         if: ${{ inputs.resume_prerelease_run }}
@@ -276,6 +293,7 @@ jobs:
           cache: pnpm
 
       - name: Install published @opengsd/gsd-pi@${{ github.event.inputs.channel == 'latest' && 'dev' || github.event.inputs.channel }} globally (with extended registry propagation retry)
+        id: install
         env:
           PUBLISH_VERSION: ${{ needs.prerelease-resume.outputs.version || needs.prerelease-publish.outputs.version }}
           CHANNEL: ${{ github.event.inputs.channel == 'latest' && 'dev' || github.event.inputs.channel }}
@@ -283,6 +301,7 @@ jobs:
         run: |
           if [ -n "$RESUME_RUN" ]; then
             (cd recovered-prerelease && sha512sum --check package.tgz.sha512)
+            echo "digest=$(cut -d ' ' -f1 recovered-prerelease/package.tgz.sha512)" >> "$GITHUB_OUTPUT"
             npm install -g ./recovered-prerelease/package.tgz --prefer-online
             exit 0
           fi
@@ -343,12 +362,80 @@ jobs:
           echo "::error::Recommended actions: (1) investigate the failing step above, (2) if the version exists on npm, deprecate it with 'npm deprecate @opengsd/gsd-pi@${PUBLISH_VERSION} \"broken ${CHANNEL} build; see Actions run\"', (3) cut a fix and re-run NPM Publish."
           exit 1
 
-  prod-release-plan:
-    name: Plan Production Release
+  live-provider-check:
+    name: Check live providers
     if: >-
       ${{ !cancelled() && !failure() && github.event.inputs.channel == 'latest' &&
       needs.prerelease-verify.result == 'success' }}
     needs: prerelease-verify
+    runs-on: ubuntu-latest
+    environment: live-providers
+    permissions:
+      contents: read
+    timeout-minutes: 20
+    steps:
+      - name: Require the check or log the exception
+        env:
+          MODE: ${{ inputs.live_provider_check }}
+          REASON: ${{ inputs.live_provider_reason }}
+        run: |
+          if [ "$MODE" = required ]; then exit 0; fi
+          if [ "$MODE" != off ] || [[ ! "$REASON" =~ [[:alnum:]] || "$REASON" =~ [[:cntrl:]] ]]; then
+            echo "::error::Choose required or supply a one-line public reason for off."
+            exit 1
+          fi
+          note="Live provider check off by $GITHUB_ACTOR at $(date -u +%FT%TZ) — $REASON"
+          echo "::warning::${note//%/%25}"
+          printf '    %s\n' "$note" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/checkout@v7
+        if: ${{ inputs.live_provider_check == 'required' }}
+        with:
+          ref: ${{ needs.prerelease-verify.outputs.source_sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        if: ${{ inputs.live_provider_check == 'required' }}
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Install the verified dev version and Claude Code
+        if: ${{ inputs.live_provider_check == 'required' }}
+        env:
+          VERSION: ${{ needs.prerelease-verify.outputs.version }}
+          DIGEST: ${{ needs.prerelease-verify.outputs.recovered_digest }}
+          RESUME: ${{ inputs.resume_prerelease_run }}
+        run: |
+          cd "$RUNNER_TEMP"
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-dev\.[a-f0-9]{7,40}$ ]]
+          for attempt in 1 2 3 4; do
+            if package=$(npm pack --fetch-retries=0 --ignore-scripts --silent "@opengsd/gsd-pi@$VERSION"); then break; fi
+            if [ "$attempt" = 4 ]; then echo "::error::Cannot download the verified dev package."; exit 1; fi
+            sleep $((attempt * 10))
+          done
+          if [ -n "$RESUME" ]; then
+            echo "$DIGEST  $package" | sha512sum --check -
+          fi
+          npm install --prefix candidate --ignore-scripts "./$package" @anthropic-ai/claude-code@latest
+
+      - name: Run the bounded provider tasks
+        if: ${{ inputs.live_provider_check == 'required' }}
+        env:
+          LIVE_TEST_ANTHROPIC_API_KEY: ${{ secrets.LIVE_TEST_ANTHROPIC_API_KEY }}
+          LIVE_TEST_OPENAI_API_KEY: ${{ secrets.LIVE_TEST_OPENAI_API_KEY }}
+        run: |
+          exec env -i PATH="$PATH" HOME="$HOME" \
+            GSD_SMOKE_BINARY="$RUNNER_TEMP/candidate/node_modules/.bin/gsd" \
+            CLAUDE_BINARY="$RUNNER_TEMP/candidate/node_modules/@anthropic-ai/claude-code-linux-x64/claude" \
+            node tests/live/provider-check.ts <<< "$LIVE_TEST_ANTHROPIC_API_KEY"$'\n'"$LIVE_TEST_OPENAI_API_KEY"
+
+  prod-release-plan:
+    name: Plan Production Release
+    if: >-
+      ${{ !cancelled() && !failure() && github.event.inputs.channel == 'latest' &&
+      needs.prerelease-verify.result == 'success' && needs.live-provider-check.result == 'success' }}
+    needs: [prerelease-verify, live-provider-check]
     runs-on: ubuntu-latest
     outputs:
       source_sha: ${{ steps.release.outputs.source_sha }}
@@ -359,11 +446,14 @@ jobs:
           ref: main
           fetch-depth: 0
 
-      - name: Require production to use the recovered source
-        if: ${{ inputs.resume_prerelease_run }}
+      - name: Require main to match the published source
         env:
-          RECOVERED_SOURCE: ${{ needs.prerelease-verify.outputs.source_sha }}
-        run: test "$(git rev-parse HEAD)" = "$RECOVERED_SOURCE"
+          PUBLISHED_SOURCE: ${{ needs.prerelease-verify.outputs.source_sha }}
+        run: |
+          if [ "$(git rev-parse HEAD)" != "$PUBLISHED_SOURCE" ]; then
+            echo "::error::main moved since the dev publish. Re-run NPM Publish from current main without resume_prerelease_run."
+            exit 1
+          fi
 
       - name: Generate changelog and determine version
         id: release
@@ -552,15 +642,6 @@ jobs:
 
       - uses: ./.github/actions/cache-nextjs
 
-      - name: Run live LLM tests (optional)
-        if: ${{ inputs.run_live_tests }}
-        continue-on-error: true
-        run: pnpm run test:live || echo "::warning::Live LLM tests failed - non-blocking, but worth investigating"
-        env:
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          GSD_LIVE_TESTS: "1"
-
       - name: Download release metadata
         uses: actions/download-artifact@v8.0.2
         with:
@@ -622,8 +703,7 @@ jobs:
       - name: Build release
         run: pnpm run build
 
-      # Blocking when opted in: this is the only check that runs a real agent
-      # through the built release, and it runs before anything is published.
+      # This longer opt-in workflow runs against the release build.
       - name: Run live workflow LLM tests (optional)
         if: ${{ inputs.run_live_tests }}
         run: |
@@ -695,7 +775,7 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           if [ -z "${NODE_AUTH_TOKEN}" ]; then
-            echo "::error::publish_auth=token requires the NPM_TOKEN repository secret."
+            echo "::error::publish_auth=token requires NPM_TOKEN in prod."
             exit 1
           fi
           npm whoami

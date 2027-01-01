@@ -11,6 +11,7 @@ permissions:
 jobs:
   cleanup:
     name: Remove stale -dev versions
+    environment: npm-cleanup
     runs-on: blacksmith-4vcpu-ubuntu-2404
     steps:
       - uses: actions/setup-node@v7
@@ -20,10 +21,14 @@ jobs:
 
       - name: Unpublish old dev versions
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_CLEANUP_TOKEN }}
         run: |
           set -euo pipefail
 
+          if [ -z "$NODE_AUTH_TOKEN" ]; then
+            echo "::warning::Dev cleanup skipped. Set NPM_CLEANUP_TOKEN in npm-cleanup to enable it."
+            exit 0
+          fi
           PACKAGE="@opengsd/gsd-pi"
           MAX_AGE_DAYS=30
           CUTOFF=$(date -u -d "-${MAX_AGE_DAYS} days" +%s 2>/dev/null || date -u -v-${MAX_AGE_DAYS}d +%s)

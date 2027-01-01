@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: "Publish platform packages to npm"
+        description: "Publish engines only for stable versions, or publish next"
         required: false
         default: "false"
         type: choice
@@ -131,6 +131,7 @@ jobs:
     # npm trusted publishing + provenance require GitHub-hosted runners (not Blacksmith).
     runs-on: ubuntu-latest
     name: Publish platform packages
+    environment: npm-bootstrap
 
     steps:
       - uses: actions/checkout@v7
@@ -197,19 +198,20 @@ jobs:
 
       - name: Detect prerelease version
         id: version-check
+        env:
+          PLATFORM_VERSION: ${{ inputs.platform_version }}
+          PLATFORM_ONLY: ${{ inputs.platform_packages_only }}
         run: |
-          VERSION="${{ github.event.inputs.platform_version || '' }}"
-          if [ -z "$VERSION" ]; then
-            VERSION=$(node -p "require('./package.json').version")
+          ROOT_VERSION=$(node -p "require('./package.json').version")
+          VERSION="${PLATFORM_VERSION:-$ROOT_VERSION}"
+          if [ "$PLATFORM_ONLY" != true ] && [[ "$ROOT_VERSION" != *-next.* || "$VERSION" != *-next.* ]]; then
+            echo "::error::Use NPM Publish with channel=latest for stable releases. For engine bootstrap set platform_packages_only=true."
+            exit 1
           fi
-          if echo "$VERSION" | grep -q '-next\.'; then
-            echo "is_prerelease=true" >> "$GITHUB_OUTPUT"
+          if [[ "$VERSION" == *-next.* ]]; then
             echo "tag_flag=--tag next" >> "$GITHUB_OUTPUT"
-            echo "Prerelease detected: ${VERSION} → publishing with --tag next"
           else
-            echo "is_prerelease=false" >> "$GITHUB_OUTPUT"
             echo "tag_flag=--tag latest" >> "$GITHUB_OUTPUT"
-            echo "Stable release: ${VERSION} → publishing with --tag latest"
           fi
 
       - name: Require token auth for packages not on npm yet
@@ -245,8 +247,8 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           if [ -z "${NODE_AUTH_TOKEN}" ]; then
-            echo "::error::publish_auth=token requires the NPM_TOKEN repository secret."
-            echo "::error::Create an npm automation token with publish access to @opengsd, add it as NPM_TOKEN, then re-run."
+            echo "::error::publish_auth=token requires NPM_TOKEN in the protected npm-bootstrap environment."
+            echo "::error::Create an npm automation token with publish access to @opengsd, add it to npm-bootstrap as NPM_TOKEN, then re-run."
             exit 1
           fi
           npm whoami
@@ -259,8 +261,10 @@ jobs:
         run: bash scripts/publish-engine-packages.sh
 
       - name: Verify platform packages are published
+        env:
+          PLATFORM_VERSION: ${{ inputs.platform_version }}
         run: |
-          VERSION="${{ github.event.inputs.platform_version || '' }}"
+          VERSION="$PLATFORM_VERSION"
           if [ -z "$VERSION" ]; then
             VERSION=$(node -p "require('./package.json').version")
           fi
@@ -331,7 +335,7 @@ jobs:
         if: github.event_name != 'workflow_dispatch' || github.event.inputs.platform_packages_only != 'true'
         env:
           NODE_AUTH_TOKEN: ${{ github.event.inputs.publish_auth == 'token' && secrets.NPM_TOKEN || '' }}
-          TAG_FLAG: ${{ steps.version-check.outputs.tag_flag }}
+          TAG_FLAG: --tag next
         run: |
           node scripts/prepack-resolve-workspace.cjs
           trap 'node scripts/postpack-restore-workspace.cjs' EXIT
@@ -341,7 +345,7 @@ jobs:
         if: github.event_name != 'workflow_dispatch' || github.event.inputs.platform_packages_only != 'true'
         env:
           NODE_AUTH_TOKEN: ${{ github.event.inputs.publish_auth == 'token' && secrets.NPM_TOKEN || '' }}
-          PUBLISH_TAG: ${{ steps.version-check.outputs.is_prerelease == 'true' && 'next' || 'latest' }}
+          PUBLISH_TAG: next
         run: |
           VERSION=$(node -p "require('./package.json').version")
           trap 'node scripts/postpack-restore-workspace.cjs' EXIT
@@ -425,24 +429,4 @@ jobs:
             DELAY=$((DELAY * 2))
           done
           echo "::error::Smoke test failed — @opengsd/mcp-server@${VERSION} not installable"
-          exit 1
-
-      - name: Verify dist-tag after publish
-        if: (github.event_name != 'workflow_dispatch' || github.event.inputs.platform_packages_only != 'true') && steps.version-check.outputs.is_prerelease == 'false'
-        run: |
-          VERSION=$(node -p "require('./package.json').version")
-          echo "Verifying npm dist-tag 'latest' points to ${VERSION}..."
-          DELAY=5
-          for attempt in $(seq 1 6); do
-            LATEST=$(npm view @opengsd/gsd-pi dist-tags.latest 2>/dev/null || echo "")
-            if [ "${LATEST}" = "${VERSION}" ]; then
-              echo "  ✓ npm dist-tags.latest = ${VERSION}"
-              exit 0
-            fi
-            echo "  Attempt ${attempt}/6: latest=${LATEST}, expected=${VERSION}, retrying in ${DELAY}s..."
-            sleep "$DELAY"
-            DELAY=$((DELAY * 2))
-            if [ "$DELAY" -gt 30 ]; then DELAY=30; fi
-          done
-          echo "::error::dist-tags.latest is '${LATEST}' but expected '${VERSION}' — run: npm dist-tag add @opengsd/gsd-pi@${VERSION} latest"
           exit 1
