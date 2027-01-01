@@ -1,6 +1,7 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import type { BgProcess } from "../types.ts";
+import { pendingAlerts, setPendingAlerts } from "../process-manager.ts";
 import { analyzeLine, generateDigest, getHighlights } from "../output-formatter.ts";
 import { transitionToReady, probePort } from "../readiness-detector.ts";
 
@@ -79,6 +80,17 @@ describe("bg-shell output-formatter", () => {
     analyzeLine(bg, "Error: fatal crash", "stderr");
     assert.equal(bg.status, "error");
     assert.ok(bg.recentErrors.length > 0);
+  });
+
+  test("a colored line from a healthy server keeps it ready without an alert", (t) => {
+    const alerts = [...pendingAlerts];
+    t.after(() => setPendingAlerts(alerts));
+    const esc = String.fromCharCode(27);
+    const bg = makeBg({ status: "ready" });
+    analyzeLine(bg, `${esc}[33merror overlay enabled${esc}[0m`, "stdout");
+    assert.equal(bg.status, "ready");
+    assert.deepEqual(bg.recentErrors, []);
+    assert.deepEqual(pendingAlerts, alerts);
   });
 
   test("generateDigest summarizes new output without mutating counters by default", () => {
