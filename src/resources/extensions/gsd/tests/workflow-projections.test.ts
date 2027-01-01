@@ -14,6 +14,7 @@ import { deriveState, invalidateStateCache } from '../state.ts';
 import { readCompatMarker } from '../compat/compat-marker.ts';
 import { clearParseCache } from '../files.ts';
 import { renderAllFromDb, stripProjectionStamp } from '../markdown-renderer.ts';
+import { approvedProject } from './helpers/approved-project.ts';
 
 // ─── Test fixtures ────────────────────────────────────────────────────────
 
@@ -474,6 +475,7 @@ for (const layout of ['real', 'symlinked', 'worktree'] as const) {
       mkdirSync(external, { recursive: true });
       mkdirSync(project, { recursive: true });
       symlinkSync(external, gsdDir, 'junction');
+      approvedProject(project);
     } else {
       mkdirSync(gsdDir, { recursive: true });
     }

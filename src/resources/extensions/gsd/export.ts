@@ -2,7 +2,7 @@
 // Generate shareable reports of milestone work in JSON or markdown format.
 
 import type { ExtensionCommandContext } from "@gsd/pi-coding-agent";
-import { mkdirSync } from "node:fs";
+import { lstatSync, mkdirSync } from "node:fs";
 import { join, basename } from "node:path";
 import { execFile } from "node:child_process";
 import {
@@ -11,6 +11,8 @@ import {
 } from "./metrics.js";
 import type { UnitMetrics } from "./metrics.js";
 import { gsdRoot } from "./paths.js";
+import { isStrictlyBelow } from "./safe-path.js";
+import { stateName } from "./state-name.js";
 import { formatDuration, fileLink } from "../shared/format-utils.js";
 import { getErrorMessage } from "./error-utils.js";
 import { isDbAvailable } from "./gsd-db.js";
@@ -95,10 +97,12 @@ function formatMemoryLines(memories: MemoryInfo): string[] {
 
 /**
  * Open a file in the user's default browser.
- * Uses platform-specific commands: `open` (macOS), `xdg-open` (Linux), `start` (Windows).
- * Non-blocking, non-fatal — failures are silently ignored.
+ * Uses platform-specific commands: `open` (macOS), `xdg-open` (Linux), PowerShell `Start-Process` (Windows).
+ * Non-blocking, non-fatal — failures are silently ignored. Opens only a regular file below
+ * `stateRoot`, the state folder of the project: a link or another place opens nothing.
  */
-export function openInBrowser(filePath: string): void {
+export function openInBrowser(filePath: string, stateRoot: string): void {
+  if (!lstatSync(filePath, { throwIfNoEntry: false })?.isFile() || !isStrictlyBelow(stateRoot, filePath, "read")) return;
   if (process.platform === "win32") {
     // PowerShell gets the path as a value in the environment, never as text of the command.
     execFile(
@@ -235,7 +239,7 @@ export async function handleExport(args: string, ctx: ExtensionCommandContext, b
               "All milestones already have report snapshots. Opening reports index in browser...",
               "info",
             );
-            openInBrowser(indexPath);
+            openInBrowser(indexPath, gsdRoot(basePath));
             return;
           }
           ctx.ui.notify(
@@ -245,6 +249,8 @@ export async function handleExport(args: string, ctx: ExtensionCommandContext, b
           return;
         }
 
+        // Before the first file: a refused name leaves nothing behind.
+        for (const { id } of targets) stateName(id);
         const html = generateHtmlReport(data, htmlOpts);
         const paths: string[] = [];
 
@@ -286,7 +292,7 @@ export async function handleExport(args: string, ctx: ExtensionCommandContext, b
           `Generated ${paths.length} report snapshot${paths.length !== 1 ? "s" : ""}:\n${paths.map(p => `  ${p}`).join("\n")}\nOpening reports index in browser...`,
           "success",
         );
-        openInBrowser(indexPath);
+        openInBrowser(indexPath, gsdRoot(basePath));
       } else {
         // Single report for the active milestone (existing behavior)
         const doneSlices = data.milestones.reduce((s, m) => s + m.slices.filter(sl => sl.done).length, 0);
@@ -313,7 +319,7 @@ export async function handleExport(args: string, ctx: ExtensionCommandContext, b
           `HTML report saved: .gsd/reports/${bn(outPath)}\nOpening in browser...`,
           "success",
         );
-        openInBrowser(outPath);
+        openInBrowser(outPath, gsdRoot(basePath));
       }
     } catch (err) {
       ctx.ui.notify(

@@ -2,6 +2,7 @@
 export type DoctorSeverity = "info" | "warning" | "error";
 export type DoctorIssueCode =
   | "invalid_preferences"
+  | "state_folder_not_usable"
   | "missing_roadmap"
   | "planning_blocked"
   | "missing_tasks_dir"
@@ -61,6 +62,7 @@ export type DoctorIssueCode =
   | "circular_slice_dependency"
   | "orphaned_slice_directory"
   | "missing_slice_dir"
+  | "unusable_name"
   | "duplicate_task_id"
   | "task_file_not_in_plan"
   | "stale_replan_file"

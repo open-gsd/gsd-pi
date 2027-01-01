@@ -153,9 +153,17 @@ describe("parallel-worker-lock-contention (#2184)", () => {
   });
 
   // ─── Bug 3: syncProjectRootToWorktree skips same-path symlinks ───────────
-  test("Bug 3: syncProjectRootToWorktree skips when .gsd resolves to same path (symlink)", () => {
+  test("Bug 3: syncProjectRootToWorktree skips when .gsd resolves to same path (symlink)", (t) => {
     const base = mkdtempSync(join(tmpdir(), "gsd-symlink-sync-"));
-    const externalGsd = join(base, "external-gsd");
+    const externalGsd = join(base, "projects", "external-gsd");
+    const saved = { GSD_STATE_DIR: process.env.GSD_STATE_DIR, GSD_PROJECT_ID: process.env.GSD_PROJECT_ID };
+    Object.assign(process.env, { GSD_STATE_DIR: base, GSD_PROJECT_ID: "external-gsd" });
+    t.after(() => {
+      for (const [name, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    });
     const projectRoot = join(base, "project");
     const worktreePath = join(base, "worktree");
 

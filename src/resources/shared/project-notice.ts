@@ -4,7 +4,7 @@ import { relative } from 'node:path'
 import { withFreshGsdRoot } from '../extensions/gsd/paths.js'
 import { plainText } from './plain-text.js'
 import { INHERITED_NO, isProjectTrusted, projectRefusal, projectTrust, projectTrustRoot, type ProjectTrust } from './project-trust.js'
-import { projectMcpFiles, protectedProjectFiles } from './project-trust-files.js'
+import { isLinkedState, projectMcpFiles, protectedProjectFiles } from './project-trust-files.js'
 
 /**
  * `used`: a request with this model was made. `selected`: no request yet.
@@ -96,6 +96,7 @@ export function skippedProjectFiles(folder: string, settingsFolder = folder): Sk
   // Without an answer, MCP servers still ask one by one. Only a no skips them.
   const servers = projectRefusal(folder) ? projectMcpFiles(folder).map((name) => `MCP servers in ${name}`) : []
   const files = [...new Set([...settings, ...protectedProjectFiles(folder), ...servers])]
+    .filter((name) => !isLinkedState(name)) // The session itself tells about it, see `projectStateProblem`.
   return files.length > 0 ? { files, trust } : undefined
 }
 

@@ -21,7 +21,7 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { gsdRoot } from "./paths.js";
-import { isSamePath, isStrictlyBelow } from "./safe-path.js";
+import { isSamePath, isStrictlyBelow, StatePathError } from "./safe-path.js";
 import { loadJsonFileOrNull, writeJsonFileAtomic } from "./json-persistence.js";
 import { dropPendingCommands, enqueueCommand, takeNextCommand } from "./db/command-queue.js";
 import { getDbOrNull } from "./gsd-db.js";
@@ -130,7 +130,12 @@ export function writeSessionStatus(basePath: string, status: SessionStatus): voi
   ensureParallelDir(basePath);
   const path = sessionFilePath(basePath, status.milestoneId, STATUS_SUFFIX);
   if (!path) return;
-  writeJsonFileAtomic(path, status);
+  try {
+    writeJsonFileAtomic(path, status);
+  } catch (error) {
+    if (!(error instanceof StatePathError)) throw error;
+    tellOnce(basePath, status.milestoneId, error.message);
+  }
 }
 
 /** Read a specific milestone's session status. */

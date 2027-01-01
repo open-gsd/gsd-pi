@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, readFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { parse as parseYaml } from "yaml";
 
+import { canonicalPath, statePath, StatePathError } from "../../safe-path.js";
 import { handleQuick } from "../../quick.js";
 import { showDiscuss, showHeadlessMilestoneCreation, showQueue } from "../../guided-flow.js";
 import { handleStart, handleTemplates, dispatchMarkdownPhasePlugin } from "../../commands-workflow-templates.js";
@@ -696,25 +697,41 @@ export async function handleWorkflowCommand(trimmed: string, ctx: ExtensionComma
     const args = trimmed.replace(/^new-milestone\s*/, "").trim();
     const words = args.split(/\s+/);
     const hashIndex = words.indexOf("--headless-context-sha256");
-    let verified: { path: string; bytes: Buffer } | undefined;
+    let verified: { root: string; bytes: Buffer } | undefined;
     if (hashIndex !== -1) {
       const { createHash } = await import("node:crypto");
       // The parent writes in the launch folder, including in a subfolder or worktree.
-      const headlessContextPath = join(currentDirectoryRoot(), ".gsd", "runtime", "headless-context.md");
+      let root: string;
+      let headlessContextPath: string;
+      try {
+        root = canonicalPath(join(currentDirectoryRoot(), ".gsd"));
+        headlessContextPath = statePath(root, "file", "runtime", "headless-context.md");
+      } catch (error) {
+        ctx.ui.notify((error as Error).message, "error");
+        return true;
+      }
       let brief: Buffer | undefined;
       try { brief = readFileSync(headlessContextPath); } catch { /* Report a missing brief below. */ }
       if (!brief || createHash("sha256").update(brief).digest("hex") !== words[hashIndex + 1]) {
         ctx.ui.notify("The brief of this run is missing or was changed. Start `gsd headless new-milestone` again.", "error");
         return true;
       }
-      verified = { path: headlessContextPath, bytes: brief };
+      verified = { root, bytes: brief };
     }
     if (words.includes("--deep")) {
       setPlanningDepth(basePath, "deep");
       ctx.ui.notify("Deep planning mode enabled (.gsd/PREFERENCES.md updated).", "info");
     }
     if (verified) {
-      try { unlinkSync(verified.path); } catch { /* non-fatal */ }
+      try {
+        unlinkSync(statePath(verified.root, "entry", "runtime", "headless-context.md"));
+      } catch (error) {
+        if (error instanceof StatePathError) {
+          ctx.ui.notify(error.message, "error");
+          return true;
+        }
+        // Ordinary cleanup failures are non-fatal.
+      }
       const headlessChainAuto = words.includes(HEADLESS_CHAIN_AUTO_FLAG);
       await showHeadlessMilestoneCreation(ctx, pi, basePath, verified.bytes.toString("utf8"), {
         startAutoAfterReady: !headlessChainAuto,

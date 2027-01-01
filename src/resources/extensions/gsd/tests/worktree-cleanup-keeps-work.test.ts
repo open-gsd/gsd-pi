@@ -37,6 +37,7 @@ import { type EnterResult, WorktreeLifecycle, type WorktreeLifecycleDeps } from 
 import { createWorktree, pruneEphemeralGhostWorktreeDirectories } from "../worktree-manager.ts";
 import { createWorktreeSafetyModule } from "../worktree-safety.ts";
 import { WorktreeStateProjection } from "../worktree-state-projection.ts";
+import { approvedProject } from "./helpers/approved-project.ts";
 
 const LINK = process.platform === "win32" ? "junction" : "dir";
 const CAGE_PREFIX = "gsd-worktree-cleanup-";
@@ -1218,6 +1219,7 @@ test("clean-up works when .gsd as a whole is a link", async (t) => {
   closeDatabase();
   renameSync(join(base, ".gsd"), join(cage, "state"));
   link(project, join(cage, "state"), join(base, ".gsd"));
+  approvedProject(base);
   openDatabase(join(base, ".gsd", "gsd.db"));
   addCompleted("M004", "M005");
   addWorktree(project, join(base, ".gsd", "worktrees", "M004"), "M004");

@@ -31,6 +31,7 @@ import {
   removeWorktree,
   removeWorktreeDetailed,
 } from "../worktree-manager.ts";
+import { approvedProject } from "./helpers/approved-project.ts";
 
 const CAGE_PREFIX = "gsd-worktree-cage-";
 const WORKING_NAMES = [
@@ -260,6 +261,7 @@ test("creation and removal work when .gsd as a whole is a link", (t) => {
   const state = join(cage, "state");
   renameSync(join(base, ".gsd"), state);
   linkFolder(fixture, state, join(base, ".gsd"));
+  approvedProject(base);
   for (const name of ["M004", "M005"]) {
     git(base, ["worktree", "add", "-b", `milestone/${name}`, join(base, ".gsd", "worktrees", name)]);
   }
@@ -801,6 +803,7 @@ test("a restart uses a slice worktree with relative Git paths again when .gsd is
   const state = join(cage, "state");
   renameSync(join(base, ".gsd"), state);
   linkFolder(fixture, state, join(base, ".gsd"));
+  approvedProject(base);
   git(base, ["config", "worktree.useRelativePaths", "true"]);
   const wtPath = join(base, ".gsd", "worktrees", "M001-S01");
   git(base, ["worktree", "add", "-b", "slice/M001/S01", join(state, "worktrees", "M001-S01")]);

@@ -30,6 +30,7 @@ interface GsdMcpBridge {
   loadWriteGateSnapshot: (...args: any[]) => any;
   shouldBlockPendingGateInSnapshot: (...args: any[]) => any;
   shouldBlockQueueExecutionInSnapshot: (...args: any[]) => any;
+  projectStateProblem?: (projectDir: string) => string | undefined;
   ensureDbOpen: (...args: any[]) => any;
   openExistingWorkflowDatabase: (projectDir: string) => WorkflowDatabaseOpenResult;
   _getAdapter: (...args: any[]) => any;
@@ -678,6 +679,30 @@ export function validateProjectDir(projectDir: string, env: NodeJS.ProcessEnv = 
   );
 }
 
+// `projectStateProblem` of the extension, once it is loaded. Without the extension nothing can check.
+let stateProblemOf: GsdMcpBridge["projectStateProblem"];
+
+async function loadStateCheck(): Promise<void> {
+  try {
+    stateProblemOf ??= (await importBridgeModule()).projectStateProblem;
+  } catch {
+    // Only the readers work without the extension.
+  }
+}
+
+function assertUsableState(projectDir: string): void {
+  const problem = stateProblemOf?.(projectDir);
+  if (problem) throw new Error(problem);
+}
+
+/** As `validateProjectDir`, for a tool that uses the `.gsd` of the project: refuses one that GSD may not use. */
+export async function validateStateDir(projectDir: string): Promise<string> {
+  const dir = validateProjectDir(projectDir);
+  if (hasWorkflowToolBridgeConfiguration()) await loadStateCheck();
+  assertUsableState(dir);
+  return dir;
+}
+
 function safeRealpath(path: string): string {
   try {
     return realpathSync(path);
@@ -841,6 +866,7 @@ function parseWorkflowArgs<T extends { projectDir?: string }>(
   }
 
   const projectRoot = validateProjectDir(projectRootCandidate);
+  assertUsableState(projectRoot);
 
   // Step 2: if this tool call is scoped to a milestone that has an active
   // auto-worktree, re-route writes to the worktree's .gsd rather than the
@@ -3293,6 +3319,7 @@ function wrapServerWithErrorHandler(realServer: McpToolServer): McpToolServer {
         try {
           // A mutation is checked against the revision that this MCP session last read.
           const { runInToolSession } = await getWorkflowToolExecutors();
+          await loadStateCheck();
           return await runInToolSession(`mcp:${extra?.sessionId ?? "default"}`, () => handler(args, extra));
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);

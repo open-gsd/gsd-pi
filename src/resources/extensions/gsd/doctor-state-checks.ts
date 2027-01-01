@@ -1,11 +1,12 @@
 import { existsSync, mkdirSync, lstatSync, readdirSync, rmSync } from "node:fs";
-import { join, relative } from "node:path";
+import { join, relative, sep } from "node:path";
 
 import { loadFile, parseSummary, parseTaskPlanMustHaves, countMustHavesMentionedInSummary } from "./files.js";
-import { getActiveRequirements, getMilestone, getPlanMilestoneRecoveryBlock } from "./gsd-db.js";
+import { getActiveRequirements, getAllMilestones, getMilestone, getMilestoneSlices, getSliceTasks, getPlanMilestoneRecoveryBlock } from "./gsd-db.js";
 import { readMilestone, readMilestoneSlices, readSliceTasks } from "./db/lifecycle-read.js";
 import { readMilestoneCompletionProjection } from "./milestone-summary-projection.js";
-import { resolveMilestoneFile, resolveMilestonePath, resolveSliceFile, resolveSlicePath, resolveTaskFile, resolveTasksDir, legacyMilestonesDir, relMilestoneFile, relSliceFile, relTaskFile, relSlicePath, relGsdRootFile, relMilestonePath } from "./paths.js";
+import { statePath, StatePathError } from "./safe-path.js";
+import { gsdProjectionRoot, resolveMilestoneFile, resolveMilestonePath, resolveSliceFile, resolveSlicePath, resolveTaskFile, resolveTasksDir, legacyMilestonesDir, relMilestoneFile, relSliceFile, relTaskFile, relSlicePath, relGsdRootFile, relMilestonePath } from "./paths.js";
 import { findMilestoneIds } from "./milestone-ids.js";
 import { deriveState } from "./state.js";
 import { isSkippedForDispatch, toStatus } from "./status-guards.js";
@@ -13,6 +14,7 @@ import { isSkippedForDispatch, toStatus } from "./status-guards.js";
 import type { DoctorIssue, DoctorIssueCode } from "./doctor-types.js";
 import type { Requirement, RoadmapSliceEntry } from "./types.js";
 import { runProviderChecksAsync } from "./doctor-providers.js";
+import { stateNameProblem } from "./state-name.js";
 import { validateTitle } from "./validation.js";
 
 function matchesScope(unitId: string, scope?: string): boolean {
@@ -84,6 +86,29 @@ function detectCircularDependencies(slices: RoadmapSliceEntry[]): string[][] {
   return cycles;
 }
 
+/**
+ * Reports each milestone, slice and task of the database whose id cannot name a file, also when
+ * there is no file for it. With a `scope`, only the rows in it and above it.
+ */
+export function checkStateNames(issues: DoctorIssue[], scope?: string): void {
+  const check = (id: string, kind: "milestone" | "slice" | "task", unitId: string) => {
+    const message = stateNameProblem(id);
+    if (!message || !(matchesScope(unitId, scope) || scope?.startsWith(`${unitId}/`))) return;
+    issues.push({ severity: "error", code: "unusable_name", scope: kind, unitId, message, fixable: false });
+  };
+  try {
+    for (const milestone of getAllMilestones()) {
+      check(milestone.id, "milestone", milestone.id);
+      for (const slice of getMilestoneSlices(milestone.id)) {
+        check(slice.id, "slice", `${milestone.id}/${slice.id}`);
+        for (const task of getSliceTasks(milestone.id, slice.id)) check(task.id, "task", `${milestone.id}/${slice.id}/${task.id}`);
+      }
+    }
+  } catch {
+    // The checks of the database report one that cannot be read.
+  }
+}
+
 export async function checkGsdStateHealth(
   basePath: string,
   issues: DoctorIssue[],
@@ -95,6 +120,23 @@ export async function checkGsdStateHealth(
   },
 ): Promise<void> {
   const { fix, shouldFix, scope } = options;
+  const root = gsdProjectionRoot(basePath);
+  function checkedPath(path: string, kind: "directory" | "entry"): string | undefined {
+    const file = relative(root, path);
+    try {
+      return statePath(root, kind, ...file.split(sep));
+    } catch (error) {
+      if (!(error instanceof StatePathError)) throw error;
+      if (!issues.some(issue => issue.message === error.message)) {
+        issues.push({
+          severity: "error", code: "unsupported_projection_root_node", scope: "project",
+          unitId: "project", message: error.message, file: join(".gsd", file), fixable: false,
+        });
+      }
+      return undefined;
+    }
+  }
+
   issues.push(...auditRequirements(getActiveRequirements()));
 
   const state = await deriveState(basePath);
@@ -142,6 +184,7 @@ export async function checkGsdStateHealth(
 
   for (const milestone of milestoneEntries) {
     const milestoneId = milestone.id;
+    if (stateNameProblem(milestoneId)) continue; // see `checkStateNames`
     const milestonePath = resolveMilestonePath(basePath, milestoneId);
 
     // Validate milestone title for delimiter characters that break state documents.
@@ -295,6 +338,7 @@ export async function checkGsdStateHealth(
     for (const slice of roadmap.slices) {
       const unitId = `${milestoneId}/${slice.id}`;
       if (scope && !matchesScope(unitId, scope) && scope !== milestoneId) continue;
+      if (stateNameProblem(slice.id)) continue;
 
       // Validate slice title for delimiter characters.
       const sliceTitleIssue = validateTitle(slice.title);
@@ -345,7 +389,8 @@ export async function checkGsdStateHealth(
           fixable: true,
         });
         if (fix) {
-          const absoluteSliceDir = join(milestonePath, "slices", slice.id);
+          const absoluteSliceDir = checkedPath(join(milestonePath, "slices", slice.id), "directory");
+          if (!absoluteSliceDir) continue;
           mkdirSync(absoluteSliceDir, { recursive: true });
           fixesApplied.push(`created ${absoluteSliceDir}`);
         }
@@ -361,7 +406,7 @@ export async function checkGsdStateHealth(
       // ── Leftover T##-REOPEN.json from a build that kept the reopen reason in a file ──
       // The reopen reason is the task.reopened DB event; this file is never read.
       for (const dir of new Set([tasksDir, slicePath])) {
-        if (!dir) continue;
+        if (!dir || !checkedPath(dir, "directory")) continue;
         let names: string[] = [];
         try { names = readdirSync(dir); } catch { /* non-fatal */ }
         for (const f of names) {
@@ -375,7 +420,9 @@ export async function checkGsdStateHealth(
             message: `Task ${unitId}/${diskTaskId} has a leftover ${f} from an older build — the reopen reason is a database row now and this file is not read`,
             file: relReopenPath, fixable: true });
           if (shouldFix("orphan_reopen_reason_file")) {
-            rmSync(reopenPath, { force: true });
+            const file = checkedPath(reopenPath, "entry");
+            if (!file) continue;
+            rmSync(file, { force: true });
             fixesApplied.push(`removed leftover ${f} for ${unitId}/${diskTaskId}`);
           }
         }
@@ -398,8 +445,10 @@ export async function checkGsdStateHealth(
           fixable: true,
         });
         if (fix) {
-          mkdirSync(join(slicePath, "tasks"), { recursive: true });
-          fixesApplied.push(`created ${join(slicePath, "tasks")}`);
+          const tasks = checkedPath(join(slicePath, "tasks"), "directory");
+          if (!tasks) continue;
+          mkdirSync(tasks, { recursive: true });
+          fixesApplied.push(`created ${tasks}`);
         }
       }
 

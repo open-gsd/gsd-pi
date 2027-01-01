@@ -37,6 +37,7 @@ import {
 } from "../session-status-io.ts";
 import { resetSliceOrchestrator, startSliceParallel, stopSliceParallel } from "../slice-parallel-orchestrator.ts";
 import { _resetLogs, peekLogs } from "../workflow-logger.ts";
+import { approvedProject } from "./helpers/approved-project.ts";
 
 const CAGE_PREFIX = "gsd-parallel-status-";
 
@@ -233,6 +234,7 @@ test("a linked .gsd folder still keeps status files", (t) => {
   const state = join(beside, "state");
   mkdirSync(state, { recursive: true });
   linkFolder(fixture, state, join(base, ".gsd"));
+  approvedProject(base);
 
   writeSessionStatus(base, liveStatus("M001"));
   const written = resolvedOrSelf(join(base, ".gsd", "parallel", "M001.status.json"));
@@ -275,6 +277,7 @@ test("a linked state folder still writes, takes a signal and removes the record"
   const state = join(beside, "state");
   mkdirSync(state, { recursive: true });
   linkFolder(fixture, state, join(base, ".gsd"));
+  approvedProject(base);
 
   openDatabase(join(base, ".gsd", "gsd.db"));
   writeSessionStatus(base, liveStatus("M001"));
@@ -1126,3 +1129,18 @@ for (const phase of ["restore", "refresh"]) {
     assert.ok(pidAlive(child.pid!));
   });
 }
+
+test("a refused status write warns once and leaves the session running", (t) => {
+  const fixture = makeFixture(t);
+  const dir = join(fixture.base, ".gsd", "parallel");
+  const target = join(dir, "other");
+  mkdirSync(target, { recursive: true });
+  linkFolder(fixture, target, join(dir, "M001.status.json"));
+  _resetLogs();
+  t.after(_resetLogs);
+  for (let i = 0; i < 2; i++) {
+    assert.doesNotThrow(() => writeSessionStatus(fixture.base, status("M001")), "keep the session running");
+  }
+  assert.equal(peekLogs().filter(entry => entry.message.includes(".gsd/parallel/M001.status.json")).length, 1, "warn once for this entry");
+  assert.deepEqual(readdirSync(target), []);
+});

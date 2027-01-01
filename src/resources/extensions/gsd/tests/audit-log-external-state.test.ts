@@ -2,9 +2,9 @@
 // state directory under external state, not in a shared
 // $GSD_STATE_DIR/projects/.gsd/ directory.
 
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -33,6 +33,20 @@ interface ExternalStateFixture {
   projectState: string;
 }
 
+/** The folder for the state of all projects, which GSD uses during the test. */
+function makeStateProjects(t: TestContext): string {
+  const stateDir = realpathSync(mkdtempSync(join(tmpdir(), "gsd-2831-state-")));
+  const saved = process.env.GSD_STATE_DIR;
+  process.env.GSD_STATE_DIR = stateDir;
+  t.after(() => {
+    if (saved === undefined) delete process.env.GSD_STATE_DIR;
+    else process.env.GSD_STATE_DIR = saved;
+    closeDatabase();
+    rmSync(stateDir, { recursive: true, force: true });
+  });
+  return join(stateDir, "projects");
+}
+
 /** Symlink errors that mean "this platform cannot take this fixture", not a bug. */
 const SYMLINK_UNSUPPORTED = new Set(["EPERM", "EACCES", "ENOTSUP", "EOPNOTSUPP", "ENOSYS"]);
 
@@ -47,6 +61,7 @@ function makeExternalStateProject(stateProjects: string, hash: string): External
   const base = realpathSync(mkdtempSync(join(tmpdir(), "gsd-2831-proj-")));
   const projectState = join(stateProjects, hash);
   mkdirSync(projectState, { recursive: true });
+  writeFileSync(join(projectState, "repo-meta.json"), JSON.stringify({ version: 1, hash, gitRoot: base, remoteUrl: "", createdAt: "" }));
   try {
     symlinkSync(projectState, join(base, ".gsd"), "dir");
   } catch (err) {
@@ -70,7 +85,7 @@ function readJsonl(path: string): Array<Record<string, unknown>> {
 }
 
 test("resolveWorkflowDatabaseLocation derives projectRoot from the path contract (#2831)", (t) => {
-  const stateProjects = realpathSync(mkdtempSync(join(tmpdir(), "gsd-2831-state-")));
+  const stateProjects = makeStateProjects(t);
   t.after(() => rmSync(stateProjects, { recursive: true, force: true }));
   const fixture = makeExternalStateProject(stateProjects, "abc123hash");
   if (!fixture) return t.skip("directory symlinks unavailable on this platform");
@@ -96,7 +111,7 @@ test("resolveWorkflowDatabaseLocation derives projectRoot from the path contract
 });
 
 test("workflow database open wires audit logs to the project's own state dir (#2831)", (t) => {
-  const stateProjects = realpathSync(mkdtempSync(join(tmpdir(), "gsd-2831-state-")));
+  const stateProjects = makeStateProjects(t);
   const fixture = makeExternalStateProject(stateProjects, "abc123hash");
   if (!fixture) {
     rmSync(stateProjects, { recursive: true, force: true });
@@ -151,7 +166,7 @@ test("workflow database open wires audit logs to the project's own state dir (#2
 });
 
 test("two external-state projects sharing one state parent keep separate audit logs (#2831)", (t) => {
-  const stateProjects = realpathSync(mkdtempSync(join(tmpdir(), "gsd-2831-state-")));
+  const stateProjects = makeStateProjects(t);
   const projectA = makeExternalStateProject(stateProjects, "hash-a");
   const projectB = makeExternalStateProject(stateProjects, "hash-b");
   if (!projectA || !projectB) {

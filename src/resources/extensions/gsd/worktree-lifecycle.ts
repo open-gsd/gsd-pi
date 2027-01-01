@@ -29,6 +29,7 @@ import { claimMilestoneLeaseReclaimingDeadHolder } from "./auto/milestone-lease-
 import { debugLog } from "./debug-logger.js";
 import { logWarning } from "./workflow-logger.js";
 import { emitJournalEvent } from "./journal.js";
+import { pausedFolder, type PausedFolder, type PausedSessionMetadata } from "./interrupted-session.js";
 import { emitWorktreeCreated, emitWorktreeMerged } from "./worktree-telemetry.js";
 import {
   resolveWorktreeProjectRoot,
@@ -1015,45 +1016,6 @@ export function _enterMilestoneCore(
       ? "stale-worktree-registration"
       : "creation-failed";
     return { ok: false, reason, cause: err };
-  }
-}
-
-/**
- * Resolve the basePath to adopt on resume from a paused session.
- *
- * Returns `persistedWorktreePath` when the path is non-null and still points
- * at a git worktree; otherwise falls back to `base`. Used by
- * `WorktreeLifecycle.resumeFromPausedSession` (#5621). Exported as a pure
- * function so unit tests can exercise the path-resolution logic without
- * constructing a `WorktreeLifecycle` instance.
- *
- * The optional `pathExists` parameter exists only for tests that need to
- * substitute a stub for `existsSync`.
- */
-export function resolvePausedResumeBasePath(
-  base: string,
-  persistedWorktreePath: string | null | undefined,
-  pathExists: (p: string) => boolean = existsSync,
-): string {
-  return persistedWorktreePath &&
-    isValidPersistedWorktreePath(persistedWorktreePath, pathExists)
-    ? persistedWorktreePath
-    : base;
-}
-
-function isValidPersistedWorktreePath(
-  persistedWorktreePath: string,
-  pathExists: (p: string) => boolean,
-): boolean {
-  if (!pathExists(persistedWorktreePath)) return false;
-
-  const gitPath = join(persistedWorktreePath, ".git");
-  if (!pathExists(gitPath)) return false;
-
-  try {
-    return readFileSync(gitPath, "utf8").trim().startsWith("gitdir: ");
-  } catch {
-    return false;
   }
 }
 
@@ -2133,24 +2095,22 @@ export class WorktreeLifecycle {
   /**
    * Resume from a paused session (ADR-016 phase 2 / B3, issue #5621).
    *
-   * Adopts `persistedWorktreePath` as `s.basePath` when the path is
-   * non-null and exists on disk; otherwise falls back to `base`. Mirrors
-   * the resume guard at `auto.ts:2164` — a stale or removed worktree
-   * directory must not strand the resumed session in an invalid root.
-   *
-   * Folds in the body of the legacy `_resolvePausedResumeBasePathForTest`
-   * helper (see `resolvePausedResumeBasePath` below). After this verb
-   * lands the helper is deleted from `auto.ts` per the slice-7 closure
-   * decision to retire `_*ForTest` suffixes from production paths.
+   * Looks at the folders of the pause again (see `pausedFolder`) and adopts
+   * the one in which the session goes on. When the pause names another folder,
+   * the session state stays as it is and the caller must stop.
    *
    * Like `adoptSessionRoot`, this is a pure session-state mutation — no
    * chdir, no git service rebuild, no cache invalidation.
    */
   resumeFromPausedSession(
     base: string,
-    persistedWorktreePath: string | null,
-  ): void {
-    this.s.basePath = resolvePausedResumeBasePath(base, persistedWorktreePath);
+    pause: PausedSessionMetadata | null,
+  ): PausedFolder {
+    const folder = pausedFolder(base, this.s.currentMilestoneId ?? pause?.milestoneId, pause);
+    if (!folder.ok) return folder;
+    this.adoptSessionRoot(base);
+    this.s.basePath = folder.path;
+    return folder;
   }
 
   /**

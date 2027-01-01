@@ -54,6 +54,7 @@ import {
   resolvePersistedBlockerViaBridge,
   resolvePersistedAutoPauseBlockerViaBridge,
   validateProjectDir,
+  validateStateDir,
   warmWorkflowToolBridges,
 } from './workflow-tools.js';
 import { installMoonshotCompatibleToolSchemas } from './moonshot-tool-schema.js';
@@ -442,7 +443,7 @@ function registerProgressTool(server: Pick<McpServerInstance, 'tool'>): void {
     async (args: Record<string, unknown>) => {
       const { projectDir } = args as { projectDir: string };
       try {
-        const dir = validateProjectDir(projectDir);
+        const dir = await validateStateDir(projectDir);
         if (hasWorkflowToolBridgeConfiguration()) {
           const fromDb = await readProjectProgressViaBridge(dir);
           if (fromDb !== null) {
@@ -1266,7 +1267,7 @@ export async function createMcpServer(
         projectDir: string; command?: string; model?: string; bare?: boolean;
       };
       try {
-        validateProjectDir(resolve(projectDir));
+        await validateStateDir(resolve(projectDir));
         const sessionId = await sessionManager.startSession(projectDir, { command, model, bare });
 
         // If the client aborted while startSession was running, cancel the
@@ -1359,7 +1360,7 @@ export async function createMcpServer(
         }
         // Same validation gsd_cancel_by_project applies — projectDir reaches
         // cancelSessionByDir, which reads .gsd/auto.lock under it.
-        const validatedDir = projectDir ? validateProjectDir(projectDir) : undefined;
+        const validatedDir = projectDir ? await validateStateDir(projectDir) : undefined;
         if (sessionId) {
           try {
             await sessionManager.cancelSession(sessionId);
@@ -1391,7 +1392,7 @@ export async function createMcpServer(
     async (args: Record<string, unknown>) => {
       const { projectDir } = args as { projectDir: string };
       try {
-        await sessionManager.cancelSessionByDir(validateProjectDir(projectDir));
+        await sessionManager.cancelSessionByDir(await validateStateDir(projectDir));
         return jsonContent({ cancelled: true, projectDir });
       } catch (err) {
         return errorContent(err instanceof Error ? err.message : String(err));
@@ -1420,7 +1421,7 @@ export async function createMcpServer(
     async (args: Record<string, unknown>) => {
       const { projectDir, query } = args as { projectDir: string; query?: string };
       try {
-        const validated = validateProjectDir(projectDir);
+        const validated = await validateStateDir(projectDir);
         const state = await readProjectState(validated, query);
         return jsonContent(state);
       } catch (err) {
@@ -1502,7 +1503,7 @@ export async function createMcpServer(
       try {
         if (pauseBlockerId !== undefined) {
           const result = await resolvePersistedAutoPauseBlockerViaBridge(
-            validateProjectDir(projectDir!), pauseBlockerId, rationale!,
+            await validateStateDir(projectDir!), pauseBlockerId, rationale!,
             expectedRevision!, expectedAuthorityEpoch!, extra,
           );
           if (!result.resolved) {
@@ -1520,7 +1521,7 @@ export async function createMcpServer(
           await sessionManager.resolveBlocker(sessionId!, response!);
           return jsonContent({ resolved: true });
         }
-        const result = await resolvePersistedBlockerViaBridge(validateProjectDir(projectDir), response!, questionId, extra);
+        const result = await resolvePersistedBlockerViaBridge(await validateStateDir(projectDir), response!, questionId, extra);
         if (result.status !== 'resolved' && result.status !== 'rejected-to-blocker') {
           return errorContent(result.message);
         }
@@ -1606,7 +1607,7 @@ export async function createMcpServer(
     async (args: Record<string, unknown>) => {
       const { projectDir, milestoneId } = args as { projectDir: string; milestoneId?: string };
       try {
-        const dir = validateProjectDir(projectDir);
+        const dir = await validateStateDir(projectDir);
         if (hasWorkflowToolBridgeConfiguration()) {
           const fromDb = await readRoadmapViaBridge(dir, milestoneId);
           if (fromDb !== null) return jsonContent(fromDb);
@@ -1631,7 +1632,7 @@ export async function createMcpServer(
     async (args: Record<string, unknown>) => {
       const { projectDir, limit } = args as { projectDir: string; limit?: number };
       try {
-        const dir = validateProjectDir(projectDir);
+        const dir = await validateStateDir(projectDir);
         const fromFile = readHistory(dir, limit);
         if (hasWorkflowToolBridgeConfiguration()) {
           const fromDb = await readHistoryViaBridge(dir);
@@ -1659,7 +1660,7 @@ export async function createMcpServer(
     async (args: Record<string, unknown>) => {
       const { projectDir, scope } = args as { projectDir: string; scope?: string };
       try {
-        const dir = validateProjectDir(projectDir);
+        const dir = await validateStateDir(projectDir);
         if (hasWorkflowToolBridgeConfiguration()) {
           const fromDb = await runDoctorViaBridge(dir, scope);
           if (fromDb !== null) return jsonContent(fromDb);
@@ -1684,7 +1685,7 @@ export async function createMcpServer(
     async (args: Record<string, unknown>) => {
       const { projectDir, filter } = args as { projectDir: string; filter?: 'all' | 'pending' | 'actionable' };
       try {
-        const dir = validateProjectDir(projectDir);
+        const dir = await validateStateDir(projectDir);
         if (hasWorkflowToolBridgeConfiguration()) {
           const fromDb = await readCapturesViaBridge(dir);
           if (fromDb !== null) return jsonContent(capturesResultFromDatabase(fromDb, filter ?? 'all'));
@@ -1708,7 +1709,7 @@ export async function createMcpServer(
     async (args: Record<string, unknown>) => {
       const { projectDir } = args as { projectDir: string };
       try {
-        const dir = validateProjectDir(projectDir);
+        const dir = await validateStateDir(projectDir);
         if (hasWorkflowToolBridgeConfiguration()) {
           const fromDb = await readKnowledgeViaBridge(dir);
           if (fromDb !== null) return jsonContent(knowledgeResultFromMarkdown(fromDb));
@@ -1767,7 +1768,7 @@ export async function createMcpServer(
       };
 
       try {
-        const projectDir = validateProjectDir(rawProjectDir);
+        const projectDir = await validateStateDir(rawProjectDir);
         const gsdRoot = resolveGsdRoot(projectDir);
 
         switch (mode) {

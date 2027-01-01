@@ -4,6 +4,8 @@ import { basename, dirname, join } from "node:path";
 import type { DoctorIssue, DoctorIssueCode } from "./doctor-types.js";
 import { removeLockDirectory } from "./session-lock.js";
 import { cleanNumberedGsdVariants } from "./repo-identity.js";
+import { logFileNames, LogPathProblems } from "./log-paths.js";
+import { statePath, StatePathError } from "./safe-path.js";
 import { milestonesDir, gsdRoot } from "./paths.js";
 import { deriveState, invalidateStateCache, isGhostMilestone, isReusableGhostMilestone } from "./state.js";
 import { renderStateContent, renderStateProjection } from "./workflow-projections.js";
@@ -146,6 +148,15 @@ export async function checkRuntimeHealth(
   shouldFix: (code: DoctorIssueCode) => boolean,
   repairForeignWorker = false,
 ): Promise<void> {
+  function reportStateProblem(error: unknown): void {
+    if (error instanceof StatePathError) {
+      issues.push({
+        severity: "error", code: "unsupported_projection_root_node", scope: "project",
+        unitId: "project", message: error.message, file: ".gsd", fixable: false,
+      });
+    }
+  }
+
   const root = gsdRoot(basePath);
   const hadDatabaseAtStart = existsSync(join(root, "gsd.db"));
   const gitPrefs = loadEffectiveGSDPreferences(basePath)?.preferences?.git;
@@ -587,12 +598,12 @@ export async function checkRuntimeHealth(
       });
 
       if (shouldFix("legacy_hook_state_file")) {
-        rmSync(join(root, "hook-state.json"), { force: true });
+        rmSync(statePath(root, "entry", "hook-state.json"), { force: true });
         fixesApplied.push("removed legacy hook-state.json");
       }
     }
-  } catch {
-    // Non-fatal — hook state check failed
+  } catch (error) {
+    reportStateProblem(error);
   }
 
   // ── Exhausted run-uat retry counters ──────────────────────────────────
@@ -625,9 +636,17 @@ export async function checkRuntimeHealth(
 
   // ── Activity log bloat ────────────────────────────────────────────────
   try {
-    const activityDir = join(root, "activity");
-    if (existsSync(activityDir)) {
-      const files = readdirSync(activityDir);
+    function checkLogs(folder: "activity" | "debug"): string[] {
+      const problems = new LogPathProblems();
+      const names = logFileNames(root, folder, problems);
+      const message = problems.message;
+      if (message) reportStateProblem(new StatePathError(message));
+      return names;
+    }
+    checkLogs("debug");
+    const files = checkLogs("activity");
+    if (files.length) {
+      const activityDir = join(root, "activity");
       let totalSize = 0;
       for (const f of files) {
         try {
@@ -659,8 +678,8 @@ export async function checkRuntimeHealth(
         }
       }
     }
-  } catch {
-    // Non-fatal — activity log check failed
+  } catch (error) {
+    reportStateProblem(error);
   }
 
   // ── STATE.md health ───────────────────────────────────────────────────
@@ -1048,12 +1067,12 @@ export async function checkRuntimeHealth(
           try {
             const orphanPath = hasDbFile
               ? join(milestonesDir(basePath), mid)
-              : join(root, "milestones", mid);
+              : statePath(root, "directory", "milestones", mid);
             if (hasDbFile) removeProjectionTreeSync(orphanPath);
             else removeLegacyProjectionTreeSync(basePath, orphanPath);
             fixesApplied.push(`removed orphan milestone directory: ${mid}`);
-          } catch {
-            // Non-fatal — leave for manual cleanup
+          } catch (error) {
+            reportStateProblem(error);
           }
         }
       }

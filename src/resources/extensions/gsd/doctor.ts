@@ -9,7 +9,7 @@ import {
   resolveWorkflowDatabaseLocation,
 } from "./db-workspace.js";
 import { hasRequiredSchemaFeature } from "./db-required-schema.js";
-import { milestonesDir, legacyMilestonesDir, gsdRoot } from "./paths.js";
+import { milestonesDir, legacyMilestonesDir, gsdRoot, projectStateProblem } from "./paths.js";
 import { deriveState } from "./state.js";
 import { invalidateAllCaches } from "./cache.js";
 import { renderStateProjection } from "./workflow-projections.js";
@@ -24,7 +24,7 @@ import { layoutStuckReason } from "./layout-rescue-gate.js";
 import { checkGitHealth, checkRuntimeHealth, checkGlobalHealth, checkEngineHealth } from "./doctor-checks.js";
 import { checkLifecycleShadowObservationLoss } from "./doctor-engine-checks.js";
 import { checkEnvironmentHealth, type SlowCheckOptions } from "./doctor-environment.js";
-import { checkGsdStateHealth } from "./doctor-state-checks.js";
+import { checkGsdStateHealth, checkStateNames } from "./doctor-state-checks.js";
 import { validateTitle } from "./validation.js";
 
 // ── Re-exports ─────────────────────────────────────────────────────────────
@@ -144,6 +144,12 @@ export async function selectDoctorScope(basePath: string, requestedScope?: strin
 }
 
 export async function runGSDDoctor(basePath: string, options?: { fix?: boolean; automatic?: boolean; dryRun?: boolean; scope?: string; fixLevel?: "task" | "all"; isolationMode?: "none" | "worktree" | "branch"; importFileOverrides?: boolean } & SlowCheckOptions): Promise<DoctorReport> {
+  const stateProblem = projectStateProblem(basePath);
+  if (stateProblem) {
+    // Every other check looks into that folder.
+    const issue: DoctorIssue = { severity: "error", code: "state_folder_not_usable", scope: "project", unitId: "project", message: stateProblem, file: ".gsd", fixable: false };
+    return { ok: false, basePath, issues: [issue], fixesApplied: [] };
+  }
   const issues: DoctorIssue[] = [];
   const fixesApplied: string[] = [];
   // A project that is stuck between two layouts is changed only by `/gsd doctor rescue`.
@@ -236,6 +242,8 @@ export async function runGSDDoctor(basePath: string, options?: { fix?: boolean; 
   // Lifecycle shadow observation-loss accounting (#2442): surface audit events
   // whose primary sink failed — otherwise lost shadow observations are silent.
   checkLifecycleShadowObservationLoss(basePath, issues);
+
+  checkStateNames(issues, options?.scope);
 
   const milestonesPath = milestonesDir(basePath);
   const legacyMilestonesPath2 = legacyMilestonesDir(basePath);

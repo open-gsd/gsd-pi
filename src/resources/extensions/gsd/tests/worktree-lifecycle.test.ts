@@ -1,6 +1,6 @@
 // Project/App: gsd-pi
 // File Purpose: Worktree Lifecycle Module — typed-result contract tests for enterMilestone (ADR-016).
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, realpathSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -9,7 +9,6 @@ import { execFileSync, spawn } from "node:child_process";
 import {
   WorktreeLifecycle,
   mergeMilestoneStandalone,
-  resolvePausedResumeBasePath,
   type WorktreeLifecycleDeps,
   type WorktreeLifecycleTestOverrides,
   type NotifyCtx,
@@ -995,22 +994,25 @@ test("mergeMilestoneStandalone fails loud when both base paths are empty", () =>
 
 // ─── resumeFromPausedSession (ADR-016 phase 2 / B3, issue #5621) ──────────────
 
-test("resumeFromPausedSession adopts the persisted worktree path when it is a git worktree", (t) => {
-  const wtDir = realpathSync(mkdtempSync(join(tmpdir(), "gsd-resume-test-")));
-  writeFileSync(join(wtDir, ".git"), "gitdir: /tmp/gsd-resume-test/.git/worktrees/M001\n");
-  t.after(() => { try { rmSync(wtDir, { recursive: true, force: true }); } catch { /* */ } });
+/** A project with the registered worktree of M001. */
+function pausedProject(t: TestContext): { base: string; worktree: string } {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "gsd-resume-test-")));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const worktree = join(base, ".gsd-worktrees", "M001");
+  const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=Example", "-c", "user.email=example@example.com", ...args], { cwd: base, stdio: "pipe" });
+  git("init", "-q");
+  git("commit", "-q", "--allow-empty", "-m", "start");
+  git("worktree", "add", "-q", "-b", "milestone/M001", worktree);
+  return { base, worktree };
+}
 
-  const s = makeSession();
-  s.basePath = "/some/old/path";
-  const lifecycle = new WorktreeLifecycle(s, makeDeps());
+test("resumeFromPausedSession adopts the registered worktree of the milestone", (t) => {
+  const { base, worktree } = pausedProject(t);
+  const s = makeSession({ basePath: "/some/old/path", originalBasePath: "" });
+  s.currentMilestoneId = "M001";
 
-  // Verify the pure helper's contract first (folded in from the legacy
-  // _resolvePausedResumeBasePathForTest)
-  assert.equal(resolvePausedResumeBasePath("/project", wtDir), wtDir);
-
-  // Exercise the verb with a real path that exists.
-  lifecycle.resumeFromPausedSession("/project", wtDir);
-  assert.equal(s.basePath, wtDir);
+  assert.deepEqual(new WorktreeLifecycle(s, makeDeps()).resumeFromPausedSession(base, { worktreePath: worktree }), { ok: true, path: worktree });
+  assert.deepEqual([s.basePath, s.originalBasePath], [worktree, base]);
 });
 
 test("resumeFromPausedSession falls back to base when persisted worktree is null", () => {
@@ -1022,31 +1024,27 @@ test("resumeFromPausedSession falls back to base when persisted worktree is null
   assert.equal(s.basePath, "/project");
 });
 
-test("resumeFromPausedSession falls back to base when persisted worktree does not exist", () => {
-  const s = makeSession();
-  s.basePath = "/old";
-  const lifecycle = new WorktreeLifecycle(s, makeDeps());
+test("resumeFromPausedSession falls back to base when the worktree of the milestone does not exist", (t) => {
+  const { base, worktree } = pausedProject(t);
+  rmSync(worktree, { recursive: true });
+  const s = makeSession({ basePath: "/old" });
+  s.currentMilestoneId = "M001";
 
-  lifecycle.resumeFromPausedSession(
-    "/project",
-    "/this/path/does/not/exist/abc/xyz",
-  );
-  assert.equal(s.basePath, "/project");
+  assert.deepEqual(new WorktreeLifecycle(s, makeDeps()).resumeFromPausedSession(base, { worktreePath: worktree }), { ok: true, path: base, missing: worktree });
+  assert.equal(s.basePath, base);
 });
 
-test("resumeFromPausedSession falls back to base when persisted directory is not a git worktree", (t) => {
-  const wtDir = realpathSync(mkdtempSync(join(tmpdir(), "gsd-resume-stub-")));
-  mkdirSync(join(wtDir, ".bg-shell"), { recursive: true });
-  t.after(() => { try { rmSync(wtDir, { recursive: true, force: true }); } catch { /* */ } });
+test("resumeFromPausedSession changes nothing when the persisted folder has only the first line of a worktree", (t) => {
+  const { base, worktree } = pausedProject(t);
+  rmSync(worktree, { recursive: true });
+  mkdirSync(worktree);
+  writeFileSync(join(worktree, ".git"), "gitdir: /example/.git/worktrees/M001\n");
+  const s = makeSession({ basePath: "/old", originalBasePath: "" });
+  s.currentMilestoneId = "M001";
 
-  const s = makeSession();
-  s.basePath = "/old";
-  const lifecycle = new WorktreeLifecycle(s, makeDeps());
-
-  assert.equal(resolvePausedResumeBasePath("/project", wtDir), "/project");
-
-  lifecycle.resumeFromPausedSession("/project", wtDir);
-  assert.equal(s.basePath, "/project");
+  const result = new WorktreeLifecycle(s, makeDeps()).resumeFromPausedSession(base, { worktreePath: worktree });
+  assert.ok(!result.ok && result.reason.includes(worktree), JSON.stringify(result));
+  assert.deepEqual([s.basePath, s.originalBasePath], ["/old", ""]);
 });
 
 test("resumeFromPausedSession does not chdir, rebuild git service, or invalidate caches", () => {

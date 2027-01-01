@@ -81,11 +81,29 @@ GSD also asks when your provider is Claude Code, Cursor, Gemini CLI or Antigravi
 - The answers are by default in `~/.gsd/agent/trust.json`. With `"defaultProjectTrust": "never"` in `~/.gsd/agent/settings.json`, GSD does not ask. It uses the files only of projects with a saved yes, or with `--approve`.
 - Until you say yes, GSD starts Git with `core.fsmonitor=false`. When you start GSD inside a bare Git repository, it also sets `safe.bareRepository=explicit`, so Git does not use that repository. Both settings also count for the Git commands that you or the model run in the session. A yes for the project files that GSD has at its start removes both settings; your own `GIT_CONFIG_*` entries stay as they are. Git older than 2.31 ignores both settings, older than 2.38 the second one.
 - Git itself runs the hooks and filters of a repository, for example Git LFS. The answer does not change that.
+- A `.gsd` that is a link to a different folder than GSD selected for this project needs the yes too. See [The `.gsd` folder](#the-gsd-folder).
 - `PREFERENCES.md` of a project needs no answer, except for its `git.worktree_post_create` hook, the skills that it names, its check commands, and `experimental.rtk: true`.
 - Workflow files of a project need the project's yes: the YAML and Markdown files directly in `.gsd/workflows/` and `.gsd/workflow-defs/`. Without it, `/gsd workflow` and `/gsd start` use the workflows of GSD and your own ([Custom Workflows](./commands.md#custom-workflows)).
 - Rules in `.gsd/rules` need your yes for the project's files. Without it, GSD uses your own rules in `~/.gsd/agent/rules`. When you start GSD in your home folder, rules in `~/.gsd/rules` load without a question and take precedence over rules of the same name in `~/.gsd/agent/rules`. A project below your home folder still needs your yes for project rules. GSD uses the saved prompt of `/gsd forensics` on a follow-up only with that yes, or when the same run of GSD wrote it.
 - In a project inside another repository, GSD makes a branch for a workflow or a quick task, and merges a quick task by itself, only with a yes for the project. Without it, GSD works on the current branch, and an open quick task stays open until you give the yes or merge it.
 - Auto mode and workflows run check commands only in a project with a yes ([Commands Need Your Yes](./auto-mode.md#commands-need-your-yes)).
+
+### The `.gsd` folder
+
+GSD keeps its own files inside the project's `.gsd` folder. That is a real folder, or a link that leads to the state of this project:
+
+| `.gsd` is | Needs your yes for the project files |
+|--------|--------|
+| A real folder | No |
+| A link to the project's folder in `~/.gsd/projects/`, or in `projects/` below `GSD_STATE_DIR` or `GSD_HOME` | No |
+| A link to another folder there, when its `repo-meta.json` names this checkout or its remote | No |
+| In a worktree that GSD made, a link to the state of its project | No |
+| A link to any other folder, for example on another disk | Yes |
+
+- For the last row, the question at the start names the folder. To say what a yes allows, the question reads the preferences there. Without a yes, GSD does not use the folder for the project, changes nothing in it and says so once. A session goes on without the state of the project. `gsd headless` stops with exit code `10`; plain `gsd headless doctor` reports it and ends with `1`. See [Headless mode](./commands.md#headless-mode).
+- The yes counts for all files of the project, not only for this link, and it moves no data.
+- The folders and files that GSD writes directly in `.gsd`, for example `activity`, `debug`, `runtime` and `milestones`, are real ones. When one of them is a link, GSD stops and names it, also with a yes. A link deeper in them stops only the write, removal or move that would go through it. To keep the state on another disk, link the whole `.gsd` folder.
+- Folders that you fill yourself, for example `.gsd/skills`, may be links.
 
 ### Invalid or malformed preferences
 
@@ -1192,7 +1210,7 @@ post_unit_hooks:
 
 **Prompt substitutions:** `{milestoneId}`, `{sliceId}`, `{taskId}` are replaced with current context values.
 
-A hook retry removes its result in the active checkout. For a task, it first reopens the task and removes its summary in the project. If the summary is in a linked folder or named only `tasks/SUMMARY.md`, follow the message before running `/gsd auto` again.
+A hook retry removes its result in the active checkout. For a task, it first reopens the task and removes its summary in the project. If the result or the summary is in a linked folder, or the summary is named only `tasks/SUMMARY.md`, follow the message before running `/gsd auto` again.
 
 If a blocking `retry-unit` review returns `needs-rework` after `plan-slice` or `plan-milestone`, auto mode pauses before tasks start, even on unattended runs. Read the reason in the pause message. Revise the plan, then run `/gsd auto` in the same session for another review. Starting a fresh session can skip that review. If you accept the plan as it stands, ask the agent to record a `pass` for the named hook and unit with your reason before resuming.
 

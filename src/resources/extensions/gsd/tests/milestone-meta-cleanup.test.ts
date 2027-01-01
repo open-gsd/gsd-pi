@@ -390,51 +390,37 @@ test("doctor updates independent branch records exactly once", async (t) => {
 });
 
 test("merge honors existing metadata and preserves independent files", (t) => {
-  for (const linkMode of ["milestones-root", "milestone-dir"] as const) {
-    const { cage, base, beside, savedCwd, trackLink } = makeProject(t);
-    git(base, ["checkout", "-b", "feature/foo"]);
-    writeFileSync(join(base, "feature-base.txt"), "feature base\n");
-    git(base, ["add", "feature-base.txt"]);
-    git(base, ["commit", "-m", "feat: base commit on feature/foo"]);
+  const { cage, base, beside, savedCwd, trackLink } = makeProject(t);
+  git(base, ["checkout", "-b", "feature/foo"]);
+  writeFileSync(join(base, "feature-base.txt"), "feature base\n");
+  git(base, ["add", "feature-base.txt"]);
+  git(base, ["commit", "-m", "feat: base commit on feature/foo"]);
 
-    let externalMeta: string;
-    if (linkMode === "milestones-root") {
-      const externalMilestones = join(beside, "milestones");
-      mkdirSync(join(externalMilestones, "M001"), { recursive: true });
-      externalMeta = join(externalMilestones, "M001", "M001-META.json");
-      assertInsideCage(cage, externalMeta);
-      writeFileSync(externalMeta, JSON.stringify({ integrationBranch: "feature/foo" }) + "\n");
-      const milestonesLink = join(base, ".gsd", "milestones");
-      symlinkSync(externalMilestones, milestonesLink, DIR_LINK);
-      trackLink(milestonesLink);
-    } else {
-      const externalDir = join(beside, "M001");
-      mkdirSync(externalDir, { recursive: true });
-      externalMeta = join(externalDir, "M001-META.json");
-      assertInsideCage(cage, externalMeta);
-      writeFileSync(externalMeta, JSON.stringify({ integrationBranch: "feature/foo" }) + "\n");
-      mkdirSync(join(base, ".gsd", "milestones"), { recursive: true });
-      const milestoneLink = join(base, ".gsd", "milestones", "M001");
-      symlinkSync(externalDir, milestoneLink, DIR_LINK);
-      trackLink(milestoneLink);
-    }
+  const externalDir = join(beside, "M001");
+  mkdirSync(externalDir, { recursive: true });
+  const externalMeta = join(externalDir, "M001-META.json");
+  assertInsideCage(cage, externalMeta);
+  writeFileSync(externalMeta, JSON.stringify({ integrationBranch: "feature/foo" }) + "\n");
+  mkdirSync(join(base, ".gsd", "milestones"), { recursive: true });
+  const milestoneLink = join(base, ".gsd", "milestones", "M001");
+  symlinkSync(externalDir, milestoneLink, DIR_LINK);
+  trackLink(milestoneLink);
 
-    const { wtDir } = prepareMergeFixture(base, "M001", "feature/foo");
-    assert.equal(getRecordedIntegrationBranch("M001"), undefined);
+  const { wtDir } = prepareMergeFixture(base, "M001", "feature/foo");
+  assert.equal(getRecordedIntegrationBranch("M001"), undefined);
 
-    process.chdir(wtDir);
-    const result = mergeMilestoneToMain(base, "M001", "# M001\n- [x] **S01: Done**\n");
+  process.chdir(wtDir);
+  const result = mergeMilestoneToMain(base, "M001", "# M001\n- [x] **S01: Done**\n");
 
-    assert.equal(result.codeFilesChanged, true, `${linkMode}: merge reports delivered code`);
-    assert.equal(git(base, ["rev-parse", "--abbrev-ref", "HEAD"]), "feature/foo", `${linkMode}: lands on feature/foo`);
-    assert.equal(readFileSync(join(base, "delivered.txt"), "utf-8").trim(), "delivered M001");
-    assert.throws(
-      () => git(base, ["cat-file", "-e", "main:delivered.txt"]),
-      `${linkMode}: commit must not land on main`,
-    );
-    assert.equal(existsSync(externalMeta), true, `${linkMode}: existing metadata is preserved`);
-    process.chdir(savedCwd);
-  }
+  assert.equal(result.codeFilesChanged, true, "merge reports delivered code");
+  assert.equal(git(base, ["rev-parse", "--abbrev-ref", "HEAD"]), "feature/foo", "lands on feature/foo");
+  assert.equal(readFileSync(join(base, "delivered.txt"), "utf-8").trim(), "delivered M001");
+  assert.throws(
+    () => git(base, ["cat-file", "-e", "main:delivered.txt"]),
+    "commit must not land on main",
+  );
+  assert.equal(existsSync(externalMeta), true, "existing metadata is preserved");
+  process.chdir(savedCwd);
 });
 
 test("cleanup leaves a nested repository intact and reports each skipped file once", (t) => {

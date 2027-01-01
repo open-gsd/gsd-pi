@@ -20,7 +20,9 @@ import {
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gsdRoot } from "./paths.js";
-import { assertWorktreeCreatable, createWorktree, KeptWorktreeFolderError, worktreePath } from "./worktree-manager.js";
+import { assertRealParallelFolder } from "./state-folder.js";
+import { stateName } from "./state-name.js";
+import { assertWorktreeCreatable, createWorktree, KeptWorktreeFolderError, ownWorktreeOfSaved, worktreePath } from "./worktree-manager.js";
 import { autoWorktreeBranch, fastForwardReusedMilestoneBranchIfSafe } from "./auto-worktree-branch-lifecycle.js";
 import { syncGsdStateToWorktreeByScope } from "./auto-worktree-sync.js";
 import { runWorktreePostCreateHook } from "./worktree-post-create-hook.js";
@@ -207,14 +209,17 @@ export function restoreState(basePath: string): PersistedState | null {
 }
 
 function workerLogPath(basePath: string, milestoneId: string): string {
-  return join(gsdRoot(basePath), "parallel", `${milestoneId}.stderr.log`);
+  return join(gsdRoot(basePath), "parallel", `${stateName(milestoneId)}.stderr.log`);
 }
 
-function appendWorkerLog(basePath: string, milestoneId: string, chunk: string): void {
+/** Adds to the log of a worker. A failure only costs the log. */
+export function appendWorkerLog(basePath: string, milestoneId: string, chunk: string): void {
   try {
     const dir = join(gsdRoot(basePath), "parallel");
+    const path = workerLogPath(basePath, milestoneId);
+    assertRealParallelFolder(gsdRoot(basePath));
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-    appendFileSync(workerLogPath(basePath, milestoneId), chunk, "utf-8");
+    appendFileSync(path, chunk, "utf-8");
   } catch (e) {
     logWarning("parallel", `appendFileSync worker log failed for ${milestoneId}: ${(e as Error).message}`);
   }
@@ -627,6 +632,13 @@ export function spawnWorker(
   const binPath = resolveGsdBin();
   if (!binPath) return false;
 
+  // The row can come from another checkout with the same state folder.
+  const folder = ownWorktreeOfSaved(basePath, milestoneId, worker.worktreePath);
+  if (!folder) {
+    logWarning("parallel", `No worker was started for ${milestoneId}: ${worker.worktreePath} is not its worktree in this checkout.`);
+    return false;
+  }
+
   let child: ChildProcess;
   try {
     const workerEnv: Record<string, string | undefined> = {
@@ -647,8 +659,8 @@ export function spawnWorker(
       workerEnv.GSD_WORKER_MODEL = state.config.worker_model;
     }
 
-    child = spawn(process.execPath, [binPath, ...projectTrustChildArgs(worker.worktreePath), "headless", "--json", "auto"], {
-      cwd: worker.worktreePath,
+    child = spawn(process.execPath, [binPath, ...projectTrustChildArgs(folder), "headless", "--json", "auto"], {
+      cwd: folder,
       env: workerEnv,
       stdio: ["ignore", "pipe", "pipe"],
       detached: false,

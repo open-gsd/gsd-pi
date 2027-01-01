@@ -101,7 +101,7 @@ GSD-Task: M001/S01/T02
 
 These features apply only in **worktree mode**.
 
-GSD refuses to create or remove a worktree when the folder that holds it is itself a symbolic link or Windows junction. That folder is `.gsd-worktrees` for new worktrees and may be `.gsd/worktrees` for older ones. Use a regular directory for the worktrees. If you keep project state elsewhere, you can link the entire `.gsd` directory.
+GSD refuses to create or remove a worktree when the folder that holds it is itself a symbolic link or Windows junction. That folder is `.gsd-worktrees` for new worktrees and may be `.gsd/worktrees` for older ones. Use a regular directory for the worktrees. If you keep project state elsewhere, you can link the entire `.gsd` directory. A different folder than GSD selected for the project needs your yes for the project files ([The `.gsd` folder](./configuration.md#the-gsd-folder)).
 
 Choose a worktree name with letters A–Z or a–z, digits, hyphens or underscores. If Git can’t confirm a leftover or slice checkout, check the path GSD reports. It may leave the folder in place or move it to quarantine. Save or move the folder before retrying. Don’t run Git inside an unverified folder.
 

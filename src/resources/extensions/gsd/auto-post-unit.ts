@@ -626,9 +626,16 @@ async function prepareHookRetry(
     const retryArtifactPath = resolveHookArtifactPath(basePath, trigger.unitId, trigger.retryArtifact);
     if (existsSync(retryArtifactPath)) {
       if (isAbsolute(trigger.retryArtifact) || !isInMilestoneFolder(basePath, mid, retryArtifactPath)) {
-        throw new Error(`Hook retry of ${trigger.unitId} does not remove "${trigger.retryArtifact}": not in the folder of ${mid}. Correct the file name in post_unit_hooks or the link that leads there.`);
+        throw new Error(`Hook retry of ${trigger.unitId} does not remove "${trigger.retryArtifact}": not in the folder of ${mid}. Correct the file name in post_unit_hooks or the link that leads there, then run /gsd auto.`);
       }
-      removeProjectionFileSync(retryArtifactPath);
+      try {
+        removeProjectionFileSync(retryArtifactPath);
+      } catch (error) {
+        if (error instanceof StatePathError) {
+          throw new StatePathError(`${error.message} Correct the hook result path, then run /gsd auto.`);
+        }
+        throw error;
+      }
     }
   }
   invalidateAllCaches();
@@ -938,7 +945,7 @@ import {
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync } from "node:fs";
 import { getOperationIdByIdempotencyKey, getTaskLifecycleHead } from "./db/lifecycle-queries.js";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
-import { isSafePathSegment, isStrictlyBelow, nonPlainStatePath } from "./safe-path.js";
+import { isSafePathSegment, isStrictlyBelow, nonPlainStatePath, StatePathError } from "./safe-path.js";
 import { _resetHasChangesCache } from "./native-git-bridge.js";
 import { autoCommitCurrentBranch } from "./worktree.js";
 import { isTaskSourceCommitSettled } from "./auto/task-source-commit.js";

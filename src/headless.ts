@@ -29,6 +29,7 @@ import { agentDir } from './app-paths.js'
 import { decideProjectTrust, otherCommandsTrust, projectTrustChildArgs, projectTrustFlag } from './resources/shared/project-trust.js'
 import { printProjectNoticeOnce, projectNotice, selectedModel, skippedProjectFiles, type NoticeModel } from './resources/shared/project-notice.js'
 import { followTrustForGit } from './resources/shared/project-trust-files.js'
+import { isPresent } from './resources/shared/git-limits.js'
 import { loadAndValidateAnswerFile, AnswerInjector } from './headless-answers.js'
 
 import {
@@ -357,6 +358,20 @@ export function parseHeadlessArgs(argv: string[]): HeadlessOptions {
 // Main Orchestrator
 // ---------------------------------------------------------------------------
 
+/** The commands that work without a session. Their output on stdout is their own and no `HeadlessJsonResult`. */
+const COMMANDS_WITHOUT_SESSION = new Set(['migrate', 'query', 'discard-milestone', 'recover', 'doctor'])
+
+/** The machine-readable result of a run that ended before its session. */
+function resultWithoutSession(result: Pick<HeadlessJsonResult, 'status' | 'exitCode' | 'reason'>): HeadlessJsonResult {
+  return {
+    duration: 0,
+    cost: { total: 0, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0 },
+    toolCalls: 0,
+    events: 0,
+    ...result,
+  }
+}
+
 /** The model that the session has selected. Unknown until the session answers. */
 let sessionModel: NoticeModel = { state: 'unused' }
 let reportSessionEvent: ReturnType<typeof printProjectNoticeOnce>
@@ -366,21 +381,7 @@ export async function runHeadless(options: HeadlessOptions, trustFlags: TrustFla
     process.stderr.write('[headless] Error: quick requires a task description.\n')
     process.stderr.write('[headless] Usage: gsd headless quick "<task description>"\n')
     if (options.outputFormat === 'json') {
-      const result: HeadlessJsonResult = {
-        status: 'error',
-        exitCode: EXIT_ERROR,
-        duration: 0,
-        cost: {
-          total: 0,
-          input_tokens: 0,
-          output_tokens: 0,
-          cache_read_tokens: 0,
-          cache_write_tokens: 0,
-        },
-        toolCalls: 0,
-        events: 0,
-      }
-      process.stdout.write(JSON.stringify(result) + '\n')
+      process.stdout.write(JSON.stringify(resultWithoutSession({ status: 'error', exitCode: EXIT_ERROR })) + '\n')
     }
     process.exit(EXIT_ERROR)
   }
@@ -508,20 +509,13 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number, t
       process.exit(1)
     }
 
-    // Bootstrap .gsd/ if needed
-    const gsdDir = join(process.cwd(), '.gsd')
-    if (!existsSync(gsdDir)) {
+    // Bootstrap .gsd/ if needed. A link with a missing target is checked below.
+    if (!isPresent(join(process.cwd(), '.gsd'))) {
       if (!options.json) {
         process.stderr.write('[headless] Bootstrapping .gsd/ project structure...\n')
       }
       bootstrapGsdProject(process.cwd())
     }
-
-    // Write context to temp file for the RPC child to read
-    const runtimeDir = join(gsdDir, 'runtime')
-    mkdirSync(runtimeDir, { recursive: true })
-    writeFileSync(join(runtimeDir, 'headless-context.md'), brief.bytes)
-    briefHash = createHash('sha256').update(brief.bytes).digest('hex')
   }
 
   // Not earlier: with the .gsd of new-milestone, a subfolder is a project of its
@@ -530,6 +524,28 @@ async function runHeadlessOnce(options: HeadlessOptions, restartCount: number, t
   // Never the settings of the project: they are not trusted yet.
   const own = SettingsManager.create(process.cwd(), agentDir, { projectTrusted: false })
   const { source } = decideProjectTrust({ folder: process.cwd(), agentDir, flag, defaultProjectTrust: own.getDefaultProjectTrust() })
+  // The doctor reports this problem itself, but it does not start when `.gsd` leads to nothing.
+  if (options.command !== 'doctor' || options.commandArgs[0] === 'rescue' || !existsSync(join(process.cwd(), '.gsd'))) {
+    const { projectStateProblem } = await import('./resources/extensions/gsd/paths.js')
+    const problem = projectStateProblem(process.cwd())
+    if (problem) {
+      if (options.outputFormat === 'text' || COMMANDS_WITHOUT_SESSION.has(options.command)) {
+        process.stderr.write(`[headless] Error: ${problem}\n`)
+      } else {
+        const type = options.outputFormat === 'stream-json' ? { type: 'headless_result' } : {}
+        const result = resultWithoutSession({ status: 'blocked', exitCode: EXIT_BLOCKED, reason: problem })
+        writeSync(1, JSON.stringify({ ...type, ...result }) + '\n')
+      }
+      process.exit(EXIT_BLOCKED)
+    }
+  }
+  if (isNewMilestone && brief.bytes) {
+    // Write context to temp file for the RPC child to read
+    const runtimeDir = join(process.cwd(), '.gsd', 'runtime')
+    mkdirSync(runtimeDir, { recursive: true })
+    writeFileSync(join(runtimeDir, 'headless-context.md'), brief.bytes)
+    briefHash = createHash('sha256').update(brief.bytes).digest('hex')
+  }
   // An empty project gets the yes for its commands here, so a restarted child has it
   // too. A child looks at another folder for commands itself.
   if (source === 'undecided' && !otherCommandsTrust(process.cwd()) && (options.command === 'auto' || isNewMilestone)) {

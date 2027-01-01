@@ -20,6 +20,7 @@ import { createRequire } from "node:module";
 import { existsSync, readFileSync, readdirSync, mkdirSync, unlinkSync, rmSync, rmdirSync, statSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { gsdRoot, normalizeRealPath } from "./paths.js";
+import { assertRealParallelFolder } from "./state-folder.js";
 import { processScope, processStartIdentity } from "./process-start-identity.js";
 import { atomicWriteSync } from "./atomic-write.js";
 import { markWorkerStoppingByPid } from "./db/auto-workers.js";
@@ -370,6 +371,11 @@ function recoverCompromisedLock(
  * diagnostic purposes (PID, unit info, etc.).
  */
 export function acquireSessionLock(basePath: string): SessionLockResult {
+  try {
+    if (process.env.GSD_PARALLEL_WORKER && process.env.GSD_MILESTONE_LOCK) assertRealParallelFolder(gsdRoot(basePath));
+  } catch (error) {
+    return { acquired: false, reason: (error as Error).message };
+  }
   const lp = lockPath(basePath);
 
   // Ensure the directory exists before canonicalizing the lock target.

@@ -650,7 +650,7 @@ test("handleUndoTask keeps the canonical reopen when summary cleanup fails", asy
     const { ctx } = makeCtx();
     await assert.rejects(
       handleUndoTask("M001/S01/T01 --force", ctx, {} as any, base),
-      /directory|operation not permitted|EISDIR/i,
+      /directory|operation not permitted|EISDIR|`\.gsd\/phases\/01-test\/tasks\/T01-SUMMARY\.md` is not a plain file\./i,
     );
 
     assert.equal(getTask("M001", "S01", "T01")?.status, "pending");

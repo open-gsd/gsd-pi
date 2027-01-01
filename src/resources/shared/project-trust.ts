@@ -25,12 +25,12 @@
  *   yes that GSD gave by itself as `--approve-for empty:<root>`.
  *   A saved yes does not travel, the child reads it itself. A no of this run goes to
  *   every child. A saved no does too, except to a root with its own yes in this process.
- * - The root is the folder whose `.gsd` GSD uses, as `gsdRoot()` says. It counts
+ * - The root is the folder whose `.gsd` GSD uses, as `locateGsdRoot()` says. It counts
  *   only when the files show that `folder` belongs to it: it is the same folder,
  *   a parent in the same repository, or the project whose repository confirms
  *   `folder` as a worktree that GSD made. The copy of an isolated subagent counts
  *   as the folder that it copies.
- * - `gsdRoot()` looks at the path as it is written and keeps its first answer per
+ * - `locateGsdRoot()` looks at the path as it is written and keeps its first answer per
  *   folder. So pass every folder exactly as the start or GSD's own code has it.
  *   For the files this module passes it on unchanged, and compares only real paths.
  *   For the commands it takes the real path first. No variable names a project there.
@@ -38,36 +38,16 @@
  *   and no `--approve` counts. Git settings and environment variables never give
  *   the yes of a project.
  */
-import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { ProjectTrustStore } from '@gsd/pi-coding-agent/core/trust-manager.js'
 import { resolvePath } from '@gsd/pi-coding-agent/utils/paths.js'
-import { gsdHome } from '../extensions/gsd/gsd-home.js'
-import { gsdRoot, withFreshGsdRoot } from '../extensions/gsd/paths.js'
+import { locateGsdRoot, withFreshGsdRoot } from '../extensions/gsd/paths.js'
 import { worktreesDirs } from '../extensions/gsd/worktree-placement.js'
 import { resolveWorktreeOwningProjectRoot, worktreeRootFromWorktreePath } from '../extensions/gsd/worktree-root.js'
+import { belongsTo, decisions, isolatedOriginal, owningProject, pathKey, readSavedTrust, realPathOrNull, repositoryListsWorktree, type ProjectTrust } from './project-trust-decisions.js'
 
-export interface ProjectTrust {
-  /** The project. Without a root for the start folder, the start folder itself. */
-  root: string
-  trusted: boolean
-  /**
-   * `run`: flag or answer for this run. `saved`: saved answer. `never`: the user
-   * does not want the question. `unreadable`: the saved answers cannot be read.
-   * `undecided`: no answer yet. `none`: the folder does not exist, or does not
-   * belong to the folder whose `.gsd` GSD uses. `empty`: not an answer of the
-   * user. GSD said yes by itself for this run, because the project was empty.
-   */
-  source: 'run' | 'saved' | 'never' | 'unreadable' | 'undecided' | 'none' | 'empty'
-  /** The yes is for check commands only. Files and Git keep the limits of the start. */
-  commandsOnly?: true
-  /** Why the saved answers cannot be read. */
-  error?: string
-  /** `--no-approve` was given, and the saved answer is no too. A child process gets a saved no as that flag. */
-  savedNo?: true
-  /** The project whose saved answer counts here, when that is not `root`. */
-  answerOf?: string
-}
+export { OVERLAY_RECORD, type OverlayRecord, type ProjectTrust } from './project-trust-decisions.js'
 
 /** `root` is no longer the project in which this process runs commands: that is `commandsRoot` since the start. */
 export interface ChangedProject {
@@ -80,140 +60,15 @@ export interface ChangedProject {
 /** What a session says about a no that the user did not give to it. */
 export const INHERITED_NO = 'This session inherited a no from the run that started it.'
 
-// The extension loader can evaluate this module more than once in a process.
-// Every copy must see the same decisions.
-const decisionsKey = Symbol.for('gsd.projectTrust')
-const shared = globalThis as { [decisionsKey]?: Map<string, ProjectTrust> }
-const decisions = (shared[decisionsKey] ??= new Map<string, ProjectTrust>())
 // The root of the project in which this process runs commands. Set at the start, and never changed.
 const commandsRootKey = Symbol.for('gsd.projectCommandsRoot')
 const start = globalThis as { [commandsRootKey]?: string }
-
-/** Comparison key of a path. Windows paths do not differ by case. */
-function pathKey(path: string): string {
-  const absolute = resolve(path)
-  return process.platform === 'win32' ? absolute.toLowerCase() : absolute
-}
-
-function realPathOrNull(path: string): string | null {
-  try {
-    return realpathSync.native(path)
-  } catch {
-    return null
-  }
-}
 
 /** The real path. For a path that does not exist: that of its nearest existing parent, plus the rest. */
 function realPath(path: string): string {
   const absolute = resolve(path)
   const parent = dirname(absolute)
   return realPathOrNull(absolute) ?? (parent === absolute ? absolute : join(realPath(parent), basename(absolute)))
-}
-
-/** The Git folder of a working tree: its `.git` folder, or the one its `.git` file names. */
-function gitFolder(root: string): string | null {
-  try {
-    const path = join(root, '.git')
-    const kind = statSync(path)
-    if (kind.isDirectory()) return realpathSync.native(path)
-    if (!kind.isFile()) return null
-    const target = readFileSync(path, 'utf8').replace(/[\r\n]+$/, '')
-    return target.startsWith('gitdir: ') ? realpathSync.native(resolve(root, target.slice('gitdir: '.length))) : null
-  } catch {
-    return null
-  }
-}
-
-/** The Git folder that all worktrees of one repository share. */
-function commonGitFolder(root: string): string | null {
-  const own = gitFolder(root)
-  if (!own) return null
-  try {
-    return realpathSync.native(resolve(own, readFileSync(join(own, 'commondir'), 'utf8').replace(/[\r\n]+$/, '')))
-  } catch {
-    return own
-  }
-}
-
-/**
- * True when the repository of `project` has a record that names `worktree`.
- * `git worktree add` writes it. The `.git` file of `worktree` only says which
- * record to look at. It counts only when the record is one of `project`. Reading
- * the files starts no program.
- */
-function repositoryListsWorktree(project: string, worktree: string): boolean {
-  const record = gitFolder(worktree)
-  const repository = commonGitFolder(project)
-  if (!record || !repository || pathKey(dirname(record)) !== pathKey(join(repository, 'worktrees'))) return false
-  try {
-    const named = resolve(record, readFileSync(join(record, 'gitdir'), 'utf8').replace(/[\r\n]+$/, ''))
-    return pathKey(realpathSync.native(named)) === pathKey(realpathSync.native(join(worktree, '.git')))
-  } catch {
-    return false
-  }
-}
-
-/** The project of a GSD worktree, or null when its repository does not confirm it. A repository inside the worktree is not part of it. */
-function owningProject(folder: string): string | null {
-  const worktree = worktreeRootFromWorktreePath(folder)
-  const project = worktree ? realPathOrNull(resolveWorktreeOwningProjectRoot(folder)) : null
-  return worktree && project && belongsTo(folder, worktree) && repositoryListsWorktree(project, worktree) ? project : null
-}
-
-/**
- * The overlay of an isolated subagent has this record in its task folder, beside
- * the merged folder, so the project in the overlay does not contain it. `folder`
- * is the start folder, `mount` the merged folder, both as real paths.
- */
-export const OVERLAY_RECORD = 'overlay.json'
-export interface OverlayRecord {
-  folder: string
-  mount: string
-}
-
-/** True when the record in `taskFolder` says that its merged folder is the overlay of `startFolder`. */
-function isOverlayOf(startFolder: string, taskFolder: string): boolean {
-  try {
-    const { folder, mount } = JSON.parse(readFileSync(join(taskFolder, OVERLAY_RECORD), 'utf8')) as OverlayRecord
-    return folder === startFolder && pathKey(mount) === pathKey(join(taskFolder, 'merged'))
-  } catch {
-    return false
-  }
-}
-
-/**
- * The folder that `folder` is a copy of, when `folder` belongs to an isolated
- * subagent. `<GSD home>/wt/<encoded start folder>/<task>` is a worktree with the
- * whole repository of the start folder, or it has the overlay of the start
- * folder in `merged`. Null when neither that repository nor the record of the
- * overlay confirms it.
- */
-function isolatedOriginal(folder: string): string | null {
-  const home = realPathOrNull(gsdHome())
-  const [area, encoded, task, ...rest] = home ? relative(home, folder).split(sep) : []
-  if (!home || area !== 'wt' || !encoded || !task) return null
-  const taskFolder = join(home, area, encoded, task)
-  const started = Buffer.from(encoded, 'base64url').toString('utf8')
-  let source: string | null
-  let copy = taskFolder
-  if (rest[0] === 'merged' && isOverlayOf(started, taskFolder)) {
-    source = started
-    copy = join(taskFolder, 'merged')
-    rest.shift()
-  } else {
-    source = realPathOrNull(resolve(started))
-    while (source && !realPathOrNull(join(source, '.git'))) {
-      source = dirname(source) === source ? null : dirname(source)
-    }
-    if (!source || !repositoryListsWorktree(source, taskFolder)) return null
-  }
-  // The folder in the project must be a real folder at this place, not a link.
-  const original = join(source, ...rest)
-  const real = realPathOrNull(original)
-  if (!real || pathKey(real) !== pathKey(original)) return null
-  // A repository that only the copy has is another checkout.
-  if (!belongsTo(folder, copy) && belongsTo(real, source)) return null
-  return realPathOrNull(started) === real ? started : real
 }
 
 /**
@@ -223,7 +78,7 @@ function isolatedOriginal(folder: string): string | null {
 function gsdFolder(folder: string, start: string): string | null {
   let state: string
   try {
-    state = pathKey(realPath(gsdRoot(folder)))
+    state = pathKey(realPath(locateGsdRoot(folder)))
   } catch {
     return null
   }
@@ -285,37 +140,12 @@ function flagAnswer(flag: ProjectTrustFlag | undefined, root: string | null): bo
   return kind === undefined ? true : kind as 'commands' | 'empty'
 }
 
-/**
- * The saved answer for exactly this root. Pi's store creates the agent folder
- * and a lock when it reads, and also returns the answer of a parent folder, so
- * this reads the same file itself. What Pi's store would refuse, or what is
- * only half written, is unreadable.
- */
+/** The saved answer for exactly this root. Pi's store finds its file in the same way, also for `~/...` and `file://...`. */
 function savedTrust(root: string, agentDir: string): Omit<ProjectTrust, 'root'> | null {
-  let path = agentDir
-  let text: string
   try {
-    // Pi's store finds its file in the same way, also for `~/...` and `file://...`.
-    path = join(resolvePath(agentDir), 'trust.json')
-    text = readFileSync(path, 'utf8')
+    return readSavedTrust(root, join(resolvePath(agentDir), 'trust.json'))
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
     return { trusted: false, source: 'unreadable', error: String(error) }
-  }
-  try {
-    const saved: unknown = JSON.parse(text.replace(/^\uFEFF/, ''))
-    if (typeof saved !== 'object' || saved === null || Array.isArray(saved)) throw new Error('expected an object')
-    const entries = Object.entries(saved)
-    if (entries.some(([, value]) => value !== null && typeof value !== 'boolean')) {
-      throw new Error('expected only true, false or null')
-    }
-    // The folder can have other letter case than when the answer was saved. A no can
-    // only restrict, so it counts in every letter case and wins. A yes does not.
-    const anyCase = (key: string) => resolve(key).toLowerCase()
-    if (entries.some(([key, value]) => value === false && anyCase(key) === anyCase(root))) return { trusted: false, source: 'saved' }
-    return entries.some(([key, value]) => value === true && pathKey(key) === pathKey(root)) ? { trusted: true, source: 'saved' } : null
-  } catch (error) {
-    return { trusted: false, source: 'unreadable', error: `${path}: ${error instanceof Error ? error.message : error}` }
   }
 }
 
@@ -350,14 +180,6 @@ export function decideProjectTrust(options: {
   })
   if (root) decideForCommands(options.folder, decision, options.agentDir)
   return decision
-}
-
-/** True when `folder` is `root` or below it, in the same repository. */
-function belongsTo(folder: string, root: string): boolean {
-  for (let current = folder; ; current = dirname(current)) {
-    if (pathKey(current) === pathKey(root)) return true
-    if (existsSync(join(current, '.git')) || dirname(current) === current) return false
-  }
 }
 
 /**

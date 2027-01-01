@@ -11,6 +11,7 @@ import { formatPercent, formatTokenCount } from "./metrics.js";
 import { countTokensSync, type TokenProvider } from "./token-counter.js";
 import { writeContextChartHtml } from "./context-chart-html.js";
 import { openInBrowser } from "./export.js";
+import { gsdRoot } from "./paths.js";
 import { truncateWithEllipsis } from "../shared/format-utils.js";
 
 export interface ContextSectionBreakdown {
@@ -529,7 +530,7 @@ export async function handleContext(args: string, ctx: ExtensionCommandContext, 
 
   if (args.includes("--open")) {
     const outPath = writeContextChartHtml(basePath, report);
-    openInBrowser(outPath);
+    openInBrowser(outPath, gsdRoot(basePath));
     ctx.ui.notify(`Context chart saved: ${outPath}`, "info");
     return;
   }

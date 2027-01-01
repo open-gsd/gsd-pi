@@ -1,4 +1,4 @@
-const reservedNames = new Set([
+export const reservedNames = new Set([
   ".compat.json",
   "active.json",
   "auto.lock",
@@ -8,7 +8,7 @@ const reservedNames = new Set([
   "unit-claims.db",
 ]);
 
-const reservedDirectories = new Set([
+export const reservedDirectories = new Set([
   "backups",
   "migration",
   "migration-applications",
@@ -18,7 +18,7 @@ const reservedDirectories = new Set([
   "workflows",
 ]);
 
-const managedDirectories = new Set([
+export const managedDirectories = new Set([
   "artifact",
   "artifacts",
   "backlog",

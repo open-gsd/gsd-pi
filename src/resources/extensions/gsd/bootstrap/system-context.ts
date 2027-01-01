@@ -9,6 +9,7 @@ import type { ExtensionContext } from "@gsd/pi-coding-agent";
 import { logWarning } from "../workflow-logger.js";
 import { debugTime } from "../debug-logger.js";
 import { loadPrompt, getTemplatesDir } from "../prompt-loader.js";
+import { StatePathError } from "../safe-path.js";
 import { clearForensicsMarker, readForensicsMarker } from "../forensics.js";
 import { resolveAllSkillReferences, renderPreferencesForSystemPrompt, loadEffectiveGSDPreferences } from "../preferences.js";
 import { renderRuntimeContractForSystemPrompt } from "../runtime-contract.js";
@@ -970,7 +971,14 @@ function oneLine(text: string): string {
  * so it can be re-injected on follow-up turns.
  */
 export function buildForensicsContextInjection(basePath: string, prompt: string): string | null {
-  const marker = readForensicsMarker(basePath);
+  let marker;
+  try {
+    marker = readForensicsMarker(basePath);
+  } catch (error) {
+    if (!(error instanceof StatePathError)) throw error;
+    logWarning("bootstrap", error.message);
+    return null;
+  }
   if (!marker) return null;
 
   // Expire markers older than 2 hours to avoid stale context

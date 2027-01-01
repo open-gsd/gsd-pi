@@ -18,6 +18,7 @@ import { readFileSync, existsSync } from 'node:fs';
 import { join, basename } from 'node:path';
 import { atomicWriteSync } from './atomic-write.js';
 import { gsdRoot } from './paths.js';
+import { stateName } from './state-name.js';
 import { formatCost, formatTokenCount } from './metrics.js';
 import { formatDateShort, formatDuration } from '../shared/format-utils.js';
 
@@ -112,9 +113,9 @@ export interface WriteReportSnapshotArgs {
  * Returns the path of the written report file.
  */
 export function writeReportSnapshot(args: WriteReportSnapshotArgs): string {
+  const prefix = stateName(args.milestoneId);
   const dir = reportsDir(args.basePath);
   const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-  const prefix = args.milestoneId === 'final' ? 'final' : args.milestoneId;
   const filename = `${prefix}-${timestamp}.html`;
   const filePath = join(dir, filename);
 

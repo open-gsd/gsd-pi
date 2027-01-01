@@ -24,7 +24,7 @@ import { execFileSync } from "node:child_process";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { GSDError, GSD_PARSE_ERROR, GSD_STALE_STATE, GSD_LOCK_HELD, GSD_GIT_ERROR, GSD_MERGE_CONFLICT } from "./errors.js";
 import { GIT_NO_PROMPT_ENV } from "./git-constants.js";
-import { logError, logWarning } from "./workflow-logger.js";
+import { logError, logWarning, logWarningOnce } from "./workflow-logger.js";
 import {
   assertGitOperand,
   nativeBranchList,
@@ -192,6 +192,57 @@ export function allWorktreesDirs(basePath: string): string[] {
 /** Path for worktree `name` — an existing legacy worktree keeps its location. */
 export function worktreePath(basePath: string, name: string): string {
   return worktreePathFor(resolveWorktreeProjectRoot(basePath), name);
+}
+
+/**
+ * True when `saved`, a path from a state file, is the folder of worktree `name`, or when the file
+ * names no folder.
+ */
+export function isPathOfWorktree(basePath: string, name: string, saved: unknown): boolean {
+  if (saved === undefined || saved === null || saved === "") return true;
+  return typeof saved === "string" && typeof name === "string" && isSafePathSegment(name) && isSamePath(worktreePath(basePath, name), saved);
+}
+
+/** As `isPathOfWorktree`. The log names a record with another folder: it is not used, because it belongs to another project. */
+export function isSavedWorktreePath(basePath: string, name: string, saved: unknown): boolean {
+  const own = isPathOfWorktree(basePath, name, saved);
+  if (!own) logWarningOnce("worktree", `A saved state names another folder for worktree ${name}: ${String(saved)}. GSD does not use it.`);
+  return own;
+}
+
+/** True when `saved` is a place of worktree `name` in this project, the old or the new one. Nothing has to be there. */
+export function isPlaceOfWorktree(basePath: string, name: string, saved: string): boolean {
+  return isSafePathSegment(name) && isWorktreeFolder(allWorktreesDirs(basePath), name, saved);
+}
+
+/**
+ * The folder of worktree `name` in this checkout, or null when `saved`, a path from a state file, is
+ * another one. Checkouts can share a container, for example in `.gsd`. A worktree in such a one is of
+ * this checkout only when its Git has it.
+ */
+export function ownWorktreeOfSaved(basePath: string, name: string, saved: unknown): string | null {
+  if (typeof name !== "string" || !isSafePathSegment(name) || !isPathOfWorktree(basePath, name, saved)) return null;
+  const path = worktreePath(basePath, name);
+  return isWorktreeFolder([worktreesDir(basePath)], name, path) || isRegisteredGitWorktreeAtPath(basePath, path) ? path : null;
+}
+
+/**
+ * The folder of worktree `name` for a run that goes on in it. `saved`, a path from a state file, must
+ * be this folder itself, in a container of `projectRoot` that is no link, and Git must record the two
+ * as one repository, in both directions. Null when nothing is there. Undefined when one of the rules
+ * does not hold, or when nobody can tell.
+ */
+export function savedWorktreeToEnter(projectRoot: string, name: string, saved: string): string | null | undefined {
+  if (!isSafePathSegment(name)) return undefined;
+  const container = worktreesDirs(projectRoot).find((dir) => isWorktreeFolder([dir], name, saved));
+  if (!container) return undefined;
+  const path = join(container, name);
+  try {
+    if (!lstatSync(path, { throwIfNoEntry: false })) return null;
+  } catch {
+    return undefined;
+  }
+  return hasMatchingWorktreeRecord(projectRoot, path) ? path : undefined;
 }
 
 export function worktreeBranchName(name: string): string {

@@ -201,8 +201,9 @@ describe("programs that GSD starts on Windows", () => {
 	});
 
 	test("the path of an export is a value, not PowerShell text", () => {
-		const file = "C:\\work\\it\u2019s $(x) 'one'\\report.html";
-		openInBrowser(file);
+		const file = join(folder, "it\u2019s $(x) 'one' report.html");
+		writeFileSync(file, "");
+		openInBrowser(file, folder);
 		assert.equal(started.length, 1);
 		const { args, options } = started[0]!;
 		assert.ok(!args.join(" ").includes("report.html"));

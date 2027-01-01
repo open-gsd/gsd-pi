@@ -2,15 +2,19 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import fs, { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs'
 import { registerHooks, syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 
 import { RpcClient } from '@gsd/agent-modes/modes/rpc/rpc-client.js'
 import { buildHeadlessSlashCommand, parseHeadlessArgs, runHeadless } from '../headless.js'
+import { ensureGsdSymlink, readRepoMeta, repoIdentity } from '../resources/extensions/gsd/repo-identity.ts'
+import { contents, makeLinkedState, setEnv, writeRepoMeta } from '../resources/extensions/gsd/tests/helpers/linked-state.ts'
+import { linkFolder, stateProject } from '../resources/extensions/gsd/tests/helpers/state-project.ts'
 import { approvedProject, refusedProject } from '../resources/extensions/gsd/tests/helpers/approved-project.js'
+import { decideProjectTrust, projectTrustFlag } from '../resources/shared/project-trust.ts'
 
 const text = 'Résumé — 計画\r\nA second line.\n'
 const digest = createHash('sha256').update(text).digest('hex')
@@ -188,5 +192,194 @@ for (const retry of [false, true]) {
     assert.deepEqual(child.prompt.mock.calls.map(call => call.arguments), [[text, { startAutoAfterReady: true, autoWillFollow: false }]])
     assert.equal(child.menu.mock.callCount(), 0)
     assert.equal(existsSync(file), false, 'remove the matching brief')
+  })
+}
+
+for (const layout of ['local state', 'linked state', 'linked runtime']) {
+  test(`a matching brief in ${layout}`, async (t) => {
+    const cwd = process.cwd()
+    t.after(() => process.chdir(cwd))
+    const { base, root, other } = stateProject(t, layout === 'linked state')
+    process.chdir(base)
+    const runtime = join(root, 'runtime')
+    if (layout === 'linked runtime') linkFolder(other, runtime)
+    else mkdirSync(runtime)
+    const file = join(runtime, 'headless-context.md')
+    writeFileSync(file, text)
+    const child = await session(t)
+    let refusal: string | undefined
+    try {
+      await child.run(`new-milestone ${flag} ${digest}`)
+    } catch (error) {
+      if (!(error instanceof Error) || error.name !== 'GSDNoProjectError') throw error
+      refusal = error.message
+    }
+    if (layout === 'linked runtime') {
+      assert.equal(child.reads(file), 0, 'leave the linked brief unread')
+      assert.ok(existsSync(file), 'leave the brief in the linked folder')
+      assert.equal(readFileSync(file, 'utf8'), text)
+      assert.equal(child.prompt.mock.callCount(), 0)
+      assert.match(refusal ?? String(child.notify.mock.calls[0]?.arguments[0]), /\.gsd\/runtime.*is a link/)
+    } else {
+      assert.deepEqual(child.prompt.mock.calls.map(call => call.arguments[0]), [text])
+      assert.equal(existsSync(file), false, 'remove the matching brief')
+    }
+  })
+}
+
+test('a brief with a second name stays unread', async (t) => {
+  const file = project(t)
+  writeFileSync(file, text)
+  linkSync(file, join(process.cwd(), 'copy'))
+  const child = await session(t)
+  await child.run(`new-milestone ${flag} ${digest}`)
+  assert.equal(child.reads(file), 0)
+  assert.equal(child.prompt.mock.callCount(), 0)
+  assert.match(String(child.notify.mock.calls[0]?.arguments[0]), /headless-context.md.*second name .hard link./)
+})
+
+for (const change of ['linked folder', 'second name']) {
+  test(`brief cleanup after reading with a ${change}`, async (t) => {
+    const file = project(t)
+    writeFileSync(file, text)
+    const child = await session(t)
+    const read = fs.readFileSync
+    const copy = join(process.cwd(), 'copy')
+    const hook = t.mock.method(fs, 'readFileSync', (path, ...args) => {
+      const data = Reflect.apply(read, fs, [path, ...args])
+      if (path === file) {
+        if (change === 'second name') linkSync(file, copy)
+        else {
+          const runtime = join(process.cwd(), '.gsd', 'runtime')
+          fs.renameSync(runtime, copy)
+          linkFolder(copy, runtime)
+        }
+      }
+      return data
+    })
+    syncBuiltinESMExports()
+    t.after(() => { hook.mock.restore(); syncBuiltinESMExports() })
+    await child.run(`new-milestone ${flag} ${digest}`)
+    if (change === 'second name') {
+      assert.ok(!existsSync(file), 'remove only the verified name')
+      assert.equal(readFileSync(copy, 'utf8'), text)
+      assert.equal(child.prompt.mock.callCount(), 1)
+    } else {
+      assert.ok(existsSync(file), 'keep the linked brief after verification')
+      assert.equal(child.prompt.mock.callCount(), 0)
+      assert.match(String(child.notify.mock.calls[0]?.arguments[0]), /[.]gsd\/runtime.*is a link/)
+    }
+  })
+}
+
+test('a brief below a .gsd that needs a yes stays unread', async (t) => {
+  const cwd = process.cwd()
+  t.after(() => process.chdir(cwd))
+  const { base, other } = stateProject(t)
+  rmdirSync(join(base, '.gsd'))
+  mkdirSync(join(other, 'runtime'))
+  linkFolder(other, join(base, '.gsd'))
+  const file = join(fs.realpathSync.native(other), 'runtime', 'headless-context.md')
+  writeFileSync(file, text)
+  process.chdir(base)
+  const child = await session(t)
+  await assert.rejects(child.run(`new-milestone ${flag} ${digest}`), /`[.]gsd` is a link to .*only with your yes/)
+  assert.equal(child.reads(file), 0)
+  assert.equal(readFileSync(file, 'utf8'), text)
+  assert.equal(child.prompt.mock.callCount(), 0)
+})
+
+/** Runs a brief in `folder`, whose `.gsd` leads to `state`: GSD reads it once, or asks for a yes and changes nothing. */
+async function assertBrief(t: TestContext, folder: string, state: string, used: boolean) {
+  const file = join(state, 'runtime', 'headless-context.md')
+  mkdirSync(join(state, 'runtime'), { recursive: true })
+  writeFileSync(file, text)
+  const before = contents(state)
+  process.chdir(folder)
+  const child = await session(t)
+  const run = child.run(`new-milestone ${flag} ${digest}`)
+  if (used) {
+    await assert.doesNotReject(run)
+    assert.equal(child.reads(file), 1, 'read the brief once')
+    assert.deepEqual(child.prompt.mock.calls.map(call => call.arguments[0]), [text])
+    assert.equal(existsSync(file), false, 'remove the matching brief')
+    return
+  }
+  await assert.rejects(run, (error: Error) => {
+    assert.equal(error.name, 'GSDNoProjectError')
+    assert.ok(error.message.startsWith(`\`.gsd\` is a link to \`${state}\`, a different folder than GSD selected for this project.`), error.message)
+    assert.match(error.message, /only with your yes for the project files/)
+    return true
+  })
+  assert.equal(child.reads(file), 0, 'leave the brief unread')
+  assert.equal(child.prompt.mock.callCount(), 0)
+  assert.deepEqual(contents(state), before)
+}
+
+test('a matching brief in linked state below a linked temporary folder', async (t) => {
+  const cwd = process.cwd()
+  const top = fs.realpathSync.native(mkdtempSync(join(tmpdir(), 'gsd-brief-')))
+  t.after(() => {
+    process.chdir(cwd)
+    rmSync(top, { recursive: true, force: true, maxRetries: 5 })
+  })
+  mkdirSync(join(top, 'disk'))
+  linkFolder(join(top, 'disk'), join(top, 'alias'))
+  setEnv(t, { TMPDIR: join(top, 'alias'), TEMP: join(top, 'alias'), GSD_PROJECT_ID: undefined, GIT_CEILING_DIRECTORIES: top })
+  const { base, root } = stateProject(t, true)
+  const real = fs.realpathSync.native(base)
+  assert.notEqual(real, base)
+  assert.notEqual(repoIdentity(real), basename(root), 'the real path gives another name')
+  await assertBrief(t, real, root, true)
+})
+
+// GSD can write a path through a linked parent folder, as /tmp is on macOS, and later work from the real one.
+for (const { title, git, name, record, used } of [
+  { title: 'without Git, the record names the project', name: 'written', record: 'project', used: true },
+  { title: 'without Git and without a record', name: 'written', used: false },
+  { title: 'without Git, the record names another folder', name: 'written', record: 'outside', used: false },
+  { title: 'without Git and without a record, named by the real path', name: 'real', used: true },
+  { title: 'with Git and without a record', git: true, name: 'written', used: true },
+]) {
+  test(`a brief below a linked parent folder ${used ? 'is read' : 'needs a yes'}: ${title}`, async (t) => {
+    const cwd = process.cwd()
+    t.after(() => process.chdir(cwd))
+    const { top, home, project, outside } = makeLinkedState(t)
+    if (!git) rmSync(join(project, '.git'), { recursive: true })
+    linkFolder(top, join(top, 'alias'))
+    const written = join(top, 'alias', 'project')
+    const id = repoIdentity(name === 'written' ? written : project)
+    assert.equal(repoIdentity(project) === id, git === true || name === 'real', 'the name from the real path')
+    const state = join(home, 'projects', id)
+    mkdirSync(state, { recursive: true })
+    if (record) writeRepoMeta(state, { gitRoot: record === 'project' ? written : outside })
+    linkFolder(state, join(project, '.gsd'))
+    await assertBrief(t, project, state, used)
+  })
+}
+
+for (const { title, lost, moved, yes, used } of [
+  { title: 'moved with its Git repository', moved: true, used: true },
+  { title: 'in its place without its Git repository', lost: true, used: true },
+  { title: 'moved without its Git repository', lost: true, moved: true, used: false },
+  { title: 'moved without its Git repository, with a yes for the commands', lost: true, moved: true, yes: 'commands', used: false },
+  { title: 'moved without its Git repository, with a yes for the files', lost: true, moved: true, yes: 'files', used: true },
+]) {
+  test(`a brief of a project ${used ? 'is read' : 'needs a yes'}: ${title}`, async (t) => {
+    const cwd = process.cwd()
+    t.after(() => process.chdir(cwd))
+    const { top, home, project } = makeLinkedState(t)
+    const state = ensureGsdSymlink(project)
+    const folder = moved ? join(top, 'moved') : project
+    if (lost) rmSync(join(project, '.git'), { recursive: true })
+    if (moved) renameSync(project, folder)
+    assert.equal(readRepoMeta(state)?.gitRoot, project)
+    assert.equal(readFileSync(join(folder, '.gsd-id'), 'utf8').trim(), basename(state))
+    if (yes) {
+      const approveFor = yes === 'commands' ? `commands:${folder}` : folder
+      const answer = decideProjectTrust({ folder, agentDir: join(home, 'agent'), flag: projectTrustFlag({ approveFor }) })
+      assert.deepEqual([answer.trusted, answer.commandsOnly === true], [true, yes === 'commands'])
+    }
+    await assertBrief(t, folder, state, used)
   })
 }

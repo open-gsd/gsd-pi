@@ -9,7 +9,7 @@ import { isAbsolute, join } from "node:path";
 import { parse as parseYaml } from "yaml";
 
 import { gsdHome } from "./gsd-home.js";
-import { gsdRoot, withFreshGsdRoot } from "./paths.js";
+import { locateGsdRoot, withFreshGsdRoot } from "./paths.js";
 import { isProjectTrusted } from "../../shared/project-trust.js";
 import { plainText } from "../../shared/plain-text.js";
 import { userCommandEnv } from "../../shared/windows-program-lookup.js";
@@ -72,9 +72,11 @@ export function configuredWorktreeHook(sourceDir: string): { path: string; needs
     join(gsdHome(), "preferences.md"),
     join(gsdHome(), "PREFERENCES.md"),
   ];
+  // Also in a folder that still needs a yes: the question for it names the hook.
+  const projectGsd = locateGsdRoot(sourceDir);
   const project = [
-    join(gsdRoot(sourceDir), "preferences.md"),
-    join(gsdRoot(sourceDir), "PREFERENCES.md"),
+    join(projectGsd, "preferences.md"),
+    join(projectGsd, "PREFERENCES.md"),
   ].filter((path) => !own.includes(path));
 
   let hook: { path: string; needsTrust: boolean } | null = null;

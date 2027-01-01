@@ -1,6 +1,8 @@
 import { existsSync, readFileSync, writeFileSync, mkdirSync, renameSync, unlinkSync } from "node:fs";
 import { dirname } from "node:path";
 import { randomBytes } from "node:crypto";
+import { StatePathError } from "./safe-path.js";
+import { checkedWritePath } from "./state-write-path.js";
 
 /**
  * Load a JSON file with validation, returning a default on failure.
@@ -42,7 +44,7 @@ export function loadJsonFileOrNull<T>(
 /**
  * Save a JSON file atomically (write to .tmp, then rename).
  * Creates parent directories as needed.
- * Non-fatal — swallows errors to prevent persistence from breaking operations.
+ * Refuses unsafe state paths. Other persistence failures remain non-fatal.
  *
  * Uses atomic write-tmp-rename to prevent partial/corrupt files on crash.
  * This is the canonical way to persist JSON state in GSD — all callers
@@ -51,13 +53,15 @@ export function loadJsonFileOrNull<T>(
  */
 export function saveJsonFile<T>(filePath: string, data: T): void {
   try {
+    filePath = checkedWritePath(filePath, "entry");
     mkdirSync(dirname(filePath), { recursive: true });
     // Use randomized tmp suffix to prevent concurrent-write data loss
     const tmp = `${filePath}.tmp.${randomBytes(4).toString("hex")}`;
     writeFileSync(tmp, JSON.stringify(data, null, 2) + "\n", "utf-8");
     renameSync(tmp, filePath);
     // No cleanup needed — renameSync atomically removes tmp on success
-  } catch {
+  } catch (error) {
+    if (error instanceof StatePathError) throw error;
     // Non-fatal — don't let persistence failures break operation
   }
 }
@@ -71,28 +75,32 @@ export function saveJsonFile<T>(filePath: string, data: T): void {
  */
 export function saveJsonFileCompact<T>(filePath: string, data: T): void {
   try {
+    filePath = checkedWritePath(filePath, "entry");
     mkdirSync(dirname(filePath), { recursive: true });
     // Use randomized tmp suffix to prevent concurrent-write data loss
     const tmp = `${filePath}.tmp.${randomBytes(4).toString("hex")}`;
     writeFileSync(tmp, JSON.stringify(data) + "\n", "utf-8");
     renameSync(tmp, filePath);
     // No cleanup needed — renameSync atomically removes tmp on success
-  } catch {
+  } catch (error) {
+    if (error instanceof StatePathError) throw error;
     // Non-fatal — don't let persistence failures break operation
   }
 }
 
 /**
  * Write a JSON file atomically (write to .tmp, then rename).
- * Creates parent directories as needed. Non-fatal on error.
+ * Creates parent directories as needed. Refuses unsafe state paths.
  */
 export function writeJsonFileAtomic<T>(filePath: string, data: T): void {
   try {
+    filePath = checkedWritePath(filePath, "entry");
     mkdirSync(dirname(filePath), { recursive: true });
     const tmp = `${filePath}.tmp.${randomBytes(4).toString("hex")}`;
     writeFileSync(tmp, JSON.stringify(data, null, 2), "utf-8");
     renameSync(tmp, filePath);
-  } catch {
+  } catch (error) {
+    if (error instanceof StatePathError) throw error;
     // Non-fatal — don't let persistence failures break operation
   }
 }

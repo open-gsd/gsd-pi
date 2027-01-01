@@ -4,7 +4,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -15,10 +15,12 @@ import {
   insertTask,
   openDatabase,
 } from "../gsd-db.ts";
+import { linkFolder } from "./helpers/state-project.ts";
+import { runGSDDoctor } from "../doctor.ts";
 import { checkGsdStateHealth } from "../doctor-state-checks.ts";
 import type { DoctorIssue } from "../doctor-types.ts";
 
-function makeBase(t: { after: (fn: () => void) => void }): { base: string; reopenFile: string } {
+function makeBase(t: { after: (fn: () => void) => void }, active = false): { base: string; reopenFile: string } {
   const base = mkdtempSync(join(tmpdir(), "gsd-doctor-reopen-file-"));
   t.after(() => {
     try { closeDatabase(); } catch { /* noop */ }
@@ -40,7 +42,7 @@ function makeBase(t: { after: (fn: () => void) => void }): { base: string; reope
   openDatabase(join(base, ".gsd", "gsd.db"));
   insertMilestone({ id: "M001", title: "Reopen File", status: "active" });
   insertSlice({
-    id: "S01", milestoneId: "M001", title: "First slice", status: "pending",
+    id: "S01", milestoneId: "M001", title: "First slice", status: active ? "active" : "pending",
     risk: "medium", depends: [], demo: "S01 demo.", sequence: 1,
   });
   insertTask({ id: "T01", sliceId: "S01", milestoneId: "M001", title: "First task", status: "pending" });
@@ -72,4 +74,37 @@ test("doctor --fix removes a leftover T##-REOPEN.json", async (t) => {
   assert.equal(issues.filter((i) => i.code === "orphan_reopen_reason_file").length, 1);
   assert.equal(existsSync(reopenFile), false);
   assert.equal(fixesApplied.filter((fixed) => fixed.includes("T01-REOPEN.json")).length, 1);
+});
+
+for (const part of ["slices", "tasks", "T01-REOPEN.json"]) {
+  test(`doctor --fix names a linked ${part} and leaves the reopen record alone`, async (t) => {
+    const { base, reopenFile } = makeBase(t);
+    const path = reopenFile.slice(0, reopenFile.lastIndexOf(part) + part.length);
+    const elsewhere = join(base, "elsewhere");
+    if (part === "T01-REOPEN.json") {
+      mkdirSync(elsewhere);
+      rmSync(path);
+    } else {
+      renameSync(path, elsewhere);
+    }
+    linkFolder(elsewhere, path);
+    const { issues, fixesApplied: fixes } = await runGSDDoctor(base, { fix: true });
+    assert.ok(existsSync(reopenFile), "leave the reopen record in place");
+    assert.ok(issues.some(issue => !issue.fixable && issue.message.includes("/" + part + "` is a link")), "name the linked entry");
+    assert.ok(!fixes.some(msg => msg.includes("T01-REOPEN.json")));
+  });
+}
+
+test("doctor leaves missing task folders alone below a linked slice folder", async (t) => {
+  const { base } = makeBase(t, true);
+  const slices = join(base, ".gsd", "milestones", "M001", "slices");
+  const target = join(base, "elsewhere");
+  renameSync(slices, target);
+  const tasks = join(target, "S01", "tasks");
+  rmSync(tasks, { recursive: true });
+  linkFolder(target, slices);
+  const issues: DoctorIssue[] = [];
+  await checkGsdStateHealth(base, issues, [], { fix: true, shouldFix: () => true });
+  assert.ok(!existsSync(tasks), "keep the target free of new folders");
+  assert.ok(issues.some(issue => issue.message.includes("/slices` is a link")));
 });

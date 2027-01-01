@@ -19,6 +19,8 @@ import { readDomainOperationFence } from "./db/writers/lifecycle-commands.js";
 import { getSlice, setSliceReplanTriggeredAt } from "./gsd-db.js";
 import { gsdRoot, milestonesDir, legacyMilestonesDir, resolveMilestonePath } from "./paths.js";
 import { MILESTONE_ID_RE } from "./milestone-ids.js";
+import { stateName, UnsafeStateNameError } from "./state-name.js";
+import { logWarning } from "./workflow-logger.js";
 import type { Classification, CaptureEntry } from "./captures.js";
 import {
   loadPendingCaptures,
@@ -43,7 +45,7 @@ export function executeInject(
 ): string | null {
   try {
     // Resolve the plan file path
-    const planPath = join(gsdRoot(basePath), "milestones", mid, "slices", sid, `${sid}-PLAN.md`);
+    const planPath = join(gsdRoot(basePath), "milestones", stateName(mid), "slices", stateName(sid), `${sid}-PLAN.md`);
     if (!existsSync(planPath)) return null;
 
     const content = readFileSync(planPath, "utf-8");
@@ -75,7 +77,8 @@ export function executeInject(
     }
 
     return newId;
-  } catch {
+  } catch (error) {
+    if (error instanceof UnsafeStateNameError) logWarning("command", error.message);
     return null;
   }
 }
@@ -132,8 +135,12 @@ export function executeReplan(
 ): boolean {
   let triggeredAt: string;
   try {
+    // First the names: without a file nothing is stored.
+    stateName(mid);
+    stateName(sid);
     triggeredAt = recordReplanTrigger(mid, sid, capture.id);
-  } catch {
+  } catch (error) {
+    if (error instanceof UnsafeStateNameError) logWarning("command", error.message);
     return false;
   }
   try {

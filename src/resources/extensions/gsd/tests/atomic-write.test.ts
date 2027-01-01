@@ -632,7 +632,7 @@ test("removeProjectionTreeSync fallback rejects a non-directory target", (t) => 
   });
 
   assert.notEqual(result.status, 0, "expected the file target to be rejected");
-  assert.match(result.stderr, /projection removal target is not a directory/);
+  assert.match(result.stderr, /\.gsd\/STATE\.md.*is not a plain folder/);
   assert.equal(readFileSync(target, "utf8"), "state-content");
 });
 
@@ -648,11 +648,11 @@ test("removeProjectionTreeSync fallback rejects and preserves a symlink target",
   const base = mkdtempSync(join(tmpdir(), "gsd-remove-fallback-symlink-"));
   t.after(() => rmSync(base, { recursive: true, force: true }));
   const gsd = join(base, ".gsd");
-  mkdirSync(gsd);
+  mkdirSync(join(gsd, "phases"), { recursive: true });
   writeFileSync(join(gsd, "gsd.db"), "database-present");
-  const link = join(gsd, "phases");
+  const link = join(gsd, "phases", "01-one");
   // Kept inside .gsd so the symlink's realpath stays within the projection root.
-  const realDir = join(gsd, "real-target-dir");
+  const realDir = join(gsd, "phases", "real-target-dir");
   const moduleUrl = new URL("../atomic-write.ts", import.meta.url).href;
   const loaderPath = new URL("./resolve-ts.mjs", import.meta.url).pathname;
   const script = `
@@ -679,7 +679,7 @@ test("removeProjectionTreeSync fallback rejects and preserves a symlink target",
   });
 
   assert.notEqual(result.status, 0, "expected the symlink target to be rejected");
-  assert.match(result.stderr, /projection removal target is not a directory/);
+  assert.match(result.stderr, /\.gsd\/phases.*is a link/);
   // The symlink must be left intact (fail closed), not silently unlinked, and
   // its real target and contents must be untouched.
   assert.equal(lstatSync(link).isSymbolicLink(), true);

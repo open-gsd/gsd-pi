@@ -14,7 +14,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-import { gsdRoot } from "./paths.js";
+import { gsdRoot, ProjectStateError } from "./paths.js";
 import { parse as parseYaml, parseDocument } from "yaml";
 import type { PostUnitHookConfig, PreDispatchHookConfig, TokenProfile } from "./types.js";
 import type { DynamicRoutingConfig } from "./model-router.js";
@@ -295,10 +295,16 @@ function globalPreferencesCandidatePaths(): string[] {
 }
 
 function projectPreferencesCandidatePaths(basePath?: string): string[] {
-  return [
-    projectPreferencesPath(basePath),
-    legacyProjectPreferencesPathLowercase(basePath),
-  ];
+  try {
+    return [
+      projectPreferencesPath(basePath),
+      legacyProjectPreferencesPathLowercase(basePath),
+    ];
+  } catch (error) {
+    // GSD does not use the state folder of this project, so it has no preferences.
+    if (error instanceof ProjectStateError) return [];
+    throw error;
+  }
 }
 
 function preferencesFileSignature(path: string): string {

@@ -42,6 +42,7 @@ import { renderMilestoneValidation } from "../markdown-renderer.ts";
 import { observeExternalMarkdownEdits } from "../state-reconciliation/drift/external-markdown-edit.ts";
 import { deriveStateFromDb } from "../state.ts";
 import { cutOver } from "./helpers/authority-cutover.ts";
+import { approvedProject } from "./helpers/approved-project.ts";
 
 const tempDirs = new Set<string>();
 
@@ -441,6 +442,7 @@ test("closeout consistency snapshots the repo when .gsd links to an external sto
     const externalGsd = join(storeRoot, "project");
     renameSync(join(basePath, ".gsd"), externalGsd);
     symlinkSync(externalGsd, join(basePath, ".gsd"), process.platform === "win32" ? "junction" : "dir");
+    approvedProject(basePath);
     assert.equal(openWorkflowDatabase(basePath).ok, true);
 
     process.chdir(basePath);

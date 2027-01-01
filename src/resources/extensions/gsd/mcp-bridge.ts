@@ -4,6 +4,7 @@ export {
   shouldBlockPendingGateInSnapshot,
   shouldBlockQueueExecutionInSnapshot,
 } from "./bootstrap/write-gate.js";
+export { projectStateProblem } from "./paths.js";
 export { ensureDbOpen } from "./bootstrap/dynamic-tools.js";
 export { openExistingWorkflowDatabase } from "./db-workspace.js";
 export { hasLiveAutoWorkerForProject } from "./db/auto-workers.js";

@@ -247,6 +247,12 @@ const SUBCOMMAND_HELP: Record<string, string> = {
     'extensions.',
     '',
     'Exit codes: 0 = success, 1 = error/timeout, 10 = blocked, 11 = cancelled',
+    '',
+    'When GSD may not use the .gsd folder of the project, no session starts and a command stops with exit',
+    'code 10. With --json or --output-format json, a session command such as status or auto then gives one',
+    'blocked result with the reason; query, recover, migrate, discard-milestone and doctor rescue print',
+    'nothing on stdout. Plain doctor reports the problem with exit code 1. A wrong argument or a brief that',
+    'cannot be read stops a command earlier, with exit code 1.',
   ].join('\n'),
 }
 
