@@ -7,7 +7,7 @@ import { pathToFileURL } from "node:url";
 import type { DatabaseSync } from "node:sqlite";
 import { openProjectDatabaseReadOnly } from "./project-db-read.ts";
 import { isDiscardedMilestoneStatus } from "../resources/extensions/gsd/status-guards.ts";
-import { resolveTypeStrippingFlag, resolveSubprocessModule, buildSubprocessPrefixArgs } from "./ts-subprocess-flags.ts";
+import { resolveTypeStrippingFlag, resolveSubprocessModule, buildSubprocessPrefixArgs, isUnderNodeModules } from "./ts-subprocess-flags.ts";
 import { safePackageRootFromImportUrl } from "./safe-import-meta-resolve.ts";
 
 import type { AgentSessionEvent } from "@gsd/agent-core";
@@ -735,6 +735,14 @@ function resolveSessionManagerModulePath(packageRoot: string, checkExists: typeo
   throw new Error(`session manager module not found; checked=${candidates.join(", ")}`);
 }
 
+// An installed package ships only compiled files. The source loader would redirect them to missing TypeScript files.
+function sessionManagerNodeOptions(packageRoot: string, inherited: string | undefined): string | undefined {
+  if (isUnderNodeModules(packageRoot)) return inherited;
+  return [inherited, `--import ${pathToFileURL(join(packageRoot, "src/resources/extensions/gsd/tests/resolve-ts.mjs")).href}`]
+    .filter(Boolean)
+    .join(" ");
+}
+
 async function loadSessionBrowserSessionsViaChildProcess(config: BridgeRuntimeConfig): Promise<SessionInfo[]> {
   const deps = getBridgeDeps();
   const checkExists = deps.existsSync ?? existsSync;
@@ -755,12 +763,7 @@ async function loadSessionBrowserSessionsViaChildProcess(config: BridgeRuntimeCo
         cwd: config.packageRoot,
         env: {
           ...(deps.env ?? process.env),
-          NODE_OPTIONS: [
-            deps.env?.NODE_OPTIONS,
-            `--import ${join(config.packageRoot, "src/resources/extensions/gsd/tests/resolve-ts.mjs")}`,
-          ]
-            .filter(Boolean)
-            .join(" "),
+          NODE_OPTIONS: sessionManagerNodeOptions(config.packageRoot, deps.env?.NODE_OPTIONS),
           GSD_SESSION_MANAGER_MODULE: sessionManagerModulePath,
           GSD_SESSION_BROWSER_CWD: config.projectCwd,
           GSD_SESSION_BROWSER_DIR: config.projectSessionsDir,
@@ -819,12 +822,7 @@ async function appendSessionInfoViaChildProcess(
         cwd: config.packageRoot,
         env: {
           ...(deps.env ?? process.env),
-          NODE_OPTIONS: [
-            deps.env?.NODE_OPTIONS,
-            `--import ${join(config.packageRoot, "src/resources/extensions/gsd/tests/resolve-ts.mjs")}`,
-          ]
-            .filter(Boolean)
-            .join(" "),
+          NODE_OPTIONS: sessionManagerNodeOptions(config.packageRoot, deps.env?.NODE_OPTIONS),
           GSD_SESSION_MANAGER_MODULE: sessionManagerModulePath,
           GSD_SESSION_BROWSER_DIR: config.projectSessionsDir,
           GSD_TARGET_SESSION_PATH: sessionPath,
