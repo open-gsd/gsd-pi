@@ -308,6 +308,8 @@ interface SingleResult {
 	task: string;
 	exitCode: number;
 	running?: boolean;
+	/** Parallel slot has not yet been allocated to a worker. */
+	queued?: boolean;
 	messages: Message[];
 	stderr: string;
 	usage: UsageStats;
@@ -620,17 +622,18 @@ function resultStatus(result: SingleResult): SubagentRunStatus {
 }
 
 function resultToChildArtifact(result: SingleResult, index: number, cwd?: string): SubagentChildArtifact {
-	const running = result.running === true || result.exitCode === -1;
+	const queued = result.queued === true && result.exitCode === -1;
+	const running = !queued && (result.running === true || result.exitCode === -1);
 	return {
 		index,
 		agent: result.agent,
 		trackingName: result.trackingName,
 		task: result.task,
-		status: running ? "running" : resultStatus(result),
-		exitCode: result.exitCode,
+		status: queued ? "queued" : running ? "running" : resultStatus(result),
+		exitCode: queued ? undefined : result.exitCode,
 		cwd,
 		sessionFile: result.sessionFile,
-		completedAt: running ? undefined : new Date().toISOString(),
+		completedAt: queued || running ? undefined : new Date().toISOString(),
 		output: getFinalOutput(result.messages),
 		stderr: result.stderr || undefined,
 		errorMessage: result.errorMessage,
@@ -1012,6 +1015,8 @@ async function runSingleAgent(
 	makeDetails: (results: SingleResult[]) => SubagentDetails,
 	options: SubagentRunOptions,
 ): Promise<SingleResult> {
+	// An already canceled turn cannot create a child, prompt, or fork.
+	if (signal?.aborted) throw new Error("Subagent was aborted");
 	const {
 		modelOverride,
 		contextMode,
@@ -1145,6 +1150,8 @@ async function runSingleAgent(
 		let wasAborted = false;
 
 		const exitCode = await new Promise<number>((resolve) => {
+			// A synchronous launch hook may have canceled since the initial guard.
+			if (signal?.aborted) throw new Error("Subagent was aborted");
 			const bundledPaths = (process.env.GSD_BUNDLED_EXTENSION_PATHS ?? "").split(path.delimiter).map(s => s.trim()).filter(Boolean);
 			const extensionArgs = bundledPaths.flatMap(p => ["--extension", p]);
 			const proc = spawn(
@@ -1376,7 +1383,7 @@ export async function runSingleAgentInCmuxSplit(
 		const isDirection = directionOrSurfaceId === "right" || directionOrSurfaceId === "down"
 			|| directionOrSurfaceId === "left" || directionOrSurfaceId === "up";
 		const cmuxSurfaceId = isDirection
-			? await cmuxClient.createSplit(directionOrSurfaceId as "right" | "down" | "left" | "up")
+			? await cmuxClient.createSplit(directionOrSurfaceId as "right" | "down" | "left" | "up", signal)
 			: directionOrSurfaceId;
 		if (signal?.aborted) return abortBeforeDispatch();
 		if (!cmuxSurfaceId) {
@@ -2025,6 +2032,8 @@ export default function (pi: ExtensionAPI) {
 						return {
 							...result,
 							exitCode: 1,
+							running: false,
+							queued: false,
 							stderr: result.stderr || message,
 							stopReason: failureSignal?.aborted ? "aborted" : "error",
 							errorMessage: result.errorMessage || message,
@@ -2228,7 +2237,8 @@ export default function (pi: ExtensionAPI) {
 						trackingName: dispatchTrackingNames[i],
 						agentSource: "unknown",
 						task: taskParams[i].task,
-						exitCode: -1, // -1 = still running
+						exitCode: -1, // Non-terminal slot; queue state is explicit.
+						queued: true,
 						messages: [],
 						stderr: "",
 						usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, contextTokens: 0, turns: 0 },
@@ -2241,14 +2251,21 @@ export default function (pi: ExtensionAPI) {
 
 				const emitParallelUpdate = () => {
 					if (batchOnUpdate) {
-						const running = allResults.filter((r) => r.exitCode === -1).length;
+						const queued = allResults.filter((r) => r.queued === true && r.exitCode === -1).length;
+						const running = allResults.filter((r) => r.exitCode === -1 && !r.queued).length;
 						const done = allResults.filter((r) => r.exitCode !== -1).length;
-						batchOnUpdate({
+						const update: AgentToolResult<SubagentDetails> = {
 							content: [
-								{ type: "text", text: `Parallel: ${done}/${allResults.length} done, ${running} running...` },
+								{ type: "text", text: `Parallel: ${done}/${allResults.length} done, ${running} running${queued ? `, ${queued} queued` : ""}...` },
 							],
 							details: makeDetails("parallel")([...allResults]),
-						});
+						};
+						try {
+							batchOnUpdate(update);
+						} catch {
+							// Progress delivery is observational. A stale UI callback
+							// must not strand registered workers or interrupt the batch.
+						}
 					}
 				};
 
@@ -2256,13 +2273,30 @@ export default function (pi: ExtensionAPI) {
 				const batchId = crypto.randomUUID();
 				const batchSize = taskParams.length;
 				// Pre-create a grid layout for cmux splits so agents get a clean tiled arrangement
-				const gridSurfaces = cmuxSplitsEnabled
-					? await cmuxClient.createGridLayout(Math.min(batchSize, MAX_CONCURRENCY))
+				const gridSurfaces = cmuxSplitsEnabled && !batchSignal?.aborted
+					? await cmuxClient.createGridLayout(Math.min(batchSize, MAX_CONCURRENCY), batchSignal)
 					: [];
 				const results = await mapWithConcurrencyLimit(taskParams, MAX_CONCURRENCY, async (t, index) => {
+					// Cancellation settles still-queued slots without creating an OS
+					// child, reserving a worker row or promoting a closed turn.
+					if (batchSignal?.aborted) {
+						const result = {
+							...allResults[index],
+							...makeFailureResult(new Error("Subagent was aborted"), t.agent, t.task, undefined, dispatchTrackingNames[index], batchSignal),
+							queued: false, running: false, completedAt: Date.now(),
+						};
+						allResults[index] = result;
+						persistRunResults([...allResults]);
+						emitParallelUpdate();
+						return result;
+					}
 					const taskModel = t.model || params.model;
 					const taskThinking = t.thinking ?? params.thinking;
 					const workerId = registerWorker(t.agent, t.task, index, batchSize, batchId, workerIdentities[index]);
+					// The scheduler, not a provider event, decides when a queued slot is active.
+					allResults[index] = { ...allResults[index], queued: false, running: true };
+					persistRunResults([...allResults]);
+					emitParallelUpdate();
 					const syncWorkerIdentity = (result: SingleResult) => {
 						updateWorkerIdentity(workerId, {
 							...(result.model !== undefined ? { model: result.model } : {}),
@@ -2343,6 +2377,8 @@ export default function (pi: ExtensionAPI) {
 							);
 					};
 					const runTask = async () => {
+						// The initial observational update can itself cancel the turn.
+						if (batchSignal?.aborted) throw new Error("Subagent was aborted");
 						let isolation: IsolationEnvironment | null = null;
 						const effectiveCwd = resolveSubagentWorktreeCwd(ctx.cwd, t.cwd);
 						try {
@@ -2592,7 +2628,9 @@ export default function (pi: ExtensionAPI) {
 				try {
 					const effectiveCwd = resolveSubagentWorktreeCwd(ctx.cwd, params.cwd);
 
-					if (useIsolation) {
+					// Avoid opening a worktree for canceled work; let each
+					// executor preserve its existing interruption contract.
+					if (useIsolation && !signal?.aborted) {
 						const taskId = crypto.randomUUID();
 						isolation = await createIsolation(effectiveCwd, taskId, isolationMode);
 					}
@@ -2975,17 +3013,18 @@ export default function (pi: ExtensionAPI) {
 			}
 
 			if (details.mode === "parallel") {
-				const running = details.results.filter((r) => r.exitCode === -1).length;
+				const queued = details.results.filter((r) => r.queued === true && r.exitCode === -1).length;
+				const running = details.results.filter((r) => r.exitCode === -1 && !r.queued).length;
 				const successCount = details.results.filter((r) => r.exitCode === 0).length;
 				const failCount = details.results.filter((r) => r.exitCode > 0).length;
-				const isRunning = running > 0;
+				const isRunning = running + queued > 0;
 				const icon = isRunning
 					? theme.fg("warning", "⏳")
 					: failCount > 0
 						? theme.fg("warning", "◐")
 						: theme.fg("success", "✓");
 				const status = isRunning
-					? `${successCount + failCount}/${details.results.length} done, ${running} running`
+					? `${successCount + failCount}/${details.results.length} done, ${running} running${queued ? `, ${queued} queued` : ""}`
 					: `${successCount}/${details.results.length} tasks`;
 
 				if (expanded) {
@@ -3017,13 +3056,15 @@ export default function (pi: ExtensionAPI) {
 						);
 						container.addChild(new Text(theme.fg("muted", "Task: ") + theme.fg("dim", r.task), 0, 0));
 						// Per-child identity in every state, running included (#2396)
-						const identity = formatWorkerIdentity(
+						const identity = r.queued ? formatWorkerModelTokens(r) : formatWorkerIdentity(
 							r,
 							r.exitCode === -1 ? "running" : r.exitCode === 0 ? "completed" : "failed",
 						);
 						if (identity) container.addChild(new Text(theme.fg("dim", identity), 0, 0));
 
-						if (r.exitCode === -1) {
+						if (r.queued) {
+							container.addChild(new Text(theme.fg("muted", "(queued...)"), 0, 0));
+						} else if (r.exitCode === -1) {
 							// Live child: the running view's recent-item tail, at
 							// expanded fidelity, inside the detail container (#2834).
 							if (displayItems.length === 0) {
@@ -3096,14 +3137,14 @@ export default function (pi: ExtensionAPI) {
 					// the #2826 accumulator reconciles; children without a first
 					// provider report stay blank here (the batch subtotal counts
 					// them as pending usage).
-					const identity = formatWorkerIdentity(
+					const identity = r.queued ? formatWorkerModelTokens(r) : formatWorkerIdentity(
 						r,
 						r.exitCode === -1 ? "running" : r.exitCode === 0 ? "completed" : "failed",
 					);
 					const meta = [identity, formatChildCost(r.usage)].filter(Boolean).join(" · ");
 					if (meta) text += `\n${theme.fg("dim", meta)}`;
 					if (displayItems.length === 0)
-						text += `\n${theme.fg("muted", r.exitCode === -1 ? "(running...)" : "(no output)")}`;
+						text += `\n${theme.fg("muted", r.queued ? "(queued...)" : r.exitCode === -1 ? "(running...)" : "(no output)")}`;
 					else text += `\n${renderDisplayItems(displayItems, 5)}`;
 				}
 				// Latest known aggregate subtotal, shown while the batch runs too
