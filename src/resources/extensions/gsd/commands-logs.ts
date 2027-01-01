@@ -690,10 +690,11 @@ async function handleLogsExec(basePath: string, ctx: ExtensionCommandContext, re
     const stored = readStoredOutputPaths(entry.meta_path);
     const path = (stream === "stdout" ? stored.stdout : stored.stderr)
       ?? (stream === "stdout" ? entry.stdout_path : entry.stderr_path);
-    // Clipboard writes emit terminal escapes / platform tool output on the
-    // TTY streams; in RPC/print modes stdout is a protocol stream, so fall
-    // back to displaying the complete path instead of writing to it.
-    if (!process.stdout.isTTY) {
+    // Clipboard writes can use platform tools or terminal escapes. A PTY
+    // alone is not proof of native interactive ownership (RPC can also run
+    // under one). Require the existing host-bound capability and a TTY;
+    // otherwise display the complete path without touching the clipboard.
+    if (ctx.isLocalInteractiveDesktop !== true || !ctx.hasUI || !process.stdout.isTTY) {
       ctx.ui.notify(
         `Clipboard is only available in an interactive terminal. Complete original ${stream} path:\n${displayPath(path)}`,
         "info",

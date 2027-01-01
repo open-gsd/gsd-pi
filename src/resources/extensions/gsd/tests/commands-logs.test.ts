@@ -15,10 +15,12 @@ function createTestDir(): string {
   return dir;
 }
 
-function createMockCtx(): { notifications: Array<{ msg: string; level: string }>; ui: any } {
+function createMockCtx(): { notifications: Array<{ msg: string; level: string }>; ui: any; hasUI: boolean; isLocalInteractiveDesktop?: boolean } {
   const notifications: Array<{ msg: string; level: string }> = [];
   return {
     notifications,
+    hasUI: true,
+    isLocalInteractiveDesktop: true,
     ui: {
       notify(msg: string, level: string) { notifications.push({ msg, level }); },
       setStatus() {},
@@ -719,3 +721,34 @@ test("non-TTY (RPC/print) mode never touches the clipboard and shows the complet
   assert.equal(ctx.notifications[0].level, "info");
   assert.ok(ctx.notifications[0].msg.includes(expectedPath), "fallback displays the complete path");
 });
+
+for (const fixture of [
+  { name: "RPC or remote UI on a PTY", hasUI: true, isLocalInteractiveDesktop: false },
+  { name: "headless command on a PTY", hasUI: false, isLocalInteractiveDesktop: false },
+  { name: "missing native capability on a PTY", hasUI: true, isLocalInteractiveDesktop: undefined },
+] as const) {
+  test(`logs exec copy: ${fixture.name} displays exact path without touching clipboard`, async (t) => {
+    const dir = createTestDir();
+    const ctx = createMockCtx();
+    ctx.hasUI = fixture.hasUI;
+    ctx.isLocalInteractiveDesktop = fixture.isLocalInteractiveDesktop;
+    const origCwd = process.cwd();
+    process.chdir(dir);
+    t.after(() => {
+      process.chdir(origCwd);
+      rmSync(dir, { recursive: true, force: true });
+    });
+    writeExecRun(dir, "run-pty");
+    const clipboard = stubClipboard(t);
+    const stdoutPath = join(process.cwd(), ".gsd", "exec", "run-pty.stdout");
+    const stderrPath = join(process.cwd(), ".gsd", "exec", "run-pty.stderr");
+    await handleLogs("exec run-pty copy stdout", ctx as any);
+    await handleLogs("exec run-pty copy stderr", ctx as any);
+    assert.deepEqual(clipboard.captured, [], "a PTY alone does not grant native clipboard capability");
+    assert.equal(ctx.notifications.length, 2);
+    assert.equal(ctx.notifications[0]!.level, "info");
+    assert.equal(ctx.notifications[1]!.level, "info");
+    assert.ok(ctx.notifications[0]!.msg.includes(stdoutPath));
+    assert.ok(ctx.notifications[1]!.msg.includes(stderrPath));
+  });
+}
