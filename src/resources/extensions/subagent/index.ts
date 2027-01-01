@@ -650,6 +650,59 @@ function resultToChildArtifact(result: SingleResult, index: number, cwd?: string
 	};
 }
 
+// The child's final protocol event can report interruption even when the
+// process exits cleanly. Normalize before any caller can merge, count success,
+// or rewrite the aborted stop reason as a missing-response error.
+function finalizeChildResponse(result: SingleResult): void {
+	if (result.stopReason === "aborted") {
+		if (result.exitCode === 0) result.exitCode = 1;
+		return;
+	}
+	markMissingFinalResponse(result);
+}
+
+// Preserve the child response and paid usage when the turn is cancelled
+// after the child exits, but before its isolated changes are applied.
+function markIsolationMergeAborted(result: SingleResult): void {
+	result.exitCode = 1;
+	result.stopReason = "aborted";
+	result.errorMessage = "Subagent was aborted before isolated changes were merged";
+	result.stderr = result.stderr || result.errorMessage;
+}
+
+async function mergeSuccessfulIsolation(
+	isolation: IsolationEnvironment,
+	effectiveCwd: string,
+	result: SingleResult,
+	signal?: AbortSignal,
+	recordEmpty = false,
+): Promise<MergeResult | undefined> {
+	if (result.exitCode !== 0 || result.stopReason === "error" || result.stopReason === "aborted") return;
+	if (signal?.aborted) {
+		markIsolationMergeAborted(result);
+		return;
+	}
+	const patches = await isolation.captureDelta();
+	if (signal?.aborted) {
+		markIsolationMergeAborted(result);
+		return;
+	}
+	if (patches.length === 0 && !recordEmpty) return;
+	const mergeResult = await mergeDeltaPatches(effectiveCwd, patches, signal);
+	if (mergeResult.aborted) {
+		markIsolationMergeAborted(result);
+		return;
+	}
+	result.mergeResult = mergeResult;
+	if (!mergeResult.success) {
+		result.exitCode = 1;
+		result.stopReason = "error";
+		result.errorMessage = `Patch merge failed: ${mergeResult.error || "unknown error"}`;
+		result.stderr = result.stderr || result.errorMessage;
+	}
+	return mergeResult;
+}
+
 // Exported for tests (missing-final-response.test.ts).
 export function markMissingFinalResponse(result: SingleResult): void {
 	if (result.exitCode !== 0) return;
@@ -1241,8 +1294,17 @@ async function runSingleAgent(
 		currentResult.exitCode = exitCode;
 		currentResult.running = false;
 		currentResult.completedAt = Date.now();
-		if (wasAborted) throw new Error("Subagent was aborted");
-		markMissingFinalResponse(currentResult);
+		if (wasAborted) {
+			// Cancellation is authoritative even when a final provider event
+			// flushed while the child exited. Keep its accumulated usage and
+			// messages; throwing here replaces them with a zero-usage failure.
+			currentResult.exitCode = 1;
+			currentResult.stopReason = "aborted";
+			currentResult.errorMessage = "Subagent was aborted";
+			currentResult.stderr = currentResult.stderr || currentResult.errorMessage;
+			return currentResult;
+		}
+		finalizeChildResponse(currentResult);
 		return currentResult;
 	} finally {
 		// #2713: close any forwarded-question dialog the child left open, drain
@@ -1522,7 +1584,7 @@ export async function runSingleAgentInCmuxSplit(
 		currentResult.exitCode = Number.parseInt(fs.readFileSync(exitPath, "utf-8").trim() || "1", 10) || 0;
 		currentResult.running = false;
 		currentResult.completedAt = Date.now();
-		markMissingFinalResponse(currentResult);
+		finalizeChildResponse(currentResult);
 		return currentResult;
 	} finally {
 		if (tailTimer) clearInterval(tailTimer);
@@ -1796,7 +1858,9 @@ export default function (pi: ExtensionAPI) {
 				const delegationSucceeded = result.exitCode === 0 && result.stopReason !== "error" && result.stopReason !== "aborted";
 				settleDelegation(delegationSucceeded ? 1 : 0, delegationSucceeded ? 0 : 1);
 				return {
-					content: [{ type: "text", text: getFinalOutput(result.messages) || result.errorMessage || result.stderr || "(no output)" }],
+					content: [{ type: "text", text: result.stopReason === "aborted"
+						? result.errorMessage || result.stderr || "Subagent was aborted"
+						: getFinalOutput(result.messages) || result.errorMessage || result.stderr || "(no output)" }],
 					details: makeDetails("single")([result]),
 					...(result.exitCode === 0 ? {} : { isError: true }),
 				};
@@ -2359,18 +2423,8 @@ export default function (pi: ExtensionAPI) {
 								projectRoot,
 								isolation ? effectiveCwd : undefined,
 							);
-							if (isolation && result.exitCode === 0) {
-								const patches = await isolation.captureDelta();
-								const mergeResult = patches.length > 0
-									? await mergeDeltaPatches(effectiveCwd, patches)
-									: { success: true, appliedPatches: [], failedPatches: [] };
-								result.mergeResult = mergeResult;
-								if (!mergeResult.success) {
-									result.exitCode = 1;
-									result.stopReason = "error";
-									result.errorMessage = `Patch merge failed: ${mergeResult.error || "unknown error"}`;
-									result.stderr = result.stderr || result.errorMessage;
-								}
+							if (isolation) {
+								await mergeSuccessfulIsolation(isolation, effectiveCwd, result, batchSignal, true);
 							}
 							return result;
 						} finally {
@@ -2383,7 +2437,7 @@ export default function (pi: ExtensionAPI) {
 
 						// Auto-retry failed tasks (likely API rate limit or transient error)
 						const isFailed = result.exitCode !== 0 || (result.messages.length === 0 && !batchSignal?.aborted);
-						if (isFailed && MAX_RETRIES > 0 && !batchSignal?.aborted && !result.messages.some(isCutText)) {
+						if (isFailed && result.stopReason !== "aborted" && MAX_RETRIES > 0 && !batchSignal?.aborted && !result.messages.some(isCutText)) {
 							// The superseded attempt's billable usage must not vanish
 							// from the card or run record (#2821): bank it and fold it
 							// into every later view of this slot. The parent-session
@@ -2494,18 +2548,8 @@ export default function (pi: ExtensionAPI) {
 								questionCtx: ctx,
 							},
 						);
-						if (isolation && result.exitCode === 0) {
-							const patches = await isolation.captureDelta();
-							if (patches.length > 0) {
-								const mergeResult = await mergeDeltaPatches(effectiveCwd, patches);
-								result.mergeResult = mergeResult;
-								if (!mergeResult.success) {
-									result.exitCode = 1;
-									result.stopReason = "error";
-									result.errorMessage = `Patch merge failed: ${mergeResult.error || "unknown error"}`;
-									result.stderr = result.stderr || result.errorMessage;
-								}
-							}
+						if (isolation) {
+							await mergeSuccessfulIsolation(isolation, effectiveCwd, result);
 						}
 						return result;
 					} finally {
@@ -2645,19 +2689,9 @@ export default function (pi: ExtensionAPI) {
 						);
 					finalResults = [result];
 
-					// Capture and merge delta if isolated
+					// Successful foreground children may merge only before the turn is cancelled.
 					if (isolation) {
-						const patches = await isolation.captureDelta();
-						if (patches.length > 0) {
-							mergeResult = await mergeDeltaPatches(effectiveCwd, patches);
-							result.mergeResult = mergeResult;
-							if (!mergeResult.success) {
-								result.exitCode = 1;
-								result.stopReason = "error";
-								result.errorMessage = `Patch merge failed: ${mergeResult.error || "unknown error"}`;
-								result.stderr = result.stderr || result.errorMessage;
-							}
-						}
+						mergeResult = await mergeSuccessfulIsolation(isolation, effectiveCwd, result, signal);
 					}
 
 					const isError = result.exitCode !== 0 || result.stopReason === "error" || result.stopReason === "aborted";
