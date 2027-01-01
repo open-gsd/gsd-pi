@@ -53,6 +53,16 @@ These are covered subsets, not PASS verdicts for the entire seven-row checklist.
 
 Even a matching synthetic UI postcondition returns quarantine while backend quiescence is unproven. A second inspection or a new grant is not permission to replay the action. Closing `InMemoryTransport` has no child PID and never proves native proxy exit or operation terminality. Guard-only read cleanup is a different proof class from recovery after a potentially mutating native action.
 
+## Native Apple Silicon ownership evidence (2026-12-30)
+
+The [shared-desktop ownership report and redacted JSON receipt](https://gist.github.com/pimmink/1d07c848b20c7fca44f3cc742ef5be17), recorded for [#3019](https://github.com/open-gsd/gsd-pi/issues/3019) and [#3103](https://github.com/open-gsd/gsd-pi/issues/3103), exercised the compiled desktop safety manager from official GSD 1.24.3 on Apple Silicon macOS 26.5.2. All seven checks passed, using real OS locking and isolated disposable journal state. This is native ownership-fencing evidence, not a new current-head conformance-suite result.
+
+- G-03 stayed hard-disabled, including with environment opt-in; child/headless callers were denied.
+- An independent driver process observed busy ownership; in-flight and unverified actions failed closed.
+- Fresh terminal evidence permitted safe release and reacquisition; an exited owner's journal remained quarantined rather than being reclaimed.
+
+This adds physical OS-level evidence to the guard component of 19-P05. It does not complete that criterion or prove the full bundled-driver/child routing matrix. No native CUA endpoint, permission onboarding, capture, click, actual UI dispatch or backend quiescence was tested. D1–D4, fresh integrated attachment and G-03 remain unverified; no assumption about setup, permissions or automatic Pi/GSD attachment is changed.
+
 ## Portable verification and report contract
 
 The existing compiled unit lane includes `dist-test/src/resources/extensions/cmux-cua/tests/*.test.js`. Use the repository's canonical scripts on a clean runner rather than a machine-specific borrowed-dependency loader:
@@ -71,6 +81,7 @@ Record each execution's exact source SHA and dirty-file/content scope, environme
 | --- | --- |
 | Local source/fixture tests | Supplementary; require terminal command evidence and actual changed-file hashes |
 | Exact-head locked CI/typecheck/build/pack | Pending until the published candidate's checks finish successfully |
+| Native macOS shared ownership fixture | 7/7 passed on official GSD 1.24.3 / macOS 26.5.2 arm64; physical OS-level locking only, [redacted evidence](https://gist.github.com/pimmink/1d07c848b20c7fca44f3cc742ef5be17) |
 | Native macOS direct-helper evidence | NOT-RUN for this increment |
 | Fresh integrated Pi/GSD operational evidence | NOT-RUN/BLOCKED; admission remains closed |
 
