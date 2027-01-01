@@ -455,6 +455,42 @@ async function waitForFile(filePath: string, signal: AbortSignal | undefined, ti
 	return false;
 }
 
+// A wrapper receipt is a single decimal integer, not a best-effort parse.
+// Never turn malformed or partially published data into a successful exit.
+function readCmuxReceipt(filePath: string, minimum: number, maximum: number): number | undefined {
+	let value: string;
+	try {
+		const expected = fs.lstatSync(filePath);
+		if (!expected.isFile() || expected.size > 32) return undefined;
+		// POSIX nonblocking/no-follow open rejects raced FIFO and symlink
+		// replacements, including a symlink to the original inode.
+		// Windows uses ordinary read-only open and the identity checks below.
+		const noFollow = fs.constants.O_NOFOLLOW;
+		if (process.platform !== "win32" && !noFollow) return undefined;
+		const flags = fs.constants.O_RDONLY | (process.platform === "win32" ? 0 : (fs.constants.O_NONBLOCK ?? 0) | noFollow);
+		const fd = fs.openSync(filePath, flags);
+		try {
+			const opened = fs.fstatSync(fd);
+			if (!opened.isFile() || opened.dev !== expected.dev || opened.ino !== expected.ino || opened.size > 32) {
+				return undefined;
+			}
+			const bytes = Buffer.alloc(33);
+			const count = fs.readSync(fd, bytes, 0, bytes.length, null);
+			if (count > 32 || count !== opened.size) return undefined;
+			value = bytes.subarray(0, count).toString("utf-8").trim();
+		} finally {
+			fs.closeSync(fd);
+		}
+	} catch {
+		// Missing, replaced or unreadable receipts are absent evidence,
+		// never a successful exit and never an exception from teardown.
+		return undefined;
+	}
+	if (!/^(0|[1-9]\d*)$/.test(value)) return undefined;
+	const parsed = Number(value);
+	return Number.isSafeInteger(parsed) && parsed >= minimum && parsed <= maximum ? parsed : undefined;
+}
+
 type CmuxExitWaitOutcome =
 	| { outcome: "exit" }
 	| { outcome: "wrapper-died"; wrapperPid: number }
@@ -483,16 +519,16 @@ async function waitForExitFileWithWrapperLiveness(
 	let wrapperPid: number | null = null;
 	let lastPollAt = 0;
 	while (Date.now() - started < timeoutMs) {
-		if (signal?.aborted) return { outcome: "aborted" };
-		// Observe the wrapper pid before the exit check: a pid published next
-		// to an exit code still belongs on the run record for status.
-		if (wrapperPid === null && fs.existsSync(pidPath)) {
-			const parsed = Number.parseInt(fs.readFileSync(pidPath, "utf-8").trim(), 10);
-			if (Number.isInteger(parsed) && parsed > 0) {
+		// Observe a published wrapper even when cancellation raced dispatch
+		// acknowledgement. Cancellation still outranks the exit/death verdict.
+		if (wrapperPid === null) {
+			const parsed = readCmuxReceipt(pidPath, 1, 0x7fffffff);
+			if (parsed !== undefined) {
 				wrapperPid = parsed;
 				onWrapperPid(parsed);
 			}
 		}
+		if (signal?.aborted) return { outcome: "aborted" };
 		if (fs.existsSync(exitPath)) return { outcome: "exit" };
 		if (wrapperPid !== null && Date.now() - lastPollAt >= LIVENESS_POLL_INTERVAL_MS) {
 			lastPollAt = Date.now();
@@ -1430,12 +1466,12 @@ export async function runSingleAgentInCmuxSplit(
 			// Publish the wrapper shell's pid first (#2652): it is the process
 			// that owns the exit.code write, so its death is exactly the
 			// no-exit-file condition the wait must not sit on for 30 minutes.
-			`printf '%s' "$$" > ${bashPath(pidPath)}`,
+			`printf '%s' "$$" > ${bashPath(pidPath + ".tmp")} && mv -f ${bashPath(pidPath + ".tmp")} ${bashPath(pidPath)} || exit 1`,
 			`cd ${bashPath(launch.cwd)}`,
 			"set -o pipefail",
 			`${commandPrefix}${bashPath(process.execPath)} ${processArgs.map(a => bashPath(a)).join(" ")} 2> >(tee ${bashPath(stderrPath)} >&2) | tee ${bashPath(stdoutPath)}`,
 			"status=${PIPESTATUS[0]}",
-			`printf '%s' "$status" > ${bashPath(exitPath)}`,
+			`printf '%s' "$status" > ${bashPath(exitPath + ".tmp")} && mv -f ${bashPath(exitPath + ".tmp")} ${bashPath(exitPath)}`,
 		].join("; ");
 
 		// Keep the terminal input bounded: tasks and launch env can exceed its
@@ -1466,11 +1502,17 @@ export async function runSingleAgentInCmuxSplit(
 		}
 		tailTimer = setInterval(() => stdoutTailer.poll(), CMUX_STDOUT_TAIL_INTERVAL_MS);
 
+		let observedWrapperPid: number | undefined;
+		const reportWrapperPid = (pid: number) => {
+			if (observedWrapperPid !== undefined) return;
+			observedWrapperPid = pid;
+			options.onChildSpawned?.(pid);
+		};
 		const finished = await waitForExitFileWithWrapperLiveness(
 			exitPath,
 			pidPath,
 			signal,
-			(wrapperPid) => options.onChildSpawned?.(wrapperPid),
+			reportWrapperPid,
 		);
 		if (finished.outcome === "timeout" || finished.outcome === "aborted") {
 			// Terminate the child running inside the cmux split: send Ctrl-C
@@ -1481,13 +1523,24 @@ export async function runSingleAgentInCmuxSplit(
 			} catch {
 				/* ignore — best-effort */
 			}
-			// Give the shell a brief window to reap the killed child and write exit.code.
+			// Give the wrapper a brief window to finish and publish its evidence.
 			await waitForFile(exitPath, undefined, 5000);
+			const lateWrapperPid = readCmuxReceipt(pidPath, 1, 0x7fffffff);
+			if (lateWrapperPid !== undefined) reportWrapperPid(lateWrapperPid);
 			currentResult.exitCode = 1;
 			currentResult.running = false;
 			currentResult.completedAt = Date.now();
 			currentResult.stderr = "cmux split execution timed out or was aborted";
 			stdoutTailer.drain();
+			if (readCmuxReceipt(exitPath, 0, 255) === undefined) {
+				// An interrupt is best effort; absence of a terminal receipt
+				// does not prove that the wrapper or its descendants stopped.
+				const diagnostic = "No valid wrapper exit receipt was observed; descendant termination is unconfirmed.";
+				currentResult.stderr += `\n${diagnostic}`;
+				// Keep the warning visible even when the child already emitted
+				// an authored report or provider diagnostic before cancellation.
+				currentResult.errorMessage = currentResult.errorMessage ? `${currentResult.errorMessage}\n${diagnostic}` : diagnostic;
+			}
 			// Parent cancellation/deadline is authoritative after draining any
 			// final provider event, whose stopReason may belong to a prior turn.
 			currentResult.stopReason = finished.outcome === "aborted" ? "aborted" : "error";
@@ -1496,8 +1549,8 @@ export async function runSingleAgentInCmuxSplit(
 		if (finished.outcome === "wrapper-died") {
 			// The wrapper shell died without writing exit.code, so the normal
 			// completion can never land. Fail the dispatch now (#2652) and
-			// interrupt the surface best-effort so an orphaned pipeline member
-			// cannot keep editing after the run is marked failed.
+			// interrupt the surface best-effort. The dead wrapper alone does not
+			// establish that any surviving pipeline members have stopped.
 			try {
 				await cmuxClient.sendInterrupt(cmuxSurfaceId);
 			} catch {
@@ -1511,7 +1564,12 @@ export async function runSingleAgentInCmuxSplit(
 				currentResult.stderr = fs.readFileSync(stderrPath, "utf-8");
 			}
 			const deathNotice = `cmux wrapper shell (pid ${finished.wrapperPid}) died without writing an exit code`;
-			currentResult.stderr = currentResult.stderr ? `${currentResult.stderr}\n${deathNotice}` : deathNotice;
+			const diagnostic = readCmuxReceipt(exitPath, 0, 255) === undefined
+				? `${deathNotice}\nNo valid wrapper exit receipt was observed; descendant termination is unconfirmed.`
+				: deathNotice;
+			currentResult.stderr = currentResult.stderr ? `${currentResult.stderr}\n${diagnostic}` : diagnostic;
+			currentResult.errorMessage = currentResult.errorMessage ? `${currentResult.errorMessage}\n${diagnostic}` : diagnostic;
+			currentResult.stopReason = "error";
 			return currentResult;
 		}
 
@@ -1519,9 +1577,16 @@ export async function runSingleAgentInCmuxSplit(
 		if (fs.existsSync(stderrPath)) {
 			currentResult.stderr = fs.readFileSync(stderrPath, "utf-8");
 		}
-		currentResult.exitCode = Number.parseInt(fs.readFileSync(exitPath, "utf-8").trim() || "1", 10) || 0;
+		const receipt = readCmuxReceipt(exitPath, 0, 255);
+		currentResult.exitCode = receipt ?? 1;
 		currentResult.running = false;
 		currentResult.completedAt = Date.now();
+		if (receipt === undefined) {
+			const diagnostic = "cmux wrapper wrote an invalid exit code.";
+			currentResult.stderr = currentResult.stderr ? `${currentResult.stderr}\n${diagnostic}` : diagnostic;
+			currentResult.errorMessage = currentResult.errorMessage ? `${currentResult.errorMessage}\n${diagnostic}` : diagnostic;
+			currentResult.stopReason = "error";
+		}
 		markMissingFinalResponse(currentResult);
 		return currentResult;
 	} finally {
