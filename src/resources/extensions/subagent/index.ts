@@ -75,6 +75,7 @@ import {
 	type SubagentRunStatus,
 } from "./run-store.js";
 import { scanPersistedSubagentRuns } from "./persisted-run-scan.js";
+import { SubagentInspectorStore, showSubagentInspector, type InspectorChild } from "./inspector.js";
 
 export { buildSubagentProcessArgs } from "./launch.js";
 
@@ -366,6 +367,32 @@ function getDisplayItems(messages: Message[]): DisplayItem[] {
 		}
 	}
 	return items;
+}
+
+// Keep only a current-session display tail, not child session files or raw tool
+// arguments. The actual run record and usage ledger remain authoritative.
+function inspectorChild(result: SingleResult, index: number): InspectorChild {
+	const activity: string[] = [];
+	for (const message of result.messages.slice(-12)) {
+		if (message.role !== "assistant") continue;
+		for (const part of message.content.slice(-12)) {
+			if (part.type === "text") activity.push(part.text);
+			else if (part.type === "toolCall") activity.push(`→ ${part.name}`);
+		}
+	}
+	return {
+		index,
+		agent: result.agent,
+		trackingName: result.trackingName,
+		task: result.task,
+		status: result.stopReason === "aborted" ? "interrupted"
+			: result.running || result.exitCode === -1 ? result.startedAt ? "running" : "pending"
+			: result.exitCode !== 0 || result.stopReason === "error" ? "failed" : "succeeded",
+		model: result.reportedModel ?? result.model,
+		cost: result.usage.cost,
+		activity: activity.slice(-20),
+		diagnostic: result.errorMessage || result.stderr || undefined,
+	};
 }
 
 async function mapWithConcurrencyLimit<TIn, TOut>(
@@ -1643,14 +1670,22 @@ export default function (pi: ExtensionAPI) {
 	}
 	if (isSubagentChildProcess()) return;
 
+	const inspectorStore = new SubagentInspectorStore();
+	pi.on("session_switch", () => { inspectorStore.clear(); });
 	pi.on("session_shutdown", async () => {
+		inspectorStore.clear();
 		await stopLiveSubagents();
 	});
 
-	// /subagent command - list available agents
+	// The explicit command avoids stealing focus from the editor or another
+	// question overlay. Transcript-row keyboard routing remains separate.
 	pi.registerCommand("subagent", {
-		description: "List available subagents",
-		handler: async (_args, ctx) => {
+		description: "List available subagents or inspect current-session children (/subagent inspect)",
+		handler: async (args, ctx) => {
+			if (args?.trim() === "inspect") {
+				await showSubagentInspector(ctx, inspectorStore);
+				return;
+			}
 			const discovery = discoverAgents(ctx.cwd, "both");
 			if (discovery.agents.length === 0) {
 				ctx.ui.notify("No agents found. Add .md files to ~/.gsd/agent/agents/ or .gsd/agents/", "warning");
@@ -1885,6 +1920,11 @@ export default function (pi: ExtensionAPI) {
 				};
 			});
 			try {
+				inspectorStore.remember(dispatchSessionId, dispatchId, dispatchMode, dispatchChildren.map((child, index) => ({
+					index, agent: child.agent, trackingName: child.trackingName, task: child.task, status: "pending", activity: [],
+				})));
+			} catch { /* Inspector observations must never affect execution. */ }
+			try {
 				runStore.create(createInitialRunRecord({
 					runId: dispatchId,
 					mode: dispatchMode as SubagentRunMode,
@@ -1897,6 +1937,13 @@ export default function (pi: ExtensionAPI) {
 			}
 
 			const persistRunResults = (results: SingleResult[], completed = false): void => {
+				try {
+					if (inspectorStore.has(dispatchSessionId, dispatchId) && ctx.sessionManager.getSessionId() === dispatchSessionId) {
+						inspectorStore.update(dispatchSessionId, dispatchId, results.slice(0, 32).flatMap((result, index) =>
+							result ? [inspectorChild(result, index)] : [],
+						), completed);
+					}
+				} catch { /* Inspector observations must never affect execution or persistence. */ }
 				try {
 					runStore.update(dispatchId, (record) => {
 						const children = [...record.children];
