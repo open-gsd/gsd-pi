@@ -117,6 +117,10 @@ jobs:
           GSD_NATIVE_PREFER_LOCAL: '1'
         run: pnpm run test:coverage:unit
 
+      - name: Build web host
+        if: matrix.task == 'report'
+        run: pnpm run build:web-host
+
       - name: Collect integration coverage
         if: matrix.task == 'report'
         env:
