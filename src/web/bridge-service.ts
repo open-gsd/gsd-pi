@@ -738,7 +738,7 @@ function resolveSessionManagerModulePath(packageRoot: string, checkExists: typeo
 // An installed package ships only compiled files. The source loader would redirect them to missing TypeScript files.
 function sessionManagerNodeOptions(packageRoot: string, inherited: string | undefined): string | undefined {
   if (isUnderNodeModules(packageRoot)) return inherited;
-  return [inherited, `--import ${join(packageRoot, "src/resources/extensions/gsd/tests/resolve-ts.mjs")}`]
+  return [inherited, `--import ${pathToFileURL(join(packageRoot, "src/resources/extensions/gsd/tests/resolve-ts.mjs")).href}`]
     .filter(Boolean)
     .join(" ");
 }

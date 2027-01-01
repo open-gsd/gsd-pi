@@ -188,7 +188,8 @@ test("an installed package renames an inactive session with only its compiled fi
 })
 
 test("a source checkout still runs both session helpers with the source loader", async (t) => {
-  const fixture = makeFixture(t, "checkout")
+  // NODE_OPTIONS splits a raw path at the space. Quotes fix that, but "#" still cuts the path short.
+  const fixture = makeFixture(t, "source checkout #1")
   fixture.write(join(fixture.packageRoot, LOADER_DIR, "resolve-ts.mjs"), "globalThis.sourceLoader = true\n")
 
   const { status, body } = await rename(fixture.paths.inactive, "Renamed")
