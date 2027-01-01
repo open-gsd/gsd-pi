@@ -115,6 +115,7 @@ export class InteractiveMode {
 	private editorContainer: Container;
 	private footer: FooterComponent;
 	private producerActivity: ProducerActivityFooterCache | undefined;
+	private producerActivityActive = false;
 	/** Owner transitions that have started but not yet settled (#2936, PR #3146 review). */
 	private activeOwnerTransitions = 0;
 	private footerDataProvider: FooterDataProvider;
@@ -262,6 +263,7 @@ export class InteractiveMode {
 
 	async init(): Promise<void> {
 		if (this.isInitialized) return;
+		this.producerActivityActive = true;
 
 		this.changelogMarkdown = modeInit.getChangelogForDisplay(this);
 		await ensureTool("rg");
@@ -481,6 +483,8 @@ export class InteractiveMode {
 	}
 
 	stop(): void {
+		this.producerActivityActive = false;
+		this.producerActivity?.invalidate();
 		if (this.loadingAnimation) {
 			this.loadingAnimation.stop();
 			this.loadingAnimation = undefined;
@@ -536,6 +540,18 @@ export class InteractiveMode {
 		const applied = await this.producerActivity.refresh(this.session.extensionRunner ?? null, Date.now());
 		// A refresh that finishes after shutdown must not re-render a stopped UI.
 		if (applied && !this.isShuttingDown) this.ui.requestRender();
+	}
+
+	/** The optional producer callback only invalidates its current owner. The
+	 * cache reads the existing host-only DTO; no producer data is pushed into UI. */
+	invalidateAsyncJobsSnapshot(ownerSessionId: string): void {
+		const isCurrent = () => this.producerActivityActive && !this.isShuttingDown
+			&& this.activeOwnerTransitions === 0 && this.sessionManager.getSessionId() === ownerSessionId;
+		if (!isCurrent()) return;
+		this.producerActivity?.scheduleAsyncRefresh(
+			() => isCurrent() ? { runner: this.session.extensionRunner ?? null, nowMs: Date.now() } : null,
+			() => { if (isCurrent()) this.ui.requestRender(); },
+		);
 	}
 
 	/** Session transition: drop the previous session's producer view (#2936). */

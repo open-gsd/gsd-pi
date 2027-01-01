@@ -41,7 +41,18 @@ export default function AsyncJobs(pi: ExtensionAPI) {
 	pi.on("session_start", async (_event, ctx) => {
 		latestCwd = ctx.cwd;
 
-		manager = new AsyncJobManager({
+		// Capture the owner at session_start. A callback from an old manager must
+		// not refresh the replacement owner, even when cwd stays the same.
+		// Native UI capability is explicit; runner mode may remain "print" when
+		// the interactive host has bound a UI context without a mode argument.
+		const ownerSessionId = typeof ctx.ui?.invalidateAsyncJobsSnapshot === "function"
+			? ctx.sessionManager.getSessionId() : undefined;
+		const nextManager = new AsyncJobManager({
+			onJobsChanged: () => {
+				if (manager !== nextManager || ownerSessionId === undefined) return;
+				if (ctx.sessionManager.getSessionId() !== ownerSessionId) return;
+				ctx.ui.invalidateAsyncJobsSnapshot?.(ownerSessionId);
+			},
 			onJobComplete: (job) => {
 				if (job.awaited) return;
 				const statusEmoji = job.status === "completed" ? "done" : "error";
@@ -83,6 +94,7 @@ export default function AsyncJobs(pi: ExtensionAPI) {
 				);
 			},
 		});
+		manager = nextManager;
 	});
 
 	pi.on("session_before_switch", async () => {
@@ -98,8 +110,9 @@ export default function AsyncJobs(pi: ExtensionAPI) {
 
 	pi.on("session_shutdown", async () => {
 		if (manager) {
-			manager.shutdown();
+			const previous = manager;
 			manager = null;
+			previous.shutdown();
 		}
 	});
 

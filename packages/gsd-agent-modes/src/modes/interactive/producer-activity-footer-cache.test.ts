@@ -134,3 +134,91 @@ test("an older refresh finishing last cannot overwrite a newer session view", as
 	assert.equal(olderApplied, false, "the older refresh must not overwrite the newer view");
 	assert.equal(cache.snapshot().refreshedAt, 2000);
 });
+
+// Real owner-managed job mutations must drive a same-session snapshot refresh.
+test("same owner async jobs refresh on start, completion, cancellation and eviction without rereading stored runs", async (t) => {
+	const { AsyncJobManager } = await import("../../../../../src/resources/extensions/async-jobs/job-manager.ts");
+	const { projectAsyncJobs } = await import("../../../../../src/resources/extensions/gsd/producer-activity-snapshot.ts");
+	const cache = new ProducerActivityFooterCache();
+	let now = 1000;
+	let reads = 0;
+	let storedReads = 0;
+	const statuses = () => cache.snapshot().lines[0]?.detail;
+	const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const manager = new AsyncJobManager({ evictionMs: 30, onJobsChanged: () => {
+		cache.scheduleAsyncRefresh(() => ({ runner: runtime, nowMs: ++now }), () => {});
+	} });
+	t.after(() => manager.shutdown());
+	const runtime = runner(async (name) => {
+		if (name === "async_jobs_snapshot") { reads++; return projectAsyncJobs(manager.getAllJobs(), new Date(now).toISOString()); }
+		storedReads++; return { ...availableEmpty, basis: "persisted" };
+	});
+	await cache.refresh(runtime, now);
+	const pending: ((result: string) => void)[] = [];
+	const one = manager.register("bash", "one", () => new Promise(resolve => pending.push(resolve)));
+	const two = manager.register("bash", "two", () => new Promise(resolve => pending.push(resolve)));
+	await flush();
+	assert.equal(statuses(), "2 running");
+	assert.equal(reads, 2, "two synchronous starts coalesce into one read");
+	pending[0]!("done");
+	await manager.getJob(one)!.promise;
+	await flush();
+	assert.equal(statuses(), "1 running, 1 completed");
+	assert.equal(manager.cancel(two), "cancelled");
+	await flush();
+	assert.equal(statuses(), "1 completed, 1 cancelled");
+	pending[1]!("settled after cancel");
+	await manager.getJob(two)!.promise;
+	t.mock.timers.tick(30);
+	await flush();
+	assert.equal(statuses(), "0 snapshot");
+	assert.equal(storedReads, 1, "historical stored facet is not reread on async changes");
+	assert.equal(cache.snapshot().storedRefreshedAt, 1000);
+	assert.ok(cache.snapshot().refreshedAt! > 1000);
+});
+
+test("queued async refresh is discarded on reset; a suspended old-owner read cannot republish", async () => {
+	const cache = new ProducerActivityFooterCache();
+	let oldReads = 0;
+	let renders = 0;
+	let release!: () => void;
+	const gate = new Promise<void>(resolve => release = resolve);
+	const old = runner(async name => {
+		oldReads++;
+		await gate;
+		return { ...availableEmpty, basis: name === "async_jobs_snapshot" ? "memory" : "persisted" };
+	});
+	const current = runner(async name => ({ ...availableEmpty, basis: name === "async_jobs_snapshot" ? "memory" : "persisted" }));
+	await cache.refresh(current, 1000);
+	cache.scheduleAsyncRefresh(() => ({ runner: old, nowMs: 2000 }), () => renders++);
+	cache.reset();
+	await new Promise(resolve => setImmediate(resolve));
+	assert.equal(oldReads, 0, "queued old-owner read must never start");
+	await cache.refresh(current, 3000);
+	cache.scheduleAsyncRefresh(() => ({ runner: old, nowMs: 4000 }), () => renders++);
+	await new Promise(resolve => setImmediate(resolve));
+	assert.equal(oldReads, 1, "old async read suspended");
+	cache.reset();
+	await cache.refresh(current, 5000);
+	release();
+	await new Promise(resolve => setImmediate(resolve));
+	assert.equal(cache.snapshot().refreshedAt, 5000);
+	assert.equal(renders, 0);
+});
+
+test("job failure and capacity eviction publish truthful counts; observer exceptions are non-fatal", async (t) => {
+	const { AsyncJobManager } = await import("../../../../../src/resources/extensions/async-jobs/job-manager.ts");
+	const manager = new AsyncJobManager({ maxTotal: 1, onJobsChanged: () => { updates++; throw new Error("display unavailable"); } });
+	let updates = 0;
+	t.after(() => manager.shutdown());
+	const first = manager.register("bash", "failed", async () => { throw new Error("job failure"); });
+	await manager.getJob(first)!.promise;
+	assert.equal(manager.getJob(first)?.status, "failed");
+	assert.equal(updates, 2);
+	const second = manager.register("bash", "new", async () => "done");
+	assert.equal(manager.getJob(first), undefined);
+	await manager.getJob(second)!.promise;
+	assert.equal(manager.getJob(second)?.status, "completed");
+	assert.equal(updates, 5, "eviction, new running, and completion invalidations");
+});
