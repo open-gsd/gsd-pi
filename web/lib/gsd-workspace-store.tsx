@@ -1371,6 +1371,9 @@ export class GSDWorkspaceStore {
     this.patchState({
       commandSurface: selectCommandSurfaceStateTarget(this.state.commandSurface, target),
     })
+    // Show the choice now: input before the next frame would still go to the old target.
+    this.cancelScheduledEmit()
+    this.flushEmit()
   }
   // Command surface loaders/actions — delegated to CommandSurfaceStore
   loadGitSummary = (...args: Parameters<CommandSurfaceStore["loadGitSummary"]>) => this.commandSurfaceActions.loadGitSummary(...args)
