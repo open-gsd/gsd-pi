@@ -208,6 +208,7 @@ export const KNOWN_PREFERENCE_KEYS = new Set<string>([
   "verification_timeout_ms",
   "verification_reuse_exec_evidence",
   "verification_source_exclude_paths",
+  "root_write_leak_ignore_paths",
   "per_unit_cost_cap_usd",
   "unit_cost_spike_multiplier",
   "search_provider",
@@ -679,6 +680,8 @@ export interface GSDPreferences {
    * evidence — exclude only trees that verification evidence never depends on.
    */
   verification_source_exclude_paths?: string[];
+  /** Root-relative globs for files intentionally written by another session during isolated auto-mode. */
+  root_write_leak_ignore_paths?: string[];
   per_unit_cost_cap_usd?: number;
   /** Multiplier over the rolling per-unit cost average that triggers a cost-spike pause. Default: 3.0. The `burn-max` token profile ignores this and never pauses on spikes. */
   unit_cost_spike_multiplier?: number;

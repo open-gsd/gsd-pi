@@ -188,6 +188,17 @@ export function validatePreferences(preferences: GSDPreferences): {
   const warnings: string[] = [];
   const validated: GSDPreferences = {};
 
+  if (preferences.root_write_leak_ignore_paths !== undefined) {
+    const paths = preferences.root_write_leak_ignore_paths;
+    if (Array.isArray(paths) && paths.every((path) =>
+      typeof path === "string" && path.length > 0 && !path.startsWith("/") && !path.includes("..")
+    )) {
+      validated.root_write_leak_ignore_paths = paths;
+    } else {
+      errors.push("root_write_leak_ignore_paths must be an array of non-empty root-relative globs without '..'");
+    }
+  }
+
   // ─── Unknown Key Detection ──────────────────────────────────────────
   // Common key migration hints for pi-level settings that don't map to GSD prefs
   const KEY_MIGRATION_HINTS: Record<string, string> = {

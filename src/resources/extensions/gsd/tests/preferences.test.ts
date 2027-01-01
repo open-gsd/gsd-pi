@@ -2523,3 +2523,11 @@ test("language: global setting used when project has none", () => {
     rmSync(tempGsdHome, { recursive: true, force: true });
   }
 });
+test("root write leak ignore paths accept root-relative globs", () => {
+  const accepted = validatePreferences({ root_write_leak_ignore_paths: ["docs/design/**"] });
+  assert.deepEqual(accepted.errors, []);
+  assert.deepEqual(accepted.preferences.root_write_leak_ignore_paths, ["docs/design/**"]);
+  const rejected = validatePreferences({ root_write_leak_ignore_paths: ["../outside/**"] });
+  assert.match(rejected.errors.join("\n"), /root_write_leak_ignore_paths/);
+  assert.equal(rejected.preferences.root_write_leak_ignore_paths, undefined);
+});

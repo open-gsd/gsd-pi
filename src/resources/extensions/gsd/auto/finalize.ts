@@ -24,6 +24,7 @@ import {
   hasAnyIssues,
 } from "../workflow-logger.js";
 import { debugLog } from "../debug-logger.js";
+import { loadEffectiveGSDPreferences } from "../preferences.js";
 import {
   releaseCommitRepairRetry,
   releaseUnitRetry,
@@ -596,6 +597,7 @@ export async function runFinalize(
       unitType: preUnitSnapshot.type,
       unitId: preUnitSnapshot.id,
       before: s.rootWriteBaseline,
+      ignorePaths: loadEffectiveGSDPreferences(s.originalBasePath)?.preferences.root_write_leak_ignore_paths,
     });
     s.rootWriteBaseline = null;
     if (leak) {
