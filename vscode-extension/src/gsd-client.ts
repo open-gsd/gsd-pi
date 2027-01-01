@@ -706,14 +706,26 @@ export class GsdClient implements vscode.Disposable {
 					break;
 				}
 
+				case "setStatus":
+				case "setWidget":
+				case "setTitle":
+				case "set_editor_text":
+					// RPC emits these one-way presentation updates without a pending
+					// dialog. This client does not render them yet; do not send a
+					// fictitious cancellation response for an unsupported view.
+					break;
+
 				default:
 					// Unknown method — cancel to unblock the agent
 					sendResponse({ type: "extension_ui_response", id, cancelled: true });
 					break;
 			}
 		} catch {
-			// On error, cancel to unblock
-			sendResponse({ type: "extension_ui_response", id, cancelled: true });
+			// A notification is one-way even if the local display fails.
+			// Only a dialog error needs a cancellation to unblock the agent.
+			if (method !== "notify") {
+				sendResponse({ type: "extension_ui_response", id, cancelled: true });
+			}
 		}
 	}
 
