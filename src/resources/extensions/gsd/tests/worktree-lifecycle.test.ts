@@ -2,7 +2,7 @@
 // File Purpose: Worktree Lifecycle Module — typed-result contract tests for enterMilestone (ADR-016).
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, realpathSync, existsSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync, realpathSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync, spawn } from "node:child_process";
@@ -631,6 +631,27 @@ test("enterMilestone is idempotent when already in the milestone worktree", (t) 
     assert.equal(result.path, wt);
   }
   assert.equal(s.basePath, wt);
+});
+
+test("enterMilestone creates the worktree when a resumed session holds the project root under another path (#3633)", (t) => {
+  // A resume restores originalBasePath from the pause and takes basePath from
+  // the current shell. Both name the project root, so no worktree is entered.
+  const previousCwd = process.cwd();
+  const base = makeGitRepoBase({ isolation: "worktree" });
+  const link = `${base}-link`;
+  symlinkSync(base, link, "junction");
+  t.after(() => {
+    cleanupRepoBase(base, previousCwd);
+    rmSync(link, { recursive: true, force: true });
+  });
+
+  const s = makeSession({ basePath: link, originalBasePath: base, currentMilestoneId: "M001" });
+  const result = new WorktreeLifecycle(s, makeDeps()).enterMilestone("M001", makeCtx());
+
+  assert.equal(result.ok, true, `expected ok:true, got: ${JSON.stringify(result)}`);
+  const worktree = join(base, ".gsd-worktrees", "M001");
+  assert.ok(existsSync(join(worktree, ".git")), "the milestone worktree must exist");
+  assert.equal(realpathSync(s.basePath), realpathSync(worktree));
 });
 
 test("enterMilestone returns ok:false reason:invalid-milestone-id on path traversal", () => {

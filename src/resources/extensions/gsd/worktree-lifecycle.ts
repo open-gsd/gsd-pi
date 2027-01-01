@@ -54,6 +54,7 @@ import { loadEffectiveGSDPreferences, getIsolationMode } from "./preferences.js"
 import { isolationDegradedFallbackGuidance, worktreeCreationFailedGuidance } from "./guidance.js";
 import { invalidateAllCaches } from "./cache.js";
 import { resolveMilestoneFile } from "./paths.js";
+import { isSamePath } from "./safe-path.js";
 import type { WorktreeStateProjection } from "./worktree-state-projection.js";
 import { createWorkspace, scopeMilestone } from "./workspace.js";
 // ADR-016 phase 2 / C1 (#5624): file-system + git-CLI leaf primitives
@@ -865,7 +866,9 @@ export function _enterMilestoneCore(
   if (
     mode === "worktree" &&
     s.currentMilestoneId === milestoneId &&
-    s.basePath !== basePath
+    s.basePath !== basePath &&
+    // A resumed session can hold the project root under another path (#3633).
+    !isSamePath(s.basePath, basePath)
   ) {
     debugLog("WorktreeLifecycle", {
       action: "enterMilestone",
