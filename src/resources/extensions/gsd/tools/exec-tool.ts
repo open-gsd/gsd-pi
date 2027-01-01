@@ -11,6 +11,7 @@ import {
   type ExecSandboxOptions,
   type ExecSandboxRequest,
   type ExecSandboxResult,
+  type ExecLocalCapturedOutput,
 } from "../exec-sandbox.js";
 import {
   isContextModeEnabled,
@@ -55,6 +56,8 @@ export interface ExecToolDeps {
   now?: () => Date;
   generateId?: () => string;
   signal?: AbortSignal;
+  /** In-process native presentation only; not a tool parameter or MCP result. */
+  onLocalPreview?: (captured: ExecLocalCapturedOutput) => void;
   /**
    * Test seam for the Task a verification-form run would bind to (#2982).
    * Default reads the caller's open Task Attempt from the workflow database.
@@ -534,6 +537,7 @@ export async function executeGsdExec(
     { env: deps.env, now: deps.now, generateId: deps.generateId, signal: deps.signal },
     isVerificationWorkload(params, script),
   );
+  if (deps.onLocalPreview) opts.onLocalPreview = deps.onLocalPreview;
   const run = deps.run ?? runExecSandbox;
 
   // With the opt-in reuse preference and the in-process capability (#2982),

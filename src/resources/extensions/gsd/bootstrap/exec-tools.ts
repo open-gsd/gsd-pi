@@ -8,6 +8,7 @@
 import { Type } from "@sinclair/typebox";
 import type { ExtensionAPI } from "@gsd/pi-coding-agent";
 
+import { beginLocalExecPreview, resetLocalExecPreviews } from "../exec-local-preview.js";
 import { resolveCtxCwd } from "./dynamic-tools.js";
 import { renderExecCall, renderExecResult, renderUatExecCall } from "../tools/exec-tool-renderer.js";
 
@@ -26,6 +27,12 @@ async function loadContextModePreferences(baseDir: string) {
 }
 
 export function registerExecTools(pi: ExtensionAPI): void {
+  if (typeof pi.on === "function") {
+    pi.on("session_start", (_event, ctx) => resetLocalExecPreviews(ctx));
+    pi.on("session_before_switch", (_event, ctx) => resetLocalExecPreviews(ctx));
+    pi.on("session_tree", (_event, ctx) => resetLocalExecPreviews(ctx));
+    pi.on("session_shutdown", (_event, ctx) => resetLocalExecPreviews(ctx, false));
+  }
   pi.registerTool({
     name: "gsd_uat_exec",
     label: "UAT Exec",
@@ -74,13 +81,17 @@ export function registerExecTools(pi: ExtensionAPI): void {
       return renderExecResult(result, options, theme, context);
     },
     async execute(_toolCallId, params, _signal, _onUpdate, _ctx) {
-      const { executeUatExec } = await import("../tools/exec-tool.js");
       const baseDir = resolveCtxCwd(_ctx);
-      return executeUatExec(params as Parameters<typeof executeUatExec>[0], {
+      const preview = _ctx && beginLocalExecPreview(_ctx, baseDir);
+      const { executeUatExec } = await import("../tools/exec-tool.js");
+      const result = await executeUatExec(params as Parameters<typeof executeUatExec>[0], {
         baseDir,
         preferences: await loadContextModePreferences(baseDir),
         signal: _signal,
+        onLocalPreview: preview?.capture,
       });
+      preview?.commit(result.details);
+      return result;
     },
   });
 
@@ -136,9 +147,10 @@ export function registerExecTools(pi: ExtensionAPI): void {
       return renderExecResult(result, options, theme, context);
     },
     async execute(_toolCallId, params, _signal, _onUpdate, _ctx) {
-      const { executeGsdExec } = await import("../tools/exec-tool.js");
       const baseDir = resolveCtxCwd(_ctx);
-      return executeGsdExec(params as Parameters<typeof executeGsdExec>[0], {
+      const preview = _ctx && beginLocalExecPreview(_ctx, baseDir);
+      const { executeGsdExec } = await import("../tools/exec-tool.js");
+      const result = await executeGsdExec(params as Parameters<typeof executeGsdExec>[0], {
         baseDir,
         preferences: await loadContextModePreferences(baseDir),
         signal: _signal,
@@ -147,7 +159,10 @@ export function registerExecTools(pi: ExtensionAPI): void {
         // opt-in preference is set. The workflow MCP server's registration
         // never passes this, so its calls keep the sandboxed allowlist.
         verificationRunContract: true,
+        onLocalPreview: preview?.capture,
       });
+      preview?.commit(result.details);
+      return result;
     },
   });
 

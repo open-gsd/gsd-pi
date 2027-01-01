@@ -881,6 +881,26 @@ test('runExecSandbox: zero digest budget disables the excerpt along with the pre
   assert.equal(result.stderr_excerpt, undefined, 'excerpt disabled with the digest budget');
 });
 
+test('native preview producer omits a split UTF-8 code point without exceeding 64 KiB', async t => {
+  const base = freshBase();
+  t.after(() => cleanup(base));
+  const cap = 64 * 1024;
+  for (const [prefix, symbol] of [[cap-1, '€'], [cap-1, 'é'], [cap-3, '🧪']] as const) {
+    const output = 'a'.repeat(prefix) + symbol;
+    const fitting = 'b'.repeat(cap - Buffer.byteLength(symbol)) + symbol;
+    let captured: import('../exec-sandbox.ts').ExecLocalCapturedOutput | undefined;
+    const result = await runExecSandbox({runtime:'node', script:`process.stdout.write('a'.repeat(${prefix}) + ${JSON.stringify(symbol)}); process.stderr.write('b'.repeat(${cap - Buffer.byteLength(symbol)}) + ${JSON.stringify(symbol)})`}, baseOpts(base, {stdout_cap_bytes: cap+8, stderr_cap_bytes: cap+8, onLocalPreview: value => { captured=value; }}));
+    assert.equal(result.exit_code,0);
+    assert.ok(captured);
+    assert.equal(Buffer.byteLength(captured.stdout.text),prefix);
+    assert.ok(captured.stdout.text==='a'.repeat(prefix),'no partial UTF-8 code point');
+    assert.equal(captured.stdout.truncated,true);
+    assert.ok(captured.stderr.text===fitting,'exact fitting code point is preserved');
+    assert.equal(Buffer.byteLength(captured.stderr.text),cap);
+    assert.equal(captured.stderr.truncated,false);
+    assert.ok(readFileSync(result.stdout_path,'utf8')===output,'capture limit must not change persisted output');
+  }
+});
 const CHILD_PID = 424_242;
 const taskkill = [`taskkill.exe /F /T /PID ${CHILD_PID}`];
 const groupKill = [`kill ${-CHILD_PID} SIGTERM`, `kill ${-CHILD_PID} SIGKILL`];

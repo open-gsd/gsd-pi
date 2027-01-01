@@ -28,6 +28,7 @@ import { join, resolve } from "node:path";
 import { getShellConfig, killProcessTree, SHELL_COMMAND_ENV_VAR, SIGKILL_GRACE_MS, HARD_DEADLINE_MS } from "@gsd/pi-coding-agent";
 import { DEFAULT_COMMAND_TIMEOUT_MS } from "./constants.js";
 import { redactSecrets } from "./redact-secrets.js";
+import { boundExecPreview } from "./exec-preview-bytes.js";
 
 /**
  * Exact program/argv/environment a run should use instead of the shell plus
@@ -55,6 +56,13 @@ export interface ExecSandboxRequest {
   invocation?: ExecInvocationOverride;
 }
 
+/** Ephemeral native-only capture. Never included in persisted or model result details. */
+export interface ExecLocalCapturedOutput {
+  id: string;
+  stdout: { text: string; truncated: boolean };
+  stderr: { text: string; truncated: boolean };
+}
+
 export interface ExecSandboxOptions {
   /** Project root. stdout/stderr persist under `<baseDir>/.gsd/exec/`. */
   baseDir: string;
@@ -80,6 +88,8 @@ export interface ExecSandboxOptions {
   append_file_sync?: typeof appendFileSync;
   /** Optional private scratch-directory factory for file-backed tests. */
   create_raw_scratch_dir?: () => string;
+  /** Host-only callback for a bounded, already-redacted pipe capture. */
+  onLocalPreview?: (captured: ExecLocalCapturedOutput) => void;
   /** Optional request cancellation signal. Aborting kills the child process tree. */
   signal?: AbortSignal;
   /**
@@ -629,6 +639,14 @@ export function runExecSandbox(
       } catch (error) {
         result.run_not_recorded ??= recordingFailureReason(error);
         result.output_transformed = true;
+      }
+      // Only proven producer-local pipe captures. File-backed verification runs,
+      // recording failures, and force-resolved children remain copy-only. Never
+      // reread a stored/derived pathname to create this preview.
+      if (!fileStdio && !result.run_not_recorded && !result.force_resolved && opts.onLocalPreview) {
+        try {
+          opts.onLocalPreview({ id, stdout: boundExecPreview(stdoutBuf, stdoutTruncatedFinal), stderr: boundExecPreview(stderrBuf, stderrTruncatedFinal) });
+        } catch { /* optional UI capture never changes the run outcome */ }
       }
       resolveP(result);
     };
