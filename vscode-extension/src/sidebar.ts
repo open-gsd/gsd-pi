@@ -41,6 +41,7 @@ export class GsdSidebarProvider implements vscode.WebviewViewProvider {
 	public static readonly viewId = "gsd-sidebar";
 
 	private view?: vscode.WebviewView;
+	private renderedNonce?: string;
 	private disposables: vscode.Disposable[] = [];
 	private refreshTimer: ReturnType<typeof setInterval> | undefined;
 	private readonly refreshCoordinator: SidebarRefreshCoordinator;
@@ -98,6 +99,7 @@ export class GsdSidebarProvider implements vscode.WebviewViewProvider {
 		_token: vscode.CancellationToken,
 	): void {
 		this.view = webviewView;
+		this.renderedNonce = undefined;
 
 		webviewView.webview.options = {
 			enableScripts: true,
@@ -305,7 +307,7 @@ export class GsdSidebarProvider implements vscode.WebviewViewProvider {
 
 		const connected = this.client.isConnected;
 
-		this.view.webview.html = this.getHtml({
+		const info = {
 			connected,
 			modelName,
 			modelShort,
@@ -323,7 +325,18 @@ export class GsdSidebarProvider implements vscode.WebviewViewProvider {
 			projectProgressError: this.projectProgressError,
 			steeringMode,
 			followUpMode,
-		});
+		};
+
+		// Assigning webview.html reloads the document. Reuse the last published
+		// nonce only to compare the complete rendered output; if anything visible
+		// changes (or the host replaced the document), publish with a fresh nonce.
+		const webview = this.view.webview;
+		if (this.renderedNonce !== undefined && webview.html === this.getHtml(info, this.renderedNonce)) {
+			return;
+		}
+		const nonce = getNonce();
+		webview.html = this.getHtml(info, nonce);
+		this.renderedNonce = nonce;
 	}
 
 	dispose(): void {
@@ -353,7 +366,7 @@ export class GsdSidebarProvider implements vscode.WebviewViewProvider {
 		projectProgressError: string | null;
 		steeringMode: "all" | "one-at-a-time";
 		followUpMode: "all" | "one-at-a-time";
-	}): string {
+	}, nonce = getNonce()): string {
 		const statusColor = sidebarStatusColor(info.connected);
 		const statusLabel = info.isStreaming ? "Working" : info.isCompacting ? "Compacting" : info.connected ? "Connected" : "Disconnected";
 
@@ -379,8 +392,6 @@ export class GsdSidebarProvider implements vscode.WebviewViewProvider {
 			info.projectProgress,
 			info.projectProgressError,
 		);
-
-		const nonce = getNonce();
 
 		// Build stat rows only for non-zero values
 		let statRows = "";
@@ -440,17 +451,30 @@ export class GsdSidebarProvider implements vscode.WebviewViewProvider {
 			opacity: 0.7;
 			flex-shrink: 0;
 		}
+		.inline-control {
+			background: transparent;
+			border: 0;
+			color: inherit;
+			font: inherit;
+			padding: 0;
+			min-width: 0;
+			cursor: pointer;
+		}
+		button:focus-visible {
+			outline: 2px solid var(--vscode-focusBorder);
+			outline-offset: -2px;
+			opacity: 1;
+		}
 		.header-model {
 			margin-left: auto;
 			font-size: 11px;
 			font-weight: 600;
-			opacity: 0.85;
 			cursor: pointer;
 			white-space: nowrap;
 			overflow: hidden;
 			text-overflow: ellipsis;
 		}
-		.header-model:hover { opacity: 1; }
+		.header-model:hover { text-decoration: underline; }
 		.header-cost {
 			font-size: 11px;
 			font-variant-numeric: tabular-nums;
@@ -463,8 +487,8 @@ export class GsdSidebarProvider implements vscode.WebviewViewProvider {
 			gap: 6px;
 			margin-top: 6px;
 			font-size: 11px;
-			opacity: 0.6;
 		}
+		.header-sub > span { color: var(--vscode-descriptionForeground); }
 		.header-sub .sep { opacity: 0.3; }
 		.session-name {
 			cursor: pointer;
@@ -557,10 +581,14 @@ export class GsdSidebarProvider implements vscode.WebviewViewProvider {
 			font-weight: 600;
 			text-transform: uppercase;
 			letter-spacing: 0.5px;
-			opacity: 0.7;
+			width: 100%;
+			text-align: left;
+			border: 0;
+			font-family: inherit;
+			color: var(--vscode-foreground);
 			background: var(--vscode-editor-background);
 		}
-		.section-header:hover { opacity: 1; }
+		.section-header:hover { text-decoration: underline; }
 		.chevron {
 			font-size: 10px;
 			transition: transform 0.15s;
@@ -606,12 +634,14 @@ export class GsdSidebarProvider implements vscode.WebviewViewProvider {
 			padding: 3px 0;
 			font-size: 11px;
 		}
-		.toggle-label { opacity: 0.7; }
+		.toggle-label { color: var(--vscode-descriptionForeground); }
 		.toggle-pill {
 			display: inline-block;
 			padding: 1px 8px;
 			border-radius: 10px;
 			font-size: 10px;
+			font-family: inherit;
+			color: var(--vscode-foreground);
 			cursor: pointer;
 			transition: all 0.15s;
 			border: 1px solid transparent;
@@ -624,9 +654,8 @@ export class GsdSidebarProvider implements vscode.WebviewViewProvider {
 		.toggle-pill.off {
 			background: transparent;
 			border-color: var(--vscode-panel-border);
-			opacity: 0.5;
 		}
-		.toggle-pill:hover { opacity: 1; }
+		.toggle-pill:hover { text-decoration: underline; }
 
 		/* ---- Buttons ---- */
 		.actions {
@@ -743,6 +772,7 @@ export class GsdSidebarProvider implements vscode.WebviewViewProvider {
 			if (header) {
 				const section = header.parentElement;
 				section.classList.toggle('collapsed');
+				header.setAttribute('aria-expanded', String(!section.classList.contains('collapsed')));
 				const id = section.dataset.section;
 				if (id) {
 					const state = vscode.getState() || {};
@@ -805,15 +835,15 @@ export class GsdSidebarProvider implements vscode.WebviewViewProvider {
 		<div class="header-top">
 			<div class="status-dot"></div>
 			<span class="status-label">${ui.statusLabel}</span>
-			<span class="header-model" data-command="switchModel" title="${escapeHtml(info.modelName)}">${escapeHtml(ui.modelDisplay)}</span>
+			<button type="button" class="inline-control header-model" data-command="switchModel" aria-label="Switch model: ${escapeHtml(ui.modelDisplay)}" title="${escapeHtml(info.modelName)}">${escapeHtml(ui.modelDisplay)}</button>
 			${ui.costDisplay ? `<span class="header-cost">${ui.costDisplay}</span>` : ""}
 		</div>
 		<div class="header-sub">
-			<span class="session-name" data-command="setSessionName" title="${escapeHtml(info.sessionId)}">${escapeHtml(ui.sessionDisplay)}</span>
+			<button type="button" class="inline-control session-name" data-command="setSessionName" aria-label="Rename session: ${escapeHtml(ui.sessionDisplay)}" title="${escapeHtml(info.sessionId)}">${escapeHtml(ui.sessionDisplay)}</button>
 			<span class="sep">/</span>
 			<span>${info.messageCount} msg${pendingBadge}</span>
 			<span class="sep">/</span>
-			<span data-command="cycleThinking" style="cursor:pointer" title="Click to cycle thinking level">${info.thinkingLevel === "off" ? "no think" : info.thinkingLevel}</span>
+			<button type="button" class="inline-control" data-command="cycleThinking" aria-label="Cycle thinking: ${escapeHtml(info.thinkingLevel === "off" ? "no think" : info.thinkingLevel)}" title="Cycle thinking level">${escapeHtml(info.thinkingLevel === "off" ? "no think" : info.thinkingLevel)}</button>
 		</div>
 		<div class="context-bar">
 			${ui.contextUsage.percent !== null ? `
@@ -837,8 +867,8 @@ export class GsdSidebarProvider implements vscode.WebviewViewProvider {
 
 	<!-- Workflow -->
 	<div class="section" data-section="workflow">
-		<div class="section-header"><span class="chevron">&#9660;</span> Workflow</div>
-		<div class="section-body">
+		<button type="button" class="section-header" aria-expanded="true" aria-controls="section-workflow"><span class="chevron" aria-hidden="true">&#9660;</span> Workflow</button>
+		<div id="section-workflow" class="section-body">
 			<div class="actions">
 				<button class="action-btn primary" data-command="autoMode">Auto</button>
 				<button class="action-btn" data-command="nextUnit">Next</button>
@@ -851,8 +881,8 @@ export class GsdSidebarProvider implements vscode.WebviewViewProvider {
 	${ui.hasStats ? `
 	<!-- Stats -->
 	<div class="section" data-section="stats">
-		<div class="section-header"><span class="chevron">&#9660;</span> Stats</div>
-		<div class="section-body">
+		<button type="button" class="section-header" aria-expanded="true" aria-controls="section-stats"><span class="chevron" aria-hidden="true">&#9660;</span> Stats</button>
+		<div id="section-stats" class="section-body">
 			<div class="stats-grid">${ui.statRows}</div>
 		</div>
 	</div>
@@ -860,8 +890,8 @@ export class GsdSidebarProvider implements vscode.WebviewViewProvider {
 
 	<!-- Actions -->
 	<div class="section" data-section="actions">
-		<div class="section-header"><span class="chevron">&#9660;</span> Actions</div>
-		<div class="section-body">
+		<button type="button" class="section-header" aria-expanded="true" aria-controls="section-actions"><span class="chevron" aria-hidden="true">&#9660;</span> Actions</button>
+		<div id="section-actions" class="section-body">
 			<div class="actions three-col">
 				<button class="action-btn" data-command="newSession">New</button>
 				<button class="action-btn" data-command="compact">Compact</button>
@@ -878,27 +908,27 @@ export class GsdSidebarProvider implements vscode.WebviewViewProvider {
 
 	<!-- Settings (collapsed by default) -->
 	<div class="section collapsed" data-section="settings">
-		<div class="section-header"><span class="chevron">&#9660;</span> Settings</div>
-		<div class="section-body">
+		<button type="button" class="section-header" aria-expanded="false" aria-controls="section-settings"><span class="chevron" aria-hidden="true">&#9660;</span> Settings</button>
+		<div id="section-settings" class="section-body">
 			<div class="toggle-row">
 				<span class="toggle-label">Auto-compact</span>
-				<span class="toggle-pill ${info.autoCompaction ? "on" : "off"}" data-command="toggleAutoCompaction">${info.autoCompaction ? "on" : "off"}</span>
+				<button type="button" class="toggle-pill ${info.autoCompaction ? "on" : "off"}" data-command="toggleAutoCompaction" aria-label="Auto-compact" aria-pressed="${info.autoCompaction ? "true" : "false"}">${info.autoCompaction ? "on" : "off"}</button>
 			</div>
 			<div class="toggle-row">
 				<span class="toggle-label">Auto-retry</span>
-				<span class="toggle-pill ${info.autoRetry ? "on" : "off"}" data-command="toggleAutoRetry">${info.autoRetry ? "on" : "off"}</span>
+				<button type="button" class="toggle-pill ${info.autoRetry ? "on" : "off"}" data-command="toggleAutoRetry" aria-label="Auto-retry" aria-pressed="${info.autoRetry ? "true" : "false"}">${info.autoRetry ? "on" : "off"}</button>
 			</div>
 			<div class="toggle-row">
 				<span class="toggle-label">Steering</span>
-				<span class="toggle-pill ${info.steeringMode === "one-at-a-time" ? "on" : "off"}" data-command="toggleSteeringMode">${info.steeringMode === "one-at-a-time" ? "1-at-a-time" : "all"}</span>
+				<button type="button" class="toggle-pill ${info.steeringMode === "one-at-a-time" ? "on" : "off"}" data-command="toggleSteeringMode" aria-label="Steering: ${info.steeringMode === "one-at-a-time" ? "1-at-a-time" : "all"}">${info.steeringMode === "one-at-a-time" ? "1-at-a-time" : "all"}</button>
 			</div>
 			<div class="toggle-row">
 				<span class="toggle-label">Follow-up</span>
-				<span class="toggle-pill ${info.followUpMode === "one-at-a-time" ? "on" : "off"}" data-command="toggleFollowUpMode">${info.followUpMode === "one-at-a-time" ? "1-at-a-time" : "all"}</span>
+				<button type="button" class="toggle-pill ${info.followUpMode === "one-at-a-time" ? "on" : "off"}" data-command="toggleFollowUpMode" aria-label="Follow-up: ${info.followUpMode === "one-at-a-time" ? "1-at-a-time" : "all"}">${info.followUpMode === "one-at-a-time" ? "1-at-a-time" : "all"}</button>
 			</div>
 			<div class="toggle-row">
 				<span class="toggle-label">Approval</span>
-				<span class="toggle-pill on" data-command="selectApprovalMode">change</span>
+				<button type="button" class="toggle-pill on" data-command="selectApprovalMode" aria-label="Change approval mode">change</button>
 			</div>
 		</div>
 	</div>`;
@@ -940,8 +970,8 @@ export class GsdSidebarProvider implements vscode.WebviewViewProvider {
 
 		return `
 	<div class="section collapsed" data-section="project-progress">
-		<div class="section-header"><span class="chevron">&#9660;</span> Project Progress</div>
-		<div class="section-body">
+		<button type="button" class="section-header" aria-expanded="false" aria-controls="section-project-progress"><span class="chevron" aria-hidden="true">&#9660;</span> Project Progress</button>
+		<div id="section-project-progress" class="section-body">
 			${body}
 			<button class="action-btn" data-command="refreshProgress" style="margin-top:6px;width:100%">Refresh</button>
 		</div>
