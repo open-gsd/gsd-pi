@@ -80,20 +80,24 @@ export async function showAttentionOverlay(ctx: ExtensionContext, projectRoot: s
       return { cwd: realpathSync(ctx.cwd), file: statSync(owner.path) };
     } catch { return null; }
   })();
+  const bindingIsCurrent = (): boolean => {
+    const current = resolveAttentionDatabase(projectRoot);
+    try {
+      if (!owner.ok || !current.ok || !binding
+        || current.root !== owner.root || current.path !== owner.path
+        || realpathSync(ctx.cwd) !== binding.cwd) return false;
+      const file = statSync(current.path);
+      return file.dev === binding.file.dev && file.ino === binding.file.ino;
+    } catch {
+      return false;
+    }
+  };
   let finish: (() => void) | undefined;
   let inspectCommand: string | undefined;
   const controller = createAttentionController(projectRoot, (command) => {
-    const current = resolveAttentionDatabase(projectRoot);
-    try {
-      if (!owner.ok || !current.ok || !binding || !finish
-        || current.root !== owner.root || current.path !== owner.path
-        || realpathSync(ctx.cwd) !== binding.cwd) throw new Error("owner changed");
-      const file = statSync(current.path);
-      if (file.dev !== binding.file.dev || file.ino !== binding.file.ino) throw new Error("database changed");
-      // This callback can only enter the existing inspect branch, never resolve
-      // or any agent/shell/SDK command dispatch route. IDs must be one token.
-      if (!/^\/gsd blocker inspect \S+$/u.test(command)) throw new Error("invalid inspect target");
-    } catch {
+    // This callback can only enter the existing inspect branch, never resolve
+    // or any agent/shell/SDK command dispatch route. IDs must be one token.
+    if (!finish || !bindingIsCurrent() || !/^\/gsd blocker inspect \S+$/u.test(command)) {
       ctx.ui.notify("Inspect navigation is unavailable for this checkout. Details only; nothing is sent or changed.", "warning");
       return false;
     }
@@ -114,6 +118,12 @@ export async function showAttentionOverlay(ctx: ExtensionContext, projectRoot: s
     },
   );
   if (inspectCommand && owner.ok) {
+    // The host can change during the awaited overlay close. Recheck the
+    // original mount before the existing read-only dispatch captures context.
+    if (!bindingIsCurrent()) {
+      ctx.ui.notify("Inspect navigation is unavailable for this checkout. Nothing is sent or changed.", "warning");
+      return;
+    }
     await handleBlocker(inspectCommand.slice("/gsd blocker ".length), ctx, owner.root);
   }
 }
