@@ -3,7 +3,7 @@
 
 import childProcess from "node:child_process";
 import { accessSync, constants } from "node:fs";
-import { delimiter, resolve } from "node:path";
+import { delimiter, resolve, win32 } from "node:path";
 import type { NotificationPreferences } from "./types.js";
 import { loadEffectiveGSDPreferences } from "./preferences.js";
 import { sendRemoteNotification as _sendRemoteNotification } from "../remote-questions/notify.js";
@@ -20,7 +20,25 @@ export type NotificationBellKind = "question" | "stop" | "attention";
 interface NotificationCommand {
   file: string;
   args: string[];
+  /** Extra environment variables for the notifier process. */
+  env?: Record<string, string>;
 }
+
+/**
+ * Shows a toast with the title and the message from the environment. Windows
+ * shows a toast only for a registered application, so it uses the identity of
+ * Windows PowerShell, which every Windows installation has. The script has no
+ * double quotes, because the command line parser of PowerShell removes them.
+ */
+const WINDOWS_TOAST_SCRIPT = [
+  "[void][Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,ContentType=WindowsRuntime]",
+  "$xml=[Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02)",
+  "$text=$xml.GetElementsByTagName('text')",
+  "[void]$text.Item(0).AppendChild($xml.CreateTextNode($env:GSD_NOTIFICATION_TITLE))",
+  "[void]$text.Item(1).AppendChild($xml.CreateTextNode($env:GSD_NOTIFICATION_MESSAGE))",
+  "$app='{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe'",
+  "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($app).Show([Windows.UI.Notifications.ToastNotification]::new($xml))",
+].join(";");
 
 interface BellStream {
   isTTY?: boolean;
@@ -29,9 +47,37 @@ interface BellStream {
 
 const executablePathCache = new Map<string, string | null>();
 
+/** Deliveries that did not finish yet. */
+const pendingDeliveries = new Set<Promise<unknown>>();
+
+function trackDelivery(delivery: Promise<unknown>): void {
+  pendingDeliveries.add(delivery);
+  void delivery.finally(() => pendingDeliveries.delete(delivery));
+}
+
+/**
+ * Wait until the notifications sent so far are delivered, or until the timeout.
+ * The headless host ends this process tree directly after the outcome event,
+ * which would end a notifier or a remote request that still runs.
+ */
+export async function settleNotifications(timeoutMs = 3_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  // A delivery can add another one: the notifier starts after the cmux check.
+  while (pendingDeliveries.size > 0) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      Promise.allSettled([...pendingDeliveries]),
+      new Promise<void>((done) => { timer = setTimeout(done, remaining); }),
+    ]);
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Send a native desktop notification. Non-blocking, non-fatal.
- * macOS: osascript, Linux: notify-send, Windows: skipped.
+ * macOS: osascript, Linux: notify-send, Windows: toast through PowerShell.
  */
 export function sendDesktopNotification(
   title: string,
@@ -39,7 +85,7 @@ export function sendDesktopNotification(
   level: NotifyLevel = "info",
   kind: NotificationKind = "complete",
   projectName?: string,
-  deps: { notifications?: NotificationPreferences } = {},
+  deps: { notifications?: NotificationPreferences; remote?: boolean } = {},
 ): void {
   // When a projectName is provided and the title is the default "GSD",
   // replace it with a project-qualified title for multi-project clarity.
@@ -51,7 +97,10 @@ export function sendDesktopNotification(
 
   // Remote notifications fire independently of desktop preferences.
   // sendRemoteNotification handles "not configured" gracefully (early return).
-  void remoteNotificationDispatcher.send(title, message).catch(() => {});
+  // A caller turns them off for events that the remote channel does not carry.
+  if (deps.remote !== false) {
+    trackDelivery(remoteNotificationDispatcher.send(title, message).catch(() => {}));
+  }
 
   if (!shouldSendDesktopNotification(kind, notifications)) return;
 
@@ -72,8 +121,10 @@ export function sendDesktopNotification(
     return false;
   };
 
-  void runCmux().then((deliveredByCmux) => {
+  trackDelivery(runCmux().then((deliveredByCmux) => {
     if (deliveredByCmux) return;
+    // The test loaders set this, so a test run shows nothing on the desktop.
+    if (process.env.GSD_DISABLE_DESKTOP_NOTIFICATIONS === "1") return;
     try {
       const command = buildDesktopNotificationCommand(process.platform, title, message, level);
       if (!command) return;
@@ -81,16 +132,25 @@ export function sendDesktopNotification(
     } catch {
       // Non-fatal — desktop notifications are best-effort
     }
-  }).catch(() => {});
+  }).catch(() => {}));
 }
 
-export function launchDesktopNotification(command: NotificationCommand): void {
+export function launchDesktopNotification(
+  command: NotificationCommand,
+  platform: NodeJS.Platform = process.platform,
+): void {
   try {
     const child = childProcess.spawn(command.file, command.args, {
-      detached: true,
+      // A detached powershell.exe has no console and exits with code 0 before it
+      // runs the command. On Windows give it a hidden console instead.
+      ...(platform === "win32" ? { windowsHide: true } : { detached: true }),
       stdio: "ignore",
+      ...(command.env ? { env: { ...process.env, ...command.env } } : {}),
     });
-    child.on("error", () => {});
+    trackDelivery(new Promise<void>((done) => {
+      child.on("error", () => done());
+      child.on("exit", () => done());
+    }));
     child.unref();
   } catch {
     // Non-fatal — desktop notifications are best-effort
@@ -193,6 +253,16 @@ export function buildDesktopNotificationCommand(
   if (platform === "linux") {
     const urgency = level === "error" ? "critical" : level === "warning" ? "normal" : "low";
     return { file: "notify-send", args: ["-u", urgency, normalizedTitle, normalizedMessage] };
+  }
+
+  if (platform === "win32") {
+    return {
+      file: win32.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
+      args: ["-NoProfile", "-NonInteractive", "-Command", WINDOWS_TOAST_SCRIPT],
+      // The script reads the text from the environment, so no text is ever
+      // parsed as PowerShell code.
+      env: { GSD_NOTIFICATION_TITLE: normalizedTitle, GSD_NOTIFICATION_MESSAGE: normalizedMessage },
+    };
   }
 
   return null;

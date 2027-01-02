@@ -4,7 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { tmpdir } from "node:os";
 
 import { resolveDispatchRecoveryAttempts } from "../auto/unit-phase.ts";
@@ -59,7 +59,7 @@ test("resolveDispatchRecoveryAttempts resets after recovery ran in the current s
   );
 });
 
-async function runSuccessfulFinalize(s: AutoSession) {
+async function runSuccessfulFinalize(s: AutoSession, notifications: unknown[][] = []) {
   const unit = s.currentUnit;
   assert.ok(unit, "test setup must provide currentUnit");
 
@@ -74,6 +74,7 @@ async function runSuccessfulFinalize(s: AutoSession) {
     },
     stopAuto: async () => {},
     pauseAuto: async () => {},
+    sendDesktopNotification: (...args: unknown[]) => { notifications.push(args); },
     checkpointWorkflowDatabase() {},
     updateProgressWidget() {},
     postUnitPreVerification: async () => "continue",
@@ -129,6 +130,7 @@ async function runFinalizeWithDeps(
     },
     stopAuto: async () => {},
     pauseAuto: async () => {},
+    sendDesktopNotification() {},
     updateProgressWidget() {},
     postUnitPreVerification: async () => "continue",
     runPostUnitVerification: async () => "continue",
@@ -252,7 +254,12 @@ test("runFinalize clears currentUnit after successful finalize", async () => {
   };
 
   try {
-    const result = await runSuccessfulFinalize(s);
+    const unit = { ...s.currentUnit! };
+    const notifications: unknown[][] = [];
+    const result = await runSuccessfulFinalize(s, notifications);
+    assert.deepEqual(notifications, [[
+      "GSD", `Completed ${unit.type} ${unit.id}`, "success", "complete", basename(s.originalBasePath || s.basePath), { remote: false },
+    ]]);
 
     assert.equal(result.action, "next");
     assert.equal(s.currentUnit, null);
@@ -1123,6 +1130,7 @@ test("runFinalize re-runs finalize/publication only when an artifact retry hits 
     },
     stopAuto: async () => {},
     pauseAuto: async () => {},
+    sendDesktopNotification() {},
     updateProgressWidget() {},
     emitJournalEvent: (event: { eventType: string; data: Record<string, unknown> }) => {
       journalEvents.push(event);

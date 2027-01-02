@@ -1,3 +1,5 @@
+import type { PauseAutoOptions } from "./auto/loop-deps.js";
+
 export type ProviderErrorPauseUI = {
   notify(message: string, level?: "info" | "warning" | "error" | "success"): void;
 };
@@ -12,7 +14,7 @@ export type ProviderErrorPauseUI = {
 export async function pauseAutoForProviderError(
   ui: ProviderErrorPauseUI,
   errorDetail: string,
-  pause: () => Promise<void>,
+  pause: (options: PauseAutoOptions) => Promise<void>,
   options?: {
     isRateLimit?: boolean;
     isTransient?: boolean;
@@ -32,7 +34,9 @@ export async function pauseAutoForProviderError(
       `${reason}${errorDetail}. Auto-resuming in ${delaySec}s...`,
       "warning",
     );
-    await pause();
+    // Auto-mode resumes by itself, so nobody has to come back. The headless host
+    // ends the run on the pause, so there the user must know.
+    await pause(process.env.GSD_HEADLESS === "1" ? {} : { desktopNotification: "none" });
 
     // Schedule auto-resume after the delay
     setTimeout(() => {
@@ -44,6 +48,6 @@ export async function pauseAutoForProviderError(
     }, options!.retryAfterMs!);
   } else {
     ui.notify(`Auto-mode paused due to provider error${errorDetail}`, "warning");
-    await pause();
+    await pause({});
   }
 }

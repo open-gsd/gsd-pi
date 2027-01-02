@@ -18,6 +18,8 @@ const GIT_TEST_ENV_DIR = join(tmpdir(), `gsd-test-git-env-${process.pid}`);
 mkdirSync(GIT_TEST_ENV_DIR, { recursive: true });
 process.env.GIT_CONFIG_GLOBAL = join(GIT_TEST_ENV_DIR, 'global.gitconfig');
 process.env.GIT_CONFIG_SYSTEM = join(GIT_TEST_ENV_DIR, 'system.gitconfig');
+// Tests stop and pause auto-mode for real. Show nothing on the desktop.
+process.env.GSD_DISABLE_DESKTOP_NOTIFICATIONS ??= '1';
 const gitTemplateDir = join(GIT_TEST_ENV_DIR, 'templates');
 mkdirSync(join(gitTemplateDir, 'hooks'), { recursive: true });
 mkdirSync(join(gitTemplateDir, 'info'), { recursive: true });

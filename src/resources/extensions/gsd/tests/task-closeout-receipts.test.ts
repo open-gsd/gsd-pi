@@ -369,6 +369,7 @@ async function runTaskFinalize(basePath: string, deps: FinalizeDeps): Promise<un
           buildSnapshotOpts() { return {}; },
           stopAuto: async () => { deps.stopCalls++; },
           pauseAuto: async () => { deps.pauseCalls++; },
+          sendDesktopNotification() {},
           checkpointWorkflowDatabase() {},
           updateProgressWidget() {},
           emitJournalEvent: (event: { eventType: string; data: Record<string, unknown> }) => {

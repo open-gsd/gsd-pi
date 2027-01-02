@@ -10,6 +10,7 @@ import type { AutoSession } from "./session.js";
 import type { AutoTerminalOutcome } from "./contracts.js";
 import type { ErrorContext, IterationData, UnitPhaseResult } from "./types.js";
 import type { AutoPauseBlockerKind } from "../recovery-policy.js";
+import type { NotificationKind, NotifyLevel } from "../notifications.js";
 import type { GSDPreferences } from "../preferences.js";
 import type { GSDState } from "../types.js";
 import type { SessionLockStatus } from "../session-lock.js";
@@ -58,6 +59,12 @@ export interface StopAutoOptions {
   preserveCloseoutTranscript?: boolean;
   /** Preserve, rather than merge, a completed milestone during stop cleanup. */
   preserveCompletedMilestoneBranch?: boolean;
+  /**
+   * Desktop notification for a stop that is not a problem. "none": the user
+   * asked for the stop, or the caller already sent a notification. "complete":
+   * a custom workflow finished.
+   */
+  desktopNotification?: "none" | "complete";
 }
 
 export type PauseAutoUnitIdentity = {
@@ -79,6 +86,8 @@ export interface PauseAutoOptions {
   pauseReason?: string;
   /** Classify the refusal independently of the tool name in the message. */
   loopGuard?: { reason: string; failureKind: "deterministic-policy" | "tool-unavailable" };
+  /** "none": the caller already sent a notification for this pause. */
+  desktopNotification?: "none";
 }
 
 export type PauseAutoFn = (
@@ -194,9 +203,10 @@ export interface LoopDeps {
   sendDesktopNotification: (
     title: string,
     body: string,
-    kind: string,
-    category: string,
+    level?: NotifyLevel,
+    kind?: NotificationKind,
     projectName?: string,
+    options?: { remote?: boolean },
   ) => void;
   setActiveMilestoneId: (basePath: string, mid: string) => void;
   pruneQueueOrder: (basePath: string, pendingIds: string[]) => void;

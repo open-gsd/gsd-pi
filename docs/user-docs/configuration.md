@@ -1157,6 +1157,8 @@ brew install terminal-notifier
 
 Why: `osascript display notification` is attributed to your terminal app (Ghostty, iTerm2, etc.), which may not have notification permissions in System Settings → Notifications. `terminal-notifier` registers as its own app and prompts for permission on first use. See [Troubleshooting: Notifications not appearing on macOS](troubleshooting.md#notifications-not-appearing-on-macos) if notifications aren't working.
 
+**Windows delivery:** GSD shows a toast through Windows PowerShell, so Windows lists the notifications under the name Windows PowerShell. Nothing needs to be installed. See [Troubleshooting: Notifications not appearing on Windows](troubleshooting.md#notifications-not-appearing-on-windows) if notifications aren't working.
+
 ### `remote_questions`
 
 Route interactive questions **and informational notifications** to Slack, Discord, or Telegram for headless auto mode:

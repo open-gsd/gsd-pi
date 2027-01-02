@@ -99,20 +99,21 @@ test("an executor that writes Status: resolved to CAPTURES.md does not silence t
 
 // ─── Stop guard (runGuards) ───────────────────────────────────────────────────
 
-function guardContext(basePath: string): { ic: IterationContext; pauses: number[] } {
+function guardContext(basePath: string): { ic: IterationContext; pauses: number[]; notified: unknown[][] } {
   const pauses: number[] = [];
+  const notified: unknown[][] = [];
   const ic = {
     ctx: { ui: { notify: () => {} } },
     pi: {},
     s: { basePath, originalBasePath: basePath },
     deps: {
       pauseAuto: async () => { pauses.push(1); },
-      sendDesktopNotification: () => {},
+      sendDesktopNotification: (...args: unknown[]) => { notified.push(args); },
       getManifestStatus: async () => null,
     },
     prefs: undefined,
   } as unknown as IterationContext;
-  return { ic, pauses };
+  return { ic, pauses, notified };
 }
 
 test("stop guard: a stop capture pauses auto with CAPTURES.md deleted", async () => {
@@ -120,12 +121,13 @@ test("stop guard: a stop capture pauses auto with CAPTURES.md deleted", async ()
   const id = appendCapture(tmp, "halt execution");
   markCaptureResolved(tmp, id, "stop", "Halt", "User stop", "M005");
   rmSync(join(tmp, ".gsd", "CAPTURES.md"));
-  const { ic, pauses } = guardContext(tmp);
+  const { ic, pauses, notified } = guardContext(tmp);
 
   const result = await runGuards(ic, "M005");
 
   assert.deepEqual([result.action, result.action === "break" && result.reason], ["break", "user-stop"]);
   assert.equal(pauses.length, 1);
+  assert.deepEqual(notified.map((args) => args.slice(1, 4)), [["Stop directive: halt execution", "warning", "attention"]]);
   assert.equal(loadAllCaptures(tmp)[0]!.executed, true);
   assert.equal((await runGuards(ic, "M005")).action, "next", "the executed directive does not pause again");
   rmSync(tmp, { recursive: true, force: true });
@@ -169,6 +171,39 @@ test("stop guard: a backtrack capture pauses and is recorded as executed, with n
   assert.deepEqual(JSON.parse(String(executed?.["payload_json"])), { captureId: id });
   assert.equal(existsSync(join(tmp, ".gsd", "BACKTRACK-TRIGGER.md")), false);
   rmSync(tmp, { recursive: true, force: true });
+});
+
+test("a budget or context pause sends its own notification and turns off the one of the pause", async (t) => {
+  const tmp = makeTempDir("guard-notify-once");
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+  for (const [reason, kind, enforcement, contextPercent] of [
+    ["budget-halt", "budget", "halt", 0],
+    ["budget-pause", "budget", "pause", 0],
+    ["context-window", "attention", "pause", 95],
+  ] as const) {
+    const { ic, notified } = guardContext(tmp);
+    const ended: unknown[] = [];
+    Object.assign(ic.s, { lastBudgetAlertLevel: 0, cmdCtx: { getContextUsage: () => ({ percent: contextPercent }) } });
+    Object.assign(ic.deps, {
+      stopAuto: async (...args: unknown[]) => { ended.push(args[3]); },
+      pauseAuto: async (...args: unknown[]) => { ended.push(args[4]); },
+      getBudgetSpend: () => 10,
+      getBudgetAlertLevel: () => 100,
+      getNewBudgetAlertLevel: () => 100,
+      getBudgetEnforcementAction: () => enforcement,
+      formatCost: String,
+      logCmuxEvent: () => {},
+    });
+    ic.prefs = kind === "budget"
+      ? { budget_ceiling: 5, budget_enforcement: enforcement }
+      : { context_pause_threshold: 80 };
+
+    const result = await runGuards(ic, "M005");
+
+    assert.equal(result.action === "break" && result.reason, reason);
+    assert.deepEqual(notified.map((args) => args[3]), [kind]);
+    assert.deepEqual(ended, [{ desktopNotification: "none" }]);
+  }
 });
 
 // ─── Slice Skip Status (#3477) ──────────────────────────────────────────────

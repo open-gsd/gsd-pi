@@ -86,7 +86,7 @@ export async function runGuards(
 
       ctx.ui.notify(label, "warning");
       deps.sendDesktopNotification(
-        "GSD", label, "warning", "stop-directive",
+        "GSD", label, "warning", "attention",
         basename(s.originalBasePath || s.basePath),
       );
 
@@ -205,7 +205,7 @@ export async function runGuards(
         const msg = `Budget ceiling ${deps.formatCost(budgetCeiling)} reached (spent ${deps.formatCost(totalCost)}).`;
         if (effectiveAction === "halt") {
           deps.sendDesktopNotification("GSD", msg, "error", "budget", basename(s.originalBasePath || s.basePath));
-          await deps.stopAuto(ctx, pi, "Budget ceiling reached");
+          await deps.stopAuto(ctx, pi, "Budget ceiling reached", { desktopNotification: "none" });
           debugLog("autoLoop", { phase: "exit", reason: "budget-halt" });
           return { action: "break", reason: "budget-halt", inputPayload };
         }
@@ -216,7 +216,7 @@ export async function runGuards(
           );
           deps.sendDesktopNotification("GSD", msg, "warning", "budget", basename(s.originalBasePath || s.basePath));
           deps.logCmuxEvent(prefs, msg, "warning");
-          await deps.pauseAuto(ctx, pi, "user_limit");
+          await deps.pauseAuto(ctx, pi, "user_limit", undefined, { desktopNotification: "none" });
           debugLog("autoLoop", { phase: "exit", reason: "budget-pause" });
           return { action: "break", reason: "budget-pause", inputPayload };
         }
@@ -261,7 +261,7 @@ export async function runGuards(
         "attention",
         basename(s.originalBasePath || s.basePath),
       );
-      await deps.pauseAuto(ctx, pi, "user_limit");
+      await deps.pauseAuto(ctx, pi, "user_limit", undefined, { desktopNotification: "none" });
       debugLog("autoLoop", { phase: "exit", reason: "context-window" });
       return {
         action: "break",

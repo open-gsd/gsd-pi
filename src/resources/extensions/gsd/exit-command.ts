@@ -1,6 +1,8 @@
 import { importExtensionModule, type ExtensionAPI, type ExtensionCommandContext } from "@gsd/pi-coding-agent";
 
-type StopAutoFn = (ctx: ExtensionCommandContext, pi: ExtensionAPI, reason?: string) => Promise<void>;
+import type { StopAutoOptions } from "./auto/loop-deps.js";
+
+type StopAutoFn = (ctx: ExtensionCommandContext, pi: ExtensionAPI, reason?: string, options?: StopAutoOptions) => Promise<void>;
 
 export function registerExitCommand(
   pi: ExtensionAPI,
@@ -16,7 +18,7 @@ export function registerExitCommand(
       // immutable). The user's work is already saved — this is cleanup only.
       try {
         const stopAuto = deps.stopAuto ?? (await importExtensionModule<typeof import("./auto.js")>(import.meta.url, "./auto.js")).stopAuto;
-        await stopAuto(ctx, pi, "Graceful exit");
+        await stopAuto(ctx, pi, "Graceful exit", { desktopNotification: "none" });
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         ctx.ui?.notify?.(

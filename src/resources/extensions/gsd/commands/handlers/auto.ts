@@ -270,7 +270,7 @@ export async function handleAutoCommand(trimmed: string, ctx: ExtensionCommandCo
       }
       return true;
     }
-    await stopAuto(ctx, pi, "User requested stop");
+    await stopAuto(ctx, pi, "User requested stop", { desktopNotification: "none" });
     return true;
   }
 

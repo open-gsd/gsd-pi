@@ -1359,7 +1359,7 @@ for (const { verdicts, killAt } of [
       const waiting = new Promise<void>(resolve => { signalWait = resolve; });
       const deps = {
         clearUnitTimeout() {}, buildSnapshotOpts() { return {}; }, updateProgressWidget() {},
-        async stopAuto() {}, async pauseAuto() {}, recordVerificationPause() {}, emitJournalEvent() {},
+        async stopAuto() {}, async pauseAuto() {}, sendDesktopNotification() {}, recordVerificationPause() {}, emitJournalEvent() {},
         postUnitPreVerification,
         async runPostUnitVerification(...args: Parameters<typeof runPostUnitVerification>) {
           if (iteration === 2) historyAtSecondCheck = !!readPreviousUnitRetry(unit.unitType, unit.unitId);

@@ -941,6 +941,14 @@ osascript -e 'display notification "test" with title "GSD"'
 terminal-notifier -title "GSD" -message "working!" -sound Glass
 ```
 
+### Notifications not appearing on Windows
+
+**Cause:** GSD shows a toast with the identity of Windows PowerShell. Windows hides it when notifications are off for that app, or when Do not disturb is on.
+
+**Fix:** Open **Settings → System → Notifications**, turn on **Notifications**, turn off **Do not disturb**, and turn on **Windows PowerShell** in the list of apps. The app is in the list after its first notification.
+
+A device policy that puts PowerShell in Constrained Language Mode also prevents the notification. Use a [remote channel](remote-questions.md) there.
+
 ### Telegram notifications not arriving
 
 **Symptoms:** Auto-mode is running, Telegram is configured as the remote channel, but milestone completions, budget alerts, and other informational notifications are not appearing in the Telegram chat.

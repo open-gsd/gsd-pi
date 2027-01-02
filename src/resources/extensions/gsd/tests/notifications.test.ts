@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import type { ChildProcess } from "node:child_process";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -15,6 +15,7 @@ import {
   formatNotificationTitle,
   launchDesktopNotification,
   playNotificationBell,
+  settleNotifications,
   shouldPlayNotificationBell,
 } from "../notifications.js";
 import type { NotificationPreferences } from "../types.js";
@@ -147,7 +148,7 @@ test("launchDesktopNotification starts notifier as detached fire-and-forget proc
     () => child as unknown as ChildProcess,
   );
 
-  launchDesktopNotification({ file: "notify-send", args: ["Title", "Message"] });
+  launchDesktopNotification({ file: "notify-send", args: ["Title", "Message"] }, "linux");
 
   assert.equal(spawnMock.mock.callCount(), 1);
   assert.deepEqual(spawnMock.mock.calls[0].arguments, [
@@ -155,9 +156,39 @@ test("launchDesktopNotification starts notifier as detached fire-and-forget proc
     ["Title", "Message"],
     { detached: true, stdio: "ignore" },
   ]);
-  assert.equal(onMock.mock.callCount(), 1);
-  assert.equal(onMock.mock.calls[0].arguments[0], "error");
+  assert.deepEqual(onMock.mock.calls.map((call) => call.arguments[0]), ["error", "exit"]);
   assert.equal(unrefMock.mock.callCount(), 1);
+});
+
+test("launchDesktopNotification gives the Windows notifier a hidden console, not a detached process", (t) => {
+  const child = { on() { return child; }, unref() {} };
+  const spawnMock = t.mock.method(childProcess, "spawn", () => child as unknown as ChildProcess);
+
+  launchDesktopNotification({ file: "powershell.exe", args: ["-Command", "x"], env: { GSD_NOTIFICATION_TITLE: "T" } }, "win32");
+
+  const options = spawnMock.mock.calls[0].arguments[2] as unknown as Record<string, unknown>;
+  assert.equal(options.windowsHide, true);
+  assert.equal(options.detached, undefined, "a detached powershell.exe exits before it runs the command");
+  const env = options.env as Record<string, string>;
+  assert.equal(env.GSD_NOTIFICATION_TITLE, "T");
+  assert.equal(env.PATH ?? env.Path, process.env.PATH, "the notifier keeps the environment");
+});
+
+test("a Windows notifier process runs its command and gets the text unchanged", { skip: process.platform !== "win32" }, async (t) => {
+  const base = mkdtempSync(join(tmpdir(), "gsd-win-notify-"));
+  t.after(() => rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  const text = 'quotes " and \' & <tags> $env:PATH `x` é';
+  const command = buildDesktopNotificationCommand("win32", "Title", text)!;
+  const out = join(base, "out.txt");
+
+  launchDesktopNotification({
+    file: command.file,
+    args: [...command.args.slice(0, -1), "[IO.File]::WriteAllText($env:OUT, $env:GSD_NOTIFICATION_MESSAGE)"],
+    env: { ...command.env, OUT: out },
+  }, "win32");
+  await settleNotifications(30_000);
+
+  assert.equal(readFileSync(out, "utf-8"), text);
 });
 
 test("buildDesktopNotificationCommand falls back to osascript on macOS when terminal-notifier is absent", () => {
@@ -213,8 +244,19 @@ test("buildDesktopNotificationCommand preserves literal shell characters on linu
   });
 });
 
+test("buildDesktopNotificationCommand shows a Windows toast and keeps the text out of the script", () => {
+  const command = buildDesktopNotificationCommand("win32", "GSD — app", "line 1\n'; Remove-Item x; '");
+  assert.ok(command);
+  assert.match(command.file, /System32\\WindowsPowerShell\\v1\.0\\powershell\.exe$/);
+  assert.deepEqual(command.env, {
+    GSD_NOTIFICATION_TITLE: "GSD — app",
+    GSD_NOTIFICATION_MESSAGE: "line 1 '; Remove-Item x; '",
+  });
+  assert.equal(command.args.some((arg) => arg.includes("Remove-Item")), false);
+});
+
 test("buildDesktopNotificationCommand skips unsupported platforms", () => {
-  assert.equal(buildDesktopNotificationCommand("win32", "Title", "Message"), null);
+  assert.equal(buildDesktopNotificationCommand("freebsd", "Title", "Message"), null);
 });
 
 // ─── formatNotificationTitle — project context in notifications (#2708) ──────
