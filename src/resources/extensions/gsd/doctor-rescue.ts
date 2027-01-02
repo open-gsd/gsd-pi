@@ -27,7 +27,7 @@ import {
 } from "./layout-rescue-gate.js";
 import { clearPathCache, resolveGsdPathContract, resolveMilestonePath } from "./paths.js";
 import { openSqliteReadOnly } from "./sqlite-readonly.js";
-import { listWorkflowDbLockHolderPids } from "./workflow-db-locks.js";
+import { isWorkflowDatabaseInUse } from "./workflow-db-locks.js";
 
 const COPIES = ".gsd-backups";
 const COMPLETE = "COMPLETE.json";
@@ -162,17 +162,7 @@ function closeOnlyConnection(): void {
 
 /** Our own connection is closed here, so any open handle belongs to somebody else, even an idle one. */
 function assertDatabaseUnused(database: string): void {
-  let used = false;
-  if (process.platform === "win32") {
-    try {
-      renameSync(database, database); // Windows refuses this while any connection is open.
-    } catch {
-      used = true;
-    }
-  } else {
-    used = listWorkflowDbLockHolderPids(database).length > 0;
-  }
-  if (used) throw new Error(IN_USE);
+  if (isWorkflowDatabaseInUse(database)) throw new Error(IN_USE);
 }
 
 /** Read the project and its copy again. Both must have the content that the user agreed to. */
