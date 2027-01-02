@@ -1329,6 +1329,28 @@ describe("Post-execution blocking failure retry bypass", () => {
     );
   });
 
+  test("a failed post-execution check beside passing commands records no exit code", async () => {
+    createPostExecFailureTask();
+    writePreferences({
+      enhanced_verification: true,
+      enhanced_verification_post: true,
+      verification_auto_fix: true,
+      verification_max_retries: 3,
+    });
+    const s = makeMockSession(tempDir, { type: "execute-task", id: "M001/S01/T01" });
+    const vctx = makeVerificationContext(s, makeMockCtx(), makeMockPi());
+    const record = mock.fn(vctx.taskAuthority!.recordTaskTechnicalVerdict);
+    vctx.taskAuthority!.recordTaskTechnicalVerdict = record;
+
+    assert.equal(await runPostUnitVerification(vctx, async () => {}), "retry");
+
+    const { verdict, evidence } = record.mock.calls[0].arguments[0];
+    assert.equal(verdict, "fail");
+    const { checks } = evidence.environment as { checks: Array<{ command: string; exitCode: number }> };
+    assert.deepEqual(checks.map(({ command, exitCode }) => [command, exitCode]), [["echo pass", 0]]);
+    assert.equal(Object.hasOwn(evidence, "exitCode"), false);
+  });
+
   test("flat-phase post-unit evidence writes slice-task VERIFY.json at phase level", async () => {
     const phaseDir = useFlatPhaseLayout();
     createPostExecFailureTask();
